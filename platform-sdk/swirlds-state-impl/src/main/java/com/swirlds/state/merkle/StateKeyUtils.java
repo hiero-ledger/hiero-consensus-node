@@ -9,6 +9,7 @@ import com.hedera.pbj.runtime.ProtoConstants;
 import com.hedera.pbj.runtime.ProtoParserTools;
 import com.hedera.pbj.runtime.io.ReadableSequentialData;
 import com.hedera.pbj.runtime.io.WritableSequentialData;
+import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.hedera.pbj.runtime.io.stream.WritableStreamingData;
 import edu.umd.cs.findbugs.annotations.NonNull;
@@ -89,38 +90,43 @@ public class StateKeyUtils {
 
     // K/V key: OneOf field number is K/V state ID, field value is the key
     public static <K> Bytes kvKey(final int stateId, final K key, final Codec<K> keyCodec) {
-        try (final ByteArrayOutputStream bout = new ByteArrayOutputStream()) {
-            final WritableSequentialData out = new WritableStreamingData(bout);
-            // Write tag: field number == state ID, wire type == DELIMITED
-            out.writeVarInt(
-                    (stateId << ProtoParserTools.TAG_FIELD_OFFSET) | ProtoConstants.WIRE_TYPE_DELIMITED.ordinal(),
-                    false);
-            // Write length, varint
-            out.writeVarInt(keyCodec.measureRecord(key), false);
-            // Write key
+        final int tag = kvTag(stateId);
+        final int keyLen = keyCodec.measureRecord(key);
+        final byte[] bytes = new byte[varIntSize(tag) + varIntSize(keyLen) + keyLen];
+        final BufferedData out = BufferedData.wrap(bytes);
+        // Write tag: field number == state ID, wire type == DELIMITED
+        out.writeVarInt(tag, false);
+        // Write length, varint
+        out.writeVarInt(keyLen, false);
+        // Write key
+        try {
             keyCodec.write(key, out);
-            return Bytes.wrap(bout.toByteArray());
         } catch (final IOException e) {
             throw new UncheckedIOException(e);
         }
+        assert out.remaining() == 0 : "Key codec wrote a different size than it measured";
+        return Bytes.wrap(bytes);
     }
 
     // K/V key: OneOf field number is K/V state ID, field value is the key
     public static Bytes kvKey(final int stateId, final Bytes key) {
-        try (final ByteArrayOutputStream bout = new ByteArrayOutputStream()) {
-            final WritableSequentialData out = new WritableStreamingData(bout);
-            // Write tag: field number == state ID, wire type == DELIMITED
-            out.writeVarInt(
-                    (stateId << ProtoParserTools.TAG_FIELD_OFFSET) | ProtoConstants.WIRE_TYPE_DELIMITED.ordinal(),
-                    false);
-            // Write length, varint
-            out.writeVarInt(toIntExact(key.length()), false);
-            // Write key
-            out.writeBytes(key);
-            return Bytes.wrap(bout.toByteArray());
-        } catch (final IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        final int tag = kvTag(stateId);
+        final int keyLen = toIntExact(key.length());
+        final byte[] bytes = new byte[varIntSize(tag) + varIntSize(keyLen) + keyLen];
+        final BufferedData out = BufferedData.wrap(bytes);
+        out.writeVarInt(tag, false);
+        out.writeVarInt(keyLen, false);
+        out.writeBytes(key);
+        return Bytes.wrap(bytes);
+    }
+
+    private static int kvTag(final int stateId) {
+        return (stateId << ProtoParserTools.TAG_FIELD_OFFSET) | ProtoConstants.WIRE_TYPE_DELIMITED.ordinal();
+    }
+
+    // Encoded size of a non-negative int as a protobuf varint
+    private static int varIntSize(final int value) {
+        return (31 - Integer.numberOfLeadingZeros(value | 1)) / 7 + 1;
     }
 
     /**
