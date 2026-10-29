@@ -89,6 +89,7 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.LinkedList;
 import java.util.List;
@@ -955,6 +956,9 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
             flushOpenAndPendingBlocksForTriage();
             return false;
         }
+        if (worker != null) {
+            worker.flush();
+        }
         if (closesBlock) {
             lifecycle.onCloseBlock(state);
             // No-op if quiescence is disabled
@@ -1638,9 +1642,13 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
 
     class BlockStreamManagerTask {
 
+        static final int MAX_BATCH_SIZE = 32;
+
         // First failure seen in this block's hashing pipeline; sync() rethrows it so the handler thread fails fast
         // instead of deadlocking on join() when a task never completes.
         final AtomicReference<Throwable> pipelineFailure = new AtomicReference<>();
+        private final BlockItem[] pending = new BlockItem[MAX_BATCH_SIZE];
+        private int pendingCount = 0;
         SequentialTask prevTask;
         SequentialTask currentTask;
 
@@ -1650,61 +1658,85 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
             currentTask.send();
         }
 
-        void addItem(BlockItem item) {
-            new ParallelTask(item, currentTask, pipelineFailure).send();
-            SequentialTask nextTask = new SequentialTask(pipelineFailure);
-            currentTask.send(nextTask);
-            prevTask = currentTask;
-            currentTask = nextTask;
+        synchronized void addItem(BlockItem item) {
+            pending[pendingCount++] = item;
+            if (pendingCount == MAX_BATCH_SIZE) {
+                submitPending();
+            }
+        }
+
+        synchronized void flush() {
+            submitPending();
         }
 
         void sync() {
-            if (prevTask != null) {
-                prevTask.join();
+            final SequentialTask taskToJoin;
+            synchronized (this) {
+                submitPending();
+                taskToJoin = prevTask;
+            }
+            if (taskToJoin != null) {
+                taskToJoin.join();
                 final var failure = pipelineFailure.get();
                 if (failure != null) {
                     throw new IllegalStateException("Block stream hashing pipeline failed", failure);
                 }
             }
         }
+
+        private void submitPending() {
+            if (pendingCount == 0) {
+                return;
+            }
+            final var items = Arrays.copyOf(pending, pendingCount);
+            pendingCount = 0;
+            new ParallelTask(items, currentTask, pipelineFailure).send();
+            SequentialTask nextTask = new SequentialTask(pipelineFailure);
+            currentTask.send(nextTask);
+            prevTask = currentTask;
+            currentTask = nextTask;
+        }
     }
 
     class ParallelTask extends AbstractTask {
 
         final AtomicReference<Throwable> pipelineFailure;
-        BlockItem item;
+        BlockItem[] items;
         SequentialTask out;
 
-        ParallelTask(BlockItem item, SequentialTask out, AtomicReference<Throwable> pipelineFailure) {
+        ParallelTask(BlockItem[] items, SequentialTask out, AtomicReference<Throwable> pipelineFailure) {
             super(executor, 1);
-            this.item = item;
+            this.items = items;
             this.out = out;
             this.pipelineFailure = pipelineFailure;
         }
 
         @Override
         protected boolean onExecute() {
-            byte[] bytes = null;
-            try {
-                bytes = BlockItem.PROTOBUF.toBytes(item).toByteArray();
-            } catch (final Exception e) {
-                log.error("{} - error serializing block item {}", ALERT_MESSAGE, item, e);
-                pipelineFailure.compareAndSet(null, e);
+            final var serialized = new byte[items.length][];
+            for (int i = 0; i < items.length; i++) {
+                try {
+                    serialized[i] = BlockItem.PROTOBUF.toBytes(items[i]).toByteArray();
+                } catch (final Exception e) {
+                    log.error("{} - error serializing block item {}", ALERT_MESSAGE, items[i], e);
+                    pipelineFailure.compareAndSet(null, e);
+                    break;
+                }
             }
-            // Always hand the item downstream (bytes is null on failure) so the sequential task fires and the chain
-            // keeps advancing; it observes the recorded failure and skips its work.
-            out.send(item, bytes);
+            // Always hand the items downstream (an entry is null on failure) so the sequential task fires and the
+            // chain keeps advancing; it observes the recorded failure and skips its work.
+            out.send(items, serialized);
             return true;
         }
 
         @Override
         protected void onException(final Throwable t) {
             // Reached only if a Throwable (e.g. an Error) escaped onExecute() and slipped past the catch above;
-            // record it and still hand the item downstream so the sequential task fires and sync()/join() does not
+            // record it and still hand the items downstream so the sequential task fires and sync()/join() does not
             // hang.
-            log.error("{} - error serializing block item {}", ALERT_MESSAGE, item, t);
+            log.error("{} - error serializing {} block items", ALERT_MESSAGE, items.length, t);
             pipelineFailure.compareAndSet(null, t);
-            out.send(item, null);
+            out.send(items, new byte[items.length][]);
         }
     }
 
@@ -1712,8 +1744,8 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
 
         final AtomicReference<Throwable> pipelineFailure;
         SequentialTask next;
-        BlockItem item;
-        byte[] serialized;
+        BlockItem[] items;
+        byte[][] serialized;
 
         SequentialTask(final AtomicReference<Throwable> pipelineFailure) {
             super(executor, 3);
@@ -1724,22 +1756,24 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
         protected boolean onExecute() {
             // Skip hashing/writing once the pipeline has failed, but always advance the chain so sync()/join() does
             // not hang; a failure here is recorded rather than swallowed.
-            if (pipelineFailure.get() == null) {
+            for (int i = 0; i < items.length && pipelineFailure.get() == null; i++) {
+                final var item = items[i];
+                final var bytes = serialized[i];
                 try {
                     final var kind = item.item().kind();
                     switch (kind) {
-                        case ROUND_HEADER, EVENT_HEADER -> consensusHeaderHasher.addLeaf(serialized);
-                        case SIGNED_TRANSACTION -> inputTreeHasher.addLeaf(serialized);
+                        case ROUND_HEADER, EVENT_HEADER -> consensusHeaderHasher.addLeaf(bytes);
+                        case SIGNED_TRANSACTION -> inputTreeHasher.addLeaf(bytes);
                         case TRANSACTION_RESULT -> {
-                            outputTreeHasher.addLeaf(serialized);
+                            outputTreeHasher.addLeaf(bytes);
 
                             // Also update running hashes
-                            final var hashedLeaf = BlockImplUtils.hashLeaf(digestOrThrow(), serialized);
+                            final var hashedLeaf = BlockImplUtils.hashLeaf(digestOrThrow(), bytes);
                             runningHashManager.nextResultHash(ByteBuffer.wrap(hashedLeaf));
                         }
-                        case TRANSACTION_OUTPUT, BLOCK_HEADER -> outputTreeHasher.addLeaf(serialized);
-                        case STATE_CHANGES -> stateChangesHasher.addLeaf(serialized);
-                        case TRACE_DATA -> traceDataHasher.addLeaf(serialized);
+                        case TRANSACTION_OUTPUT, BLOCK_HEADER -> outputTreeHasher.addLeaf(bytes);
+                        case STATE_CHANGES -> stateChangesHasher.addLeaf(bytes);
+                        case TRACE_DATA -> traceDataHasher.addLeaf(bytes);
                         case BLOCK_FOOTER, BLOCK_PROOF -> {
                             // BlockFooter and BlockProof are not included in any merkle tree
                             // They are metadata about the block, not part of the hashed content
@@ -1750,8 +1784,10 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
                     if (header != null) {
                         writer.openBlock(header.number());
                     }
-                    writer.writePbjItemAndBytes(item, Bytes.wrap(serialized));
-                } catch (final Exception e) {
+                    writer.writePbjItemAndBytes(item, Bytes.wrap(bytes));
+                } catch (final Throwable e) {
+                    // Throwable rather than Exception: if this task completed exceptionally, join() would rethrow a
+                    // reconstructed copy of the Error to whoever joins it instead of the recorded pipeline failure
                     log.error("{} - error hashing/writing block item {}", ALERT_MESSAGE, item, e);
                     pipelineFailure.compareAndSet(null, e);
                 }
@@ -1778,8 +1814,8 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
             send();
         }
 
-        void send(BlockItem item, byte[] serialized) {
-            this.item = item;
+        void send(BlockItem[] items, byte[][] serialized) {
+            this.items = items;
             this.serialized = serialized;
             send();
         }
