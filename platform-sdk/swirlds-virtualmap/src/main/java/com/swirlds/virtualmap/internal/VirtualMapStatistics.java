@@ -59,7 +59,7 @@ public class VirtualMapStatistics {
             final Metrics metrics, final String name, final String description) {
         return metrics.getOrCreate(new LongAccumulator.Config(STAT_CATEGORY, name)
                 .withInitialValue(0)
-                .withAccumulator(Long::sum)
+                .withAccumulator(LongAccumulator.SUM)
                 .withDescription(description));
     }
 

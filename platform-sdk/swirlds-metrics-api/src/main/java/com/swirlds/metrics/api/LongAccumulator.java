@@ -22,6 +22,14 @@ import java.util.function.LongSupplier;
 public interface LongAccumulator extends Metric {
 
     /**
+     * An accumulator function that adds the values up. Use this exact instance, rather than your own {@code Long::sum},
+     * as the {@link Config#withAccumulator(LongBinaryOperator) accumulator} of a metric that is updated very often
+     * from several threads: an implementation may recognize it, and then spread the updates over several counters,
+     * which is much cheaper than every thread retrying an atomic update of one value.
+     */
+    LongBinaryOperator SUM = Long::sum;
+
+    /**
      * {@inheritDoc}
      */
     @NonNull

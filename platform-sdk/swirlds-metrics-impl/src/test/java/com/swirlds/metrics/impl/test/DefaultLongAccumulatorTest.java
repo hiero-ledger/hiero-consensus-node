@@ -198,4 +198,99 @@ class DefaultLongAccumulatorTest {
         // then
         assertEquals(0L, accumulator.get(), "Value should be 0");
     }
+
+    @Test
+    @DisplayName("A SUM accumulator adds up updates from many threads without losing any, across snapshots")
+    void testSumAccumulatorUnderContention() throws Exception {
+        final DefaultLongAccumulator accumulator = new DefaultLongAccumulator(
+                new LongAccumulator.Config(CATEGORY, NAME).withInitialValue(0).withAccumulator(LongAccumulator.SUM));
+        final int threads = 8;
+        final int updatesPerThread = 50_000;
+        final java.util.concurrent.atomic.AtomicLong snapshotted = new java.util.concurrent.atomic.AtomicLong();
+        final java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+
+        // A thread that keeps taking snapshots (which reset the value) while the others update
+        final Thread snapshotter = new Thread(() -> {
+            while (!done.get()) {
+                snapshotted.addAndGet(
+                        accumulator.takeSnapshot().get(0).value() instanceof Number n ? n.longValue() : 0);
+            }
+        });
+        snapshotter.start();
+        final var pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        try {
+            final var futures = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            for (int t = 0; t < threads; t++) {
+                futures.add(pool.submit(() -> {
+                    for (int i = 0; i < updatesPerThread; i++) {
+                        accumulator.update(1);
+                    }
+                }));
+            }
+            for (final var future : futures) {
+                future.get();
+            }
+        } finally {
+            pool.shutdown();
+        }
+        done.set(true);
+        snapshotter.join();
+
+        // Whatever the snapshots saw plus what is left is everything that was added: nothing lost, nothing counted
+        // twice
+        assertEquals((long) threads * updatesPerThread, snapshotted.get() + accumulator.get());
+    }
+
+    @Test
+    @DisplayName("A SUM accumulator gets, resets and snapshots like any other")
+    void testSumAccumulatorBasics() {
+        final DefaultLongAccumulator accumulator = new DefaultLongAccumulator(
+                new LongAccumulator.Config(CATEGORY, NAME).withInitialValue(0).withAccumulator(LongAccumulator.SUM));
+        assertEquals(0L, accumulator.get());
+        accumulator.update(5);
+        accumulator.update(7);
+        assertEquals(12L, accumulator.get());
+        assertEquals(12L, accumulator.get(VALUE));
+
+        final List<SnapshotEntry> snapshot = accumulator.takeSnapshot();
+        assertThat(snapshot).hasSize(1);
+        assertEquals(12L, snapshot.get(0).value());
+        assertEquals(0L, accumulator.get(), "A snapshot resets the value");
+
+        accumulator.update(3);
+        accumulator.reset();
+        assertEquals(0L, accumulator.get(), "reset() goes back to the initial value");
+    }
+
+    @Test
+    @DisplayName("SUM with a non-zero initial value still starts from, and resets to, that value")
+    void testSumAccumulatorWithInitialValue() {
+        final DefaultLongAccumulator accumulator = new DefaultLongAccumulator(
+                new LongAccumulator.Config(CATEGORY, NAME).withInitialValue(10).withAccumulator(LongAccumulator.SUM));
+        assertEquals(10L, accumulator.get());
+        accumulator.update(5);
+        assertEquals(15L, accumulator.get());
+        assertEquals(15L, accumulator.takeSnapshot().get(0).value());
+        assertEquals(10L, accumulator.get());
+    }
+
+    @Test
+    @DisplayName("Other accumulator functions are unaffected")
+    void testNonSumAccumulatorUnchanged() {
+        final DefaultLongAccumulator max = new DefaultLongAccumulator(
+                new LongAccumulator.Config(CATEGORY, NAME).withInitialValue(0).withAccumulator(Long::max));
+        max.update(4);
+        max.update(9);
+        max.update(2);
+        assertEquals(9L, max.get());
+        assertEquals(9L, max.takeSnapshot().get(0).value());
+        assertEquals(0L, max.get());
+
+        // A sum written out by hand is not the shared SUM instance, and is handled as any other function
+        final LongAccumulator ownSum = new DefaultLongAccumulator(
+                new LongAccumulator.Config(CATEGORY, NAME).withInitialValue(0).withAccumulator((a, b) -> a + b));
+        ownSum.update(2);
+        ownSum.update(3);
+        assertEquals(5L, ownSum.get());
+    }
 }
