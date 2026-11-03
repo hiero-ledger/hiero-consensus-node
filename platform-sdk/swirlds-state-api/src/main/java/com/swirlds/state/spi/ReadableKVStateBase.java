@@ -23,7 +23,7 @@ public abstract class ReadableKVStateBase<K, V> implements ReadableKVState<K, V>
      * changed before we got to handle transaction. If the value is "null", this means it was NOT
      * FOUND when we looked it up.
      */
-    private final ConcurrentMap<K, V> readCache;
+    private final Map<K, V> readCache;
 
     private final Set<K> unmodifiableReadKeys;
 
@@ -43,7 +43,7 @@ public abstract class ReadableKVStateBase<K, V> implements ReadableKVState<K, V>
     }
 
     /**
-     * Create a new StateBase from the provided map.
+     * Create a new StateBase from the provided map, which must be safe to use from several threads.
      *
      * @param stateId The state ID
      * @param label The state label
@@ -52,6 +52,21 @@ public abstract class ReadableKVStateBase<K, V> implements ReadableKVState<K, V>
     // This constructor is used by some consumers of the API that are outside of this repository.
     @SuppressWarnings("unused")
     protected ReadableKVStateBase(final int stateId, final String label, @NonNull ConcurrentMap<K, V> readCache) {
+        this(stateId, label, (Map<K, V>) readCache);
+    }
+
+    /**
+     * Create a new StateBase from the provided map, which is <b>not</b> required to be safe to use from several
+     * threads. A subclass may only pass such a map if its instances are only ever used by one thread at a time, as
+     * is the case for every {@link WritableKVStateBase}, whose modifications are not thread safe either. Reads and
+     * writes of a concurrent map are much more expensive than those of a plain one, which adds up on a state that
+     * is read and reset for every transaction.
+     *
+     * @param stateId The state ID
+     * @param label The state label
+     * @param readCache A map that is used to init the cache.
+     */
+    protected ReadableKVStateBase(final int stateId, final String label, @NonNull Map<K, V> readCache) {
         this.stateId = stateId;
         this.readCache = Objects.requireNonNull(readCache);
         this.unmodifiableReadKeys = Collections.unmodifiableSet(readCache.keySet());
