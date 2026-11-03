@@ -108,7 +108,14 @@ public abstract class WritableKVStateBase<K, V> extends ReadableKVStateBase<K, V
     public final void reset() {
         super.reset();
         modifications.clear();
+        onReset();
     }
+
+    /**
+     * Called at the end of {@link #reset()}, which is also the end of every {@link #commit()}, so that an
+     * implementation can drop any per-transaction bookkeeping of its own. Does nothing by default.
+     */
+    protected void onReset() {}
 
     /** {@inheritDoc} */
     @Override

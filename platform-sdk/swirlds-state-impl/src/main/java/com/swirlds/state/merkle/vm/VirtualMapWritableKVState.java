@@ -34,6 +34,23 @@ public final class VirtualMapWritableKVState<K, V> extends WritableKVStateBase<K
     private final Codec<StateValue<V>> stateValueCodec;
 
     /**
+     * The most keys whose encoded bytes are remembered between a read and the write that usually follows it.
+     */
+    private static final int MAX_REMEMBERED_KEYS = 16;
+
+    /**
+     * Keys that were encoded for a read since the last {@link #reset()}, with their encoded state keys. Handlers
+     * typically read a key (a balance, say) and then write it back using the very same key object, so remembering
+     * the bytes by <em>identity</em> saves encoding the key a second time at commit, and, unlike a hash map keyed
+     * by the key, costs no hashing. Only used by the handle thread, like the rest of this class; allocated on first
+     * use; and dropped on every reset, so it holds at most {@link #MAX_REMEMBERED_KEYS} keys until the next commit.
+     */
+    private Object[] rememberedKeys;
+
+    private Bytes[] rememberedStateKeys;
+    private int remembered;
+
+    /**
      * Create a new instance
      *
      * @param label       the service label
@@ -59,6 +76,7 @@ public final class VirtualMapWritableKVState<K, V> extends WritableKVStateBase<K
     @Override
     protected V readFromDataSource(@NonNull K key) {
         final Bytes stateKey = getStateKeyForKv(stateId, key, keyCodec);
+        remember(key, stateKey);
         final StateValue<V> stateValue = virtualMap.get(stateKey, stateValueCodec);
         return stateValue != null ? stateValue.value() : null;
     }
@@ -68,7 +86,7 @@ public final class VirtualMapWritableKVState<K, V> extends WritableKVStateBase<K
     protected void putIntoDataSource(@NonNull K key, @NonNull V value) {
         assert keyCodec.toBytes(key) != null;
 
-        final Bytes keyBytes = getStateKeyForKv(stateId, key, keyCodec);
+        final Bytes keyBytes = stateKeyFor(key);
         final StateValue<V> stateValue = getStateValueForKv(stateId, value);
 
         virtualMap.put(keyBytes, stateValue, stateValueCodec);
@@ -77,9 +95,53 @@ public final class VirtualMapWritableKVState<K, V> extends WritableKVStateBase<K
     /** {@inheritDoc} */
     @Override
     protected void removeFromDataSource(@NonNull K key) {
-        final Bytes stateKey = getStateKeyForKv(stateId, key, keyCodec);
+        final Bytes stateKey = stateKeyFor(key);
         final StateValue<V> stateValue = virtualMap.remove(stateKey, stateValueCodec);
         final var removedValue = stateValue != null ? stateValue.value() : null;
+    }
+
+    /**
+     * Remembers the encoded state key of a key that was just read, to be found again by identity.
+     *
+     * <p>Finding it by identity is only right if the key is not changed after it was read. That is already
+     * required of every key: they are used as keys of hash maps in this state's own caches, which a change to
+     * the key would corrupt, and the generated key types are immutable.
+     */
+    private void remember(@NonNull final K key, @NonNull final Bytes stateKey) {
+        if (remembered == MAX_REMEMBERED_KEYS) {
+            return;
+        }
+        if (rememberedKeys == null) {
+            rememberedKeys = new Object[MAX_REMEMBERED_KEYS];
+            rememberedStateKeys = new Bytes[MAX_REMEMBERED_KEYS];
+        }
+        rememberedKeys[remembered] = key;
+        rememberedStateKeys[remembered] = stateKey;
+        remembered++;
+    }
+
+    /**
+     * Returns the state key for a key that is about to be written or removed: the bytes remembered from when this
+     * very key object was read, if any, and otherwise a fresh encoding.
+     */
+    @NonNull
+    private Bytes stateKeyFor(@NonNull final K key) {
+        for (int i = 0; i < remembered; i++) {
+            if (rememberedKeys[i] == key) {
+                return rememberedStateKeys[i];
+            }
+        }
+        return getStateKeyForKv(stateId, key, keyCodec);
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    protected void onReset() {
+        for (int i = 0; i < remembered; i++) {
+            rememberedKeys[i] = null;
+            rememberedStateKeys[i] = null;
+        }
+        remembered = 0;
     }
 
     /** {@inheritDoc} */
