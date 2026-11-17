@@ -1,5 +1,16 @@
 # System Contracts Gas Estimation Before Execution
 
+## TL;DR
+- **Problem:** system contracts do their real work in `execute()` and compare gas only afterwards, so a call with
+  almost no gas still costs every node full CPU (a cheap, repeatable DoS).
+- **Decision:** add a side-effect-free gas-estimation step to `Call`, and let the framework check it before
+  `execute()`; on insufficient gas it externalizes the same `INSUFFICIENT_GAS` outcome as today, without executing.
+- **Affected:** Mirror Node (`eth_estimateGas` relies on the `INSUFFICIENT_GAS` shape; must be validated). Execution
+  team (approves the ADR, owns the gas-calculation moves). Relay/SDK: no change expected, since happy-path gas and the
+  insufficient-gas result are preserved.
+- **Timeline:** SC team work is 39d in total, Execution team items are not estimated yet; see
+  [Feature Slicing](#feature-slicing). The Execution items do not block the security fix.
+
 ## Context and Problem Statement
 
 A Hedera "system contract" call (HAS/HSS/HTS/Exchange Rate/PRNG) runs its real logic (cryptographic signature verification, dispatch of a synthetic HAPI transaction, state mutation) inside `Call.execute(MessageFrame)`.
@@ -65,6 +76,45 @@ How do we structurally close this class of bug across all system contracts, with
 ## Proposed Decision Outcome
 
 Chosen option: **Option 2 (structural two-phase `Call` contract)**. Add a gas-estimation method to the `Call` interface, distinct from `execute()`, so gas estimation becomes a first-class step of the contract instead of logic buried inside `execute()`. Isolate each call's existing gas-estimation logic out of `execute()` and move it into this new method, then have the framework (`AbstractNativeSystemContract`, `CustomMessageCallProcessor`) call it before `execute()`, refusing to run `execute()` at all when `frame.getRemainingGas()` is insufficient.
+
+### `Call` changes
+
+**1. New method `gasRequirement`:**
+
+```java
+/**
+ * Computes the gas this call requires, without executing it. Must be side-effect free (no dispatch, no state
+ * mutation, no record creation) and must return the same value that `execute(frame)` reports as its gas requirement.
+ */
+default long gasRequirement(@NonNull MessageFrame frame) {
+    return 0L; // migration default: no early check, the existing post-execute check still applies
+}
+```
+
+- The name matches the `gasRequirement` already used by `SystemContractGasCalculator` and `FullResult`, and the "After"
+  diagram below.
+- It takes the `MessageFrame` like `execute(frame)`, for config and state access.
+- The default of `0` is temporary and only exists so calls can be migrated one by one (Feature Slicing, issues 2-5).
+  Once all calls are migrated, the default is removed and the method becomes abstract, with no default, so every `Call`
+  must implement it and a new `Call` cannot forget it.
+
+**2. `execute` signature change:** `execute` receives the estimated value, so it reuses it instead of recomputing it (see
+Consequences).
+
+```java
+/** Existing, kept during migration so unmigrated calls compile and behave as today. */
+default PricedResult execute(@NonNull MessageFrame frame) {
+    return execute();
+}
+
+/**
+ * Executes the call after the framework has checked gas. {@code gasRequirement} is the value returned by
+ * {@link #gasRequirement(MessageFrame)} for this same call and frame; use it instead of recomputing.
+ */
+default PricedResult execute(@NonNull MessageFrame frame, long gasRequirement) {
+    return execute(frame);
+}
+```
 
 Practically, this means:
 
@@ -159,7 +209,7 @@ Classification:
 
 | **Function** | **Call class** | **Classification** | **Possibly move gas calculation to services** | **Reason** |
 | --- | --- | --- | --- | --- |
-| `tinycentsToTinybars / tinybarsToTinycents` | `ExchangeRateSystemContract.computeFully` | Computable before execution | Questionable, currently via `ContractsConfig.precompileExchangeRateGasCost()` | `gasRequirement = contractsConfigOf(frame).precompileExchangeRateGasCost()`: fixed config value (ExchangeRateSystemContract.java:55) set before the simple conversion arithmetic (ExchangeRateSystemContract.java:60-66); only a cheap cached `currentExchangeRate()` read, no dispatch. |
+| `tinycentsToTinybars / tinybarsToTinycents` | `ExchangeRateSystemContract.computeFully` | Computable before execution | Yes, currently via `ContractsConfig.precompileExchangeRateGasCost()` | `gasRequirement = contractsConfigOf(frame).precompileExchangeRateGasCost()`: fixed config value (ExchangeRateSystemContract.java:55) set before the simple conversion arithmetic (ExchangeRateSystemContract.java:60-66); only a cheap cached `currentExchangeRate()` read, no dispatch. |
 
 #### **PRNG**
 
@@ -171,8 +221,8 @@ Classification:
 
 | **Function/Package** | **Call class** | **Classification** | **Possibly move gas calculation to services** | **Reason** |
 | --- | --- | --- | --- | --- |
-| `isauthorized` | `IsAuthorizedCall` | Computable before execution | Questionable, currently per-key cost via `HederaGasCalculatorImpl` unit prices | Gas computed cheaply from key count (IsAuthorizedCall.java:79-81); expensive `verifyMessage()` runs unguarded right after (IsAuthorizedCall.java:83-84): **the reported bug**. |
-| `isauthorizedraw` | `IsAuthorizedRawCall` | Computable before execution | Questionable, currently via `HederaGasCalculatorImpl` unit prices | Gas from sig length/type constants (IsAuthorizedRawCall.java:79-87); explicit `frame.getRemainingGas() < gasRequirement` bail-out (IsAuthorizedRawCall.java:97-98) before crypto verification (IsAuthorizedRawCall.java:136+). |
+| `isauthorized` | `IsAuthorizedCall` | Computable before execution | Yes, currently per-key cost via `HederaGasCalculatorImpl` unit prices | Gas computed cheaply from key count (IsAuthorizedCall.java:79-81); expensive `verifyMessage()` runs unguarded right after (IsAuthorizedCall.java:83-84): **the reported bug**. |
+| `isauthorizedraw` | `IsAuthorizedRawCall` | Computable before execution | Yes, currently via `HederaGasCalculatorImpl` unit prices | Gas from sig length/type constants (IsAuthorizedRawCall.java:79-87); explicit `frame.getRemainingGas() < gasRequirement` bail-out (IsAuthorizedRawCall.java:97-98) before crypto verification (IsAuthorizedRawCall.java:136+). |
 | `hbarapprove` | `HbarApproveCall` | Requires reordering | No, already via `gasCalculator.gasRequirement()` | `dispatch(...)` (HbarApproveCall.java:36-37) runs before `gasCalculator.gasRequirement(body, DispatchType.APPROVE, sender)` (HbarApproveCall.java:39). |
 | `setunlimitedautoassociations` | `SetUnlimitedAutoAssociationsCall` | Requires reordering | No, already via `gasCalculator.gasRequirement()` | `dispatch(...)` (SetUnlimitedAutoAssociationsCall.java:36-37) precedes `gasRequirement` (`DispatchType.CRYPTO_UPDATE`, SetUnlimitedAutoAssociationsCall.java:39). |
 | `getevmaddressalias` | `EvmAddressAliasCall` | Computable before execution | No, already via `gasCalculator.viewGasRequirement()` | Fixed `gasCalculator.viewGasRequirement()` (EvmAddressAliasCall.java:71); pure alias lookup, no dispatch. |
