@@ -94,7 +94,7 @@ default long gasRequirement(@NonNull MessageFrame frame) {
 - The name matches the `gasRequirement` already used by `SystemContractGasCalculator` and `FullResult`, and the "After"
   diagram below.
 - It takes the `MessageFrame` like `execute(frame)`, for config and state access.
-- The default of `0` is temporary and only exists so calls can be migrated one by one (Feature Slicing, issues 2-5).
+- The default of `0` is temporary and only exists so calls can be migrated one by one (Feature Slicing, issues 3-6).
   Once all calls are migrated, the default is removed and the method becomes abstract, with no default, so every `Call`
   must implement it and a new `Call` cannot forget it.
 
@@ -190,7 +190,7 @@ sequenceDiagram
 - Some records may still differ from today in rare situations after this feature, because a record built by the
   framework (without the dispatch) is not guaranteed to be field-for-field identical to the one a real dispatch
   produced. Cases like next one are expected, so they are searched for in a separate investigation
-  (Feature Slicing, SC team, issue 9). Known example:
+  (Feature Slicing, SC team, issue 10). Known example:
     - `ClassicCreatesCall`: its result carries a non-zero `nonGasCost`
       (`gasPlus(...)`), which the insufficient-gas result
       writes into the contract call result `amount`
@@ -340,6 +340,7 @@ All route through `gasCalculator.viewGasRequirement()` (fixed canonical price,
   Call each function with gas below the requirement and assert the same outcome as before the change: status `INSUFFICIENT_GAS`, the same record contents and contract call result fields (`errorMessage`, `gasUsed`, `gas`, sender, function parameters). Compare against the pre-change behavior for every call kind (dispatching, view, `ScheduleNativeCall`).
 - **Reported attack shape**
   Low-gas child calls repeated up to `handle.maxFollowingRecords` must not perform unpaid work (e.g. `isAuthorized` against an account with many keys and `gasLimit: 1`).
+  Include a negative control: the same test with `gasLimit: 1` must fail on the current code (the work is performed) and pass after the fix, so the test is shown to detect the vulnerability.
 - **Nested calls**
   A system contract called from another contract with a forwarded gas stipend (EIP-150 63/64 rule) behaves the same, since the check now runs on the child frame.
 - **Throttling / Ops Duration**
@@ -360,16 +361,16 @@ All route through `gasCalculator.viewGasRequirement()` (fixed canonical price,
 
 | **#** | **Title** | **Short Description** | **Estimation** |
 | --- | --- | --- | --- |
-| 1 | HAPI baseline: gas used and insufficient-gas records are not changed | Before any production change, add HAPI tests that pin (a) the exact `gasUsed` and record contents of every system contract function (HAS/HSS/HTS/Exchange Rate/PRNG) with sufficient gas, including `ClassicCreatesCall` tinybar surcharge; and (b) the insufficient-gas outcome per call kind (dispatching, view, `ScheduleNativeCall`, calls with `nonGasCost`): child record status and fields, contract call result (`errorMessage`, `gasUsed`, `gas`, sender, function parameters), one record kept with state rolled back, in both `RECORDS` and `BLOCKS` stream modes. Must be recorded on unchanged code and stay green through all later issues. | 7d |
-| 1 | EVM baseline: gas used are not changed | Before any production change, add EVM tests that pin the exact `gasUsed` and record contents of every system contract function (HAS/HSS/HTS/Exchange Rate/PRNG) with sufficient gas, including `ClassicCreatesCall` tinybar surcharge; | 5d |
-| 2 | Add gas-estimation method to `Call` and framework guard | Add the new method to `Call`, check it in `AbstractNativeSystemContract` / `CustomMessageCallProcessor` before `execute()`. Each existing call initially delegates to its current logic. Update all fakes/test fixtures implementing `Call`. Unit tests for the guard. | 5d |
-| 3 | Migrate "Computable before execution" calls | Move gas estimation out of `execute()` for view and fixed-price calls (HTS views, HAS alias/allowance, `hasschedulecapacity`, `getscheduledinfo`, `schedulenative`, PRNG, Exchange Rate) and `isauthorized`/`isauthorizedraw`; `isauthorized` goes first (the reported bug). Unit tests per call. | 3d |
-| 4 | Migrate "Requires reordering" HTS calls | `DispatchForResponseCodeHtsCall` family, approvals, association, transfers, `ClassicCreatesCall`: compute gas before `dispatch(...)`. Unit tests per call. | 5d |
-| 5 | Migrate "Requires reordering" HSS and HAS calls | `DispatchForResponseCodeHssCall` (`schedulecall`, `deleteschedule`, `signschedule`), `HbarApproveCall`, `SetUnlimitedAutoAssociationsCall`. Unit tests per call. | 3d |
-| 6 | Fix `SignScheduleTranslator` construction-time verification | Move `getKeyForSignSchedule` signature verification from call construction into `execute()`, after the gas check. Unit tests. | 3d |
-| 7 | HAPI tests: attack shape, nested, Ops Duration | End-to-end tests for the reported attack (low-gas child calls up to `handle.maxFollowingRecords`), nested calls with forwarded gas, and the `opsduration` check. | 3d |
-| 8 | Run evm-functional-testing and execution spec tests | Build a local network with the change, confirm available evm-functional-testing suites and the relevant EEST forks pass with no new failures against the skip list. | 2d |
-| 9 | Investigate records that differ after the change | After the implementation, find cases like the `ClassicCreatesCall` `nonGasCost` / `amount` one, where the record of an insufficient-gas call differs from the baseline of issue 1. Compare per call kind, fix or document each difference. | 3d |
+| 1 | HAPI baseline: gas used and insufficient-gas records are not changed + vulnerability negative control | Before any production change, add HAPI tests that pin (a) the exact `gasUsed` and record contents of every system contract function (HAS/HSS/HTS/Exchange Rate/PRNG) with sufficient gas, including `ClassicCreatesCall` tinybar surcharge; and (b) the insufficient-gas outcome per call kind (dispatching, view, `ScheduleNativeCall`, calls with `nonGasCost`): child record status and fields, contract call result (`errorMessage`, `gasUsed`, `gas`, sender, function parameters), one record kept with state rolled back, in both `RECORDS` and `BLOCKS` stream modes. Must be recorded on unchanged code and stay green through all later issues. Also add a negative control for the reported attack (a system contract call with `gasLimit: 1`, e.g. `isAuthorized` against an account with many keys): it must fail on the current code and pass after the fix, so it proves the vulnerability and the fix. | 7d |
+| 2 | EVM baseline: gas used are not changed | Before any production change, add EVM tests that pin the exact `gasUsed` and record contents of every system contract function (HAS/HSS/HTS/Exchange Rate/PRNG) with sufficient gas, including `ClassicCreatesCall` tinybar surcharge; | 5d |
+| 3 | Add gas-estimation method to `Call` and framework guard | Add the new method to `Call`, check it in `AbstractNativeSystemContract` / `CustomMessageCallProcessor` before `execute()`. Each existing call initially delegates to its current logic. Update all fakes/test fixtures implementing `Call`. Unit tests for the guard. | 5d |
+| 4 | Migrate "Computable before execution" calls | Move gas estimation out of `execute()` for view and fixed-price calls (HTS views, HAS alias/allowance, `hasschedulecapacity`, `getscheduledinfo`, `schedulenative`, PRNG, Exchange Rate) and `isauthorized`/`isauthorizedraw`; `isauthorized` goes first (the reported bug). Unit tests per call. | 3d |
+| 5 | Migrate "Requires reordering" HTS calls | `DispatchForResponseCodeHtsCall` family, approvals, association, transfers, `ClassicCreatesCall`: compute gas before `dispatch(...)`. Unit tests per call. | 5d |
+| 6 | Migrate "Requires reordering" HSS and HAS calls | `DispatchForResponseCodeHssCall` (`schedulecall`, `deleteschedule`, `signschedule`), `HbarApproveCall`, `SetUnlimitedAutoAssociationsCall`. Unit tests per call. | 3d |
+| 7 | Fix `SignScheduleTranslator` construction-time verification | Move `getKeyForSignSchedule` signature verification from call construction into `execute()`, after the gas check. Unit tests. | 3d |
+| 8 | HAPI tests: attack shape, nested, Ops Duration | End-to-end tests for the reported attack (low-gas child calls up to `handle.maxFollowingRecords`), nested calls with forwarded gas, and the `opsduration` check. | 3d |
+| 9 | Run evm-functional-testing and execution spec tests | Build a local network with the change, confirm available evm-functional-testing suites and the relevant EEST forks pass with no new failures against the skip list. | 2d |
+| 10 | Investigate records that differ after the change | After the implementation, find cases like the `ClassicCreatesCall` `nonGasCost` / `amount` one, where the record of an insufficient-gas call differs from the baseline of issue 1. Compare per call kind, fix or document each difference. | 3d |
 | **Total** |  |  | **39d** |
 
 #### Execution team
@@ -378,10 +379,10 @@ Independent of the security fix and of one another. Each must keep the issue 1 b
 
 | **#** | **Title** | **Short Description** |
 | --- | --- | --- |
-| 10 | Exchange Rate: move gas calculation to services | Replace `ContractsConfig.precompileExchangeRateGasCost()` with a services-backed calculation. |
-| 11 | `isauthorized` + `isauthorizedraw`: move gas calculation to services | Move per-key / per-signature pricing off `HederaGasCalculatorImpl` unit costs to a fee-schedule-backed calculation. |
-| 12 | Transfers: move gas calculation to services | Replace the static `ClassicTransfersCall.transferGasRequirement()` helper with a fee-schedule-backed calculation in services. |
-| 13 | Create: move gas calculation to services | Replace hardcoded `FIXED_GAS_COST` for all create variants, incl. custom fees. |
+| 11 | Exchange Rate: move gas calculation to services | Replace `ContractsConfig.precompileExchangeRateGasCost()` with a services-backed calculation. |
+| 12 | `isauthorized` + `isauthorizedraw`: move gas calculation to services | Move per-key / per-signature pricing off `HederaGasCalculatorImpl` unit costs to a fee-schedule-backed calculation. |
+| 13 | Transfers: move gas calculation to services | Replace the static `ClassicTransfersCall.transferGasRequirement()` helper with a fee-schedule-backed calculation in services. |
+| 14 | Create: move gas calculation to services | Replace hardcoded `FIXED_GAS_COST` for all create variants, incl. custom fees. |
 
 ## Open Questions
 
@@ -436,9 +437,9 @@ Independent of the security fix and of one another. Each must keep the issue 1 b
     - **Option 1: the estimate is a lower bound, and the association part is charged after the dispatch.**
         - `gasRequirement(frame)` returns the base `transferGasRequirement`, and the framework guard checks that. `execute` adds the association gas after the dispatch, and the final check in `completeSystemContract` stays.
         - Pros: gas values do not change; smallest change; no dependency on the Execution team.
-        - Cons: the contract of `gasRequirement` becomes "minimum known before `execute`" instead of exact. A caller that pays the base but not the associations still gets the dispatch run; that work is bounded by the size of the transfer list, which the base price already scales with. On an insufficient-gas halt below the base, the record's `gasUsed` is the base only, while today it is base plus associations, which is another case of records that differ (Feature Slicing, issue 9).
+        - Cons: the contract of `gasRequirement` becomes "minimum known before `execute`" instead of exact. A caller that pays the base but not the associations still gets the dispatch run; that work is bounded by the size of the transfer list, which the base price already scales with. On an insufficient-gas halt below the base, the record's `gasUsed` is the base only, while today it is base plus associations, which is another case of records that differ (Feature Slicing, issue 10).
     - **Option 2: compute the number of auto-associations without dispatching. (up to the Execution team to decide)**
         - Inspect the transfer list before the dispatch: which receivers would be auto-associated.
         - Pros: the estimate is exact, there is no residual unpaid work, and `gasUsed` on an insufficient-gas halt does not change.
-        - Cons: it duplicates logic of the transfer handler, which lives in the services packages. It is up to the Execution team to decide whether this is possible, when they move the transfer gas calculation to a fee-schedule-backed calculation in services (Feature Slicing, issue 11). It adds state reads before the dispatch.
+        - Cons: it duplicates logic of the transfer handler, which lives in the services packages. It is up to the Execution team to decide whether this is possible, when they move the transfer gas calculation to a fee-schedule-backed calculation in services (Feature Slicing, issue 13). It adds state reads before the dispatch.
     - **Recommendation:** Option 1 for the security fix, with the "lower bound" wording in the contract of `gasRequirement` and these three calls listed explicitly; Option 2 only if the Execution team finds it possible as part of issue 11.
