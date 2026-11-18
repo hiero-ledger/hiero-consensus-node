@@ -301,19 +301,22 @@ All route through `gasCalculator.viewGasRequirement()` (fixed canonical price,
 
 ### Dependencies
 
-- **Mirror node**
-    - Mirror node's `eth_estimateGas` / `contract/call` simulation finds the gas limit by running the call against consensus-node execution logic (modularized services) and relying on how `INSUFFICIENT_GAS` is reported. After this change a system contract call with too little gas halts *before* `execute()`, so the failure shape (status, error message, gas used, absence of child records) must stay what the mirror node expects, otherwise its estimate can converge to a wrong value.
-    - The `gasRequirement` reported on the happy path must remain identical, because the mirror node's estimates for system contract calls are derived from it. We must confirm with the mirror node team that no estimation behavior depends on the old "work done, then compared" ordering.
-    - Needs to be informed (and ideally validated against a mirror node build) before release.
-- **Execution team**
-    - Must review and approve this ADR, since the `(Services)` sub-tasks are theirs to implement.
-    - Owns the other "services" packages (fees, exchange rate, and the services that would host the gas calculations), and must provide the fee-schedule-backed gas calculation for:
-        - Exchange Rate
-        - `isauthorized` + `isauthorizedraw`
-        - Transfers (classic, ERC-20, ERC-721 `transferFrom`)
-        - Create (all variants, incl. custom fees)
-    - Each deliverable is tracked as a separate issue (see Feature Slicing) and must keep the gas values pinned by the baseline tests unchanged.
-    - These deliverables do not block the security fix: the SC team closes the bug with the current gas calculations and adopts the new ones as they land.
+#### Mirror node
+- Mirror node's `eth_estimateGas` / `contract/call` simulation finds the gas limit by running the call against consensus-node execution logic (modularized services) and relying on how `INSUFFICIENT_GAS` is reported. After this change a system contract call with too little gas halts *before* `execute()`, so the failure shape (status, error message, gas used, absence of child records) must stay what the mirror node expects, otherwise its estimate can converge to a wrong value.
+- The `gasRequirement` reported on the happy path must remain identical, because the mirror node's estimates for system contract calls are derived from it. We must confirm with the mirror node team that no estimation behavior depends on the old "work done, then compared" ordering.
+- Needs to be informed (and ideally validated against a mirror node build) before release.
+
+#### Execution team
+- Must review and approve this ADR, since the `(Services)` sub-tasks are theirs to implement.
+- Owns the other "services" packages (fees, exchange rate, and the services that would host the gas calculations), and must provide the fee-schedule-backed gas calculation for:
+    - Exchange Rate
+    - `isauthorized` + `isauthorizedraw`
+    - Transfers (classic, ERC-20, ERC-721 `transferFrom`)
+    - Create (all variants, incl. custom fees)
+- Each deliverable is tracked as a separate issue (see Feature Slicing) and must keep the gas values pinned by the baseline tests unchanged.
+- These deliverables do not block the security fix: the SC team closes the bug with the current gas calculations and adopts the new ones as they land.
+- Consideration 1, usable before `execute()`: each new gas calculation will be called from `Call.gasRequirement(frame)` before `execute()`, so it must be side-effect free, must work from the synthetic body and current state alone (no dispatch result), and must return the same values as today.
+- Consideration 2, transfers and auto-associations: the Execution team decides whether the number of auto-associations can be computed without dispatching (Open Question 4, Option 2) when they move the transfer gas calculation. Until then the association gas stays charged after the dispatch.
 
 ### Testing
 
@@ -406,3 +409,36 @@ Independent of the security fix and of one another. Each must keep the issue 1 b
         - Not supported by the current API: `SystemContractOperations.dispatch(...)` calls `context.dispatch(subDispatch(...))`, which creates its own builder, and there is no parameter to pass an existing one. It would need a change in `HandleContext` / `hedera-app`, which is outside the SC team.
         - It makes gas estimation create a record, so it is no longer side-effect free. On the sufficient-gas path a pre-created builder would also add an extra child record (counting towards `handle.maxFollowingRecords` and changing record order) unless it were removed or reused, which risks changing the happy path.
     - **Recommendation:** Option A, since it reuses an existing API and keeps gas estimation side-effect free.
+3. Where does the gas check live for all system contracts, including `ExchangeRateSystemContract` and `PrngSystemContract`?
+    - **What happens today.** `CustomMessageCallProcessor.doExecuteSystemContract` calls `HederaSystemContract.computeFully` and, once it returns, `completeSystemContract` compares `frame.getRemainingGas()` with the reported `gasRequirement` and halts with `INSUFFICIENT_GAS`. That halt is the only real check for every contract. There are two groups of contracts:
+        - `ExchangeRateSystemContract` and `PrngSystemContract` extend `AbstractFullContract` and override `computeFully` directly. They do not use `Call`, so a method on `Call` does not reach them. Their gas is a config value or a pricing lookup computed on the first line, and the work is cheap, but the check still happens after it. `PrngSystemContract` also creates its child record before the check.
+        - `HasSystemContract`, `HssSystemContract`, `HtsSystemContract` and the CLPR verifier contracts extend `AbstractNativeSystemContract`. `resultOfExecuting` runs `call.execute(frame)` and computes `insufficientGas` only for record/receipt-status bookkeeping. The halt is still done by `completeSystemContract`.
+    - **Option 1: make Exchange Rate and PRNG native contracts with `Call`s.**
+        - Both would extend `AbstractNativeSystemContract` (instead of `AbstractFullContract`) and each would get a `Call`. The new guard in the native path then covers them.
+        - Pros: a single guard point for all contracts; they get the new `Call` contract (`gasRequirement`, `execute(frame, gasRequirement)`) like everything else.
+        - Cons: the largest change for the two smallest contracts; it needs a translator/attempt for each, and risks changing the records, especially PRNG, which creates its own record and has special handling. `completeSystemContract` cannot be removed: it does the halt and the gas deduction for every contract, and the CLPR verifier contracts and any future `HederaSystemContract` still go through it.
+    - **Option 2: implement `AbstractFullContract.gasRequirement(Bytes, MessageFrame)` for all the contracts. One guard in the framework, driven by a hook on every contract.**
+        - Add `gasRequirement(Bytes input, MessageFrame frame)` to `AbstractFullContract`. Exchange Rate and PRNG implement it with their current logic. `AbstractNativeSystemContract` implements it by finding the `Call` and returning `Call.gasRequirement(frame)`.
+        - `CustomMessageCallProcessor.doExecuteSystemContract` checks it before `computeFully`, and the insufficient-gas outcome is built there (the part of `resultOfExecuting` that handles insufficient gas moves into the framework).
+        - Pros: one guard and one place that externalizes the insufficient-gas outcome for all contracts; no change to how Exchange Rate and PRNG are built.
+        - Cons: for native contracts the `Call` must be found twice (in the hook and in `computeFully`) unless it is cached between the two, and some translators do expensive work when the `Call` is built (see `SignScheduleTranslator`); the check moves from `completeSystemContract` to before `computeFully`, which changes the order of the existing code for every contract, so it is the riskiest option for the baseline tests.
+    - **Option 3: a separate check for Exchange Rate and PRNG only.**
+        - Native contracts keep the guard from the main decision (inside `AbstractNativeSystemContract`). Exchange Rate and PRNG get their own check before their work: in their `computeFully`, or through a small default hook on `HederaSystemContract` called by `doExecuteSystemContract`.
+        - Pros: the smallest change; the baseline of the native contracts is untouched; Exchange Rate and PRNG are covered by two small edits.
+        - Cons: two guard implementations for two groups of contracts, so a new non-native contract can forget it. A check in `HederaSystemContract.computeFully` itself does not work, because that is only the default implementation and both contracts override it. It has to be in each override or in `doExecuteSystemContract`.
+    - **Recommendation:** Option 3 for now, through a hook on `HederaSystemContract` with a migration default (as for `Call`) that `doExecuteSystemContract` calls before `computeFully`; revisit Option 2 once all calls are migrated, if one guard point is still wanted.
+4. How is the auto-association gas of transfers handled, given it is only known after the dispatch?
+    - **What happens today.** `ClassicTransfersCall`, `Erc20TransfersCall` (`transfer` / `transferFrom` on fungible tokens) and `Erc721TransferFromCall` all do the same in `execute`:
+        - Compute `transferGasRequirement(...)` before the dispatch, from the synthetic body alone.
+        - Dispatch, then add `autoAssociationGasRequirement(frame, recordBuilder, gasCalculator)` to the gas requirement. It reads `recordBuilder.getNumAutoAssociations()`, which only exists after the dispatch, and charges `numAutoAssociations * canonicalGasRequirement(ASSOCIATE)`, only when `unlimitedAutoAssociationsEnabled` is on.
+        - `completeSystemContract` then compares the full figure (base plus associations) with the remaining gas.
+        - So the final gas of these calls depends on the dispatch result, which conflicts with the driver "Must not require dispatching to learn its gas cost". Only the base part is computable before the dispatch.
+    - **Option 1: the estimate is a lower bound, and the association part is charged after the dispatch.**
+        - `gasRequirement(frame)` returns the base `transferGasRequirement`, and the framework guard checks that. `execute` adds the association gas after the dispatch, and the final check in `completeSystemContract` stays.
+        - Pros: gas values do not change; smallest change; no dependency on the Execution team.
+        - Cons: the contract of `gasRequirement` becomes "minimum known before `execute`" instead of exact. A caller that pays the base but not the associations still gets the dispatch run; that work is bounded by the size of the transfer list, which the base price already scales with. On an insufficient-gas halt below the base, the record's `gasUsed` is the base only, while today it is base plus associations, which is another case of records that differ (Feature Slicing, issue 9).
+    - **Option 2: compute the number of auto-associations without dispatching. (up to the Execution team to decide)**
+        - Inspect the transfer list before the dispatch: which receivers would be auto-associated.
+        - Pros: the estimate is exact, there is no residual unpaid work, and `gasUsed` on an insufficient-gas halt does not change.
+        - Cons: it duplicates logic of the transfer handler, which lives in the services packages. It is up to the Execution team to decide whether this is possible, when they move the transfer gas calculation to a fee-schedule-backed calculation in services (Feature Slicing, issue 11). It adds state reads before the dispatch.
+    - **Recommendation:** Option 1 for the security fix, with the "lower bound" wording in the contract of `gasRequirement` and these three calls listed explicitly; Option 2 only if the Execution team finds it possible as part of issue 11.
