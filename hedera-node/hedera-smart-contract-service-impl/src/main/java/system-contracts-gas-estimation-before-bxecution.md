@@ -443,3 +443,5 @@ Independent of the security fix and of one another. Each must keep the issue 1 b
         - Pros: the estimate is exact, there is no residual unpaid work, and `gasUsed` on an insufficient-gas halt does not change.
         - Cons: it duplicates logic of the transfer handler, which lives in the services packages. It is up to the Execution team to decide whether this is possible, when they move the transfer gas calculation to a fee-schedule-backed calculation in services (Feature Slicing, issue 13). It adds state reads before the dispatch.
     - **Recommendation:** Option 1 for the security fix, with the "lower bound" wording in the contract of `gasRequirement` and these three calls listed explicitly; Option 2 only if the Execution team finds it possible as part of issue 11.
+5. If this implementation goes to the public `main` branch and ships with a regular release cycle, adding negative security scenario tests there can be dangerous, because the tests would reveal the vulnerability before the fix is released. 
+   - Proposal: prepare these tests locally and push them to the public branch after the release.
