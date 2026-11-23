@@ -16,52 +16,27 @@ The Hiero CLPR Service is deployed at EVM address `0x000000000000000000000000000
 (decimal `366`). This is a Hiero system-contract address following the standard Hedera
 numbering scheme.
 
-**Why this matters:** the service address is bound into the connector registration
-signature: `ECDSA(keccak256(connector_id ‖ service_address))` (spec §6.3 callout).
-Any Hiero connector contract must use `0x000000000000000000000000000000000000016e`
-as the `service_address` value when computing the binding.
-
-The address is a constant `CLPR_EVM_ADDRESS` in `ClprSystemContract`. It is also
-set in `LEDGER_CONFIGURATION.service_address` at genesis (via `V0650ClprSchema`).
-
-**Canonical spec note:** this address is Hiero-specific and must not appear in the
-canonical spec. Peer ledgers on non-Hiero platforms will have their own service
-address, and a connector's binding must use the service address of the *destination*
-ledger.
+Channel creation includes the local and peer service addresses in the derived channel ID.
+The Hiero service address is recorded in `LEDGER_CONFIGURATION.service_address`.
 
 ---
 
-## E-2. Signature schemes on `completeChannel`
+## E-2. Connector identity keys
 
-Hiero supports two signature schemes for connector registration
-(`clpr_complete_channel.proto`, `ClprSignatureScheme` enum):
+The payer and connector identity key sign the `createConnector` transaction.
+The transaction binds the connector identity to the channel, local connector
+contract, admin key, and stake. The connector ID is reusable across channels
+and ledgers. It is the Keccak-256 hash of the public key bytes followed by the
+32-byte salt.
 
-- **`ECDSA_SECP256K1`** — matches the secp256k1 keys commonly used by EVM-derived
-  chains and by Hiero EVM accounts.
-- **`ED25519`** — matches the Ed25519 keys used by many native Hedera accounts.
+| HAPI identity key | Public key bytes used to derive the connector ID |
+|-------------------|--------------------------------------------------|
+| Ed25519           | 32 raw bytes                                     |
+| ECDSA secp256k1   | 64 uncompressed `x ‖ y` bytes, without a prefix  |
 
-Both are verified through `CryptographyProvider.verifySync`.
-
-### Key and signature length conventions
-
-|     Scheme      |             Public key encoding             | Public key length | Signature length |
-|-----------------|---------------------------------------------|-------------------|------------------|
-| ECDSA secp256k1 | Uncompressed `x ‖ y` — **no** `0x04` prefix | 64 bytes          | 64 bytes         |
-| Ed25519         | Raw key bytes                               | 32 bytes          | 64 bytes         |
-
-For ECDSA, the 64-byte signature contains `r ‖ s` without a recovery byte. This is
-sufficient for signature verification. It is NOT sufficient for address recovery (which
-would require the recovery byte); signature verification uses the supplied public key
-directly rather than recovering a key from the signature.
-
-**Canonical spec note:** spec §6.2 lists no `signatureScheme` parameter to
-`completeChannel`. Per the drift review (S-11), the canonical spec should document
-"ledger-specific; consult your platform docs" for the signature scheme. Hiero's choice
-to support both schemes is additive; a peer connecting to Hiero should consult this
-document to determine acceptable key types.
-
-See also: [C-6 in DRIFT-REVIEW-2026-05.md](DRIFT-REVIEW-2026-05.md#c-6) for the
-outstanding endpoint-signature verification work that will build on these conventions.
+The transaction carries a compressed secp256k1 key. The handler decompresses it
+before deriving the ID. Channel creation authenticates the peer configuration
+through its verifier and checks the supplied channel ID.
 
 ---
 
@@ -130,7 +105,7 @@ See [C-6 in DRIFT-REVIEW-2026-05.md](DRIFT-REVIEW-2026-05.md#c-6) for the plan.
 ## E-5. `PrivilegesVerifier`-based admin gating
 
 The treasury (by default `0.0.2`), system admin (by default `0.0.50`), and configured
-`accounts.clprAdmin` payer can submit `closeChannel`, `evictPeerEndpoint`, and
+`accounts.clprAdmin` payer can submit `deleteChannel`, `evictPeerEndpoint`, and
 `updateLedgerConfiguration`.
 See [privileged transactions](../../../privileged-transactions.md#authorization-privileges-for-clpr-transactions).
 
