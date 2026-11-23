@@ -212,9 +212,8 @@ public interface HandleWorkflowModule {
                 clprHandlers.clprCompleteChannelHandler(),
                 clprHandlers.clprCloseChannelHandler(),
                 clprHandlers.clprSubmitBundleHandler(),
-                clprHandlers.clprRegisterConnectorHandler(),
-                clprHandlers.clprCompleteConnectorHandler(),
-                clprHandlers.clprDeregisterConnectorHandler(),
+                clprHandlers.clprCreateConnectorHandler(),
+                clprHandlers.clprDeleteConnectorHandler(),
                 clprHandlers.clprEndpointPublicationHandler(),
                 clprHandlers.clprEvictPeerEndpointHandler());
     }
