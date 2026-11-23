@@ -10,7 +10,7 @@ import picocli.CommandLine.ParentCommand;
 /**
  * Parent command for the {@code clpr} subcommand family. Routes to subcommands that submit
  * Cross-Ledger Protocol (CLPR) HAPI transactions and queries against a target network — the
- * full channel/connector lifecycle (register/complete/close), bundle submission,
+ * channel setup and closure, connector registration and deregistration, bundle submission,
  * ledger-configuration read/write, endpoint-manifest read, identity generation
  * helpers, and a thin {@code send-message} wrapper for the source-application sendMessage
  * entry point.
@@ -26,9 +26,8 @@ import picocli.CommandLine.ParentCommand;
             RegisterChannelCommand.class,
             CompleteChannelCommand.class,
             CloseChannelCommand.class,
-            RegisterConnectorCommand.class,
-            CompleteConnectorCommand.class,
-            DeregisterConnectorCommand.class,
+            CreateConnectorCommand.class,
+            DeleteConnectorCommand.class,
             SubmitBundleCommand.class,
             UpdateLedgerConfigurationCommand.class,
             GetLedgerConfigurationCommand.class,

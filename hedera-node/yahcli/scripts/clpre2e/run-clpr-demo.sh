@@ -4,11 +4,8 @@
 #
 # End-to-end runbook for every yahcli command added on the add-yahcli-commands branch,
 # exercised against TWO local Hiero networks ("ledger A" and "ledger B"). The script
-# does NOT generate real cryptographic material -- commit/reveal payloads and signatures
-# are static placeholder bytes, so the precheck path of every command runs, but the
-# handler-side signature/proof checks on complete-channel / complete-connector /
-# submit-bundle will (correctly) reject the placeholder values. That is expected for a
-# smoke test; the value here is exercising the wire path of every command on both ledgers.
+# generates a connector identity for registration. Channel proofs and bundle payloads
+# use placeholders so the smoke test can exercise the wire paths on both ledgers.
 #
 # Prerequisites
 # -------------
@@ -58,10 +55,7 @@ INIT_CODE_FILE="${INIT_CODE_FILE:-${YAHCLI_DIR}/src/main/resources/Multipurpose.
 # Static placeholders. Override via env vars to plug in real cryptographic material.
 # 32-byte hashes / ids
 COMMITMENT_CHANNEL_HEX="${COMMITMENT_CHANNEL_HEX:-1111111111111111111111111111111111111111111111111111111111111111}"
-COMMITMENT_CONNECTOR_HEX="${COMMITMENT_CONNECTOR_HEX:-2222222222222222222222222222222222222222222222222222222222222222}"
 CHANNEL_ID_HEX="${CHANNEL_ID_HEX:-3333333333333333333333333333333333333333333333333333333333333333}"
-CONNECTOR_ID_HEX="${CONNECTOR_ID_HEX:-4444444444444444444444444444444444444444444444444444444444444444}"
-SALT_HEX="${SALT_HEX:-5555555555555555555555555555555555555555555555555555555555555555}"
 # 32-byte ED25519 public key
 PUBLIC_KEY_HEX="${PUBLIC_KEY_HEX:-6666666666666666666666666666666666666666666666666666666666666666}"
 # 64-byte ED25519 signature
@@ -71,7 +65,7 @@ PEER_LEDGER_ID_A="${PEER_LEDGER_ID_A:-deadbeefdeadbeefdeadbeefdeadbeefdeadbeefde
 PEER_LEDGER_ID_B="${PEER_LEDGER_ID_B:-feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface}"
 # Hex-encoded message id for the submit-bundle smoke.
 BUNDLE_PAYLOAD_HEX="${BUNDLE_PAYLOAD_HEX:-deadbeef}"
-# Account that receives returned stake on deregister-connector (must also sign).
+# Account that receives returned stake on delete-connector (must also sign).
 STAKE_RECIPIENT="${STAKE_RECIPIENT:-0.0.2}"
 # Gas to use for contract create / call.
 STEP_GAS="${STEP_GAS:-200000}"
@@ -189,22 +183,15 @@ run_on_network() {
             --signature "${SIGNATURE_HEX}" \
             --signature-scheme ED25519
 
-    # 6) Phase 1 of the connector commit/reveal.
-    print_step "[6/11] register-connector (commit)"
-    run_yahcli "register-connector on ${net}" \
-        -n "${net}" clpr register-connector --channel-id "${CHANNEL_ID_HEX}" --commitment "${COMMITMENT_CONNECTOR_HEX}"
+    print_step "[6/11] generate connector identity"
+    run_yahcli "generate connector identity on ${net}" \
+        -n "${net}" clpr generate-connector-identity --out "${identity_dir}/${net}.json"
 
-    # 7) Phase 2 reveal for the connector.
-    print_step "[7/11] complete-connector (reveal, placeholder signature)"
-    run_yahcli "complete-connector on ${net}" \
-        -n "${net}" clpr complete-connector \
-            --connector-id "${CONNECTOR_ID_HEX}" \
-            --public-key "${PUBLIC_KEY_HEX}" \
-            --signature "${SIGNATURE_HEX}" \
-            --signature-scheme ED25519 \
-            --salt "${SALT_HEX}" \
-            --channel-id "${CHANNEL_ID_HEX}" \
-            --locked-stake 0
+    print_step "[7/11] register connector"
+    run_yahcli "create-connector on ${net}" \
+        -n "${net}" clpr create-connector --identity "${identity_dir}/${net}.json" \
+            --channel-id "${CHANNEL_ID_HEX}" --connector-contract "${CONNECTOR_CONTRACT:-0.0.1010}" \
+            --locked-stake 100000000
 
     # 8) Generic contract create (Multipurpose.bin, no constructor args).
     print_step "[8/11] contracts create (Multipurpose.bin)"
@@ -231,15 +218,18 @@ run_on_network() {
             --bundle-payload "${BUNDLE_PAYLOAD_HEX}"
 
     # 11) Teardown: deregister the connector then close the channel.
-    print_step "[11/11] deregister-connector and close-channel"
-    run_yahcli "deregister-connector on ${net}" \
-        -n "${net}" clpr deregister-connector \
+    print_step "[11/11] delete-connector and close-channel"
+    run_yahcli "delete-connector on ${net}" \
+        -n "${net}" clpr delete-connector \
             --channel-id "${CHANNEL_ID_HEX}" \
-            --connector-id "${CONNECTOR_ID_HEX}" \
+            --connector-id "$(jq -r .connectorId "${identity_dir}/${net}.json")" \
             --stake-recipient "${STAKE_RECIPIENT}"
     run_yahcli "close-channel on ${net}" \
         -n "${net}" clpr close-channel --channel-id "${CHANNEL_ID_HEX}"
 }
+
+identity_dir=$(mktemp -d)
+trap 'rm -rf "${identity_dir}"' EXIT
 
 # ----- drive both networks ---------------------------------------------------
 

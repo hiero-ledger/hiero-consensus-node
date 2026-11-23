@@ -62,9 +62,8 @@
 				"ClprRegisterChannel",
 				"ClprCompleteChannel",
 				"ClprCloseChannel",
-				"ClprRegisterConnector",
-				"ClprCompleteConnector",
-				"ClprDeregisterConnector",
+				"ClprCreateConnector",
+				"ClprDeleteConnector",
 				"ClprGetLedgerConfiguration",
 				"ClprGetEndpointManifest"
 		  ]
