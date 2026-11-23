@@ -250,7 +250,7 @@ public final class ClprTestHelpers {
      * <p>The channel state contributes the {@code ClprQueueMetadata} fields the verifier
      * reconstructs from the proven channel leaf:
      * <ul>
-     *   <li>{@code next_message_id = 1} (matches {@code ClprCompleteChannelHandler} init)</li>
+     *   <li>{@code next_message_id = 1} (matches {@code ClprCreateChannelHandler} init)</li>
      *   <li>both running hashes initialised to 32 zero bytes</li>
      *   <li>{@code status = ACTIVE}</li>
      * </ul>
@@ -265,19 +265,6 @@ public final class ClprTestHelpers {
                 .receivedRunningHash(emptyHash)
                 .status(ClprChannelStatus.ACTIVE)
                 .build();
-    }
-
-    /**
-     * Computes the channel ownership commitment {@code keccak256(channelId || publicKey)}.
-     *
-     * @param channelId 32-byte channel ID
-     * @param publicKey    64-byte uncompressed secp256k1 public key (without 0x04 prefix)
-     */
-    public static Bytes computeCommitment(final Bytes channelId, final Bytes publicKey) {
-        final var payload = new byte[(int) (channelId.length() + publicKey.length())];
-        channelId.getBytes(0, payload, 0, (int) channelId.length());
-        publicKey.getBytes(0, payload, (int) channelId.length(), (int) publicKey.length());
-        return MiscCryptoUtils.keccak256DigestOf(Bytes.wrap(payload));
     }
 
     /**
@@ -305,25 +292,5 @@ public final class ClprTestHelpers {
         outputBuffer.position(1); // skip 0x04 prefix
         outputBuffer.get(rawKey);
         return rawKey;
-    }
-
-    /**
-     * Signs {@code keccak256(channelId.toByteArray())} with the given secp256k1 secret key.
-     *
-     * @return 64-byte compact recoverable ECDSA signature
-     */
-    public static byte[] signChannelId(final byte[] secKey, final Bytes channelId) {
-        final var messageHash = MiscCryptoUtils.keccak256DigestOf(channelId.toByteArray());
-        final var recoverableSig = new LibSecp256k1.secp256k1_ecdsa_recoverable_signature();
-        final var signResult = LibSecp256k1.secp256k1_ecdsa_sign_recoverable(
-                LibSecp256k1.CONTEXT, recoverableSig, messageHash, secKey, null, null);
-        if (signResult != 1) {
-            throw new IllegalStateException("secp256k1_ecdsa_sign_recoverable failed: " + signResult);
-        }
-        final var compactSigBuffer = ByteBuffer.allocate(64);
-        final var recId = new com.sun.jna.ptr.IntByReference(0);
-        LibSecp256k1.secp256k1_ecdsa_recoverable_signature_serialize_compact(
-                LibSecp256k1.CONTEXT, compactSigBuffer, recId, recoverableSig);
-        return compactSigBuffer.array();
     }
 }
