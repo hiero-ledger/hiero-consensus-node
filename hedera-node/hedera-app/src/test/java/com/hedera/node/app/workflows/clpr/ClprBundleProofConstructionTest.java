@@ -128,7 +128,7 @@ class ClprBundleProofConstructionTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"false, 63", "true, 62"})
+    @CsvSource({"false, 62", "true, 61"})
     void capsPathsWithMessagesStillQueued(final boolean includeManifest, final int expectedMessages) throws Exception {
         final var channel = channel(70, 1_048_576);
         givenQueue(channel, 1, includeManifest);
@@ -142,8 +142,11 @@ class ClprBundleProofConstructionTest {
         assertThat(proof.signedBlockProofOrThrow().blockSignature()).isEqualTo(SIGNING_KEY.append(AGGREGATE));
         final var items = new ArrayList<StateItem>();
         for (final var path : proof.paths()) {
-            items.add(StateItem.PROTOBUF.parse(path.stateItemLeafOrThrow()));
+            if (path.hasStateItemLeaf()) {
+                items.add(StateItem.PROTOBUF.parse(path.stateItemLeafOrThrow()));
+            }
         }
+        assertThat(proof.paths().stream().filter(MerklePath::hasTimestampLeaf)).hasSize(1);
         assertThat(items.getFirst().valueOrThrow().clprServiceIChannelsOrThrow())
                 .isEqualTo(channel);
         assertThat(items)
@@ -235,8 +238,10 @@ class ClprBundleProofConstructionTest {
         final var proof = StateProof.PROTOBUF.parse(bundle.payload());
         assertThat(proof.signedBlockProofOrThrow().blockSignature()).isEqualTo(NATIVE_SIGNATURE);
         // Each leaf path carries the 30 state siblings, four block siblings and the timestamp sibling.
+        assertThat(proof.paths()).hasSize(3);
+        assertThat(proof.paths().get(1).hasTimestampLeaf()).isTrue();
         assertThat(proof.paths())
-                .hasSize(2)
+                .filteredOn(MerklePath::hasStateItemLeaf)
                 .allSatisfy(path -> assertThat(path.siblings()).hasSize(35));
         final var channelLeaf =
                 StateItem.PROTOBUF.parse(proof.paths().getFirst().stateItemLeafOrThrow());
@@ -287,7 +292,7 @@ class ClprBundleProofConstructionTest {
             final var payload = requireNonNull(producer.next(false));
             assertThat(payload.length()).isLessThan(128 * 1024);
             final var proof = ClprHieroProofCodec.decodeEnvelope(payload).stateProofOrThrow();
-            assertThat(proof.paths()).hasSize(2);
+            assertThat(proof.paths()).hasSize(3);
             final var message = StateItem.PROTOBUF.parse(proof.paths().getLast().stateItemLeafOrThrow());
             assertThat(message.keyOrThrow().clprServiceIMessageQueueOrThrow().messageId())
                     .isEqualTo(id);
@@ -330,8 +335,14 @@ class ClprBundleProofConstructionTest {
             final var proof = ClprHieroProofCodec.decodeEnvelope(payload).stateProofOrThrow();
             final var values = new ArrayList<StateValue>();
             for (final var path : proof.paths()) {
-                values.add(StateItem.PROTOBUF.parse(path.stateItemLeafOrThrow()).valueOrThrow());
+                if (path.hasStateItemLeaf()) {
+                    values.add(StateItem.PROTOBUF
+                            .parse(path.stateItemLeafOrThrow())
+                            .valueOrThrow());
+                }
             }
+            assertThat(proof.paths().stream().filter(MerklePath::hasTimestampLeaf))
+                    .hasSize(1);
             assertThat(values).filteredOn(StateValue::hasClprServiceIChannels).hasSize(1);
             assertThat(values)
                     .filteredOn(StateValue::hasClprServiceIMessageQueue)
@@ -351,7 +362,7 @@ class ClprBundleProofConstructionTest {
         final var payload = requireNonNull(producer.next(false));
         final var proof = ClprHieroProofCodec.decodeEnvelope(payload).stateProofOrThrow();
 
-        assertThat(proof.paths()).hasSize(1);
+        assertThat(proof.paths()).hasSize(2);
         assertThat(producer.nextStartingMessageId()).isEqualTo(FIRST_MESSAGE_ID);
         verify(proofSupport, never()).reportSkip(any(), any());
         assertThat(logCaptor.warnLogs()).isEmpty();
@@ -366,7 +377,7 @@ class ClprBundleProofConstructionTest {
         final var payload = requireNonNull(producer.next(false));
         final var proof = ClprHieroProofCodec.decodeEnvelope(payload).stateProofOrThrow();
 
-        assertThat(proof.paths()).hasSize(2);
+        assertThat(proof.paths()).hasSize(3);
         assertThat(producer.nextStartingMessageId()).isEqualTo(FIRST_MESSAGE_ID + 1);
         verify((BinaryState) provenState).getMerkleProof(FIRST_MESSAGE_ID + 1);
         verify(proofSupport, never()).reportSkip(any(), any());

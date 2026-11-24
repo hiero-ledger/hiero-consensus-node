@@ -249,7 +249,10 @@ class ClprStreamingSynchronizerTest {
             assertThat(writes.getFirst().bundleResponse()).isNull();
             final var bundle = writes.get(1).bundleResponseOrThrow().bundlePayload();
             final var proof = StateProof.PROTOBUF.parse(bundle.toReadableSequentialData());
-            assertThat(proof.paths()).hasSize(1);
+            // The channel leaf path, then the timestamp path.
+            assertThat(proof.paths()).hasSize(2);
+            assertThat(proof.paths().getLast().timestampLeafOrThrow())
+                    .isEqualTo(Timestamp.PROTOBUF.toBytes(new Timestamp(1L, 0)));
             assertThat(proof.signedBlockProofOrThrow().blockSignature()).isEqualTo(Bytes.wrap("block-signature"));
             final var item = StateItem.PROTOBUF.parse(
                     proof.paths().getFirst().stateItemLeafOrThrow().toReadableSequentialData());

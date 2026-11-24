@@ -14,7 +14,7 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.security.MessageDigest;
 import java.util.Arrays;
 
-/** Opens the timestamp leaf of a Hiero block root that also authenticates a CLPR manifest. */
+/** Opens the timestamp leaf of a Hiero block root that also authenticates CLPR state. */
 public final class ClprProofTimestamp {
     private ClprProofTimestamp() {}
 

@@ -135,7 +135,10 @@ final class ClprHieroProofSelfCheck implements ClprHieroProofSupport {
     private boolean verifyStateProof(final StateProof stateProof, final Bytes signer) {
         final var paths = stateProof.paths();
         if (paths.isEmpty()
-                || paths.stream().anyMatch(path -> !path.hasStateItemLeaf() || path.nextPathIndex() != -1)) {
+                || !paths.getFirst().hasStateItemLeaf()
+                || paths.stream()
+                        .anyMatch(path ->
+                                !(path.hasStateItemLeaf() || path.hasTimestampLeaf()) || path.nextPathIndex() != -1)) {
             return false;
         }
         final var digest = DigestType.SHA_256.buildDigest();

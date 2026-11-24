@@ -65,7 +65,8 @@ carried in the config's initial trust anchor. The bundle call uses the channel's
 current trust anchor to verify the block-root signature and checks the Merkle paths
 for the bundle data against that root. The TSS signature carries the hinTS
 verification key and a WRAPS proof binding that key to the ledger ID. Both calls
-return the ABI tuples described below.
+return the ABI tuples described below. One path of the proof is a `timestamp_leaf`
+path that carries the block's consensus timestamp. Neither call reads the timestamp.
 
 Implementations: `VerifyBundleCall`, `VerifyConfigCall`, and `ClprProofExtraction` under
 `hedera-node/hedera-smart-contract-service-impl/.../systemcontracts/clpr/verify/`.
