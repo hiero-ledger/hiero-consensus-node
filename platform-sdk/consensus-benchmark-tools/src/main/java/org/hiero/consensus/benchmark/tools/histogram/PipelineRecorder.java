@@ -8,7 +8,7 @@ import java.lang.management.ManagementFactory;
 /**
  * Collects the latencies and the allocation of the invocations of a pipeline benchmark during one JMH iteration.
  * {@link LatencyProfiler} turns them into the benchmark's latency results, as it does with the measurements of a
- * {@link LatencyRecorder}.
+ * {@link LatencyHistogramRecorder}.
  *
  * <h2>What it is for</h2>
  *
@@ -41,7 +41,7 @@ import java.lang.management.ManagementFactory;
  *
  * <ul>
  *   <li>{@link #processUnsaturatedMeasurement()} discards a measurement during which a garbage collection ran, as
- *       {@link LatencyRecorder} does: the collection pauses every thread of the pipeline, and the pause would
+ *       {@link LatencyHistogramRecorder} does: the collection pauses every thread of the pipeline, and the pause would
  *       disturb the latencies of one invocation at random. The allocation per value stands in for the cost of garbage
  *       collection.</li>
  *   <li>{@link #discardSaturatedMeasurement()} discards a measurement in which the pipeline did not keep up, whose
