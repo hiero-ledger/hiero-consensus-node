@@ -39,6 +39,13 @@ class ClprLedgerConfigurationFileTest {
             .maxPeerEndpoints(0)
             .build();
 
+    private static final long MAX_GAS_PER_TRANSACTION = 15_000_000L;
+    private static final long MAX_GAS_PER_SEC = 8_000_000L;
+
+    /** Throttles within the delivery ceilings whose max_gas_per_message exceeds both gas limits. */
+    private static final ClprThrottles OVER_GAS_THROTTLES =
+            BUNDLED_THROTTLES.copyBuilder().maxGasPerMessage(20_000_000L).build();
+
     @TempDir
     private Path tempDir;
 
@@ -147,6 +154,26 @@ class ClprLedgerConfigurationFileTest {
                         .copyBuilder()
                         .maxGasPerMessage(1_000_000L)
                         .build());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void initialThrottlesCapGasAtEffectiveMaxGasPerTransaction(final boolean throttleByGas) throws IOException {
+        final var file = writeFile(jsonOf(OVER_GAS_THROTTLES));
+
+        assertThat(ClprLedgerConfigurationFile.initialThrottles(configWithGasLimits(file, throttleByGas)))
+                .isEqualTo(OVER_GAS_THROTTLES
+                        .copyBuilder()
+                        .maxGasPerMessage(effectiveMaxGasPerTransaction(throttleByGas))
+                        .build());
+    }
+
+    @Test
+    void initialThrottlesKeepGasWhenEffectiveMaxGasPerTransactionIsZero() throws IOException {
+        final var file = writeFile(jsonOf(BUNDLED_THROTTLES));
+
+        assertThat(ClprLedgerConfigurationFile.initialThrottles(configWithGasLimits(file, true, 0L)))
+                .isEqualTo(BUNDLED_THROTTLES);
     }
 
     @ParameterizedTest
@@ -313,6 +340,45 @@ class ClprLedgerConfigurationFileTest {
                         .build());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void upgradeConfigurationCapsGasAtEffectiveMaxGasPerTransaction(final boolean throttleByGas) {
+        final var existing = existingWith(
+                BUNDLED_THROTTLES.copyBuilder().maxGasPerMessage(1_000_000L).build());
+
+        assertThat(ClprLedgerConfigurationFile.upgradeConfiguration(
+                        existing, OVER_GAS_THROTTLES, configWithGasLimits(tempDir, throttleByGas)))
+                .contains(ClprLedgerConfiguration.newBuilder()
+                        .throttles(OVER_GAS_THROTTLES
+                                .copyBuilder()
+                                .maxGasPerMessage(effectiveMaxGasPerTransaction(throttleByGas))
+                                .build())
+                        .build());
+    }
+
+    @Test
+    void upgradeConfigurationRecapsExistingGasAtLoweredEffectiveMaxGasPerTransaction() {
+        final var existing = existingWith(BUNDLED_THROTTLES);
+
+        assertThat(ClprLedgerConfigurationFile.upgradeConfiguration(
+                        existing, BUNDLED_THROTTLES, configWithGasLimits(tempDir, true)))
+                .contains(ClprLedgerConfiguration.newBuilder()
+                        .throttles(BUNDLED_THROTTLES
+                                .copyBuilder()
+                                .maxGasPerMessage(MAX_GAS_PER_SEC)
+                                .build())
+                        .build());
+    }
+
+    @Test
+    void upgradeConfigurationKeepsExistingGasWhenEffectiveMaxGasPerTransactionIsZero() {
+        final var existing = existingWith(BUNDLED_THROTTLES);
+
+        assertThat(ClprLedgerConfigurationFile.upgradeConfiguration(
+                        existing, BUNDLED_THROTTLES, configWithGasLimits(tempDir, true, 0L)))
+                .isEmpty();
+    }
+
     private static ClprLedgerConfiguration existingWith(final ClprThrottles throttles) {
         return ClprLedgerConfiguration.newBuilder()
                 .chainId("eip155:298")
@@ -333,6 +399,25 @@ class ClprLedgerConfigurationFileTest {
                 .withValue("clpr.ledgerConfigurationFile", file.toString())
                 .withValue("contracts.maxGasPerTransaction", maxGasPerTransaction)
                 .getOrCreateConfig();
+    }
+
+    private static Configuration configWithGasLimits(final Path file, final boolean throttleByGas) {
+        return configWithGasLimits(file, throttleByGas, MAX_GAS_PER_SEC);
+    }
+
+    private static Configuration configWithGasLimits(
+            final Path file, final boolean throttleByGas, final long maxGasPerSec) {
+        return HederaTestConfigBuilder.create()
+                .withValue("clpr.ledgerConfigurationFile", file.toString())
+                .withValue("contracts.maxGasPerTransaction", MAX_GAS_PER_TRANSACTION)
+                .withValue("contracts.maxGasPerSec", maxGasPerSec)
+                .withValue("contracts.throttle.throttleByGas", throttleByGas)
+                .getOrCreateConfig();
+    }
+
+    /** The gas throttle lowers the EVM's per-transaction limit to {@code contracts.maxGasPerSec}. */
+    private static long effectiveMaxGasPerTransaction(final boolean throttleByGas) {
+        return throttleByGas ? MAX_GAS_PER_SEC : MAX_GAS_PER_TRANSACTION;
     }
 
     private Path writeFile(final String json) throws IOException {
