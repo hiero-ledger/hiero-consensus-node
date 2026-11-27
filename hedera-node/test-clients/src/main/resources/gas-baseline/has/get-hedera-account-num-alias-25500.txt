@@ -1,0 +1,66 @@
+# parent
+receipt {
+  status: INSUFFICIENT_GAS
+  contractID {
+    contractNum: <masked>
+  }
+}
+transactionID {
+  transactionValidStart {
+    seconds: <masked>
+    nanos: <masked>
+  }
+  accountID {
+    accountNum: <masked>
+  }
+}
+memo: "HasGasBaselineTest.getHederaAccountNumAlias"
+contractCallResult {
+  contractID {
+    contractNum: <masked>
+  }
+  errorMessage: "INSUFFICIENT_GAS"
+  gasUsed: 25500
+}
+transferList {
+  accountAmounts {
+    accountID {
+      accountNum: <masked>
+    }
+    amount: -1810500
+  }
+  accountAmounts {
+    accountID {
+      accountNum: <masked>
+    }
+    amount: 1810500
+  }
+}
+
+# child 1
+receipt {
+  status: INSUFFICIENT_GAS
+}
+transactionID {
+  transactionValidStart {
+    seconds: <masked>
+    nanos: <masked>
+  }
+  accountID {
+    accountNum: <masked>
+  }
+  nonce: <masked>
+}
+contractCallResult {
+  contractID {
+    contractNum: <masked>
+  }
+  errorMessage: "INSUFFICIENT_GAS"
+  gasUsed: 1200
+  sender_id {
+    accountNum: <masked>
+  }
+}
+transferList {
+}
+

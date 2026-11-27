@@ -1,0 +1,68 @@
+# parent
+receipt {
+  status: SUCCESS
+  contractID {
+    contractNum: <masked>
+  }
+}
+transactionID {
+  transactionValidStart {
+    seconds: <masked>
+    nanos: <masked>
+  }
+  accountID {
+    accountNum: <masked>
+  }
+}
+memo: "HasGasBaselineTest.getEvmAddressAlias"
+contractCallResult {
+  contractID {
+    contractNum: <masked>
+  }
+  contractCallResult: "\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000"
+  gasUsed: 27488
+}
+transferList {
+  accountAmounts {
+    accountID {
+      accountNum: <masked>
+    }
+    amount: -1951648
+  }
+  accountAmounts {
+    accountID {
+      accountNum: <masked>
+    }
+    amount: 1951648
+  }
+}
+
+# child 1
+receipt {
+  status: SUCCESS
+}
+transactionID {
+  transactionValidStart {
+    seconds: <masked>
+    nanos: <masked>
+  }
+  accountID {
+    accountNum: <masked>
+  }
+  nonce: <masked>
+}
+contractCallResult {
+  contractID {
+    contractNum: <masked>
+  }
+  contractCallResult: "\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000"
+  gasUsed: 1200
+  gas: 2262
+  functionParameters: "\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000"
+  sender_id {
+    accountNum: <masked>
+  }
+}
+transferList {
+}
+

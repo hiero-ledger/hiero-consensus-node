@@ -1,0 +1,39 @@
+# parent
+receipt {
+  status: INSUFFICIENT_GAS
+  contractID {
+    contractNum: <masked>
+  }
+}
+transactionID {
+  transactionValidStart {
+    seconds: <masked>
+    nanos: <masked>
+  }
+  accountID {
+    accountNum: <masked>
+  }
+}
+memo: "HasGasBaselineTest.getEvmAddressAlias"
+contractCallResult {
+  contractID {
+    contractNum: <masked>
+  }
+  errorMessage: "INSUFFICIENT_GAS"
+  gasUsed: 25000
+}
+transferList {
+  accountAmounts {
+    accountID {
+      accountNum: <masked>
+    }
+    amount: -1775000
+  }
+  accountAmounts {
+    accountID {
+      accountNum: <masked>
+    }
+    amount: 1775000
+  }
+}
+
