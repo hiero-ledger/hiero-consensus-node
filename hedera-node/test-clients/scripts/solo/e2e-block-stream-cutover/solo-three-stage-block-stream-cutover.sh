@@ -1459,14 +1459,14 @@ wait_for_block_node_caught_up() {
     echo "catchup: BN port-forward failed" >&2; return 1
   }
 
-  # "Caught up" = the CN considers the BN an IN-RANGE streaming target ("available for streaming
+  # "Caught up" = the CN considers the BN an IN-RANGE streaming target ("within range of this consensus node
   # (wantedBlock: N)"), meaning it will keep the BN current as it produces. That holds even when the
   # CN is idle and the BN is already at the tip — so it's the correct gate (requiring the BN to keep
   # *advancing* false-fails whenever the CN produces nothing for a while). The failure case is the
   # gap: the CN reports "block out of range" (BN fell below the CN's block-buffer floor).
   # Only comms-log lines stamped at/after BN_SEED_ROLL_UTC count: the CN takes up to ~15s (next send
   # attempt + cool-down) to even notice the roll severed the stream, so the pre-roll tail still ends
-  # with a stale "available for streaming" line that would pass this gate before any reconnection
+  # with a stale "within range of this consensus node" line that would pass this gate before any reconnection
   # (that stale match let the 2026-08-01 run cut over into the orphaned-blocks stall).
   log "Waiting for the CN to report the Block Node in-range for streaming after the seed roll (up to ${timeout_secs}s) before the stage 3 cutover"
   local prev="" cur cn_view
@@ -1475,9 +1475,9 @@ wait_for_block_node_caught_up() {
     cur="$(read_bn_next_expected)"
     cn_view="$(kubectl -n "${SOLO_NAMESPACE}" exec "${cn_pod}" -c root-container -- sh -c \
       "awk -v ts='${BN_SEED_ROLL_UTC:-}' 'ts == \"\" || \$0 >= ts' '${comms_log}' 2>/dev/null \
-        | grep -aE 'available for streaming \(wantedBlock|block out of range|No block nodes available for streaming' | tail -1" 2>/dev/null || true)"
+        | grep -aE 'within range of this consensus node \(wantedBlock|block out of range|No block nodes available for streaming' | tail -1" 2>/dev/null || true)"
     case "${cn_view}" in
-      *"available for streaming (wantedBlock"*)
+      *"within range of this consensus node (wantedBlock"*)
         log "Block Node is caught up — CN reports it in-range for streaming (BN nextExpectedBlock=${cur:-?}); safe to cut over"
         kill "${pf_pid}" >/dev/null 2>&1 || true
         return 0
@@ -1781,6 +1781,47 @@ verify_live_chain_synced_to_vote() {
   log "${node}: live wrapped chain synced to finalized vote (leafCount=${synced_leaf})"
 }
 
+# While migration root hash voting is in progress, a node must not stream the wrapped record blocks
+# it closes, because their chain values are not agreed yet. The finalization line reports block N,
+# the last block closed before the finalizing vote, so that vote is handled in block N+1 and every
+# skipped block must be <= N. Zero skipped blocks is valid: every vote can reach consensus in the
+# first block after the upgrade. Block boundaries and vote handling both follow consensus time, so
+# every node must skip the same blocks.
+verify_wrb_streaming_gated_on_vote() {
+  local finalized_block="$1" node lines skipped count block
+  local reference_node="" reference_skipped="" nodes=()
+  IFS=',' read -r -a nodes <<< "${NODE_ALIASES}"
+  for node in "${nodes[@]}"; do
+    lines="$(kubectl -n "${SOLO_NAMESPACE}" exec "network-${node}-0" -c root-container -- sh -c \
+      "grep -F 'because migration root hash voting is in progress' '${HAPI_PATH}/output/hgcaa.log' || true")" || {
+      echo "${node}: could not read hgcaa.log to check WRB streaming during voting" >&2
+      return 1
+    }
+    skipped="$(printf '%s\n' "${lines}" | sed -nE 's/.*Not streaming WRB for block ([0-9]+) .*/\1/p' | sort -nu)"
+    if [[ -n "${skipped}" ]]; then
+      count="$(printf '%s\n' "${skipped}" | wc -l | tr -d ' ')"
+    else
+      count=0
+    fi
+    for block in ${skipped}; do
+      if (( block > finalized_block )); then
+        echo "${node}: skipped the WRB for block ${block}, but voting finalized in block $((finalized_block + 1))" >&2
+        return 1
+      fi
+    done
+    skipped="$(printf '%s' "${skipped}" | paste -sd, -)"
+    if [[ -z "${reference_node}" ]]; then
+      reference_node="${node}"
+      reference_skipped="${skipped}"
+    elif [[ "${skipped}" != "${reference_skipped}" ]]; then
+      echo "${node}: skipped WRBs for blocks [${skipped}], but ${reference_node} skipped [${reference_skipped}]" >&2
+      return 1
+    fi
+    log "${node}: skipped ${count} WRB(s) while voting was in progress: [${skipped}]"
+  done
+  log "WRB streaming gated on the vote: every node skipped the same ${count} block(s), none after block ${finalized_block}"
+}
+
 verify_stage2_migration_votes() {
   local node expected_block nodes=()
   parse_migration_vote_from_hgcaa
@@ -1794,6 +1835,7 @@ verify_stage2_migration_votes() {
     MIGRATION_COMPARE_LOG="${GENERATED_DIR}/${node}-migration-compare.log" compare_replay_to_migration_vote
     verify_live_chain_synced_to_vote "${node}"
   done
+  verify_wrb_streaming_gated_on_vote "${expected_block}"
 }
 
 # ======================================================================================

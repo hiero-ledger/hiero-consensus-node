@@ -29,14 +29,15 @@ jobs:
       github-token: ${{ secrets.GITHUB_TOKEN }}
 
   # Required: a failed report fails the run. Starts together with MATS: same needs, so it reports running
-  # when MATS kicks off. Neither waits on the other. Public repository only: a copy that isn't public runs
-  # MATS without reporting it.
+  # when MATS kicks off. Neither waits on the other. Runs only where the repository variable
+  # CHEWIE_MATS_REPORTING_ENABLED is true, with that repository's own CHEWIE_REPO_IDENTITY_KEY and CHEWIE_HOST.
+  # Any other copy, a fork or a mirror, public or not, runs MATS without reporting it.
   report-mats-running:
     name: Report MATS Running to Chewie
     needs:
       - extract-jdk-version
-    if: ${{ github.event.repository.visibility == 'public' }}
-    uses: ./.github/workflows/864-call-report-suite-result.yaml
+    if: ${{ vars.CHEWIE_MATS_REPORTING_ENABLED == 'true' }}
+    uses: ./.github/workflows/864-call-report-suite-status.yaml
     with:
       suite-type: mats
       commit: ${{ github.sha }}
@@ -72,20 +73,23 @@ jobs:
       gradle-cache-username: ${{ secrets.GRADLE_CACHE_USERNAME }}
       gradle-cache-password: ${{ secrets.GRADLE_CACHE_PASSWORD }}
 
-  # Reported as soon as MATS finishes; nothing later in this workflow changes the MATS verdict.
+  # Reported as soon as MATS finishes; nothing later in this workflow changes the MATS verdict. Runs where
+  # report-mats-running does.
   report-mats-result:
     name: Report MATS Result to Chewie
+    # extract-jdk-version is listed so a run cancelled before MATS starts reports cancelled.
     needs:
+      - extract-jdk-version
       - report-mats-running # keeps the terminal report after the running one, so it is the latest
       - mats-tests
-    if: ${{ always() && github.event.repository.visibility == 'public' }}
-    uses: ./.github/workflows/864-call-report-suite-result.yaml
+    if: ${{ always() && vars.CHEWIE_MATS_REPORTING_ENABLED == 'true' }}
+    uses: ./.github/workflows/864-call-report-suite-status.yaml
     with:
       suite-type: mats
       commit: ${{ github.sha }}
       branch: ${{ github.ref_name }}
       disposition: ${{ needs.mats-tests.result == 'success' && 'passed'
-        || needs.mats-tests.result == 'cancelled' && 'cancelled'
+        || contains(needs.*.result, 'cancelled') && 'cancelled'
         || needs.mats-tests.result == 'skipped' && 'not_run'
         || 'failed' }}
     secrets:
@@ -97,7 +101,7 @@ jobs:
     runs-on: hl-cn-default-lin-sm
     needs:
       - mats-tests
-    if: ${{ needs.mats-tests.result == 'success' && github.event.repository.visibility == 'public' }}
+    if: ${{ needs.mats-tests.result == 'success' && github.event.repository.visibility == 'public' && !github.event.repository.fork }}
     steps:
       - name: Prepare Runner
         id: prepare-runner
@@ -141,12 +145,15 @@ jobs:
   report-status:
     name: Report MATS execution status
     runs-on: hl-cn-default-lin-sm
+    # extract-jdk-version is listed so a run cancelled or broken before MATS starts is reported as
+    # cancelled or as an environment failure, not as a test failure.
     needs:
+      - extract-jdk-version
       - mats-tests
       - deploy-ci-trigger
     if:
       ${{ (needs.mats-tests.result != 'success' || needs.deploy-ci-trigger.result != 'success') && always() &&
-      github.event.repository.visibility == 'public' }}
+      github.event.repository.visibility == 'public' && !github.event.repository.fork }}
 
     steps:
       - name: Prepare Runner
@@ -192,10 +199,12 @@ jobs:
       - name: Determine Report Category
         id: report-category
         run: |
-          if [[ "${{ needs.mats-tests.result }}" == "cancelled" ]]; then
+          if [[ "${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
             echo "category=cancelled" >> "${GITHUB_OUTPUT}"
-          elif [[ "${{ needs.deploy-ci-trigger.result }}" =~ ^(cancelled|failure)$ ]] \
-            || [[ "${{ needs.mats-tests.outputs.failure-mode }}" == "workflow" ]]; then
+          elif [[ "${{ needs.deploy-ci-trigger.result }}" == "failure" ]] \
+            || [[ "${{ needs.mats-tests.outputs.failure-mode }}" == "workflow" ]] \
+            || [[ "${{ needs.mats-tests.result }}" == "skipped" ]]; then
+            # A skipped mats-tests means a job it depends on failed: nothing was tested.
             echo "category=environment" >> "${GITHUB_OUTPUT}"
           else
             echo "category=test" >> "${GITHUB_OUTPUT}"
@@ -383,7 +392,7 @@ jobs:
       - report-mats-result
       - deploy-ci-trigger
       - report-status
-    if: ${{ always() && github.event.repository.visibility == 'public' }}
+    if: ${{ always() && github.event.repository.visibility == 'public' && !github.event.repository.fork }}
     uses: ./.github/workflows/865-call-publish-run-metrics.yaml
     with:
       context: >-

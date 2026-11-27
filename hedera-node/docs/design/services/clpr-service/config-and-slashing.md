@@ -38,7 +38,7 @@ derived from the network's HIP-26 EVM chain ID, `contracts.chainId`, as `eip155:
 
 |            Key            |            Default            | Network? |                                  Purpose                                   |
 |---------------------------|-------------------------------|----------|----------------------------------------------------------------------------|
-| `minLockedStake`          | `100 000 000` tinybars        | yes      | Required stake for `completeConnector`; transferred to `stakingAccount`.   |
+| `minLockedStake`          | `100 000 000` tinybars        | yes      | Required stake for `createConnector`; transferred to `stakingAccount`.     |
 | `stakingAccount`          | `0.0.803` (account num `803`) | yes      | Holds locked connector stake; created at genesis/upgrade if CLPR enabled.  |
 | `slashBasePenalty`        | `10 000 000` tinybars         | yes      | Base slash on first offence.                                               |
 | `slashMultiplier`         | `2`                           | yes      | Geometric escalation factor per repeat offence.                            |
@@ -76,16 +76,17 @@ derived from the network's HIP-26 EVM chain ID, `contracts.chainId`, as `eip155:
 
 |        Key         |   Default   | Network? |                                  Purpose                                  |
 |--------------------|-------------|----------|---------------------------------------------------------------------------|
-| `verifierGasLimit` | `2 000 000` | yes      | Gas for `ClprVerifier.verifyBundle` / `verifyConfig` (`EvmClprVerifier`). |
+| `verifierGasLimit` | `3 000 000` | yes      | Gas for `ClprVerifier.verifyBundle` / `verifyConfig` (`EvmClprVerifier`). |
 
-> `ClprCompleteChannel` and `ClprSubmitBundle` each reserve `verifierGasLimit` from the network gas throttle
+> `ClprCreateChannel` and `ClprSubmitBundle` each reserve `verifierGasLimit` from the network gas throttle
 > (`contracts.maxGasPerSec` / `maxGasPerSecBackend`), the same way a contract call reserves its gas limit, so verifier
 > execution can't run unthrottled.
 >
 > The dispatched verifier call must carry at least the EIP-7623 calldata floor for its input, about 40 gas per byte
 > of (mostly non-zero) proof data. A Hiero state proof carries a ~13.7 KB TSS signature, so a `verifyConfig` call
 > needs ~0.6M gas, a `verifyConfig` with an endpoint manifest proof ~1.2M, and a `verifyBundle` ~0.6M plus ~60K per
-> message.
+> message. An Ethereum mainnet-preset `verifyConfig` carries both sync committees' full key sets (2 × 512 keys,
+> ~50 KB), so it needs ~2.1M, and ~2.2M with an endpoint manifest proof.
 >
 > Application-message dispatch gas is **not** a node-config value. `ClprSubmitBundleHandler`
 > caps each application callback (`onClprMessage` / `onClprResponse`) at the per-Channel
@@ -178,7 +179,7 @@ new_locked_stake = max(0, connector.locked_stake − penalty)
 Returned `SlashResult(updatedConnector, penaltyAmount, banned)` is consumed by
 `ClprSubmitBundleHandler`, which also credits the submitting endpoint with
 `endpoint_payout`. If `banned`, the connector record stays in state but
-`deregisterConnector` is blocked while banned (per `ClprDeregisterConnectorHandler`).
+`deleteConnector` is blocked while banned (per `ClprDeleteConnectorHandler`).
 
 ### Which `ClprMessageReplyStatus` triggers a slash?
 
@@ -203,9 +204,18 @@ and endpoint incentives.
 
 ### Per-message charge on successful dispatch
 
-Application execution gas is paid to the network by the original bundle payer before
-any EVM execution. The parent holds the full transaction gas allowance until completion,
+Application execution gas is paid to the network by the original bundle payer through
+one escrow created immediately before the first EVM dispatch. Early validation failures
+create no escrow. Bundles reserve before processing DATA or response payloads,
+including before reversible connector compensation or slashing payouts. This prevents
+those transfers from backing the parent's gas payment, even when a callback is later
+skipped. The parent holds the full transaction gas allowance until completion,
 then refunds unused fees. A later parent rollback retains payment for executed gas.
+Verifier billing is capped at 300,000 units and collected only once, even when the native
+fee calculator also settles byte charges. Already charged base/byte fees count against
+the payer's signed maximum together with the escrow and the full possible endpoint
+misbehavior penalty. Penalty headroom is reserved before bundle validation without
+collecting the penalty; collection occurs only when the penalty applies.
 
 A receiving DATA connector reimburses actual gas plus the existing flat endpoint
 compensation (`messageExecutionCost + messageExecutionCost * endpointMarginPercent / 100`).
