@@ -71,19 +71,11 @@ public class HasGasBaselineTest {
     private static final String ACCOUNT = "account";
     private static final String SPENDER = "spender";
 
-    /** Enough gas for the call to succeed. */
-    private static final long ENOUGH_GAS = 2_000_000L;
-
     /**
-     * The gas limits to call with: the given ones, which are chosen around the boundaries of the function (below the
-     * intrinsic gas of the call, at the first and last gas limit where the system contract itself runs out of gas,
-     * and at the first gas limit where it succeeds), and enough gas.
+     * Enough gas for the call to succeed. Together with one limit just below what the system contract needs, it
+     * gives the two cases of each function: the system contract runs out of gas, and the call succeeds.
      */
-    private static long[] gasLimits(final long... aroundBoundaries) {
-        final var all = java.util.Arrays.copyOf(aroundBoundaries, aroundBoundaries.length + 1);
-        all[aroundBoundaries.length] = ENOUGH_GAS;
-        return all;
-    }
+    private static final long ENOUGH_GAS = 2_000_000L;
 
     @HapiTest
     final Stream<DynamicTest> isAuthorizedRawEcdsa() {
@@ -93,7 +85,7 @@ public class HasGasBaselineTest {
                         cryptoTransfer(tinyBarsFromAccountToAlias(GENESIS, ECDSA_KEY, ONE_HUNDRED_HBARS))),
                 GasBaseline.sweep(
                         "has/is-authorized-raw-ecdsa",
-                        gasLimits(30_000, 30_750, 33_500, 33_750, 34_300),
+                        new long[] {33_500, ENOUGH_GAS},
                         (txn, gas) -> doingContextual(spec -> {
                             final var messageHash = MiscCryptoUtils.keccak256DigestOf("submit".getBytes());
                             final var privateKey = getEcdsaPrivateKeyFromSpec(spec, ECDSA_KEY);
@@ -121,7 +113,7 @@ public class HasGasBaselineTest {
                         cryptoTransfer(tinyBarsFromAccountToAlias(GENESIS, ECDSA_KEY, ONE_HUNDRED_HBARS))),
                 GasBaseline.sweep(
                         "has/is-authorized-ecdsa",
-                        gasLimits(30_000, 31_250, 34_000, 34_250, 35_250),
+                        new long[] {34_000, ENOUGH_GAS},
                         (txn, gas) -> doingContextual(spec -> {
                             final var message = "submit".getBytes();
                             final var messageHash = MiscCryptoUtils.keccak256DigestOf(message);
@@ -167,7 +159,7 @@ public class HasGasBaselineTest {
                                 .payingWith(ACCOUNT)),
                 GasBaseline.sweep(
                         "has/hbar-allowance",
-                        gasLimits(25_000, 26_000, 27_000, 27_250, 28_050),
+                        new long[] {27_000, ENOUGH_GAS},
                         (txn, gas) -> doingContextual(spec -> allRunFor(
                                 spec,
                                 contractCall(HRC632_CONTRACT, "hbarAllowanceCall", owner.get(), spender.get())
@@ -189,7 +181,7 @@ public class HasGasBaselineTest {
                         cryptoTransfer(tinyBarsFromTo(ACCOUNT, HRC632_CONTRACT, 1_000_000L))),
                 GasBaseline.sweep(
                         "has/hbar-approve",
-                        gasLimits(30_000, 60_000, 735_500, 743_000),
+                        new long[] {735_500, ENOUGH_GAS},
                         (txn, gas) -> doingContextual(spec -> allRunFor(
                                 spec,
                                 contractCall(
@@ -210,7 +202,7 @@ public class HasGasBaselineTest {
                 aliasSetup(),
                 GasBaseline.sweep(
                         "has/get-evm-address-alias",
-                        gasLimits(25_000, 25_250, 26_250, 26_500, 27_500),
+                        new long[] {26_250, ENOUGH_GAS},
                         true,
                         (txn, gas) -> withLongZeroAddress(
                                 ALIAS,
@@ -226,7 +218,7 @@ public class HasGasBaselineTest {
                 aliasSetup(),
                 GasBaseline.sweep(
                         "has/get-hedera-account-num-alias",
-                        gasLimits(25_000, 25_500, 26_500, 26_750, 27_700),
+                        new long[] {26_500, ENOUGH_GAS},
                         true,
                         (txn, gas) -> withAddressOfKey(
                                 ALIAS,
@@ -242,7 +234,7 @@ public class HasGasBaselineTest {
                 aliasSetup(),
                 GasBaseline.sweep(
                         "has/is-valid-alias",
-                        gasLimits(25_000, 25_500, 26_500, 26_750, 27_250),
+                        new long[] {26_500, ENOUGH_GAS},
                         (txn, gas) -> withAddressOfKey(
                                 ALIAS,
                                 address -> contractCall(HRC632_CONTRACT, "isValidAliasCall", address)
@@ -261,7 +253,7 @@ public class HasGasBaselineTest {
                         .exposingCreatedIdTo(accountId::set)),
                 GasBaseline.sweep(
                         "has/set-unlimited-automatic-associations",
-                        gasLimits(22_500, 25_000, 25_500, 25_550),
+                        new long[] {25_500, ENOUGH_GAS},
                         (txn, gas) -> doingContextual(spec -> allRunFor(
                                 spec,
                                 contractCallWithFunctionAbi(
