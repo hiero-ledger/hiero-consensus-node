@@ -11,30 +11,40 @@ import java.util.concurrent.ScheduledExecutorService;
 import org.hiero.base.concurrent.ExecutorFactory;
 import org.hiero.consensus.benchmark.tools.pipeline.UncaughtExceptionCollector;
 import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.TransactionLimits;
 import org.hiero.consensus.metrics.config.MetricsConfig;
 import org.hiero.consensus.metrics.platform.DefaultPlatformMetrics;
 import org.hiero.consensus.metrics.platform.MetricKeyRegistry;
 import org.hiero.consensus.metrics.platform.PlatformMetricsFactoryImpl;
+import org.hiero.consensus.metrics.statistics.EventPipelineTracker;
 import org.hiero.consensus.wiring.framework.WiringConfig;
 import org.hiero.consensus.wiring.framework.model.WiringModel;
 import org.hiero.consensus.wiring.framework.model.WiringModelBuilder;
 
 /**
  * What the modules of a node run on, set up as in production: the default configuration, the production metrics
- * implementation ({@link DefaultPlatformMetrics}, not started), the system clock, and a wiring model on a thread pool
- * of the production size. The exceptions thrown on the pool's threads are collected, so that a benchmark can fail on
- * them.
+ * implementation ({@link DefaultPlatformMetrics}, not started), the system clock, the event pipeline tracker, the
+ * transaction limits of the execution layer, and a wiring model on a thread pool of the production size. The exceptions
+ * thrown on the pool's threads are collected, so that a benchmark can fail on them.
  *
- * <p>A benchmark initializes its modules on the context and attaches its timer before it calls {@link #start()}.
+ * <p>A context lives for one replay: a benchmark creates one per replay, initializes its modules on it, attaches its
+ * timer, calls {@link #start()}, and calls {@link #stop()} after the replay.
  */
 final class NodeContext {
 
     /** The name of the thread group of the wiring model's threads, as in production. */
     private static final String THREAD_GROUP_NAME = "platform";
 
+    /**
+     * The transaction limits of the execution layer: Hedera's defaults of {@code nodeTransaction.maxBytes} and
+     * {@code transaction.maxTransactionBytesPerEvent}.
+     */
+    private static final TransactionLimits TRANSACTION_LIMITS = new TransactionLimits(33_554_432, 33_554_432);
+
     private final Configuration configuration;
     private final DefaultPlatformMetrics metrics;
     private final Time time;
+    private final EventPipelineTracker eventPipelineTracker;
     private final ScheduledExecutorService metricsExecutor;
     private final ForkJoinPool pool;
     private final WiringModel model;
@@ -44,6 +54,7 @@ final class NodeContext {
             final Configuration configuration,
             final DefaultPlatformMetrics metrics,
             final Time time,
+            final EventPipelineTracker eventPipelineTracker,
             final ScheduledExecutorService metricsExecutor,
             final ForkJoinPool pool,
             final WiringModel model,
@@ -51,6 +62,7 @@ final class NodeContext {
         this.configuration = configuration;
         this.metrics = metrics;
         this.time = time;
+        this.eventPipelineTracker = eventPipelineTracker;
         this.metricsExecutor = metricsExecutor;
         this.pool = pool;
         this.model = model;
@@ -76,6 +88,8 @@ final class NodeContext {
                 new PlatformMetricsFactoryImpl(metricsConfig),
                 metricsConfig);
         final Time time = Time.getCurrent();
+        // One tracker per node, as in production: every module registers its stage in it.
+        final EventPipelineTracker eventPipelineTracker = EventPipelineTracker.create(metrics, configuration, time);
 
         final UncaughtExceptionCollector exceptions = new UncaughtExceptionCollector();
         final WiringConfig wiringConfig = configuration.getConfigData(WiringConfig.class);
@@ -92,7 +106,8 @@ final class NodeContext {
                 .withUncaughtExceptionHandler(exceptions)
                 .build();
 
-        return new NodeContext(configuration, metrics, time, metricsExecutor, pool, model, exceptions);
+        return new NodeContext(
+                configuration, metrics, time, eventPipelineTracker, metricsExecutor, pool, model, exceptions);
     }
 
     /**
@@ -114,6 +129,20 @@ final class NodeContext {
      */
     Time time() {
         return time;
+    }
+
+    /**
+     * @return the event pipeline tracker of the node, which every module registers its stage in
+     */
+    EventPipelineTracker eventPipelineTracker() {
+        return eventPipelineTracker;
+    }
+
+    /**
+     * @return the transaction limits of the execution layer
+     */
+    TransactionLimits transactionLimits() {
+        return TRANSACTION_LIMITS;
     }
 
     /**

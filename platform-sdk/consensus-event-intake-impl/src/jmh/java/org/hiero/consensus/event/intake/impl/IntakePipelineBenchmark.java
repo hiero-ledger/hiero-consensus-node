@@ -11,10 +11,7 @@ import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
 import org.hiero.consensus.benchmark.tools.pipeline.PipelineTimer;
 import org.hiero.consensus.event.DefaultIntakeEventCounter;
 import org.hiero.consensus.main.model.NodeId;
-import org.hiero.consensus.main.model.TransactionLimits;
-import org.hiero.consensus.metrics.statistics.EventPipelineTracker;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.wiring.framework.wires.input.NoInput;
 import org.hiero.otter.fixtures.falcon.recording.Step.CreationAttempt;
 import org.hiero.otter.fixtures.falcon.recording.Step.NewEventWindow;
 import org.hiero.otter.fixtures.falcon.recording.Step.Received;
@@ -43,28 +40,29 @@ import org.openjdk.jmh.annotations.Warmup;
  * without waiting for earlier events to finish, so the latency includes the time an event waits in the intake's queues
  * and for its parents. A replay at a higher rate would shorten that waiting.
  *
- * <p>One invocation, a pass, replays the whole recording. The pass starts with an intake as a new node has it: the
- * components are cleared and get the genesis event window, as after a reconnect. The events before the first event
- * window that moves the ancient threshold fill the intake's components, so that the intake is measured in a state like
- * that of a long run; their latencies are not recorded. From that window on, the latency of every received event is
- * recorded. The node's own events enter after the hasher; they are replayed, but their latencies are not recorded.
+ * <p>One invocation replays the whole recording: a replay. A replay starts with a new node: a new {@link NodeContext}
+ * with a new intake on it, built in the per-invocation setup and stopped after the replay. The events before the first
+ * event window that moves the ancient threshold fill the intake's components, so that the intake is measured in a
+ * state like that of a long run; their latencies are not recorded. From that window on, the latency of every received
+ * event is recorded. The node's own events enter after the hasher; they are replayed, but their latencies are not
+ * recorded.
  *
- * <p>The intake runs on a {@link NodeContext}, as in production, with the event pipeline tracker and its latency
+ * <p>The intake runs on the {@link NodeContext} as in production, with its event pipeline tracker and the latency
  * gauges. In production, gossip counts every event it hands to the intake in the {@link DefaultIntakeEventCounter},
  * the intake takes out the events it drops, and the shadowgraph the rest. The benchmark has neither gossip nor a
- * shadowgraph, so at the start of a pass the counter holds just the events the intake is expected to drop.
+ * shadowgraph, so every replay gets a new counter that holds just the events the intake is expected to drop.
  *
- * <p>After every pass, the benchmark checks that no pipeline thread threw, that the expected number of received
+ * <p>After every replay, the benchmark checks that no pipeline thread threw, that the expected number of received
  * events left the intake, and that the intake dropped the expected number of events from each node. The recording
  * runs the event creator and the consensus code, so a change to them can change the events and these numbers; the
  * expected numbers then change in the same pull request.
  *
  * <p>{@link LatencyProfiler} reports the latencies and the bytes allocated per recorded event: run the benchmark with
- * {@code -prof} and the profiler's class name. JMH's primary score is the time of a pass, which the recording fixes.
+ * {@code -prof} and the profiler's class name. JMH's primary score is the time of a replay, which the recording fixes.
  *
- * <p>A pass takes about 3.5 minutes, longer than the 1 s of an iteration, so every iteration is one pass. A pass records
- * just over the 100,000 latencies that p99.9 needs. The heap holds what a pass allocates in the young generation, so
- * that no garbage collection falls into a pass; the calibration discarded none.
+ * <p>A replay takes about 3.5 minutes, longer than the 1 s of an iteration, so every iteration is one replay. A replay
+ * records just over the 100,000 latencies that p99.9 needs. The heap holds what a replay allocates in the young
+ * generation, so that no garbage collection falls into a replay; the calibration discarded none.
  *
  * <h2>Calibration</h2>
  * <ul>
@@ -89,20 +87,14 @@ import org.openjdk.jmh.annotations.Warmup;
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
 public class IntakePipelineBenchmark {
 
-    /** The number of received events whose latencies a pass records. */
+    /** The number of received events whose latencies a replay records. */
     private static final int EXPECTED_ARRIVALS = 104_902;
 
     /**
-     * The number of received events the intake drops in a pass, by the node that sent them. If the intake drops more
-     * events from a node, the counter throws on a pipeline thread, which fails the pass.
+     * The number of received events the intake drops in a replay, by the node that sent them. If the intake drops more
+     * events from a node, the counter throws on a pipeline thread, which fails the replay.
      */
     private static final Map<NodeId, Integer> EXPECTED_DROPS = Map.of();
-
-    /**
-     * The transaction limits of the execution layer: Hedera's defaults of {@code nodeTransaction.maxBytes} and
-     * {@code transaction.maxTransactionBytesPerEvent}.
-     */
-    private static final TransactionLimits TRANSACTION_LIMITS = new TransactionLimits(33_554_432, 33_554_432);
 
     /** The ancient threshold of the genesis event window; the first window above it starts the measurement. */
     private static final long GENESIS_ANCIENT_THRESHOLD =
@@ -111,29 +103,40 @@ public class IntakePipelineBenchmark {
     /** The recorded node whose intake the benchmark replays. */
     private RecordedNode recordedNode;
 
-    /** The context the event intake runs on. */
+    /** The context the event intake of the current replay runs on. */
     private NodeContext context;
 
-    /** The event intake module under test. */
-    private DefaultEventIntakeModule intake;
-
-    /** The intake event counter. It holds only the events the intake is expected to drop. */
+    /** The intake event counter of the current replay. It holds only the events the intake is expected to drop. */
     private DefaultIntakeEventCounter intakeEventCounter;
 
-    /** Replays the recording into the intake and records the latencies. */
+    /** Replays the recording into the intake of the current replay and records the latencies. */
     private PipelineTimer timer;
 
     /**
-     * Records the network, builds the intake as in production, and builds the timer. This method is called once per
-     * trial.
+     * Records the network. This method is called once per trial.
      */
     @Setup(Level.Trial)
-    public void setUpTrial() {
+    public void recordNetwork() {
         recordedNode = RecordedNode.record();
+    }
+
+    /**
+     * Builds a new node for the replay: a context, a counter holding the events the intake is expected to drop, the
+     * intake as in production, and the timer; then starts the node and prepares fresh copies of the events. This
+     * method is called once per invocation.
+     */
+    @Setup(Level.Invocation)
+    public void prepareInvocation() {
         context = NodeContext.create(recordedNode.nodeId());
 
         intakeEventCounter = new DefaultIntakeEventCounter(recordedNode.roster());
-        intake = new DefaultEventIntakeModule();
+        EXPECTED_DROPS.forEach((sender, drops) -> {
+            for (int i = 0; i < drops; i++) {
+                intakeEventCounter.eventEnteredIntakePipeline(sender);
+            }
+        });
+
+        final DefaultEventIntakeModule intake = new DefaultEventIntakeModule();
         intake.initialize(
                 context.model(),
                 context.configuration(),
@@ -141,9 +144,10 @@ public class IntakePipelineBenchmark {
                 context.time(),
                 createRosterWrapperHistory(ROUND_FIRST, recordedNode.roster()),
                 intakeEventCounter,
-                TRANSACTION_LIMITS,
-                EventPipelineTracker.create(context.metrics(), context.configuration(), context.time()));
+                context.transactionLimits(),
+                context.eventPipelineTracker());
 
+        // The exit point must be attached before the wiring model starts.
         timer = PipelineTimer.builder(recordedNode.steps())
                 .entryPoint(Received.class, Received::event, intake.unhashedEventsInputWire())
                 .entryPoint(
@@ -155,37 +159,11 @@ public class IntakePipelineBenchmark {
                 .drain(intake::flush)
                 .build();
         context.start();
-    }
-
-    /**
-     * Stops the wiring model and its threads. This method is called once per trial.
-     */
-    @TearDown(Level.Trial)
-    public void tearDownTrial() {
-        context.stop();
-    }
-
-    /**
-     * Resets the intake to the state of a new node, counts the events it is expected to drop, and prepares fresh copies
-     * of the events. This method is called once per invocation.
-     */
-    @Setup(Level.Invocation)
-    public void prepareInvocation() {
-        intake.clearComponentsInputWire().inject(NoInput.getInstance());
-        intake.initialEventWindowInputWire().inject(EventWindow.getGenesisEventWindow());
-        intake.flush();
-
-        intakeEventCounter.reset();
-        EXPECTED_DROPS.forEach((sender, drops) -> {
-            for (int i = 0; i < drops; i++) {
-                intakeEventCounter.eventEnteredIntakePipeline(sender);
-            }
-        });
 
         timer.prepare();
 
         // Collect the garbage of the setup and of the previous invocation now, so that it is not collected during the
-        // pass.
+        // replay.
         System.gc();
     }
 
@@ -199,7 +177,8 @@ public class IntakePipelineBenchmark {
 
     /**
      * Checks that no pipeline thread threw, that the expected number of received events left the intake, and that the
-     * intake dropped no fewer events from each node than expected. This method is called once per invocation.
+     * intake dropped no fewer events from each node than expected; then stops the node. This method is called once per
+     * invocation.
      */
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
@@ -212,5 +191,6 @@ public class IntakePipelineBenchmark {
                 throw new IllegalStateException("The intake dropped fewer events from " + nodeId + " than expected");
             }
         }
+        context.stop();
     }
 }
