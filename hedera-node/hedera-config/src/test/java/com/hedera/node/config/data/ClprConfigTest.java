@@ -87,4 +87,13 @@ class ClprConfigTest {
         // EIP-7623 charges at most 40 gas per calldata byte, plus base gas and verifier execution.
         assertThat(config.verifierGasLimit()).isGreaterThan(21_000L + 40L * (128 * 1024));
     }
+
+    @Test
+    void verifierGasLimitDoesNotExceedMaxGasPerTransaction() {
+        final var configuration = HederaTestConfigBuilder.createConfig();
+        // EvmClprVerifier rejects a verifier dispatch above contracts.maxGasPerTransaction
+        assertThat(configuration.getConfigData(ClprConfig.class).verifierGasLimit())
+                .isLessThanOrEqualTo(
+                        configuration.getConfigData(ContractsConfig.class).maxGasPerTransaction());
+    }
 }

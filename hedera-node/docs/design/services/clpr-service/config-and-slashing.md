@@ -86,7 +86,10 @@ derived from the network's HIP-26 EVM chain ID, `contracts.chainId`, as `eip155:
 > The dispatched verifier call must carry at least the EIP-7623 calldata floor for its input, about 40 gas per byte
 > of (mostly non-zero) proof data. A Hiero state proof carries a ~13.7 KB TSS signature, so a `verifyConfig` call
 > needs ~0.6M gas, a `verifyConfig` with an endpoint manifest proof ~1.2M, and a `verifyBundle` ~0.6M plus ~60K per
-> message.
+> message. An Ethereum mainnet-preset `verifyConfig` carries both sync committees' full key sets (2 × 512 keys,
+> ~50 KB), so it needs ~2.1M, and ~2.2M with an endpoint manifest proof. The 8M default also covers a 126 KiB Hiero
+> proof plus ABI arguments and verifier execution. Verifier dispatch rejects a configured limit above
+> `contracts.maxGasPerTransaction`.
 >
 > Application-message dispatch gas is **not** a node-config value. `ClprSubmitBundleHandler`
 > caps each application callback (`onClprMessage` / `onClprResponse`) at the per-Channel

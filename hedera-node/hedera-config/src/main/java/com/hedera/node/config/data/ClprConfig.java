@@ -84,8 +84,8 @@ public record ClprConfig(
         int connectorQueueQuotaPct,
 
         // --- Verifier contract dispatch (CLPR-5.3) ---
-        // Covers calldata for a 126 KiB Hiero proof plus verifier ABI arguments (up to 40 gas per byte) and verifier
-        // execution.
+        // A 126 KiB Hiero proof plus ABI arguments needs up to 40 gas per calldata byte, plus execution.
+        // This also covers Ethereum mainnet verifyConfig with two 512-key sync committees (~2.2M gas).
         @ConfigProperty(defaultValue = "8000000") @NetworkProperty
         long verifierGasLimit,
 
