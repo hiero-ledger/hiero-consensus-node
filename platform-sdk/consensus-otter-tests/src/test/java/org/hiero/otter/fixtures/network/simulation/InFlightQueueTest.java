@@ -121,7 +121,7 @@ class InFlightQueueTest {
                 add(clock + random.nextInt(100));
             }
             // poll everything that has arrived by now, the way delivery does
-            final long now = InFlightQueue.nanosSince(START, START.plusMillis(clock));
+            final long now = SimulationTime.nanosSince(START, START.plusMillis(clock));
             while (queue.hasArrived(now)) {
                 polled.add(queue.poll());
             }
@@ -152,7 +152,7 @@ class InFlightQueueTest {
     @DisplayName("the head has arrived once the current time reaches its arrival time, and not before")
     void hasArrivedIsInclusive() {
         add(10);
-        final long arrival = InFlightQueue.nanosSince(START, START.plusMillis(10));
+        final long arrival = SimulationTime.nanosSince(START, START.plusMillis(10));
 
         assertThat(queue.hasArrived(arrival - 1)).isFalse();
         assertThat(queue.hasArrived(arrival)).isTrue();
@@ -162,7 +162,7 @@ class InFlightQueueTest {
     @Test
     @DisplayName("whether the head has arrived follows the head as items are added and polled")
     void hasArrivedFollowsTheHead() {
-        final long now = InFlightQueue.nanosSince(START, START.plusMillis(15));
+        final long now = SimulationTime.nanosSince(START, START.plusMillis(15));
         add(20);
         assertThat(queue.hasArrived(now)).isFalse();
 
@@ -201,19 +201,6 @@ class InFlightQueueTest {
         other.add(item(START.plusMillis(10)));
 
         assertThat(other.headArrival()).isLessThan(queue.headArrival());
-    }
-
-    @Test
-    @DisplayName("an instant converts to the nanoseconds since the start, before or after it")
-    void nanosSinceMeasuresFromTheStart() {
-        assertThat(InFlightQueue.nanosSince(START, START)).isZero();
-        assertThat(InFlightQueue.nanosSince(START, START.plusNanos(1))).isEqualTo(1);
-        assertThat(InFlightQueue.nanosSince(START, START.minusNanos(1))).isEqualTo(-1);
-        // crosses into the next second, so the nanoseconds within the second wrap round
-        assertThat(InFlightQueue.nanosSince(START, START.plusMillis(500))).isEqualTo(500_000_000L);
-        assertThat(InFlightQueue.nanosSince(START, START.plusSeconds(3600).plusNanos(7)))
-                .isEqualTo(3_600_000_000_007L);
-        assertThat(InFlightQueue.nanosSince(START, START.minusSeconds(2))).isEqualTo(-2_000_000_000L);
     }
 
     /**
