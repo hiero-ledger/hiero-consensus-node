@@ -8,8 +8,8 @@ import java.time.Instant;
 
 /**
  * What the simulated network has transmitted but not yet delivered, held in a separate queue for every directed
- * connection. This is the storage that {@link InFlightEvents} and {@link InFlightEventWindows} share; how the queues are
- * drained into a receiver is up to each of them.
+ * connection. This is the storage that {@link InFlightEvents} and {@link InFlightEventWindows} share; how the queues
+ * are drained into a receiver is up to each of them.
  *
  * <p>Nodes are identified by their rank, which is their index in the roster. Delivery walks
  * the senders in rank order, so that what arrives at the same instant is always handled in the same order and the
@@ -45,9 +45,9 @@ abstract class InFlightConnections<T extends InTransit> {
     private final ConnectionCheck connected;
 
     /**
-     * What is in flight, indexed by the rank of the node that will receive it and then by the rank of the node that sent
-     * it. A node does not send to itself, so the slot of a node's own rank is {@code null}. Fixed when this instance is
-     * created.
+     * What is in flight, indexed by the rank of the node that will receive it and then by the rank of the node that
+     * sent it. A node does not send to itself, so the slot of a node's own rank is {@code null}. Fixed when this
+     * instance is created.
      */
     private final InFlightQueue<T>[][] connectionsByReceiver;
 
@@ -130,13 +130,13 @@ abstract class InFlightConnections<T extends InTransit> {
     }
 
     /**
-     * Converts an instant to the form the queues compare arrival times in.
+     * Gets the instant every queue measures arrival times from, see {@link SimulationTime}.
      *
-     * @param time the instant to convert
-     * @return the nanoseconds since the instant the queues measure arrival times from
+     * @return the start
      */
-    final long nanosSinceStart(@NonNull final Instant time) {
-        return InFlightQueue.nanosSince(start, time);
+    @NonNull
+    final Instant start() {
+        return start;
     }
 
     /**
