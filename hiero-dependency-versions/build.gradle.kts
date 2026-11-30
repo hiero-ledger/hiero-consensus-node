@@ -20,7 +20,13 @@ val junit5 = "6.1.3"
 val log4j = "2.26.0"
 val mockito = "5.23.0"
 val pbj = pluginVersions.version("com.hedera.pbj.pbj-compiler")
-val protobuf = "4.35.1"
+
+// protobuf-java-util 4.36.0 exports a package that is already exported by protobuf-java 4.36.0,
+// which is unsupported by Java Modules. Since we use the -utils for JsonFormat only,
+// it's okay to pin an older version:
+val protobuf = "4.36.0"
+val protobufUtil = "4.35.1"
+
 val prometheusSimpleclient = "0.16.0"
 // The one Block Node pin is block-node-version in .citr-env; Maven versions lack its v
 val blockNodeProtobufSources =
@@ -66,7 +72,9 @@ dependencies.constraints {
     api("com.google.guava:guava:33.6.0-jre") { because("com.google.common") }
     api("com.google.jimfs:jimfs:1.3.1") { because("com.google.common.jimfs") }
     api("com.google.protobuf:protobuf-java:$protobuf") { because("com.google.protobuf") }
-    api("com.google.protobuf:protobuf-java-util:$protobuf") { because("com.google.protobuf.util") }
+    api("com.google.protobuf:protobuf-java-util:$protobufUtil") {
+        because("com.google.protobuf.util")
+    }
     api("com.hedera.pbj:pbj-grpc-client-helidon:$pbj") {
         because("com.hedera.pbj.grpc.client.helidon")
     }
@@ -166,14 +174,5 @@ dependencies.constraints {
         excludes.add("com.google.protobuf:protoc")
         excludes.add("io.grpc:protoc-gen-grpc-java")
         excludes.add("org.hiero.block-node:protobuf-sources")
-    }
-}
-
-// protobuf-java and protobuf-java-util export the same package in 4.36.0+,
-// and JVM fails to run with LayerInstantiationException. So we force the version:
-configurations.all {
-    resolutionStrategy {
-        force("com.google.protobuf:protobuf-java:$protobuf")
-        force("com.google.protobuf:protobuf-java-util:$protobuf")
     }
 }
