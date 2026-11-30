@@ -18,6 +18,7 @@ import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
 import com.hedera.hapi.node.state.clpr.ClprConfigUpdate;
 import com.hedera.hapi.node.state.clpr.ClprControlMessage;
+import com.hedera.hapi.node.state.clpr.ClprEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
 import com.hedera.hapi.node.state.clpr.ClprMessage;
@@ -25,6 +26,7 @@ import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprMessageReply;
 import com.hedera.hapi.node.state.clpr.ClprMessageValue;
 import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
+import com.hedera.hapi.node.state.clpr.ClprServiceEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprThrottles;
 import com.hedera.node.app.service.clpr.ReadableMessageQueueStore;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator;
@@ -796,6 +798,28 @@ class ClprBundleValidatorTest {
     }
 
     @Test
+    void prevalidationRejectsAdvancingManifestWithMalformedHost() {
+        assertPrevalidationRejected(
+                CHANNEL,
+                ClprBundleContent.newBuilder()
+                        .newEndpointManifest(manifestWithHost(3, "\u0000"))
+                        .build(),
+                CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
+
+    @Test
+    void prevalidationIgnoresMalformedManifestThatDoesNotAdvance() throws PreCheckException {
+        // Consensus skips a manifest that does not advance the channel, so it never reaches storage.
+        subject.prevalidate(
+                CHANNEL,
+                anchorBundle(true, true)
+                        .copyBuilder()
+                        .newEndpointManifest(manifestWithHost(2, "\u0000"))
+                        .build(),
+                LEDGER_CONFIG);
+    }
+
+    @Test
     void prevalidationRejectsMessagesWithoutQueueMetadata() {
         assertPrevalidationRejected(
                 CHANNEL,
@@ -875,6 +899,18 @@ class ClprBundleValidatorTest {
 
     private static ClprEndpointManifest manifest(final long version) {
         return ClprEndpointManifest.newBuilder().version(version).build();
+    }
+
+    private static ClprEndpointManifest manifestWithHost(final long version, final String host) {
+        return manifest(version)
+                .copyBuilder()
+                .endpoints(ClprEndpoint.newBuilder()
+                        .serviceEndpoint(ClprServiceEndpoint.newBuilder()
+                                .ipAddress(host)
+                                .port(50211)
+                                .build())
+                        .build())
+                .build();
     }
 
     private static Timestamp timestamp(final long seconds, final int nanos) {

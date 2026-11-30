@@ -13,6 +13,7 @@ import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.state.clpr.ClprBundleContent;
 import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
+import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
 import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprMessageReply;
@@ -203,6 +204,9 @@ public class ClprBundleValidator {
      *   <li>the bundle covers a message past {@code received_message_id}, and the peer ack is not below
      *       {@code acked_message_id};</li>
      *   <li>control messages: known variant, protocol version, valid and increasing timestamps;</li>
+     *   <li>an advancing endpoint manifest passes {@link ClprPeerManifestPolicy#boundedManifest}. An older channel can
+     *       see a manifest as advancing that consensus skips as superseded, but a manifest fails this check only if
+     *       the peer's verifier produced malformed endpoints, so only bad bundles are dropped;</li>
      *   <li>if the bundle continues from {@code received_message_id}: the running hash, and configuration timestamps
      *       against {@code peer_config_timestamp}. The channel is one record, so these describe the same point.</li>
      * </ul>
@@ -230,6 +234,9 @@ public class ClprBundleValidator {
         final var metadata = content.metadata();
         final var messages = content.messages();
         final boolean shouldUpdateManifest = advancesManifest(channel, content);
+        if (shouldUpdateManifest) {
+            validateStoredManifest(content.newEndpointManifestOrThrow(), ledgerConfig.throttlesOrThrow());
+        }
         if (metadata == null) {
             validateStateUpdateOnlyBundle(content, shouldUpdateManifest);
             return;
@@ -251,6 +258,23 @@ public class ClprBundleValidator {
         validateTruePreCheck(metadata.receivedMessageId() >= channel.ackedMessageId(), CLPR_BUNDLE_VERIFICATION_FAILED);
         // Starting past that point may only reflect a stale read, so the configurations are then checked on their own
         validateControlMessages(newMessages, ledgerConfig, continuesChannel ? channel.peerConfigTimestamp() : null);
+    }
+
+    /**
+     * Rejects a manifest that consensus would refuse to store, so the node does not pay to submit it.
+     *
+     * @param manifest the advancing peer manifest
+     * @param throttles this ledger's throttles, which supply the peer endpoint limit
+     * @throws PreCheckException with {@code CLPR_BUNDLE_VERIFICATION_FAILED}, as consensus reports it
+     */
+    private static void validateStoredManifest(
+            @NonNull final ClprEndpointManifest manifest, @NonNull final ClprThrottles throttles)
+            throws PreCheckException {
+        try {
+            ClprPeerManifestPolicy.boundedManifest(manifest, throttles.maxPeerEndpoints());
+        } catch (final IllegalArgumentException e) {
+            throw new PreCheckException(CLPR_BUNDLE_VERIFICATION_FAILED);
+        }
     }
 
     /**
