@@ -8,6 +8,8 @@ import static com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi.man
 import static com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi.metadataTuple;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.ordinalRevertResult;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.successResult;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.canton.verify.CantonVerifierGas.BASE_GAS;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.canton.verify.CantonVerifierGas.gasRequirement;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.Call.PricedResult.gasOnly;
 import static java.util.Objects.requireNonNull;
 
@@ -20,6 +22,7 @@ import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
 import com.hedera.node.app.service.clpr.ReadableMessageQueueStore;
 import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonProofException;
 import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonProofVerifier;
+import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonSignatureCount;
 import com.hedera.node.app.service.contract.impl.exec.gas.SystemContractGasCalculator;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.AbstractCall;
 import com.hedera.node.app.service.contract.impl.hevm.HederaWorldUpdater;
@@ -44,9 +47,6 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
  */
 public class CantonVerifyBundleCall extends AbstractCall {
     private static final Logger log = LogManager.getLogger(CantonVerifyBundleCall.class);
-    /** A flat placeholder, as for the Ethereum verifier; not calibrated to Canton's actual cost. */
-    private static final long GAS_REQUIREMENT = 100_000L;
-
     private final byte[] bundlePayload;
     private final byte[] trustAnchor;
     private final byte[] channelContext;
@@ -74,17 +74,33 @@ public class CantonVerifyBundleCall extends AbstractCall {
                 "[CantonVerifier] verifyBundle ENTER: bundlePayload={} bytes, trustAnchor={} bytes",
                 bundlePayload.length,
                 trustAnchor.length);
+        final long gasRequirement;
+        try {
+            gasRequirement = gasRequirement(CantonSignatureCount.ofBundle(bundlePayload));
+        } catch (final RuntimeException e) {
+            log.info("[CantonVerifier] verifyBundle: signatures cannot be counted: {}", e.getMessage());
+            return fail(BASE_GAS);
+        }
+        // The enclosing system contract only compares remaining gas to the requirement after execute() returns;
+        // checking first means an underfunded frame fails with INSUFFICIENT_GAS before any native proof verification.
+        if (frame.getRemainingGas() < gasRequirement) {
+            log.info(
+                    "[CantonVerifier] verifyBundle: insufficient gas, remaining={} required={}",
+                    frame.getRemainingGas(),
+                    gasRequirement);
+            return fail(gasRequirement);
+        }
         final ClprBundleContent content;
         try {
             content = CantonProofVerifier.verifyBundle(bundlePayload, trustAnchor, channelContext, this::findOutbound);
         } catch (final CantonProofException e) {
             log.info("[CantonVerifier] verifyBundle: proof rejected: {}", e.getMessage());
-            return fail();
+            return fail(gasRequirement);
         } catch (final RuntimeException e) {
             log.warn("[CantonVerifier] verifyBundle: unexpected error", e);
-            return fail();
+            return fail(gasRequirement);
         }
-        return success(content);
+        return success(content, gasRequirement);
     }
 
     @VisibleForTesting
@@ -127,12 +143,12 @@ public class CantonVerifyBundleCall extends AbstractCall {
     }
 
     @NonNull
-    private PricedResult success(@NonNull final ClprBundleContent content) {
+    private PricedResult success(@NonNull final ClprBundleContent content, final long gasRequirement) {
         final ClprQueueMetadata meta = content.metadataOrElse(ClprQueueMetadata.DEFAULT);
         final Tuple metaTuple = metadataTuple(meta);
         if (metaTuple == null) {
             log.warn("[CantonVerifier] verifyBundle: queue metadata is not ABI-encodable");
-            return fail();
+            return fail(gasRequirement);
         }
         final byte[][] messages = content.messages().stream()
                 .map(msg -> ClprMessagePayload.PROTOBUF.toBytes(msg).toByteArray())
@@ -153,15 +169,15 @@ public class CantonVerifyBundleCall extends AbstractCall {
                                 content.newTrustAnchor().toByteArray(),
                                 content.newTrustAnchorId().toByteArray(),
                                 manifestStructTuple(manifest))),
-                        GAS_REQUIREMENT),
+                        gasRequirement),
                 SUCCESS,
                 false);
     }
 
     @NonNull
-    private PricedResult fail() {
+    private PricedResult fail(final long gasRequirement) {
         return gasOnly(
-                ordinalRevertResult(CLPR_BUNDLE_VERIFICATION_FAILED, GAS_REQUIREMENT),
+                ordinalRevertResult(CLPR_BUNDLE_VERIFICATION_FAILED, gasRequirement),
                 CLPR_BUNDLE_VERIFICATION_FAILED,
                 false);
     }

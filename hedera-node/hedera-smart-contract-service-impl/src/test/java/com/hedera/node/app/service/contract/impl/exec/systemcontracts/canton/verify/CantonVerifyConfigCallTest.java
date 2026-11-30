@@ -6,9 +6,11 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.withSettings;
 
 import com.esaulpaugh.headlong.abi.Tuple;
 import com.hedera.hapi.node.base.Timestamp;
@@ -22,6 +24,7 @@ import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi;
 import com.hedera.node.app.service.clpr.impl.verifier.VerifiedConfig;
 import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonProofException;
 import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonProofVerifier;
+import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonSignatureCount;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.Call.PricedResult;
 import com.hedera.node.app.service.contract.impl.test.exec.systemcontracts.common.CallTestBase;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
@@ -29,12 +32,18 @@ import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
+import org.mockito.quality.Strictness;
 
 class CantonVerifyConfigCallTest extends CallTestBase {
-    private static final long GAS = 100_000L;
+    private static final long BASE_GAS = 50_000L;
+    private static final long GAS_PER_SIGNATURE = 7_000L;
+    private static final int SIGNATURES = 3;
+    private static final long GAS = BASE_GAS + SIGNATURES * GAS_PER_SIGNATURE;
     private static final String LOCAL_CHAIN = "eip155:298";
     private static final byte[] CONFIG_PROOF = {1, 2, 3};
     private static final byte[] CHANNEL_ID = filled(32, 0x11);
@@ -46,6 +55,74 @@ class CantonVerifyConfigCallTest extends CallTestBase {
 
     @Mock
     private ReadableLedgerConfigurationStore ledgerConfigurationStore;
+
+    private MockedStatic<CantonSignatureCount> signatureCount;
+
+    @BeforeEach
+    void setUp() {
+        lenient().when(frame.getRemainingGas()).thenReturn(GAS);
+        signatureCount = mockStatic(CantonSignatureCount.class, withSettings().strictness(Strictness.LENIENT));
+        signatureCount.when(() -> CantonSignatureCount.ofConfig(any(), any())).thenReturn(SIGNATURES);
+    }
+
+    @AfterEach
+    void tearDown() {
+        signatureCount.close();
+    }
+
+    @Test
+    void revertsWithoutVerifyingWhenTheFrameCannotPayTheGasRequirement() {
+        given(frame.getRemainingGas()).willReturn(GAS - 1);
+        try (final MockedStatic<CantonProofVerifier> canton = mockStatic(CantonProofVerifier.class)) {
+            assertFailed(subject().execute(frame));
+
+            canton.verify(() -> CantonProofVerifier.verifyConfig(any(), any(), any(), any()), never());
+            verify(nativeOperations, never()).readableLedgerConfigurationStore();
+        }
+    }
+
+    @Test
+    void requiresTheBaseGasPlusAFeeForEachMediatorSignatureEntry() {
+        givenLocalChain(LOCAL_CHAIN);
+        signatureCount.when(() -> CantonSignatureCount.ofConfig(any(), any())).thenReturn(5);
+        try (final MockedStatic<CantonProofVerifier> canton = mockStatic(CantonProofVerifier.class)) {
+            canton.when(() -> CantonProofVerifier.verifyConfig(any(), any(), any(), any()))
+                    .thenReturn(verified(ClprEndpointManifest.DEFAULT));
+            given(frame.getRemainingGas()).willReturn(BASE_GAS + 5 * GAS_PER_SIGNATURE);
+
+            final var result = subject().execute(frame);
+
+            assertThat(result.responseCode()).isEqualTo(SUCCESS);
+            assertThat(result.fullResult().gasRequirement()).isEqualTo(BASE_GAS + 5 * GAS_PER_SIGNATURE);
+        }
+    }
+
+    @Test
+    void requiresOnlyTheBaseGasForAProofWithoutSignatureEntries() {
+        givenLocalChain(LOCAL_CHAIN);
+        signatureCount.when(() -> CantonSignatureCount.ofConfig(any(), any())).thenReturn(0);
+        try (final MockedStatic<CantonProofVerifier> canton = mockStatic(CantonProofVerifier.class)) {
+            canton.when(() -> CantonProofVerifier.verifyConfig(any(), any(), any(), any()))
+                    .thenReturn(verified(ClprEndpointManifest.DEFAULT));
+
+            assertThat(subject().execute(frame).fullResult().gasRequirement()).isEqualTo(BASE_GAS);
+        }
+    }
+
+    @Test
+    void revertsAtTheBaseGasWithoutVerifyingWhenTheSignaturesCannotBeCounted() {
+        try (final MockedStatic<CantonProofVerifier> canton = mockStatic(CantonProofVerifier.class)) {
+            signatureCount
+                    .when(() -> CantonSignatureCount.ofConfig(any(), any()))
+                    .thenThrow(CantonProofException.invalidPayloadShape("bad"));
+
+            final var result = subject().execute(frame);
+
+            assertThat(result.fullResult().result().state()).isEqualTo(MessageFrame.State.REVERT);
+            assertThat(result.fullResult().gasRequirement()).isEqualTo(BASE_GAS);
+            canton.verify(() -> CantonProofVerifier.verifyConfig(any(), any(), any(), any()), never());
+        }
+    }
 
     @Test
     void allowsStaticFrame() {
@@ -112,6 +189,42 @@ class CantonVerifyConfigCallTest extends CallTestBase {
     }
 
     @Test
+    void encodesUint32ThrottlesAtTheSignBitAsUnsigned() {
+        // The Canton reference accepts uint32 throttles up to 2^32 - 1; PBJ holds them in a Java int, where 2^31 and
+        // above read as negative, so the ABI tuple must widen them without sign extension.
+        final long twoPow31 = 1L << 31;
+        final var throttles = ClprThrottles.newBuilder()
+                .maxMessagesPerBundle((int) twoPow31)
+                .maxMessagePayloadBytes((int) twoPow31)
+                .maxGasPerMessage(5_000_000)
+                .maxQueueDepth((int) twoPow31)
+                .maxSyncBytes(10_000_000)
+                .maxLocalEndpoints((int) twoPow31)
+                .maxPeerEndpoints((int) twoPow31)
+                .build();
+        givenLocalChain(LOCAL_CHAIN);
+        try (final MockedStatic<CantonProofVerifier> canton = mockStatic(CantonProofVerifier.class)) {
+            canton.when(() -> CantonProofVerifier.verifyConfig(any(), any(), any(), any()))
+                    .thenReturn(verified(ClprEndpointManifest.DEFAULT, throttles));
+
+            final var result = subject().execute(frame);
+
+            assertThat(result.responseCode()).isEqualTo(SUCCESS);
+            final Tuple out = ClprVerifierAbi.VERIFY_CONFIG_RETURN.decode(
+                    result.fullResult().output().toArray());
+            assertThat((Tuple) out.get(4))
+                    .isEqualTo(Tuple.from(
+                            twoPow31,
+                            BigInteger.valueOf(twoPow31),
+                            BigInteger.valueOf(5_000_000),
+                            twoPow31,
+                            BigInteger.valueOf(10_000_000),
+                            twoPow31,
+                            twoPow31));
+        }
+    }
+
+    @Test
     void revertsWhenTheCantonVerifierRejectsTheProof() {
         givenLocalChain(LOCAL_CHAIN);
         try (final MockedStatic<CantonProofVerifier> canton = mockStatic(CantonProofVerifier.class)) {
@@ -139,7 +252,7 @@ class CantonVerifyConfigCallTest extends CallTestBase {
         try (final MockedStatic<CantonProofVerifier> canton = mockStatic(CantonProofVerifier.class)) {
             assertFailed(subject().execute(frame));
 
-            canton.verifyNoInteractions();
+            canton.verify(() -> CantonProofVerifier.verifyConfig(any(), any(), any(), any()), never());
         }
     }
 
@@ -155,20 +268,27 @@ class CantonVerifyConfigCallTest extends CallTestBase {
     }
 
     private static VerifiedConfig verified(final ClprEndpointManifest manifest) {
-        final var config = ClprLedgerConfiguration.newBuilder()
-                .chainId("canton:peer")
-                .serviceAddress(Bytes.wrap(SERVICE_ADDRESS))
-                .timestamp(Timestamp.newBuilder()
-                        .seconds(CONFIG_NANOS / 1_000_000_000L)
-                        .nanos((int) (CONFIG_NANOS % 1_000_000_000L)))
-                .throttles(ClprThrottles.newBuilder()
+        return verified(
+                manifest,
+                ClprThrottles.newBuilder()
                         .maxMessagesPerBundle(50)
                         .maxMessagePayloadBytes(1_000_000)
                         .maxGasPerMessage(5_000_000)
                         .maxQueueDepth(100)
                         .maxSyncBytes(10_000_000)
                         .maxLocalEndpoints(20)
-                        .maxPeerEndpoints(30))
+                        .maxPeerEndpoints(30)
+                        .build());
+    }
+
+    private static VerifiedConfig verified(final ClprEndpointManifest manifest, final ClprThrottles throttles) {
+        final var config = ClprLedgerConfiguration.newBuilder()
+                .chainId("canton:peer")
+                .serviceAddress(Bytes.wrap(SERVICE_ADDRESS))
+                .timestamp(Timestamp.newBuilder()
+                        .seconds(CONFIG_NANOS / 1_000_000_000L)
+                        .nanos((int) (CONFIG_NANOS % 1_000_000_000L)))
+                .throttles(throttles)
                 .initialTrustAnchor(Bytes.wrap(ANCHOR))
                 .initialTrustAnchorId(Bytes.wrap(ANCHOR_ID))
                 .build();

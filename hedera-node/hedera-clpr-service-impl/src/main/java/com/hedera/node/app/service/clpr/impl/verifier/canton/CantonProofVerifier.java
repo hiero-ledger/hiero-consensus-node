@@ -29,8 +29,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
 /**
  * Canton proof verification: the config proof ({@code verifyConfig}) and the bundle proof ({@code verifyBundle}) of
@@ -43,13 +41,11 @@ import org.apache.logging.log4j.Logger;
  * {@code UntypedVersionedMessage} wrapper and parsed without it.
  */
 public final class CantonProofVerifier {
-    private static final Logger log = LogManager.getLogger(CantonProofVerifier.class);
-
     /** Bundle proof: {@code [verdict, opening, createdIndex, mediatorSet, rotations, manifest, payloads]}. */
-    private static final int BUNDLE_FIELDS = 7;
+    static final int BUNDLE_FIELDS = 7;
 
     /** Config proof: {@code [serviceAddress, chainId, configNanos, throttles, descriptor, verdict, [opening, createdIndex]]}. */
-    private static final int CONFIG_FIELDS = 7;
+    static final int CONFIG_FIELDS = 7;
 
     /** Descriptor items from this one on (topology transactions, root keys, upgrade announcement) must be empty. */
     private static final int FIRST_AUTHORIZATION_ITEM = 4;
@@ -65,7 +61,7 @@ public final class CantonProofVerifier {
     private static final int CONFIG_NANOS_INDEX = 2;
     private static final int CONFIG_THROTTLES_INDEX = 3;
     private static final int CONFIG_DESCRIPTOR_INDEX = 4;
-    private static final int CONFIG_VERDICT_INDEX = 5;
+    static final int CONFIG_VERDICT_INDEX = 5;
     private static final int CONFIG_OPENING_INDEX = 6;
 
     /** A config opening is {@code [opening, createdIndex]}. */
@@ -74,24 +70,24 @@ public final class CantonProofVerifier {
     private static final int CONFIG_OPENING_TREE_INDEX = 0;
     private static final int CONFIG_OPENING_CREATED_INDEX = 1;
 
-    private static final int MANIFEST_VERDICT_INDEX = 0;
+    static final int MANIFEST_VERDICT_INDEX = 0;
     private static final int MANIFEST_OPENING_INDEX = 1;
     private static final int MANIFEST_CREATED_INDEX = 2;
     private static final int MANIFEST_PREIMAGE_INDEX = 3;
 
     /** A verdict is {@code [typedContent, signatures]}. */
-    private static final int VERDICT_FIELDS = 2;
+    static final int VERDICT_FIELDS = 2;
 
     private static final int VERDICT_TYPED_CONTENT_INDEX = 0;
-    private static final int VERDICT_SIGNATURES_INDEX = 1;
+    static final int VERDICT_SIGNATURES_INDEX = 1;
 
     /** Manifest proof: {@code [verdict, opening, createdIndex, manifestPreimage]}. */
-    private static final int MANIFEST_PROOF_FIELDS = 4;
+    static final int MANIFEST_PROOF_FIELDS = 4;
 
     private static final int THROTTLE_FIELDS = 7;
     private static final int MAX_CHAIN_REFERENCE_LENGTH = 32;
 
-    private static final int BUNDLE_VERDICT_INDEX = 0;
+    static final int BUNDLE_VERDICT_INDEX = 0;
     private static final int BUNDLE_OPENING_INDEX = 1;
     private static final int BUNDLE_CREATED_INDEX_INDEX = 2;
     private static final int BUNDLE_MEDIATOR_SET_INDEX = 3;

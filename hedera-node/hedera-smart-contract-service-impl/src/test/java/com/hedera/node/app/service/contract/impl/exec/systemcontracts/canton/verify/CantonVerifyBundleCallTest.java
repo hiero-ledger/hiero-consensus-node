@@ -8,9 +8,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.withSettings;
 
 import com.esaulpaugh.headlong.abi.Tuple;
 import com.hedera.hapi.node.state.clpr.ClprBundleContent;
@@ -27,6 +29,7 @@ import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi;
 import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonProofException;
 import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonProofVerifier;
 import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonProofVerifier.OutboundLookup;
+import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonSignatureCount;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.Call.PricedResult;
 import com.hedera.node.app.service.contract.impl.test.exec.systemcontracts.common.CallTestBase;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
@@ -34,12 +37,18 @@ import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicReference;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
+import org.mockito.quality.Strictness;
 
 class CantonVerifyBundleCallTest extends CallTestBase {
-    private static final long GAS = 100_000L;
+    private static final long BASE_GAS = 50_000L;
+    private static final long GAS_PER_SIGNATURE = 7_000L;
+    private static final int SIGNATURES = 3;
+    private static final long GAS = BASE_GAS + SIGNATURES * GAS_PER_SIGNATURE;
     private static final byte[] BUNDLE_PAYLOAD = {1, 2, 3};
     private static final byte[] TRUST_ANCHOR = {4, 5, 6};
     private static final byte[] CHANNEL_ID = filled(32, 0x11);
@@ -53,6 +62,71 @@ class CantonVerifyBundleCallTest extends CallTestBase {
 
     @Mock
     private ReadableMessageQueueStore messageQueueStore;
+
+    private MockedStatic<CantonSignatureCount> signatureCount;
+
+    @BeforeEach
+    void setUp() {
+        lenient().when(frame.getRemainingGas()).thenReturn(GAS);
+        signatureCount = mockStatic(CantonSignatureCount.class, withSettings().strictness(Strictness.LENIENT));
+        signatureCount.when(() -> CantonSignatureCount.ofBundle(any())).thenReturn(SIGNATURES);
+    }
+
+    @AfterEach
+    void tearDown() {
+        signatureCount.close();
+    }
+
+    @Test
+    void revertsWithoutVerifyingWhenTheFrameCannotPayTheGasRequirement() {
+        given(frame.getRemainingGas()).willReturn(GAS - 1);
+        try (final MockedStatic<CantonProofVerifier> canton = mockStatic(CantonProofVerifier.class)) {
+            assertFailed(subject().execute(frame));
+
+            canton.verify(() -> CantonProofVerifier.verifyBundle(any(), any(), any(), any()), never());
+        }
+    }
+
+    @Test
+    void requiresTheBaseGasPlusAFeeForEachMediatorSignatureEntry() {
+        signatureCount.when(() -> CantonSignatureCount.ofBundle(any())).thenReturn(5);
+        try (final MockedStatic<CantonProofVerifier> canton = mockStatic(CantonProofVerifier.class)) {
+            canton.when(() -> CantonProofVerifier.verifyBundle(any(), any(), any(), any()))
+                    .thenReturn(content(metadata()).build());
+            given(frame.getRemainingGas()).willReturn(BASE_GAS + 5 * GAS_PER_SIGNATURE);
+
+            final var result = subject().execute(frame);
+
+            assertThat(result.responseCode()).isEqualTo(SUCCESS);
+            assertThat(result.fullResult().gasRequirement()).isEqualTo(BASE_GAS + 5 * GAS_PER_SIGNATURE);
+        }
+    }
+
+    @Test
+    void requiresOnlyTheBaseGasForAProofWithoutSignatureEntries() {
+        signatureCount.when(() -> CantonSignatureCount.ofBundle(any())).thenReturn(0);
+        try (final MockedStatic<CantonProofVerifier> canton = mockStatic(CantonProofVerifier.class)) {
+            canton.when(() -> CantonProofVerifier.verifyBundle(any(), any(), any(), any()))
+                    .thenReturn(content(metadata()).build());
+
+            assertThat(subject().execute(frame).fullResult().gasRequirement()).isEqualTo(BASE_GAS);
+        }
+    }
+
+    @Test
+    void revertsAtTheBaseGasWithoutVerifyingWhenTheSignaturesCannotBeCounted() {
+        try (final MockedStatic<CantonProofVerifier> canton = mockStatic(CantonProofVerifier.class)) {
+            signatureCount
+                    .when(() -> CantonSignatureCount.ofBundle(any()))
+                    .thenThrow(CantonProofException.invalidPayloadShape("bad"));
+
+            final var result = subject().execute(frame);
+
+            assertThat(result.fullResult().result().state()).isEqualTo(MessageFrame.State.REVERT);
+            assertThat(result.fullResult().gasRequirement()).isEqualTo(BASE_GAS);
+            canton.verify(() -> CantonProofVerifier.verifyBundle(any(), any(), any(), any()), never());
+        }
+    }
 
     @Test
     void allowsStaticFrame() {
