@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.benchmark.tools.event;
 
-import static org.hiero.consensus.model.event.EventConstants.DEFAULT_EVENT_DIGEST_TYPE;
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.DEFAULT_EVENT_DIGEST_TYPE;
 
 import com.hedera.hapi.platform.event.GossipEvent;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
@@ -23,12 +23,12 @@ import org.hiero.base.io.streams.SerializableDataInputStream;
 import org.hiero.base.io.streams.SerializableDataOutputStream;
 import org.hiero.consensus.crypto.PbjStreamHasher;
 import org.hiero.consensus.crypto.PlatformSigner;
-import org.hiero.consensus.model.event.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.EventOrigin;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.event.UnsignedEvent;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.model.roster.RosterWrapper;
 
 /**
@@ -54,10 +54,10 @@ import org.hiero.consensus.model.roster.RosterWrapper;
  * event with the origin {@link EventOrigin#GOSSIP}, as the gossip layer builds it. {@link #receive(List)} also hashes
  * it, as the intake does; {@link #receiveUnhashed(List)} leaves the hashing to a benchmark of the hasher.
  *
- * <p>A benchmark whose code under test leaves state in an event receives fresh copies in every pass, with new lists and
- * byte buffers. For example, a PBJ {@code Bytes} caches the memory segment that the Ed25519 verifier creates from it
- * ({@code Bytes#toMemorySegment}); a node creates it once for every event it receives, but a benchmark that verifies the
- * same objects in every pass would create it in the first pass only.
+ * <p>A benchmark whose code under test leaves state in an event receives fresh copies in every invocation, with new
+ * lists and byte buffers. For example, a PBJ {@code Bytes} caches the memory segment that the Ed25519 verifier creates
+ * from it ({@code Bytes#toMemorySegment}); a node creates it once for every event it receives, but a benchmark that
+ * verifies the same objects in every invocation would create it in the first invocation only.
  *
  * <p>A benchmark generates fixed shapes, one parameter set each, for example at chosen quantiles of a production table
  * ({@link EmpiricalDistribution#quantile(double)}). With a mix, the upper percentiles would measure the heaviest events

@@ -5,13 +5,13 @@ import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CHAN
 import static com.hedera.services.bdd.junit.EmbeddedReason.NEEDS_STATE_ACCESS;
 import static com.hedera.services.bdd.junit.TestTags.CLPR;
 import static com.hedera.services.bdd.spec.HapiSpec.hapiTest;
-import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCompleteConnector;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCreateChannel;
-import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprRegisterConnector;
+import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCreateConnector;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprSubmitBundle;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprUpdateLedgerConfiguration;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.contractCreate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.uploadInitCode;
+import static com.hedera.services.bdd.spec.transactions.clpr.HapiClprUpdateLedgerConfiguration.defaultThrottles;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.blockingOrder;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.overriding;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.sourcingContextual;
@@ -33,6 +33,7 @@ import com.hedera.hapi.node.state.primitives.ProtoBytes;
 import com.hedera.node.app.service.clpr.ClprService;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.hedera.services.bdd.junit.LeakyEmbeddedHapiTest;
+import com.hedera.services.bdd.junit.LeakyHapiTest;
 import com.hedera.services.bdd.spec.HapiSpec;
 import com.hedera.services.bdd.spec.SpecOperation;
 import com.hedera.services.bdd.suites.clpr.ethereum.SyncCommitteeProofs;
@@ -40,8 +41,6 @@ import com.hedera.services.bdd.suites.clpr.ethereum.SyncCommitteeProofs.Preset;
 import com.hederahashgraph.api.proto.java.ClprLedgerConfiguration;
 import com.hederahashgraph.api.proto.java.ClprMessage;
 import com.hederahashgraph.api.proto.java.ClprMessagePayload;
-import com.hederahashgraph.api.proto.java.ClprSignatureScheme;
-import com.hederahashgraph.api.proto.java.ClprThrottles;
 import com.hederahashgraph.api.proto.java.ContractID;
 import com.swirlds.state.spi.ReadableKVState;
 import java.util.ArrayList;
@@ -59,6 +58,10 @@ import org.junit.jupiter.api.Tag;
  * <p>The payloads are produced by {@link SyncCommitteeProofs}, which re-derives the wire bytes
  * independently of the production encoders, so these tests exercise the node's deserialization on
  * the receiving CLPR endpoint as a black box.
+ *
+ * <p>The tests do not run concurrently: every createChannel and submitBundle reserves {@code clpr.verifierGasLimit}
+ * from the {@code contracts.maxGasPerSec} gas throttle, so a few of them at once exhaust it and ingest returns
+ * {@code BUSY}.
  */
 @Tag(CLPR)
 public class ClprEthSyncCommitteeVerifierSuite {
@@ -67,7 +70,7 @@ public class ClprEthSyncCommitteeVerifierSuite {
     private static final ContractID ETH_VERIFIER =
             ContractID.newBuilder().setContractNum(0x171L).build();
 
-    /** Connector application contract — deployed only so the connector commit-reveal has a target. */
+    /** Connector application contract — deployed only so the connector registration has a target. */
     private static final String CONNECTOR_CONTRACT = "PassThroughAuth";
 
     private static final byte[] TARGET_APPLICATION = {40, 50};
@@ -75,9 +78,27 @@ public class ClprEthSyncCommitteeVerifierSuite {
     private static final byte[] MESSAGE_DATA = {1, 2, 3};
     private static final byte[] MESSAGE_DATA_2 = {4, 5, 6};
 
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.verifierGasLimit"})
+    /**
+     * Members of the 512-member mainnet committee that do not sign: 480/512 participation (~94%). This is the minimum
+     * participant that the 3M max verify gas limit allows to verify the ledger configuration, due to the data size
+     * required by the non-signers proofs.
+     **/
+    private static final int LOWEST_DEFAULT_GAS_NON_SIGNERS = 32;
+
+    private static final int MANIFEST_ENDPOINTS = 2;
+
+    /**
+     * Members of the 512-member mainnet committee that do not sign: 345/512 participation, the lowest at which a
+     * mainnet createChannel fits the node's transaction size limits.
+     */
+    private static final int LOWEST_SIZE_LIMIT_NON_SIGNERS = 167;
+
+    /**
+     * Covers the ~5M gas {@code verifyConfig} needs at 345/512 participation, above the 3M default.
+     */
+    private static final String LOWEST_SIZE_LIMIT_VERIFIER_GAS_LIMIT = "6000000";
+
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("Eth verifier: self-submitted single-message bundle")
     final Stream<DynamicTest> completesChannelAndDeliversBundle() {
         return hapiTest(sourcingContextual(networkSpec -> {
@@ -105,9 +126,7 @@ public class ClprEthSyncCommitteeVerifierSuite {
         }));
     }
 
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.verifierGasLimit"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("Eth verifier: minimal-preset (32-member) channel delivers a self-submitted bundle")
     final Stream<DynamicTest> completesMinimalPresetChannelAndDeliversBundle() {
         return hapiTest(sourcingContextual(networkSpec -> {
@@ -134,9 +153,7 @@ public class ClprEthSyncCommitteeVerifierSuite {
         }));
     }
 
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.verifierGasLimit"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("Eth verifier: peer serviceAddress not 20 bytes → CLPR_VERIFIER_CONFIG_FAILED")
     final Stream<DynamicTest> rejectsConfigWithBadServiceAddress() {
         return hapiTest(sourcingContextual(networkSpec -> {
@@ -147,9 +164,6 @@ public class ClprEthSyncCommitteeVerifierSuite {
                     SyncCommitteeProofs.CHAIN_ID,
                     SyncCommitteeProofs.serviceAddress());
             return blockingOrder(
-                    // Two 512-key committees make the verifier calldata ~50 KB, whose EIP-7623 floor exceeds the
-                    // 2M default verifier gas (#28392).
-                    overriding("clpr.verifierGasLimit", "5000000"),
                     clprUpdateLedgerConfiguration()
                             .configuration(localLedgerConfig())
                             .payingWith(GENESIS),
@@ -164,9 +178,7 @@ public class ClprEthSyncCommitteeVerifierSuite {
         }));
     }
 
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.verifierGasLimit"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("Eth verifier: tampered bundle account proof → CLPR_BUNDLE_VERIFICATION_FAILED")
     final Stream<DynamicTest> rejectsTamperedBundle() {
         return hapiTest(sourcingContextual(networkSpec -> {
@@ -198,9 +210,7 @@ public class ClprEthSyncCommitteeVerifierSuite {
      * root is then submitted on the same channel and must be accepted. The two payloads differ only in the signed root,
      * which pins the first rejection to the BLS check.
      */
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.verifierGasLimit"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("Eth verifier: bundle signed over another signing root → CLPR_BUNDLE_VERIFICATION_FAILED")
     final Stream<DynamicTest> rejectsBundleSignedOverWrongSigningRoot() {
         return hapiTest(sourcingContextual(networkSpec -> {
@@ -253,9 +263,7 @@ public class ClprEthSyncCommitteeVerifierSuite {
      *       and delivers message #2.</li>
      * </ol>
      */
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.verifierGasLimit"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("Eth verifier: rotation bundle updates trust anchor; new-committee bundle succeeds")
     final Stream<DynamicTest> completesChannelAfterCommitteeRotation() {
         return hapiTest(sourcingContextual(networkSpec -> {
@@ -310,18 +318,13 @@ public class ClprEthSyncCommitteeVerifierSuite {
      * Exercises 0, 1, and N (3) manifest endpoints — each on a fresh channel — and asserts the resulting
      * Channel's {@code endpoint_manifest_version >= 1} and that its stored endpoints match the proven manifest.
      */
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.verifierGasLimit"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("Eth verifier: createChannel installs the config endpoint manifest (0, 1, N endpoints)")
     final Stream<DynamicTest> createChannelInstallsConfigManifest() {
         return hapiTest(sourcingContextual(networkSpec -> {
             final var localChain = "eip155:" + networkSpec.startupProperties().getLong("contracts.chainId");
             final int[] endpointCounts = {0, 1, 3};
             final List<SpecOperation> ops = new ArrayList<>();
-            // Two 512-key committees make the verifier calldata ~50 KB, whose EIP-7623 floor exceeds the 2M
-            // default verifier gas (#28392).
-            ops.add(overriding("clpr.verifierGasLimit", "5000000"));
             ops.add(clprUpdateLedgerConfiguration()
                     .configuration(localLedgerConfig())
                     .payingWith(GENESIS));
@@ -354,14 +357,103 @@ public class ClprEthSyncCommitteeVerifierSuite {
     }
 
     /**
+     * A mainnet createChannel at the lowest sync-committee participation the shipped {@code clpr.verifierGasLimit} (3M)
+     * supports, with no override. The config payload carries both committees' full key sets, so its size does not
+     * depend on participation; the endpoint-manifest proof carries one non-signer proof (~419 bytes, ~15.8K gas at the
+     * EIP-7623 calldata floor) per member that did not sign its header. The proof has mainnet sizes: its account and
+     * storage proofs pass through full branch nodes and its execution header has every mainnet field.
+     *
+     * <p>At 480/512 signers the {@code verifyConfig} calldata floor is 2,908,330 gas, leaving a 91,670 gas margin
+     * (~3%, ~5 non-signers) for real proofs larger than these. The floor passes 3M at 474/512 (3,003,060 gas). Mainnet
+     * participation normally exceeds 96% (2,719,490 gas at 492/512); below 480/512.
+     */
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
+    @DisplayName("Eth verifier: mainnet createChannel at 480/512 participation fits the default verifier gas")
+    final Stream<DynamicTest> createChannelAtLowestParticipationOfDefaultGas() {
+        return hapiTest(sourcingContextual(networkSpec -> {
+            final var localChain = "eip155:" + networkSpec.startupProperties().getLong("contracts.chainId");
+            final var crypto = new ClprChannelCrypto(
+                    localChain,
+                    asSolidityAddress(ETH_VERIFIER),
+                    SyncCommitteeProofs.CHAIN_ID,
+                    SyncCommitteeProofs.serviceAddress());
+            return blockingOrder(
+                    clprUpdateLedgerConfiguration()
+                            .configuration(localLedgerConfig())
+                            .payingWith(GENESIS),
+                    clprCreateChannel()
+                            .channelId(crypto.channelId())
+                            .salt(crypto.salt())
+                            .peerVerifier(crypto.peerVerifier())
+                            .verifierContractId(ETH_VERIFIER)
+                            .configProofBytes(SyncCommitteeProofs.configPayload())
+                            .endpointManifestProofBytes(SyncCommitteeProofs.mainnetConfigManifestProof(
+                                    SyncCommitteeProofs.manifestBytes(1L, MANIFEST_ENDPOINTS),
+                                    LOWEST_DEFAULT_GAS_NON_SIGNERS))
+                            .payingWith(GENESIS),
+                    withOpContext((spec, opLog) -> {
+                        final var conn = readChannelFromState(spec, crypto);
+                        assertEquals(ClprChannelStatus.ACTIVE, conn.status(), "channel should be ACTIVE");
+                        assertEquals(1L, conn.endpointManifestVersion(), "endpoint_manifest_version should be 1");
+                        assertManifestEndpoints(conn, MANIFEST_ENDPOINTS);
+                    }));
+        }));
+    }
+
+    /**
+     * Tests the transaction size limits, not gas: a mainnet createChannel at the lowest participation that fits them
+     * opens its channel under the production size limits. Unlike the rest of this suite, the test runs on a subprocess
+     * network, because an embedded network does not go through the node's gRPC server.
+     *
+     * <p>The endpoint-manifest proof carries one non-signer proof (~419 bytes) per member that did not sign its
+     * header,
+     * so the lower the participation, the larger the transaction. Two size limits apply:
+     * <ul>
+     *   <li>the gRPC server accepts at most {@code NettyGrpcServerManager.MAX_TRANSACTION_SIZE} (133,120) bytes per
+     *       transaction, a constant no configuration raises;</li>
+     *   <li>every EVM call, the verifier's {@code verifyConfig} included, carries at most
+     *       {@code jumboTransactions.ethereumMaxCallDataSize} (131,072) bytes of calldata.</li>
+     * </ul>
+     * The calldata limit binds first. At 345/512 the {@code verifyConfig} calldata is 130,948 bytes, 124 below it; at
+     * 344/512 it exceeds it, although the transaction still passes gRPC. The verifier accepts participation down to the
+     * 2/3 supermajority (342/512), so a mainnet channel can't be opened at 342-344/512.
+     *
+     * <p>{@code verifyConfig} needs ~5M gas here, so the test raises {@code clpr.verifierGasLimit} only to let the
+     * channel open. With the default 3M, gas limits participation to 480/512 long before size does (see
+     * {@link #createChannelAtLowestParticipationOfDefaultGas}). The manifest has no endpoints, so the channel never
+     * dials peers on the shared network.
+     */
+    @LeakyHapiTest(overrides = {"clpr.verifierGasLimit"})
+    @DisplayName("Eth verifier: mainnet createChannel at 345/512 participation fits the transaction size limits")
+    final Stream<DynamicTest> createChannelAtLowestParticipationOfSizeLimits() {
+        return hapiTest(sourcingContextual(networkSpec -> {
+            final var localChain = "eip155:" + networkSpec.startupProperties().getLong("contracts.chainId");
+            final var crypto = new ClprChannelCrypto(
+                    localChain,
+                    asSolidityAddress(ETH_VERIFIER),
+                    SyncCommitteeProofs.CHAIN_ID,
+                    SyncCommitteeProofs.serviceAddress());
+            return blockingOrder(
+                    overriding("clpr.verifierGasLimit", LOWEST_SIZE_LIMIT_VERIFIER_GAS_LIMIT),
+                    clprCreateChannel()
+                            .channelId(crypto.channelId())
+                            .salt(crypto.salt())
+                            .peerVerifier(crypto.peerVerifier())
+                            .verifierContractId(ETH_VERIFIER)
+                            .configProofBytes(SyncCommitteeProofs.configPayload())
+                            .endpointManifestProofBytes(SyncCommitteeProofs.mainnetConfigManifestProof(
+                                    SyncCommitteeProofs.manifestBytes(1L, 0), LOWEST_SIZE_LIMIT_NON_SIGNERS))
+                            .payingWith(GENESIS));
+        }));
+    }
+
+    /**
      * A bundle carrying a higher-version endpoint manifest (spec §4.9) advances the Channel's cached manifest via
      * Step-1b. The channel opens at version 0 (the uninitialized manifest); the bundle proves a version-2
      * manifest at the commitment slot (18) and, when applied, updates {@code endpoint_manifest} / {@code
      * endpoint_manifest_version} while also delivering message #1.
      */
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.verifierGasLimit"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("Eth verifier: bundle carrying a higher-version manifest updates the Channel via Step-1b")
     final Stream<DynamicTest> bundleAdvancesEndpointManifest() {
         return hapiTest(sourcingContextual(networkSpec -> {
@@ -403,9 +495,7 @@ public class ClprEthSyncCommitteeVerifierSuite {
      * so the Ethereum verifier rejects it inside {@code verifyConfig} and createChannel reverts with
      * {@code CLPR_VERIFIER_CONFIG_FAILED}.
      */
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.verifierGasLimit"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("Eth verifier: manifest service_address mismatch → CLPR_VERIFIER_CONFIG_FAILED")
     final Stream<DynamicTest> rejectsManifestWithMismatchedServiceAddress() {
         return hapiTest(sourcingContextual(networkSpec -> {
@@ -416,7 +506,6 @@ public class ClprEthSyncCommitteeVerifierSuite {
                     SyncCommitteeProofs.CHAIN_ID,
                     SyncCommitteeProofs.serviceAddress());
             return blockingOrder(
-                    overriding("clpr.verifierGasLimit", "5000000"),
                     clprUpdateLedgerConfiguration()
                             .configuration(localLedgerConfig())
                             .payingWith(GENESIS),
@@ -454,9 +543,6 @@ public class ClprEthSyncCommitteeVerifierSuite {
     private static SpecOperation[] setupChannelWithEthereumVerifier(
             ClprChannelCrypto crypto, byte[] ledgerConfigPayload) {
         return new SpecOperation[] {
-            // Two 512-key committees make the verifier calldata ~50 KB, whose EIP-7623 floor exceeds the
-            // 2M default verifier gas (#28392).
-            overriding("clpr.verifierGasLimit", "5000000"),
             clprUpdateLedgerConfiguration().configuration(localLedgerConfig()).payingWith(GENESIS),
             uploadInitCode(CONNECTOR_CONTRACT),
             contractCreate(CONNECTOR_CONTRACT),
@@ -474,15 +560,9 @@ public class ClprEthSyncCommitteeVerifierSuite {
                 assertTrue(conn.trustAnchor().length() > 0, "trust anchor should be seeded");
                 assertEquals(0L, conn.receivedMessageId(), "no inbound messages yet");
             }),
-            clprRegisterConnector()
-                    .channelId(crypto.channelId())
-                    .commitment(crypto.connectorCommitment())
-                    .payingWith(GENESIS),
-            clprCompleteConnector()
+            clprCreateConnector()
                     .connectorId(crypto.connectorId())
-                    .publicKey(crypto.publicKey())
-                    .signature(crypto.connectorSignature())
-                    .signatureScheme(ClprSignatureScheme.ED25519)
+                    .ed25519Identity(crypto.seed())
                     .salt(crypto.connectorSalt())
                     .channelId(crypto.channelId())
                     .connectorContract(CONNECTOR_CONTRACT)
@@ -533,13 +613,7 @@ public class ClprEthSyncCommitteeVerifierSuite {
         return ClprLedgerConfiguration.newBuilder()
                 .setChainId("hiero:testing")
                 .setServiceAddress(ByteString.copyFrom(CLPR_SERVICE_ADDRESS_20))
-                .setThrottles(ClprThrottles.newBuilder()
-                        .setMaxMessagesPerBundle(100)
-                        .setMaxMessagePayloadBytes(65536)
-                        .setMaxGasPerMessage(1_000_000L)
-                        .setMaxQueueDepth(1000)
-                        .setMaxSyncBytes(1_048_576L)
-                        .build())
+                .setThrottles(defaultThrottles())
                 .build();
     }
 }
