@@ -29,13 +29,8 @@ final class InFlightQueue<T extends InTransit> {
 
     private static final int INITIAL_CAPACITY = 8;
 
-    private static final long NANOS_PER_SECOND = 1_000_000_000L;
-
-    /** The instant arrival times are measured from, as seconds since the epoch. */
-    private final long startSeconds;
-
-    /** The instant arrival times are measured from, as the nanoseconds within its second. */
-    private final int startNanos;
+    /** The instant arrival times are measured from. */
+    private final Instant start;
 
     /** The arrival time of each item, as nanoseconds since the start. */
     private long[] arrivals = new long[INITIAL_CAPACITY];
@@ -65,26 +60,7 @@ final class InFlightQueue<T extends InTransit> {
      *              all be given the same one
      */
     InFlightQueue(@NonNull final Instant start) {
-        requireNonNull(start);
-        this.startSeconds = start.getEpochSecond();
-        this.startNanos = start.getNano();
-    }
-
-    /**
-     * Converts an instant to the nanoseconds since the start of the queues it is compared with. The result overflows
-     * for an instant more than about 292 years from the start.
-     *
-     * @param start the instant arrival times are measured from
-     * @param time  the instant to convert
-     * @return the nanoseconds from {@code start} to {@code time}
-     */
-    static long nanosSince(@NonNull final Instant start, @NonNull final Instant time) {
-        return nanosSince(start.getEpochSecond(), start.getNano(), time);
-    }
-
-    private static long nanosSince(final long startSeconds, final int startNanos, @NonNull final Instant time) {
-        final long seconds = time.getEpochSecond() - startSeconds;
-        return seconds * NANOS_PER_SECOND + (time.getNano() - startNanos);
+        this.start = requireNonNull(start);
     }
 
     /**
@@ -99,7 +75,7 @@ final class InFlightQueue<T extends InTransit> {
             sequences = Arrays.copyOf(sequences, capacity);
             items = Arrays.copyOf(items, capacity);
         }
-        final long itemArrival = nanosSince(startSeconds, startNanos, item.arrivalTime());
+        final long itemArrival = SimulationTime.nanosSince(start, item.arrivalTime());
         final long itemSequence = nextSequence++;
 
         int hole = size++;
@@ -183,7 +159,8 @@ final class InFlightQueue<T extends InTransit> {
      * its arrival time is not after the current time, given as nanoseconds since the start so that a caller asking
      * about many queues converts the current time only once.
      *
-     * @param now the current time, as returned by {@link #nanosSince(Instant, Instant)} for this queue's start
+     * @param now the current time, as returned by {@link SimulationTime#nanosSince(Instant, Instant)} for this queue's
+     *     start
      * @return {@code true} if there is an item whose arrival time is not after the current time
      */
     boolean hasArrived(final long now) {

@@ -196,8 +196,8 @@ public abstract class SimulatedNetwork extends AbstractNetwork implements TimeTi
          * {@inheritDoc}
          */
         @Override
-        public void resetCursor(@NonNull final NodeId nodeId) {
-            simulatedNetworkConnectivity().resetCursor(nodeId);
+        public void nodeRestarted(@NonNull final NodeId nodeId) {
+            simulatedNetworkConnectivity().nodeRestarted(nodeId);
         }
     }
 }

@@ -1022,7 +1022,19 @@ yahcli -n "$NETWORK_A" clpr create-channel --channel-id "$(jq -r .channelId chan
 
 Pass the same configuration files used to generate the channel ID. `--peer-config` supplies the peer's initial trust anchor, and `--local-config` supplies the local configuration timestamp and trust anchor hash, both of which the transaction requires. Without files, use `--trust-anchor <hex>`, `--local-config-timestamp <seconds>[.<nanos>]` and `--local-trust-anchor-hash <hex>`. The local timestamp may be older than the ledger's current configuration; the newer configuration then reaches the peer as a ConfigUpdate.
 
-Admin may close a channel with `clpr delete-channel --channel-id <hex>`.
+`clpr delete-channel --channel-id <hex>` requests graceful closure and lets the queues drain.
+The payer must be the treasury, system admin, or local account selected by
+`accounts.clprAdmin`; see the [CLPR admin role](../docs/privileged-transactions.md#authorization-privileges-for-clpr-transactions).
+For an abandoned or wedged channel, an administrator can use `--force-close` to mark
+this side CLOSED immediately and discard queued messages without application callbacks.
+Each call examines at most 16 consecutive message IDs, including missing slots, so a
+sparse queue may require several calls. `SUCCESS` means the request was accepted; it
+may leave cleanup batches outstanding, and repeating after completion is a no-op
+`SUCCESS`. Node logs report the cleanup cursor, next message ID, and `complete=true`
+when cleanup is finished. No HAPI query currently exposes that cursor.
+
+Force-close stops local syncing and does not notify or purge the peer. Coordinate
+with the peer administrator to close and clean up the other side separately.
 
 ### Connector lifecycle
 
