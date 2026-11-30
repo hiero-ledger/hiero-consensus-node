@@ -41,6 +41,7 @@ import com.hedera.hapi.node.state.primitives.ProtoLong;
 import com.hedera.node.app.service.clpr.ClprService;
 import com.hedera.node.app.service.clpr.ReadableChannelStore;
 import com.hedera.node.app.service.clpr.ReadableLedgerConfigurationStore;
+import com.hedera.node.app.service.clpr.impl.ClprStateProofManager;
 import com.hedera.node.app.service.entityid.EntityIdService;
 import com.hedera.node.app.store.ReadableStoreFactoryImpl;
 import com.hedera.node.config.ConfigProvider;
@@ -92,6 +93,9 @@ class ClprChannelManagerTest {
     @Mock
     private ClprEndpointClientCache clientCache;
 
+    @Mock
+    private ClprStateProofManager stateProofManager;
+
     private ClprChannelManager subject;
 
     @BeforeEach
@@ -100,7 +104,7 @@ class ClprChannelManagerTest {
         given(versionedConfig.getConfigData(ClprConfig.class))
                 .willReturn(defaultClprConfig().build());
         Mockito.reset(synchronizer);
-        subject = new ClprChannelManager(configProvider, stateAccessor, synchronizer, clientCache);
+        subject = new ClprChannelManager(configProvider, stateAccessor, synchronizer, clientCache, stateProofManager);
     }
 
     @AfterEach
@@ -274,7 +278,7 @@ class ClprChannelManagerTest {
             try (var _ = givenMockedStateForSync(channelStore, ledgerConfigWithMaxPeerEndpoints(0))) {
                 subject.syncChannel(CHANNEL_ID_1);
 
-                // Null channel is not auto-removed; cleanup is driven by onChannelClosed only.
+                // The sync tick removes a channel once it observes its committed CLOSED state.
                 assertThat(subject.knownChannelsIds()).contains(CHANNEL_ID_1);
             }
             verify(synchronizer, never()).synchronize(any(), any(), anyLong(), anyLong());
@@ -293,6 +297,7 @@ class ClprChannelManagerTest {
 
                 assertThat(subject.knownChannelsIds()).doesNotContain(CHANNEL_ID_1);
             }
+            verify(stateProofManager).forgetManifestOffer(CHANNEL_ID_1);
             verify(synchronizer, never()).synchronize(any(), any(), anyLong(), anyLong());
         }
 
@@ -365,7 +370,8 @@ class ClprChannelManagerTest {
                     .willReturn(defaultClprConfig()
                             .maxConcurrentSyncs(maxConcurrentSyncs)
                             .build());
-            subject = new ClprChannelManager(configProvider, stateAccessor, synchronizer, clientCache);
+            subject =
+                    new ClprChannelManager(configProvider, stateAccessor, synchronizer, clientCache, stateProofManager);
 
             final List<ClprChannel> channels = IntStream.range(0, maxConcurrentSyncs + 1)
                     .mapToObj((id) -> makeActiveChannelWithPendingMessages(Bytes.wrap("channel_" + id)))
@@ -453,16 +459,6 @@ class ClprChannelManagerTest {
             subject.onChannelActivated(CHANNEL_ID_2);
 
             assertThat(subject.knownChannelsIds()).containsExactlyInAnyOrder(CHANNEL_ID_1, CHANNEL_ID_2);
-        }
-
-        @Test
-        @DisplayName("onChannelClosed removes the closed channel")
-        void onChannelClosed() {
-            subject.onChannelActivated(CHANNEL_ID_1);
-            subject.onChannelActivated(CHANNEL_ID_2);
-            subject.onChannelClosed(CHANNEL_ID_1);
-
-            assertThat(subject.knownChannelsIds()).containsExactlyInAnyOrder(CHANNEL_ID_2);
         }
 
         @Test

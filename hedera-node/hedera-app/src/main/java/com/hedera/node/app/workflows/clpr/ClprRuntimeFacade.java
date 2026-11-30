@@ -72,14 +72,6 @@ public final class ClprRuntimeFacade implements ClprRuntime, ClprChannelLifecycl
     }
 
     @Override
-    public void onChannelClosed(@NonNull final Bytes channelId) {
-        requireNonNull(channelId);
-        if (isEnabled()) {
-            channelManager().onChannelClosed(channelId);
-        }
-    }
-
-    @Override
     public void recordPeerObservedManifestVersion(@NonNull final Bytes channelId, final long peerObservedVersion) {
         requireNonNull(channelId);
         if (isEnabled()) {

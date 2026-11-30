@@ -22,14 +22,6 @@ public interface ClprChannelLifecycle {
     void onChannelActivated(@NonNull Bytes channelId);
 
     /**
-     * Notify the orchestrator that a Channel has been closed and should
-     * be removed from the outbound sync loop.
-     *
-     * @param channelId the 32-byte Channel ID
-     */
-    void onChannelClosed(@NonNull Bytes channelId);
-
-    /**
      * Record the peer's most recently reported cache of <em>this</em> ledger's endpoint-manifest
      * version, extracted from an inbound bundle's {@code ClprQueueMetadata.endpoint_manifest_version}
      * (spec §4.5). The runtime sync orchestrator compares this against the local
