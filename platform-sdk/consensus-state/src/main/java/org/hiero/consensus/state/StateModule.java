@@ -17,11 +17,11 @@ import java.util.Queue;
 import java.util.function.UnaryOperator;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.consensus.crypto.PlatformSigner;
+import org.hiero.consensus.main.ConsensusLayerStatus;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.model.state.StateSavingResult;
-import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.state.config.StateConfig;
 import org.hiero.consensus.state.config.StateWiringConfig;
@@ -82,7 +82,7 @@ public class StateModule {
     private final InputWire<Queue<ScopedSystemTransaction<StateSignatureTransaction>>>
             postconsensusSystemTranscationsInputWire;
 
-    private final InputWire<PlatformStatus> platformStatusInputWire;
+    private final InputWire<ConsensusLayerStatus> consensusLayerStatusInputWire;
 
     private final InputWire<Long> initialRoundNumInputWire;
 
@@ -156,8 +156,8 @@ public class StateModule {
                 stateSignatureCollectorWiring.getInputWire(StateSignatureCollector::handlePreconsensusSignatures);
         postconsensusSystemTranscationsInputWire =
                 stateSignatureCollectorWiring.getInputWire(StateSignatureCollector::handlePostconsensusSignatures);
-        platformStatusInputWire =
-                latestCompleteStateNexusWiring.getInputWire(LatestCompleteStateNexus::updatePlatformStatus);
+        consensusLayerStatusInputWire =
+                latestCompleteStateNexusWiring.getInputWire(LatestCompleteStateNexus::updateConsensusLayerStatus);
         initialRoundNumInputWire =
                 latestCompleteStateNexusWiring.getInputWire(LatestCompleteStateNexus::updateLatestRoundNum);
         clearInputWire = stateSignatureCollectorWiring.getInputWire(StateSignatureCollector::clear);
@@ -305,13 +305,13 @@ public class StateModule {
     }
 
     /**
-     * Get the input wire for setting the latest {@link PlatformStatus}.
+     * Get the input wire for setting the latest {@link ConsensusLayerStatus}.
      *
-     * @return the input wire for the transactions
+     * @return the input wire for consensus layer status changes
      */
     @NonNull
-    public InputWire<PlatformStatus> platformStatusInputWire() {
-        return platformStatusInputWire;
+    public InputWire<ConsensusLayerStatus> consensusLayerStatusInputWire() {
+        return consensusLayerStatusInputWire;
     }
 
     /**

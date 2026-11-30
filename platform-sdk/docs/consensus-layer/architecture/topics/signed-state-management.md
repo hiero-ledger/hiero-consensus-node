@@ -232,7 +232,7 @@ the most recent state matching a different criterion:
   `updateLatestRoundNum` drops the state when it ages past
   `latestConsensusRound - stateConfig.roundsToKeepForSigning + 1` — i.e.
   when this node has not reached signing quorum on a newer state within
-  the window — and `updatePlatformStatus` drops it when status becomes
+  the window — and `updateConsensusLayerStatus` drops it when status becomes
   `FREEZING`. A stale or pre-freeze state is never offered to a learner.
 
 Both follow the Holder pattern from [Reservation in the wiring

@@ -178,7 +178,7 @@ to every component that gates on it:
   transaction. This is the single largest consumer; see
   [event-creator.md](event-creator.md).
 - **Hashgraph**, **gossip**, and the **state module** each receive the status
-  on their `platformStatusInputWire`. Gossip uses it to decide whether to sync;
+  on their `consensusLayerStatusInputWire`. Gossip uses it to decide whether to sync;
   the allow-list and its rationale live in
   [`reasons-not-to-gossip.md`](reasons-not-to-gossip.md).
 - **Execution** — delivered directly via `ExecutionLayer.newPlatformStatus`

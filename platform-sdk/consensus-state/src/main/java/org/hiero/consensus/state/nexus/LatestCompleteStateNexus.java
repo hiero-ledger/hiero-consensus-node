@@ -2,6 +2,7 @@
 package org.hiero.consensus.state.nexus;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
+import org.hiero.consensus.main.ConsensusLayerStatus;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.wiring.framework.component.InputWireLabel;
@@ -27,10 +28,10 @@ public interface LatestCompleteStateNexus extends SignedStateNexus {
     void setStateIfNewer(@NonNull ReservedSignedState reservedSignedState);
 
     /**
-     * Update the current platform status. Causes the latest complete state to be released if the platform is in {@link PlatformStatus#FREEZING}
+     * Update the current consensus layer status. Causes the latest complete state to be released if the consensus layer is in {@link PlatformStatus#FREEZING}
      *
-     * @param platformStatus the new platform status
+     * @param consensusLayerStatus the new consensus layer status
      */
-    @InputWireLabel("platform status")
-    void updatePlatformStatus(@NonNull PlatformStatus platformStatus);
+    @InputWireLabel("consensus layer status")
+    void updateConsensusLayerStatus(@NonNull ConsensusLayerStatus consensusLayerStatus);
 }

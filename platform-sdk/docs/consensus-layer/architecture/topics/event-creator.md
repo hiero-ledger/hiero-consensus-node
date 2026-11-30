@@ -93,7 +93,7 @@ input and output wires plus an `EventTransactionSupplier` passed at
   `PlatformHealthRule`
   (`consensus-event-creator-impl/.../rules/PlatformHealthRule.java`).
   See [Permission gates](#permission-gates).
-- **Platform status, sync progress, quiescence** — `platformStatusInputWire`,
+- **Platform status, sync progress, quiescence** — `consensusLayerStatusInputWire`,
   `syncProgressInputWire`, and `quiescenceCommandInputWire` feed the
   `PlatformStatusRule`, `SyncLagRule`, and `QuiescenceRule` respectively. The
   status feeding `PlatformStatusRule` comes from the state machine documented in
