@@ -91,7 +91,7 @@ public final class CantonProofVerifier {
     private static final int BUNDLE_OPENING_INDEX = 1;
     private static final int BUNDLE_CREATED_INDEX_INDEX = 2;
     private static final int BUNDLE_MEDIATOR_SET_INDEX = 3;
-    private static final int BUNDLE_ROTATIONS_INDEX = 4;
+    static final int BUNDLE_ROTATIONS_INDEX = 4;
     private static final int BUNDLE_MANIFEST_INDEX = 5;
     private static final int BUNDLE_PAYLOADS_INDEX = 6;
 

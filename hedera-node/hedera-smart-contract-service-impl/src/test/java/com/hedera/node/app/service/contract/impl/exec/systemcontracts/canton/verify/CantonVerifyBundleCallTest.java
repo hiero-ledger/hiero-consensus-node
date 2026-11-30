@@ -26,6 +26,7 @@ import com.hedera.hapi.node.state.clpr.ClprMessageValue;
 import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
 import com.hedera.node.app.service.clpr.ReadableMessageQueueStore;
 import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi;
+import com.hedera.node.app.service.clpr.impl.verifier.Rlp;
 import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonProofException;
 import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonProofVerifier;
 import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonProofVerifier.OutboundLookup;
@@ -33,8 +34,11 @@ import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonSignatureCoun
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.Call.PricedResult;
 import com.hedera.node.app.service.contract.impl.test.exec.systemcontracts.common.CallTestBase;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
+import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.junit.jupiter.api.AfterEach;
@@ -59,6 +63,7 @@ class CantonVerifyBundleCallTest extends CallTestBase {
     private static final byte[] NEW_ANCHOR_ID = {0, 0, 0, 0, 0, 0, 0, 43};
     private static final Bytes APP = Bytes.wrap("app::1220cd");
     private static final long MESSAGE_ID = 5L;
+    private static final int ROTATION_SIGNATURES = 2;
 
     @Mock
     private ReadableMessageQueueStore messageQueueStore;
@@ -110,6 +115,29 @@ class CantonVerifyBundleCallTest extends CallTestBase {
                     .thenReturn(content(metadata()).build());
 
             assertThat(subject().execute(frame).fullResult().gasRequirement()).isEqualTo(BASE_GAS);
+        }
+    }
+
+    @Test
+    void aSignedRotationRaisesTheGasRequirementByTheFeeForEachOfItsTopologySignatureEntries() {
+        signatureCount.when(() -> CantonSignatureCount.ofBundle(any())).thenCallRealMethod();
+        given(frame.getRemainingGas()).willReturn(Long.MAX_VALUE);
+        try (final MockedStatic<CantonProofVerifier> canton = mockStatic(CantonProofVerifier.class)) {
+            canton.when(() -> CantonProofVerifier.verifyBundle(any(), any(), any(), any()))
+                    .thenReturn(content(metadata()).build());
+
+            final long withoutRotation = subject(bundle(Rlp.encodeBytes(new byte[0])))
+                    .execute(frame)
+                    .fullResult()
+                    .gasRequirement();
+            final long withRotation = subject(bundle(rotations(signedTopologyTx())))
+                    .execute(frame)
+                    .fullResult()
+                    .gasRequirement();
+
+            assertThat(withoutRotation).isEqualTo(GAS);
+            assertThat(withRotation).isGreaterThan(withoutRotation);
+            assertThat(withRotation - withoutRotation).isEqualTo(ROTATION_SIGNATURES * GAS_PER_SIGNATURE);
         }
     }
 
@@ -311,8 +339,78 @@ class CantonVerifyBundleCallTest extends CallTestBase {
     }
 
     private CantonVerifyBundleCall subject() {
+        return subject(BUNDLE_PAYLOAD);
+    }
+
+    private CantonVerifyBundleCall subject(final byte[] bundlePayload) {
         return new CantonVerifyBundleCall(
-                mockEnhancement(), gasCalculator, BUNDLE_PAYLOAD, TRUST_ANCHOR, CHANNEL_CONTEXT);
+                mockEnhancement(), gasCalculator, bundlePayload, TRUST_ANCHOR, CHANNEL_CONTEXT);
+    }
+
+    /**
+     * A bundle proof {@code [verdict, opening, createdIndex, mediatorSet, rotations, manifest, payloads]} whose
+     * verdict carries {@link #SIGNATURES} mediator-signature entries; only the shape that the count reads is real.
+     */
+    private static byte[] bundle(final byte[] rotations) {
+        final List<byte[]> entries = new ArrayList<>();
+        for (int i = 0; i < SIGNATURES; ++i) {
+            entries.add(Rlp.encodeList(List.of(
+                    Rlp.encodeBytes(new byte[32]), Rlp.encodeBytes(new byte[64]), Rlp.encodeBytes(new byte[0]))));
+        }
+        final byte[] verdict = Rlp.encodeList(List.of(Rlp.encodeBytes(new byte[] {1}), Rlp.encodeList(entries)));
+        final byte[] filler = Rlp.encodeBytes(new byte[] {1});
+        return Rlp.encodeList(List.of(verdict, filler, filler, filler, rotations, filler, filler));
+    }
+
+    /** Bundle rotations {@code [ownerSet, [[signedTopologyTransaction, signerKeys, mediatorUid]]]}. */
+    private static byte[] rotations(final byte[] signedTx) {
+        final byte[] empty = Rlp.encodeBytes(new byte[0]);
+        final byte[] rotation = Rlp.encodeList(List.of(Rlp.encodeBytes(signedTx), empty, empty));
+        return Rlp.encodeList(List.of(Rlp.encodeBytes(new byte[] {1}), Rlp.encodeList(List.of(rotation))));
+    }
+
+    /**
+     * A Canton signed topology transaction, {@code UntypedVersionedMessage{1: SignedTopologyTransaction, 2: 30}},
+     * with {@link #ROTATION_SIGNATURES} signature entries {@code Signature{2: signature, 3: fingerprint}}.
+     */
+    private static byte[] signedTopologyTx() {
+        final byte[] mapping = lenField(17, new byte[] {1});
+        final byte[] tx = versioned(concat(concat(varintField(1, 1), varintField(2, 1)), lenField(3, mapping)));
+        byte[] signed = lenField(1, tx);
+        for (int i = 0; i < ROTATION_SIGNATURES; ++i) {
+            final byte[] fingerprint = ("1220" + String.format("%064x", i + 1)).getBytes();
+            signed = concat(signed, lenField(2, concat(lenField(2, new byte[64]), lenField(3, fingerprint))));
+        }
+        return versioned(signed);
+    }
+
+    /** {@code UntypedVersionedMessage{1: data, 2: 30}}. */
+    private static byte[] versioned(final byte[] data) {
+        return concat(lenField(1, data), varintField(2, 30));
+    }
+
+    private static byte[] lenField(final int number, final byte[] value) {
+        final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeVarint(out, ((long) number << 3) | 2);
+        writeVarint(out, value.length);
+        out.writeBytes(value);
+        return out.toByteArray();
+    }
+
+    private static byte[] varintField(final int number, final long value) {
+        final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeVarint(out, (long) number << 3);
+        writeVarint(out, value);
+        return out.toByteArray();
+    }
+
+    private static void writeVarint(final ByteArrayOutputStream out, final long value) {
+        long v = value;
+        while ((v & ~0x7fL) != 0) {
+            out.write((int) ((v & 0x7f) | 0x80));
+            v >>>= 7;
+        }
+        out.write((int) v);
     }
 
     private static ClprQueueMetadata metadata() {
