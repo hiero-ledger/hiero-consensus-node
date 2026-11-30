@@ -5,7 +5,7 @@ import static com.hedera.node.app.blocks.impl.BoundaryStateChangeListener.single
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.ENDPOINT_MANIFEST_CONSTRUCTION_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.ENDPOINT_MANIFEST_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.LEDGER_CONFIGURATION_STATE_ID;
-import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_INDEX_STATE_ID;
+import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_SEQUENCE_STATE_ID;
 import static com.swirlds.state.StateChangeListener.StateType.MAP;
 import static com.swirlds.state.StateChangeListener.StateType.QUEUE;
 import static com.swirlds.state.StateChangeListener.StateType.SINGLETON;
@@ -113,7 +113,7 @@ public class ImmediateStateChangeListener implements StateChangeListener {
         return stateId == LEDGER_CONFIGURATION_STATE_ID
                 || stateId == ENDPOINT_MANIFEST_STATE_ID
                 || stateId == ENDPOINT_MANIFEST_CONSTRUCTION_STATE_ID
-                || stateId == CHANNEL_INDEX_STATE_ID;
+                || stateId == CHANNEL_SEQUENCE_STATE_ID;
     }
 
     @Override

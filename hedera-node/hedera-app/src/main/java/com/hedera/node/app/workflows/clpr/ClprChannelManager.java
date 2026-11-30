@@ -30,7 +30,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -50,9 +49,8 @@ import org.hiero.base.concurrent.throttle.RateLimitedLogger;
  * <p>State is read from the latest immutable state via the state accessor.
  * All writes happen through standard consensus (submitBundle HAPI transaction).
  *
- * <p>The registry of Channels to sync is in-memory. The {@code CHANNELS} state cannot be enumerated, so
- * {@link #start()} rebuilds the registry from the channel index in state
- * ({@link ReadableChannelStore#syncableChannelIds()}); after that, handlers report Channels that activate or close.
+ * <p>The registry of Channels to sync is in-memory; {@link #start()} rebuilds it from state, and handlers then report
+ * Channels that activate or close.
  */
 @Singleton
 public class ClprChannelManager implements ClprChannelLifecycle {
@@ -77,8 +75,8 @@ public class ClprChannelManager implements ClprChannelLifecycle {
 
     private volatile boolean started = false;
 
-    /** Whether a channel index read is scheduled and has not started yet; at most one is pending at a time. */
-    private final AtomicBoolean indexReadPending = new AtomicBoolean();
+    /** Consecutive failed channel index reads; reset when a read succeeds. Only used on the sync scheduler. */
+    private int failedIndexReads = 0;
 
     /** Per-channel outbound sync timers, used to cancel ticks on channel close or re-activation. */
     private final Map<Bytes, ScheduledFuture<?>> channelSyncFutures = new ConcurrentHashMap<>();
@@ -121,12 +119,12 @@ public class ClprChannelManager implements ClprChannelLifecycle {
     }
 
     /**
-     * Starts the sync orchestration loop, or catches it up if it already runs. Called each time the platform
-     * becomes active, including after a reconnect with no intervening {@link #stop()}.
+     * Starts the sync orchestration loop. Called each time the platform becomes active; only the first call has an
+     * effect, as handlers keep reporting Channels that activate or close while the platform is not active. A reconnect
+     * builds a new manager.
      *
-     * <p>Each call registers every Channel in the channel index of the latest state. After a restart, Channels
-     * that were already syncable never re-trigger {@link #onChannelActivated}; and after a reconnect, this node never
-     * handled the activations it missed. Without this, neither kind of Channel would ever sync again.
+     * <p>Registers every Channel in the channel index of the latest state. After a restart or a reconnect, Channels
+     * that are already syncable never re-trigger {@link #onChannelActivated}; without this they would never sync.
      */
     public void start() {
         final var clprConfig = configProvider.getConfiguration().getConfigData(ClprConfig.class);
@@ -134,16 +132,13 @@ public class ClprChannelManager implements ClprChannelLifecycle {
             logger.info("CLPR is disabled, sync orchestrator will not start");
             return;
         }
-        final boolean firstStart = !started;
+        if (started) {
+            return;
+        }
         started = true;
-        scheduleKnownChannelTicks();
         // Read the channel index on the sync scheduler, not on the platform status thread that calls start()
-        if (indexReadPending.compareAndSet(false, true)) {
-            scheduler.execute(this::registerIndexedChannels);
-        }
-        if (firstStart) {
-            logger.info("CLPR sync orchestrator started (maxConcurrentSyncs={})", clprConfig.maxConcurrentSyncs());
-        }
+        scheduler.execute(this::registerIndexedChannels);
+        logger.info("CLPR sync orchestrator started (maxConcurrentSyncs={})", clprConfig.maxConcurrentSyncs());
     }
 
     /**
@@ -165,32 +160,39 @@ public class ClprChannelManager implements ClprChannelLifecycle {
      * {@link #INDEX_READ_RETRY_DELAY_MS}, until a read succeeds or the manager stops.
      */
     void registerIndexedChannels() {
-        // A start() from now on schedules another read, of the then latest state
-        indexReadPending.set(false);
         if (!started) {
             return;
         }
         try (final var wrappedState = stateAccessor.get()) {
             final var state = wrappedState == null ? null : wrappedState.get();
             if (state != null) {
-                final var channelIds = new ReadableStoreFactoryImpl(state)
-                        .readableStore(ReadableChannelStore.class)
-                        .syncableChannelIds();
+                final var channelStore = new ReadableStoreFactoryImpl(state).readableStore(ReadableChannelStore.class);
+                final var channelIds = channelStore.syncableChannelIds();
                 int registered = 0;
                 for (final var channelId : channelIds) {
                     if (knownChannelIds.add(channelId)) {
                         registered++;
                     }
                 }
-                logger.info("CLPR registered {} of {} indexed channel(s)", registered, channelIds.size());
+                logger.info(
+                        "CLPR registered {} of {} indexed channel(s), last index number {}, after {} failed read(s)",
+                        registered,
+                        channelIds.size(),
+                        channelStore.lastIndexNum(),
+                        failedIndexReads);
+                failedIndexReads = 0;
                 scheduleKnownChannelTicks();
                 return;
             }
         } catch (final Exception e) {
             indexReadFailureLogger.warn(
-                    MarkerManager.getMarker("CLPR"), "Failed to read the CLPR channel index; will retry", e);
+                    MarkerManager.getMarker("CLPR"),
+                    "Failed to read the CLPR channel index ({} consecutive failure(s)); will retry",
+                    failedIndexReads + 1,
+                    e);
         }
-        if (started && !scheduler.isShutdown() && indexReadPending.compareAndSet(false, true)) {
+        failedIndexReads++;
+        if (started && !scheduler.isShutdown()) {
             scheduler.schedule(this::registerIndexedChannels, INDEX_READ_RETRY_DELAY_MS, TimeUnit.MILLISECONDS);
         }
     }

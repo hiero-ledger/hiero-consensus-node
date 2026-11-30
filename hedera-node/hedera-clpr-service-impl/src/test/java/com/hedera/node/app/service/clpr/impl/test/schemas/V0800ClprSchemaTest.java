@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.service.clpr.impl.test.schemas;
 
-import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_INDEX_KEY;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_INDEX_NUMS_KEY;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_INDEX_NUMS_STATE_ID;
-import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_INDEX_STATE_ID;
+import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_SEQUENCE_KEY;
+import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_SEQUENCE_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.INDEXED_CHANNELS_KEY;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.INDEXED_CHANNELS_STATE_ID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hedera.hapi.node.base.SemanticVersion;
-import com.hedera.hapi.node.state.clpr.ClprChannelIndex;
+import com.hedera.hapi.node.state.clpr.ClprChannelSequence;
 import com.hedera.hapi.node.state.primitives.ProtoBytes;
 import com.hedera.hapi.node.state.primitives.ProtoLong;
 import com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema;
@@ -34,12 +34,12 @@ class V0800ClprSchemaTest {
         final var definitions = subject.statesToCreate().stream()
                 .collect(Collectors.toMap(StateDefinition::stateId, Function.identity()));
         assertThat(definitions)
-                .containsOnlyKeys(CHANNEL_INDEX_STATE_ID, INDEXED_CHANNELS_STATE_ID, CHANNEL_INDEX_NUMS_STATE_ID);
+                .containsOnlyKeys(CHANNEL_SEQUENCE_STATE_ID, INDEXED_CHANNELS_STATE_ID, CHANNEL_INDEX_NUMS_STATE_ID);
 
-        final var index = definitions.get(CHANNEL_INDEX_STATE_ID);
-        assertThat(index.stateKey()).isEqualTo(CHANNEL_INDEX_KEY);
+        final var index = definitions.get(CHANNEL_SEQUENCE_STATE_ID);
+        assertThat(index.stateKey()).isEqualTo(CHANNEL_SEQUENCE_KEY);
         assertThat(index.singleton()).isTrue();
-        assertThat(index.valueCodec()).isEqualTo(ClprChannelIndex.PROTOBUF);
+        assertThat(index.valueCodec()).isEqualTo(ClprChannelSequence.PROTOBUF);
 
         final var indexedChannels = definitions.get(INDEXED_CHANNELS_STATE_ID);
         assertThat(indexedChannels.stateKey()).isEqualTo(INDEXED_CHANNELS_KEY);

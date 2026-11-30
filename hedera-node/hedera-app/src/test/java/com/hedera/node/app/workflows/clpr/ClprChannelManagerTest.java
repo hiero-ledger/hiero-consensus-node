@@ -2,7 +2,7 @@
 package com.hedera.node.app.workflows.clpr;
 
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CHANNELS_STATE_ID;
-import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_INDEX_STATE_ID;
+import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_SEQUENCE_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.INDEXED_CHANNELS_STATE_ID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -29,7 +29,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.hedera.hapi.node.state.clpr.ClprChannel;
-import com.hedera.hapi.node.state.clpr.ClprChannelIndex;
+import com.hedera.hapi.node.state.clpr.ClprChannelSequence;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
 import com.hedera.hapi.node.state.clpr.ClprEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
@@ -139,19 +139,17 @@ class ClprChannelManagerTest {
         @Test
         @DisplayName("is idempotent — a second call schedules no additional tasks")
         void startIsIdempotent() {
-            givenLatestStates(clprStatesIndexing());
-            // A channel tracked before start() gets its sync tick scheduled by start()
-            subject.onChannelActivated(CHANNEL_ID_1);
+            givenLatestStates(clprStatesIndexing(CHANNEL_ID_1));
             subject.start();
             assertTrue(subject.started());
             final var executor = (ScheduledThreadPoolExecutor) subject.scheduler();
-            final var tick = subject.syncTickFuture(CHANNEL_ID_1);
-            assertNotNull(tick);
             await().atMost(Duration.ofSeconds(1))
-                    .until(() -> executor.getQueue().size() == 1);
+                    .until(() -> subject.syncTickFuture(CHANNEL_ID_1) != null
+                            && executor.getQueue().size() == 1);
+            final var tick = subject.syncTickFuture(CHANNEL_ID_1);
 
-            // The platform can re-reach ACTIVE with no intervening stop() (e.g. after a reconnect);
-            // the guard must make the re-entry a no-op rather than leak a duplicate tick.
+            // The platform can become active again with no intervening stop() (ACTIVE -> CHECKING -> ACTIVE);
+            // the guard must make the re-entry a no-op rather than read the index again or leak a duplicate tick.
             subject.start();
 
             assertTrue(subject.started());
@@ -221,15 +219,15 @@ class ClprChannelManagerTest {
         @Test
         @DisplayName("start() schedules ticks for channels that activated before it started")
         void startSchedulesTicksForPreStartChannels() {
+            givenLatestStates(clprStatesIndexing());
             // Activation happens first, while the orchestrator is not yet started.
             subject.onChannelActivated(CHANNEL_ID_1);
             assertNull(subject.syncTickFuture(CHANNEL_ID_1));
 
             subject.start();
 
-            assertNotNull(
-                    subject.syncTickFuture(CHANNEL_ID_1),
-                    "Expected start() to schedule a tick for the pre-start channel");
+            // Scheduled once the channel index is read on the sync scheduler
+            await().atMost(Duration.ofSeconds(1)).until(() -> subject.syncTickFuture(CHANNEL_ID_1) != null);
         }
     }
 
@@ -482,24 +480,7 @@ class ClprChannelManagerTest {
         }
 
         @Test
-        @DisplayName("a repeated start() picks up newly indexed channels and keeps existing ticks")
-        void repeatedStartPicksUpNewlyIndexedChannels() {
-            final var state = givenLatestStates(clprStatesIndexing(CHANNEL_ID_1));
-            subject.start();
-            await().atMost(Duration.ofSeconds(1)).until(() -> subject.syncTickFuture(CHANNEL_ID_1) != null);
-            final var tick = subject.syncTickFuture(CHANNEL_ID_1);
-
-            // E.g. the platform becomes active again after a reconnect, with no stop() in between
-            given(state.getReadableStates(ClprService.NAME)).willReturn(clprStatesIndexing(CHANNEL_ID_1, CHANNEL_ID_2));
-            subject.start();
-
-            await().atMost(Duration.ofSeconds(1)).until(() -> subject.syncTickFuture(CHANNEL_ID_2) != null);
-            assertSame(tick, subject.syncTickFuture(CHANNEL_ID_1));
-            assertFalse(tick.isCancelled());
-        }
-
-        @Test
-        @DisplayName("start() with an unreadable channel index still starts and schedules activated channels")
+        @DisplayName("start() with an unreadable channel index still starts and keeps activated channels")
         void startWithUnreadableIndexStillStarts() {
             subject.onChannelActivated(CHANNEL_ID_1);
             final var state = givenLatestStates(clprStatesIndexing());
@@ -508,7 +489,6 @@ class ClprChannelManagerTest {
             subject.start();
 
             assertTrue(subject.started());
-            assertNotNull(subject.syncTickFuture(CHANNEL_ID_1));
             verify(state, timeout(1000)).getReadableStates(ClprService.NAME);
             assertThat(subject.knownChannelsIds()).containsExactly(CHANNEL_ID_1);
         }
@@ -560,13 +540,13 @@ class ClprChannelManagerTest {
             indexedChannels.value(new ProtoLong(i + 1), new ProtoBytes(channelIds[i]));
         }
         final var index =
-                ClprChannelIndex.newBuilder().lastIndexNum(channelIds.length).build();
+                ClprChannelSequence.newBuilder().lastIndexNum(channelIds.length).build();
         return MapReadableStates.builder()
                 .state(MapReadableKVState.builder(CHANNELS_STATE_ID, "ClprService:CHANNELS")
                         .build())
                 .state(indexedChannels.build())
                 .state(new FunctionReadableSingletonState<>(
-                        CHANNEL_INDEX_STATE_ID, "ClprService:CHANNEL_INDEX", () -> index))
+                        CHANNEL_SEQUENCE_STATE_ID, "ClprService:CHANNEL_SEQUENCE", () -> index))
                 .build();
     }
 

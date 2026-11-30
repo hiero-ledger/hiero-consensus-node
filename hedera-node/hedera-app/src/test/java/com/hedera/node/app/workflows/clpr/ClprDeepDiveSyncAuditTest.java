@@ -127,15 +127,14 @@ class ClprDeepDiveSyncAuditTest {
         @Test
         @DisplayName("is idempotent — a second call schedules no additional tasks")
         void startIsIdempotent() {
-            // A channel tracked before start() gets its sync tick scheduled by start()
-            subject.onChannelActivated(CHANNEL_ID_1);
             subject.start();
+            subject.onChannelActivated(CHANNEL_ID_1);
             assertTrue(subject.started());
             final var executor = (ScheduledThreadPoolExecutor) subject.scheduler();
             final var tick = subject.syncTickFuture(CHANNEL_ID_1);
             assertNotNull(tick);
 
-            // The platform can re-reach ACTIVE with no intervening stop() (e.g. after a reconnect);
+            // The platform can become active again with no intervening stop() (ACTIVE -> CHECKING -> ACTIVE);
             // the guard must make the re-entry a no-op rather than leak a duplicate tick.
             subject.start();
 
@@ -202,20 +201,6 @@ class ClprDeepDiveSyncAuditTest {
 
             assertThat(subject.knownChannelsIds()).contains(CHANNEL_ID_1);
             assertNull(subject.syncTickFuture(CHANNEL_ID_1));
-        }
-
-        @Test
-        @DisplayName("start() schedules ticks for channels that activated before it started")
-        void startSchedulesTicksForPreStartChannels() {
-            // Activation happens first, while the orchestrator is not yet started.
-            subject.onChannelActivated(CHANNEL_ID_1);
-            assertNull(subject.syncTickFuture(CHANNEL_ID_1));
-
-            subject.start();
-
-            assertNotNull(
-                    subject.syncTickFuture(CHANNEL_ID_1),
-                    "Expected start() to schedule a tick for the pre-start channel");
         }
     }
 

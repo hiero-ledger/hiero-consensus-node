@@ -38,4 +38,11 @@ public interface ReadableChannelStore {
      */
     @NonNull
     List<Bytes> syncableChannelIds();
+
+    /**
+     * Gets the last index number issued to a syncable channel, or 0 if none.
+     *
+     * @return the last index number issued
+     */
+    long lastIndexNum();
 }

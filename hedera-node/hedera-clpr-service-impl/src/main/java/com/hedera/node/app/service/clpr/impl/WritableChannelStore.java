@@ -4,7 +4,7 @@ package com.hedera.node.app.service.clpr.impl;
 import static java.util.Objects.requireNonNull;
 
 import com.hedera.hapi.node.state.clpr.ClprChannel;
-import com.hedera.hapi.node.state.clpr.ClprChannelIndex;
+import com.hedera.hapi.node.state.clpr.ClprChannelSequence;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
 import com.hedera.hapi.node.state.primitives.ProtoBytes;
 import com.hedera.hapi.node.state.primitives.ProtoLong;
@@ -38,8 +38,8 @@ public class WritableChannelStore extends ReadableChannelStoreImpl {
     }
 
     @Override
-    protected WritableSingletonState<ClprChannelIndex> channelIndexState() {
-        return super.channelIndexState();
+    protected WritableSingletonState<ClprChannelSequence> channelSequenceState() {
+        return super.channelSequenceState();
     }
 
     @Override
@@ -96,8 +96,8 @@ public class WritableChannelStore extends ReadableChannelStoreImpl {
      */
     private void addIndexEntries(@NonNull final ProtoBytes channelId) {
         final var indexNum = new ProtoLong(lastIndexNum() + 1);
-        channelIndexState()
-                .put(ClprChannelIndex.newBuilder()
+        channelSequenceState()
+                .put(ClprChannelSequence.newBuilder()
                         .lastIndexNum(indexNum.value())
                         .build());
         indexedChannelsState().put(indexNum, channelId);

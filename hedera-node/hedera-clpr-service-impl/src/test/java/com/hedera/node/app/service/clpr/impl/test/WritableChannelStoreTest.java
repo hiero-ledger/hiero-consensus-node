@@ -3,25 +3,20 @@ package com.hedera.node.app.service.clpr.impl.test;
 
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CHANNELS_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_INDEX_NUMS_STATE_ID;
-import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_INDEX_STATE_ID;
+import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_SEQUENCE_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.INDEXED_CHANNELS_STATE_ID;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.lenient;
 
 import com.hedera.hapi.node.state.clpr.ClprChannel;
-import com.hedera.hapi.node.state.clpr.ClprChannelIndex;
+import com.hedera.hapi.node.state.clpr.ClprChannelSequence;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
 import com.hedera.hapi.node.state.primitives.ProtoBytes;
 import com.hedera.hapi.node.state.primitives.ProtoLong;
-import com.hedera.node.app.service.clpr.impl.ReadableChannelStoreImpl;
 import com.hedera.node.app.service.clpr.impl.WritableChannelStore;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
-import com.swirlds.state.spi.ReadableStates;
 import com.swirlds.state.spi.WritableStates;
-import com.swirlds.state.test.fixtures.FunctionReadableSingletonState;
 import com.swirlds.state.test.fixtures.FunctionWritableSingletonState;
-import com.swirlds.state.test.fixtures.MapReadableKVState;
 import com.swirlds.state.test.fixtures.MapWritableKVState;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,7 +29,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
-class ChannelStoreTest {
+class WritableChannelStoreTest {
     private static final Bytes CHANNEL_ID_1 = Bytes.wrap(new byte[32]);
     private static final Bytes CHANNEL_ID_2 = Bytes.wrap(
             new byte[] {2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2
@@ -43,12 +38,9 @@ class ChannelStoreTest {
     @Mock
     private WritableStates writableStates;
 
-    @Mock
-    private ReadableStates readableStates;
+    private final AtomicReference<ClprChannelSequence> sequence = new AtomicReference<>();
 
-    private final AtomicReference<ClprChannelIndex> index = new AtomicReference<>();
-
-    private FunctionWritableSingletonState<ClprChannelIndex> indexState;
+    private FunctionWritableSingletonState<ClprChannelSequence> sequenceState;
 
     private MapWritableKVState<ProtoBytes, ClprChannel> channels;
 
@@ -65,11 +57,11 @@ class ChannelStoreTest {
         lenient()
                 .when(writableStates.<ProtoBytes, ClprChannel>get(CHANNELS_STATE_ID))
                 .thenReturn(channels);
-        indexState = new FunctionWritableSingletonState<>(
-                CHANNEL_INDEX_STATE_ID, "ClprService:CHANNEL_INDEX", index::get, index::set);
+        sequenceState = new FunctionWritableSingletonState<>(
+                CHANNEL_SEQUENCE_STATE_ID, "ClprService:CHANNEL_SEQUENCE", sequence::get, sequence::set);
         lenient()
-                .when(writableStates.<ClprChannelIndex>getSingleton(CHANNEL_INDEX_STATE_ID))
-                .thenReturn(indexState);
+                .when(writableStates.<ClprChannelSequence>getSingleton(CHANNEL_SEQUENCE_STATE_ID))
+                .thenReturn(sequenceState);
         indexedChannels = MapWritableKVState.<ProtoLong, ProtoBytes>builder(
                         INDEXED_CHANNELS_STATE_ID, "ClprService:INDEXED_CHANNELS")
                 .build();
@@ -97,7 +89,7 @@ class ChannelStoreTest {
         subject.put(channel(CHANNEL_ID_1, ClprChannelStatus.PENDING));
 
         assertThat(subject.syncableChannelIds()).isEmpty();
-        assertThat(indexState.isModified()).isFalse();
+        assertThat(sequenceState.isModified()).isFalse();
         assertThat(indexNumOf(CHANNEL_ID_1)).isZero();
     }
 
@@ -111,8 +103,8 @@ class ChannelStoreTest {
         assertThat(subject.syncableChannelIds()).containsExactly(CHANNEL_ID_2, CHANNEL_ID_1);
         assertThat(indexNumOf(CHANNEL_ID_2)).isEqualTo(1L);
         assertThat(indexNumOf(CHANNEL_ID_1)).isEqualTo(2L);
-        indexState.commit();
-        assertThat(index.get().lastIndexNum()).isEqualTo(2L);
+        sequenceState.commit();
+        assertThat(sequence.get().lastIndexNum()).isEqualTo(2L);
     }
 
     @ParameterizedTest
@@ -122,7 +114,7 @@ class ChannelStoreTest {
     @DisplayName("rewriting a syncable channel keeps its index number and leaves the index untouched")
     void syncableRewriteKeepsIndexNum(final ClprChannelStatus status) {
         subject.put(channel(CHANNEL_ID_1, ClprChannelStatus.ACTIVE));
-        indexState.commit();
+        sequenceState.commit();
         indexedChannels.commit();
         indexNums.commit();
 
@@ -130,7 +122,7 @@ class ChannelStoreTest {
 
         assertThat(indexNumOf(CHANNEL_ID_1)).isEqualTo(1L);
         assertThat(subject.syncableChannelIds()).containsExactly(CHANNEL_ID_1);
-        assertThat(indexState.isModified()).isFalse();
+        assertThat(sequenceState.isModified()).isFalse();
         assertThat(indexedChannels.modifiedKeys()).isEmpty();
         assertThat(indexNums.modifiedKeys()).isEmpty();
     }
@@ -174,7 +166,7 @@ class ChannelStoreTest {
         subject.remove(CHANNEL_ID_1);
 
         assertThat(subject.getChannel(CHANNEL_ID_1)).isNull();
-        assertThat(indexState.isModified()).isFalse();
+        assertThat(sequenceState.isModified()).isFalse();
         assertThat(indexedChannels.modifiedKeys()).isEmpty();
         assertThat(indexNums.modifiedKeys()).isEmpty();
     }
@@ -189,29 +181,6 @@ class ChannelStoreTest {
 
         assertThat(indexNumOf(CHANNEL_ID_1)).isEqualTo(1L);
         assertThat(subject.syncableChannelIds()).containsExactly(CHANNEL_ID_1);
-    }
-
-    @Test
-    @DisplayName("the readable store reads every indexed channel up to the last index number, skipping gaps")
-    void readableStoreReadsIndexedChannels() {
-        given(readableStates.<ProtoBytes, ClprChannel>get(CHANNELS_STATE_ID))
-                .willReturn(
-                        MapReadableKVState.<ProtoBytes, ClprChannel>builder(CHANNELS_STATE_ID, "ClprService:CHANNELS")
-                                .build());
-        given(readableStates.<ClprChannelIndex>getSingleton(CHANNEL_INDEX_STATE_ID))
-                .willReturn(new FunctionReadableSingletonState<>(
-                        CHANNEL_INDEX_STATE_ID,
-                        "ClprService:CHANNEL_INDEX",
-                        () -> ClprChannelIndex.newBuilder().lastIndexNum(3L).build()));
-        given(readableStates.<ProtoLong, ProtoBytes>get(INDEXED_CHANNELS_STATE_ID))
-                .willReturn(MapReadableKVState.<ProtoLong, ProtoBytes>builder(
-                                INDEXED_CHANNELS_STATE_ID, "ClprService:INDEXED_CHANNELS")
-                        .value(new ProtoLong(1L), new ProtoBytes(CHANNEL_ID_2))
-                        .value(new ProtoLong(3L), new ProtoBytes(CHANNEL_ID_1))
-                        .build());
-
-        assertThat(new ReadableChannelStoreImpl(readableStates).syncableChannelIds())
-                .containsExactly(CHANNEL_ID_2, CHANNEL_ID_1);
     }
 
     private long indexNumOf(final Bytes channelId) {

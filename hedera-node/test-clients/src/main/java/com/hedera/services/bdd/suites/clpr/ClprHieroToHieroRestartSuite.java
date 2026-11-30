@@ -37,7 +37,7 @@ import org.junit.jupiter.api.*;
  * runtime-only — they are not part of consensus state, so they are empty after a node restart, and
  * an already-ACTIVE channel never re-triggers {@code onChannelActivated}. Because the
  * {@code CHANNELS} key/value state cannot be iterated, the orchestrator rebuilds the registry on
- * startup from the channel index singleton in state, which lists every channel that is neither
+ * startup from the channel index in state, which lists every channel that is neither
  * PENDING nor CLOSED.
  *
  * <p>This suite exercises several restart paths end to end across two subprocess ledgers:

@@ -3,12 +3,12 @@ package com.hedera.node.app.service.clpr.impl;
 
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CHANNELS_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_INDEX_NUMS_STATE_ID;
-import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_INDEX_STATE_ID;
+import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_SEQUENCE_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.INDEXED_CHANNELS_STATE_ID;
 import static java.util.Objects.requireNonNull;
 
 import com.hedera.hapi.node.state.clpr.ClprChannel;
-import com.hedera.hapi.node.state.clpr.ClprChannelIndex;
+import com.hedera.hapi.node.state.clpr.ClprChannelSequence;
 import com.hedera.hapi.node.state.primitives.ProtoBytes;
 import com.hedera.hapi.node.state.primitives.ProtoLong;
 import com.hedera.node.app.service.clpr.ReadableChannelStore;
@@ -29,7 +29,7 @@ public class ReadableChannelStoreImpl implements ReadableChannelStore {
     /** The underlying data storage class that holds channel data. */
     private final ReadableKVState<ProtoBytes, ClprChannel> channelState;
 
-    /** The states holding the channel index and its maps, which are only looked up when they are used. */
+    /** The states holding the channel sequence and the index maps, which are only looked up when they are used. */
     private final ReadableStates states;
 
     /**
@@ -71,18 +71,14 @@ public class ReadableChannelStoreImpl implements ReadableChannelStore {
         return channelIds;
     }
 
-    /**
-     * Returns the last index number issued to a syncable channel, or 0 if none.
-     *
-     * @return the last index number issued
-     */
-    protected long lastIndexNum() {
-        final var index = channelIndexState().get();
-        return index == null ? 0L : index.lastIndexNum();
+    @Override
+    public long lastIndexNum() {
+        final var sequence = channelSequenceState().get();
+        return sequence == null ? 0L : sequence.lastIndexNum();
     }
 
-    protected <T extends ReadableSingletonState<ClprChannelIndex>> T channelIndexState() {
-        return (T) states.<ClprChannelIndex>getSingleton(CHANNEL_INDEX_STATE_ID);
+    protected <T extends ReadableSingletonState<ClprChannelSequence>> T channelSequenceState() {
+        return (T) states.<ClprChannelSequence>getSingleton(CHANNEL_SEQUENCE_STATE_ID);
     }
 
     protected <T extends ReadableKVState<ProtoLong, ProtoBytes>> T indexedChannelsState() {
