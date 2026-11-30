@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.event.intake.impl;
 
-import static org.hiero.consensus.model.hashgraph.ConsensusConstants.ROUND_FIRST;
-import static org.hiero.consensus.model.test.fixtures.roster.RosterWrapperHistoryFactory.createRosterWrapperHistory;
 import static org.hiero.consensus.wiring.framework.wires.SolderType.INJECT;
 
 import java.util.Map;
@@ -50,7 +48,8 @@ import org.openjdk.jmh.annotations.Warmup;
  * <p>The intake runs on the {@link NodeContext} as in production, with its event pipeline tracker and the latency
  * gauges. In production, gossip counts every event it hands to the intake in the {@link DefaultIntakeEventCounter},
  * the intake takes out the events it drops, and the shadowgraph the rest. The benchmark has neither gossip nor a
- * shadowgraph, so every replay gets a new counter that holds just the events the intake is expected to drop.
+ * shadowgraph, so before every replay it adds to the context's empty counter just the events the intake is expected to
+ * drop.
  *
  * <p>After every replay, the benchmark checks that no pipeline thread threw, that the expected number of received
  * events left the intake, and that the intake dropped the expected number of events from each node. The recording
@@ -93,6 +92,8 @@ public class IntakePipelineBenchmark {
     /**
      * The number of received events the intake drops in a replay, by the node that sent them. If the intake drops more
      * events from a node, the counter throws on a pipeline thread, which fails the replay.
+     *
+     * <p>Currently, we do not expect any drops, but this will change for instance when we start to replay duplicates.
      */
     private static final Map<NodeId, Integer> EXPECTED_DROPS = Map.of();
 
@@ -106,9 +107,6 @@ public class IntakePipelineBenchmark {
     /** The context the event intake of the current replay runs on. */
     private NodeContext context;
 
-    /** The intake event counter of the current replay. It holds only the events the intake is expected to drop. */
-    private DefaultIntakeEventCounter intakeEventCounter;
-
     /** Replays the recording into the intake of the current replay and records the latencies. */
     private PipelineTimer timer;
 
@@ -121,18 +119,17 @@ public class IntakePipelineBenchmark {
     }
 
     /**
-     * Builds a new node for the replay: a context, a counter holding the events the intake is expected to drop, the
+     * Builds a new node for the replay: a context whose counter holds the events the intake is expected to drop, the
      * intake as in production, and the timer; then starts the node and prepares fresh copies of the events. This
      * method is called once per invocation.
      */
     @Setup(Level.Invocation)
     public void prepareInvocation() {
-        context = NodeContext.create(recordedNode.nodeId());
+        context = NodeContext.create(recordedNode.nodeId(), recordedNode.roster());
 
-        intakeEventCounter = new DefaultIntakeEventCounter(recordedNode.roster());
         EXPECTED_DROPS.forEach((sender, drops) -> {
             for (int i = 0; i < drops; i++) {
-                intakeEventCounter.eventEnteredIntakePipeline(sender);
+                context.intakeEventCounter().eventEnteredIntakePipeline(sender);
             }
         });
 
@@ -142,8 +139,8 @@ public class IntakePipelineBenchmark {
                 context.configuration(),
                 context.metrics(),
                 context.time(),
-                createRosterWrapperHistory(ROUND_FIRST, recordedNode.roster()),
-                intakeEventCounter,
+                context.rosterHistory(),
+                context.intakeEventCounter(),
                 context.transactionLimits(),
                 context.eventPipelineTracker());
 
@@ -187,7 +184,7 @@ public class IntakePipelineBenchmark {
             throw new IllegalStateException("Expected " + EXPECTED_ARRIVALS + " arrivals, but got " + timer.arrivals());
         }
         for (final NodeId nodeId : recordedNode.roster().nodeIds()) {
-            if (intakeEventCounter.hasUnprocessedEvents(nodeId)) {
+            if (context.intakeEventCounter().hasUnprocessedEvents(nodeId)) {
                 throw new IllegalStateException("The intake dropped fewer events from " + nodeId + " than expected");
             }
         }

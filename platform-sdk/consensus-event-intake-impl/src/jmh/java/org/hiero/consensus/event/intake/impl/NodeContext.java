@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.event.intake.impl;
 
+import static org.hiero.consensus.model.hashgraph.ConsensusConstants.ROUND_FIRST;
+import static org.hiero.consensus.model.test.fixtures.roster.RosterWrapperHistoryFactory.createRosterWrapperHistory;
+
 import com.swirlds.base.time.Time;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
@@ -10,6 +13,8 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ScheduledExecutorService;
 import org.hiero.base.concurrent.ExecutorFactory;
 import org.hiero.consensus.benchmark.tools.pipeline.UncaughtExceptionCollector;
+import org.hiero.consensus.event.DefaultIntakeEventCounter;
+import org.hiero.consensus.event.IntakeEventCounter;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.TransactionLimits;
 import org.hiero.consensus.metrics.config.MetricsConfig;
@@ -17,15 +22,18 @@ import org.hiero.consensus.metrics.platform.DefaultPlatformMetrics;
 import org.hiero.consensus.metrics.platform.MetricKeyRegistry;
 import org.hiero.consensus.metrics.platform.PlatformMetricsFactoryImpl;
 import org.hiero.consensus.metrics.statistics.EventPipelineTracker;
+import org.hiero.consensus.model.roster.RosterWrapper;
+import org.hiero.consensus.model.roster.RosterWrapperHistory;
 import org.hiero.consensus.wiring.framework.WiringConfig;
 import org.hiero.consensus.wiring.framework.model.WiringModel;
 import org.hiero.consensus.wiring.framework.model.WiringModelBuilder;
 
 /**
  * What the modules of a node run on, set up as in production: the default configuration, the production metrics
- * implementation ({@link DefaultPlatformMetrics}, not started), the system clock, the event pipeline tracker, the
- * transaction limits of the execution layer, and a wiring model on a thread pool of the production size. The exceptions
- * thrown on the pool's threads are collected, so that a benchmark can fail on them.
+ * implementation ({@link DefaultPlatformMetrics}, not started), the system clock, the roster history, the event
+ * pipeline tracker, the intake event counter, the transaction limits of the execution layer, and a wiring model on a
+ * thread pool of the production size. The exceptions thrown on the pool's threads are collected, so that a benchmark
+ * can fail on them.
  *
  * <p>A context lives for one replay: a benchmark creates one per replay, initializes its modules on it, attaches its
  * timer, calls {@link #start()}, and calls {@link #stop()} after the replay.
@@ -44,7 +52,9 @@ final class NodeContext {
     private final Configuration configuration;
     private final DefaultPlatformMetrics metrics;
     private final Time time;
+    private final RosterWrapperHistory rosterHistory;
     private final EventPipelineTracker eventPipelineTracker;
+    private final IntakeEventCounter intakeEventCounter;
     private final ScheduledExecutorService metricsExecutor;
     private final ForkJoinPool pool;
     private final WiringModel model;
@@ -54,7 +64,9 @@ final class NodeContext {
             final Configuration configuration,
             final DefaultPlatformMetrics metrics,
             final Time time,
+            final RosterWrapperHistory rosterHistory,
             final EventPipelineTracker eventPipelineTracker,
+            final IntakeEventCounter intakeEventCounter,
             final ScheduledExecutorService metricsExecutor,
             final ForkJoinPool pool,
             final WiringModel model,
@@ -62,7 +74,9 @@ final class NodeContext {
         this.configuration = configuration;
         this.metrics = metrics;
         this.time = time;
+        this.rosterHistory = rosterHistory;
         this.eventPipelineTracker = eventPipelineTracker;
+        this.intakeEventCounter = intakeEventCounter;
         this.metricsExecutor = metricsExecutor;
         this.pool = pool;
         this.model = model;
@@ -73,9 +87,10 @@ final class NodeContext {
      * Creates the context of a node. The wiring model is not started.
      *
      * @param selfId the ID of the node, which the metrics need
+     * @param roster the nodes of the network, active from the first round
      * @return the context
      */
-    static NodeContext create(final NodeId selfId) {
+    static NodeContext create(final NodeId selfId, final RosterWrapper roster) {
         final Configuration configuration = new TestConfigBuilder().getOrCreateConfig();
 
         final MetricsConfig metricsConfig = configuration.getConfigData(MetricsConfig.class);
@@ -88,8 +103,9 @@ final class NodeContext {
                 new PlatformMetricsFactoryImpl(metricsConfig),
                 metricsConfig);
         final Time time = Time.getCurrent();
-        // One tracker per node, as in production: every module registers its stage in it.
+        final RosterWrapperHistory rosterHistory = createRosterWrapperHistory(ROUND_FIRST, roster);
         final EventPipelineTracker eventPipelineTracker = EventPipelineTracker.create(metrics, configuration, time);
+        final IntakeEventCounter intakeEventCounter = new DefaultIntakeEventCounter(roster);
 
         final UncaughtExceptionCollector exceptions = new UncaughtExceptionCollector();
         final WiringConfig wiringConfig = configuration.getConfigData(WiringConfig.class);
@@ -107,7 +123,16 @@ final class NodeContext {
                 .build();
 
         return new NodeContext(
-                configuration, metrics, time, eventPipelineTracker, metricsExecutor, pool, model, exceptions);
+                configuration,
+                metrics,
+                time,
+                rosterHistory,
+                eventPipelineTracker,
+                intakeEventCounter,
+                metricsExecutor,
+                pool,
+                model,
+                exceptions);
     }
 
     /**
@@ -132,10 +157,24 @@ final class NodeContext {
     }
 
     /**
+     * @return the roster history: the roster of the network, active from the first round
+     */
+    RosterWrapperHistory rosterHistory() {
+        return rosterHistory;
+    }
+
+    /**
      * @return the event pipeline tracker of the node, which every module registers its stage in
      */
     EventPipelineTracker eventPipelineTracker() {
         return eventPipelineTracker;
+    }
+
+    /**
+     * @return the intake event counter of the node; it starts empty
+     */
+    IntakeEventCounter intakeEventCounter() {
+        return intakeEventCounter;
     }
 
     /**
