@@ -18,8 +18,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Assertions;
@@ -42,21 +44,40 @@ public final class GasBaseline {
     /** Set to {@code true} to write the snapshots instead of comparing with them. */
     public static final String RECORD_ENV = "GAS_BASELINE_RECORD";
 
+    /**
+     * Enough gas for a system contract call to succeed. Together with one gas limit just below what the system
+     * contract needs, it gives the two cases of each function: the system contract runs out of gas, and the call
+     * succeeds.
+     */
+    public static final long ENOUGH_GAS = 2_000_000L;
+
     private static final String RESOURCE_DIR = "gas-baseline";
     private static final String MODULE_RESOURCE_DIR = "src/main/resources/" + RESOURCE_DIR;
     private static final String MODULE_MARKER_DIR = "src/main/resources";
     private static final String MASKED = "<masked>";
     private static final Pattern MASKED_NUMBERS = Pattern.compile("(\\w*(?:seconds|nanos|Num|nonce)): -?\\d+");
 
+    /** Values of a snapshot that differ from run to run for some functions, and can be masked. */
+    public enum Mask {
+        /** The bytes returned by the call (only their size is kept), for example an address derived from a key. */
+        OUTPUT,
+        /**
+         * The gas values that depend on the call data, which has different zero and non-zero bytes from run to run
+         * (for example when it holds a schedule address or a signature): the remaining gas of the call ({@code gas})
+         * and the gas used and the transfers of the parent record (the fee depends on the gas used). The gas used of
+         * the child records is kept.
+         */
+        CALL_DATA_GAS
+    }
+
     private GasBaseline() {}
 
     /**
-     * When {@code maskOutput} is true, the bytes returned by the call are
-     * masked (only their size is kept). Use it for functions whose output differs from run to run, for example an
-     * address derived from a generated key or an account number.
+     * Same as {@link #snapshotOf(String, String)}, with the given values masked. Use it for functions where those
+     * values differ from run to run.
      */
-    public static HapiSpecOperation snapshotOf(
-            final String txnName, final String baselineName, final boolean maskOutput) {
+    public static HapiSpecOperation snapshotOf(final String txnName, final String baselineName, final Mask... masks) {
+        final Set<Mask> masked = masks.length == 0 ? EnumSet.noneOf(Mask.class) : EnumSet.copyOf(List.of(masks));
         return getTxnRecord(txnName).andAllChildRecords().exposingAllTo(records -> {
             final var nonEmpty = new ArrayList<TransactionRecord>();
             for (final var record : records) {
@@ -69,7 +90,7 @@ public final class GasBaseline {
             if (nonEmpty.isEmpty()) {
                 fail("No record for " + txnName);
             }
-            checkAgainstBaseline(baselineName, render(nonEmpty, maskOutput));
+            checkAgainstBaseline(baselineName, render(nonEmpty, masked));
         });
     }
 
@@ -84,22 +105,34 @@ public final class GasBaseline {
      */
     public static List<SpecOperation> sweep(
             final String baselinePrefix, final long[] gasLimits, final BiFunction<String, Long, SpecOperation> callAt) {
-        return sweep(baselinePrefix, gasLimits, false, callAt);
+        return sweep(baselinePrefix, gasLimits, new Mask[0], callAt);
     }
 
-    /** Same as {@link #sweep(String, long[], BiFunction)}, with the option to mask the output of the call. */
+    /** Same as {@link #sweep(String, long[], BiFunction)}, with the given values masked, see {@link #masking}. */
     public static List<SpecOperation> sweep(
             final String baselinePrefix,
             final long[] gasLimits,
-            final boolean maskOutput,
+            final Mask[] masks,
             final BiFunction<String, Long, SpecOperation> callAt) {
         final var ops = new ArrayList<SpecOperation>();
         for (final long gas : gasLimits) {
             final var name = baselinePrefix + "-" + gas;
             ops.add(callAt.apply(name, gas));
-            ops.add(snapshotOf(name, name, maskOutput));
+            ops.add(snapshotOf(name, name, masks));
         }
         return ops;
+    }
+
+    /** Returns the values to mask in a snapshot. */
+    public static Mask[] masking(final Mask... masks) {
+        return masks;
+    }
+
+    /** Returns the setup operations followed by the case operations, as the array {@code hapiTest} takes. */
+    public static SpecOperation[] withOps(final List<SpecOperation> setup, final List<SpecOperation> cases) {
+        final var all = new ArrayList<>(setup);
+        all.addAll(cases);
+        return all.toArray(SpecOperation[]::new);
     }
 
     private static void checkAgainstBaseline(final String baselineName, final String actual) {
@@ -117,19 +150,20 @@ public final class GasBaseline {
         assertEquals(expected, actual, "Record of '" + baselineName + "' differs from its baseline");
     }
 
-    static String render(final List<TransactionRecord> records, final boolean maskOutput) {
+    static String render(final List<TransactionRecord> records, final Set<Mask> masks) {
         final var sb = new StringBuilder();
         for (int i = 0; i < records.size(); i++) {
             sb.append(i == 0 ? "# parent\n" : "# child " + i + "\n");
             sb.append(MASKED_NUMBERS
-                    .matcher(normalized(records.get(i), maskOutput).toString())
+                    .matcher(normalized(records.get(i), i == 0, masks).toString())
                     .replaceAll("$1: " + MASKED));
             sb.append('\n');
         }
         return sb.toString();
     }
 
-    private static TransactionRecord normalized(final TransactionRecord record, final boolean maskOutput) {
+    private static TransactionRecord normalized(
+            final TransactionRecord record, final boolean isParent, final Set<Mask> masks) {
         final var builder = record.toBuilder()
                 .clearConsensusTimestamp()
                 .clearParentConsensusTimestamp()
@@ -143,7 +177,14 @@ public final class GasBaseline {
             final var normalizedResult = result.toBuilder()
                     .setFunctionParameters(ByteString.copyFrom(
                             new byte[result.getFunctionParameters().size()]));
-            if (maskOutput) {
+            if (masks.contains(Mask.CALL_DATA_GAS)) {
+                normalizedResult.clearGas();
+                if (isParent) {
+                    normalizedResult.clearGasUsed();
+                    builder.clearTransferList();
+                }
+            }
+            if (masks.contains(Mask.OUTPUT)) {
                 normalizedResult.setContractCallResult(ByteString.copyFrom(
                         new byte[result.getContractCallResult().size()]));
             }

@@ -27,6 +27,9 @@ import static com.hedera.services.bdd.suites.HapiSuite.SECP_256K1_SHAPE;
 import static com.hedera.services.bdd.suites.contract.Utils.FunctionType.FUNCTION;
 import static com.hedera.services.bdd.suites.contract.Utils.getABIFor;
 import static com.hedera.services.bdd.suites.contract.Utils.idAsHeadlongAddress;
+import static com.hedera.services.bdd.suites.contract.gasbaseline.GasBaseline.ENOUGH_GAS;
+import static com.hedera.services.bdd.suites.contract.gasbaseline.GasBaseline.masking;
+import static com.hedera.services.bdd.suites.contract.gasbaseline.GasBaseline.withOps;
 import static com.hedera.services.bdd.suites.crypto.AutoAccountUpdateSuite.ALIAS;
 import static com.hedera.services.bdd.suites.crypto.AutoCreateUtils.updateSpecFor;
 
@@ -40,11 +43,11 @@ import com.hedera.services.bdd.junit.HapiTestLifecycle;
 import com.hedera.services.bdd.junit.support.TestLifecycle;
 import com.hedera.services.bdd.spec.SpecOperation;
 import com.hedera.services.bdd.spec.keys.RepeatableKeyGenerator;
+import com.hedera.services.bdd.suites.contract.gasbaseline.GasBaseline.Mask;
 import com.hedera.services.bdd.utils.Signing;
 import com.hederahashgraph.api.proto.java.AccountID;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.math.BigInteger;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
@@ -70,12 +73,6 @@ public class HasGasBaselineTest {
     private static final String ECDSA_KEY = "ecdsaKey";
     private static final String ACCOUNT = "account";
     private static final String SPENDER = "spender";
-
-    /**
-     * Enough gas for the call to succeed. Together with one limit just below what the system contract needs, it
-     * gives the two cases of each function: the system contract runs out of gas, and the call succeeds.
-     */
-    private static final long ENOUGH_GAS = 2_000_000L;
 
     @HapiTest
     final Stream<DynamicTest> isAuthorizedRawEcdsa() {
@@ -160,6 +157,7 @@ public class HasGasBaselineTest {
                 GasBaseline.sweep(
                         "has/hbar-allowance",
                         new long[] {27_000, ENOUGH_GAS},
+                        masking(Mask.CALL_DATA_GAS),
                         (txn, gas) -> doingContextual(spec -> allRunFor(
                                 spec,
                                 contractCall(HRC632_CONTRACT, "hbarAllowanceCall", owner.get(), spender.get())
@@ -182,6 +180,7 @@ public class HasGasBaselineTest {
                 GasBaseline.sweep(
                         "has/hbar-approve",
                         new long[] {735_500, ENOUGH_GAS},
+                        masking(Mask.CALL_DATA_GAS),
                         (txn, gas) -> doingContextual(spec -> allRunFor(
                                 spec,
                                 contractCall(
@@ -203,7 +202,7 @@ public class HasGasBaselineTest {
                 GasBaseline.sweep(
                         "has/get-evm-address-alias",
                         new long[] {26_250, ENOUGH_GAS},
-                        true,
+                        masking(Mask.OUTPUT, Mask.CALL_DATA_GAS),
                         (txn, gas) -> withLongZeroAddress(
                                 ALIAS,
                                 address -> contractCall(HRC632_CONTRACT, "getEvmAddressAliasCall", address)
@@ -219,7 +218,7 @@ public class HasGasBaselineTest {
                 GasBaseline.sweep(
                         "has/get-hedera-account-num-alias",
                         new long[] {26_500, ENOUGH_GAS},
-                        true,
+                        masking(Mask.OUTPUT, Mask.CALL_DATA_GAS),
                         (txn, gas) -> withAddressOfKey(
                                 ALIAS,
                                 address -> contractCall(HRC632_CONTRACT, "getHederaAccountNumAliasCall", address)
@@ -235,6 +234,7 @@ public class HasGasBaselineTest {
                 GasBaseline.sweep(
                         "has/is-valid-alias",
                         new long[] {26_500, ENOUGH_GAS},
+                        masking(Mask.CALL_DATA_GAS),
                         (txn, gas) -> withAddressOfKey(
                                 ALIAS,
                                 address -> contractCall(HRC632_CONTRACT, "isValidAliasCall", address)
@@ -271,11 +271,5 @@ public class HasGasBaselineTest {
                 newKeyNamed(ALIAS).shape(SECP_256K1_SHAPE).generator(new RepeatableKeyGenerator()),
                 cryptoTransfer(tinyBarsFromAccountToAlias(GENESIS, ALIAS, ONE_HUNDRED_HBARS)),
                 doingContextual(spec -> updateSpecFor(spec, ALIAS)));
-    }
-
-    private static SpecOperation[] withOps(final List<SpecOperation> setup, final List<SpecOperation> cases) {
-        final var all = new ArrayList<>(setup);
-        all.addAll(cases);
-        return all.toArray(SpecOperation[]::new);
     }
 }

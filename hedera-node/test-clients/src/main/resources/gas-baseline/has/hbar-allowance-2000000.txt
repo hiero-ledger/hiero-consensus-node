@@ -20,21 +20,6 @@ contractCallResult {
     contractNum: <masked>
   }
   contractCallResult: "\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\026\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\017B@"
-  gasUsed: 28007
-}
-transferList {
-  accountAmounts {
-    accountID {
-      accountNum: <masked>
-    }
-    amount: 1988497
-  }
-  accountAmounts {
-    accountID {
-      accountNum: <masked>
-    }
-    amount: -1988497
-  }
 }
 
 # child 1
