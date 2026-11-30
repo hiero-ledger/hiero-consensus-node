@@ -167,7 +167,7 @@ public class WrbStreamingSuite {
                             "blockStream.streamWrappedRecordBlocks", "false"
                         }),
                 @SubProcessNodeConfig(
-                        nodeId = 0,
+                        nodeId = 1,
                         blockNodeIds = {1, 2, 0},
                         blockNodePriorities = {0, 1, 2},
                         applicationPropertiesOverrides = {
@@ -183,7 +183,7 @@ public class WrbStreamingSuite {
                             "blockStream.streamWrappedRecordBlocks", "false"
                         }),
                 @SubProcessNodeConfig(
-                        nodeId = 0,
+                        nodeId = 2,
                         blockNodeIds = {2, 0, 1},
                         blockNodePriorities = {0, 1, 2},
                         applicationPropertiesOverrides = {
