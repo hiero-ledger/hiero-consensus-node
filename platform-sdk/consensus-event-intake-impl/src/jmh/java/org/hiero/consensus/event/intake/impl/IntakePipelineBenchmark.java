@@ -3,13 +3,12 @@ package org.hiero.consensus.event.intake.impl;
 
 import static org.hiero.consensus.wiring.framework.wires.SolderType.INJECT;
 
-import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
 import org.hiero.consensus.benchmark.tools.pipeline.PipelineTimer;
 import org.hiero.consensus.event.DefaultIntakeEventCounter;
-import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.hashgraph.EventWindow;
+import org.hiero.otter.fixtures.falcon.recording.Step;
 import org.hiero.otter.fixtures.falcon.recording.Step.CreationAttempt;
 import org.hiero.otter.fixtures.falcon.recording.Step.NewEventWindow;
 import org.hiero.otter.fixtures.falcon.recording.Step.Received;
@@ -46,15 +45,12 @@ import org.openjdk.jmh.annotations.Warmup;
  * recorded.
  *
  * <p>The intake runs on the {@link NodeContext} as in production, with its event pipeline tracker and the latency
- * gauges. In production, gossip counts every event it hands to the intake in the {@link DefaultIntakeEventCounter},
- * the intake takes out the events it drops, and the shadowgraph the rest. The benchmark has neither gossip nor a
- * shadowgraph, so before every replay it adds to the context's empty counter just the events the intake is expected to
- * drop.
+ * gauges. In production, gossip counts every event it hands to the intake in the {@link DefaultIntakeEventCounter};
+ * the benchmark counts every received event of a replay before the replay starts, so that the counting is not measured.
  *
- * <p>After every replay, the benchmark checks that no pipeline thread threw, that the expected number of received
- * events left the intake, and that the intake dropped the expected number of events from each node. The recording
- * runs the event creator and the consensus code, so a change to them can change the events and these numbers; the
- * expected numbers then change in the same pull request.
+ * <p>After every replay, the benchmark checks that no pipeline thread threw and that the expected number of received
+ * events left the intake. The recording runs the event creator and the consensus code, so a change to them can change
+ * the events and this number; the expected number then changes in the same pull request.
  *
  * <p>{@link LatencyProfiler} reports the latencies and the bytes allocated per recorded event: run the benchmark with
  * {@code -prof} and the profiler's class name. JMH's primary score is the time of a replay, which the recording fixes.
@@ -89,14 +85,6 @@ public class IntakePipelineBenchmark {
     /** The number of received events whose latencies a replay records. */
     private static final int EXPECTED_ARRIVALS = 104_902;
 
-    /**
-     * The number of received events the intake drops in a replay, by the node that sent them. If the intake drops more
-     * events from a node, the counter throws on a pipeline thread, which fails the replay.
-     *
-     * <p>Currently, we do not expect any drops, but this will change for instance when we start to replay duplicates.
-     */
-    private static final Map<NodeId, Integer> EXPECTED_DROPS = Map.of();
-
     /** The ancient threshold of the genesis event window; the first window above it starts the measurement. */
     private static final long GENESIS_ANCIENT_THRESHOLD =
             EventWindow.getGenesisEventWindow().ancientThreshold();
@@ -119,19 +107,19 @@ public class IntakePipelineBenchmark {
     }
 
     /**
-     * Builds a new node for the replay: a context whose counter holds the events the intake is expected to drop, the
-     * intake as in production, and the timer; then starts the node and prepares fresh copies of the events. This
-     * method is called once per invocation.
+     * Builds a new node for the replay: a context, the intake as in production, and the timer; counts the received
+     * events of the replay as gossip would; then starts the node and prepares fresh copies of the events. This method
+     * is called once per invocation.
      */
     @Setup(Level.Invocation)
     public void prepareInvocation() {
         context = NodeContext.create(recordedNode.nodeId(), recordedNode.roster());
 
-        EXPECTED_DROPS.forEach((sender, drops) -> {
-            for (int i = 0; i < drops; i++) {
-                context.intakeEventCounter().eventEnteredIntakePipeline(sender);
+        for (final Step step : recordedNode.steps()) {
+            if (step instanceof final Received received) {
+                context.intakeEventCounter().eventEnteredIntakePipeline(received.sender());
             }
-        });
+        }
 
         final DefaultEventIntakeModule intake = new DefaultEventIntakeModule();
         intake.initialize(
@@ -173,20 +161,14 @@ public class IntakePipelineBenchmark {
     }
 
     /**
-     * Checks that no pipeline thread threw, that the expected number of received events left the intake, and that the
-     * intake dropped no fewer events from each node than expected; then stops the node. This method is called once per
-     * invocation.
+     * Checks that no pipeline thread threw and that the expected number of received events left the intake; then stops
+     * the node. This method is called once per invocation.
      */
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
         context.exceptions().throwIfAny();
         if (timer.arrivals() != EXPECTED_ARRIVALS) {
             throw new IllegalStateException("Expected " + EXPECTED_ARRIVALS + " arrivals, but got " + timer.arrivals());
-        }
-        for (final NodeId nodeId : recordedNode.roster().nodeIds()) {
-            if (context.intakeEventCounter().hasUnprocessedEvents(nodeId)) {
-                throw new IllegalStateException("The intake dropped fewer events from " + nodeId + " than expected");
-            }
         }
         context.stop();
     }
