@@ -36,9 +36,9 @@ import static com.hedera.services.bdd.suites.contract.Utils.FunctionType.FUNCTIO
 import static com.hedera.services.bdd.suites.contract.Utils.asAddress;
 import static com.hedera.services.bdd.suites.contract.Utils.getABIFor;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CONTRACT_REVERT_EXECUTED;
+import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_KEY_ENCODING;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_SIGNATURE;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_TOKEN_ID;
-import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_TRANSACTION_BODY;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.SUCCESS;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.TOKEN_HAS_NO_FEE_SCHEDULE_KEY;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.TOKEN_HAS_NO_FREEZE_KEY;
@@ -337,7 +337,7 @@ public class UpdateTokenPrecompileTest {
                                 }))
                                 .via(txnName)
                                 .gas(GAS_NEEDED))),
-                returnedByUpdate(txnName, function, rejected ? INVALID_TRANSACTION_BODY : SUCCESS),
+                returnedByUpdate(txnName, function, rejected ? INVALID_KEY_ENCODING : SUCCESS),
                 // Role keys are looked up by token name: the supply key is the original one, the rest were never set
                 sharedAuthorizedToken
                         .getInfo()
