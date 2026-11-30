@@ -2,7 +2,6 @@
 package org.hiero.consensus.state.nexus;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
-import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.wiring.framework.component.InputWireLabel;
@@ -13,11 +12,11 @@ import org.hiero.consensus.wiring.framework.component.InputWireLabel;
 public interface LatestCompleteStateNexus extends SignedStateNexus {
 
     /**
-     * Update the current event window. May cause the latest complete state to be thrown away if it has been a long
+     * Update the latest known round number. May cause the latest complete state to be thrown away if it has been a long
      * time since a state has been completely signed.
      */
-    @InputWireLabel("event window")
-    void updateEventWindow(@NonNull EventWindow eventWindow);
+    @InputWireLabel("round number")
+    void updateLatestRoundNum(long latestRoundNum);
 
     /**
      * Replace the current state with the given state if the given state is newer than the current state.

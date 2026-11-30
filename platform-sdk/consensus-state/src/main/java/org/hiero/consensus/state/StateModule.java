@@ -19,8 +19,7 @@ import org.hiero.base.file.FileSystemManager;
 import org.hiero.consensus.crypto.PlatformSigner;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
-import org.hiero.consensus.model.hashgraph.ConsensusRound;
-import org.hiero.consensus.model.hashgraph.EventWindow;
+import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.model.state.StateSavingResult;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
@@ -60,7 +59,7 @@ import org.hiero.consensus.wiring.framework.wires.output.OutputWire;
  */
 public class StateModule {
 
-    private final WireTransformer<ConsensusRound, EventWindow> eventWindowExtractor;
+    private final WireTransformer<Round, Long> roundExtractor;
 
     private final WireTransformer<ReservedSignedState, ReservedSignedState> stateDispatcher;
 
@@ -85,7 +84,7 @@ public class StateModule {
 
     private final InputWire<PlatformStatus> platformStatusInputWire;
 
-    private final InputWire<EventWindow> initialEventWindowInputWire;
+    private final InputWire<Long> initialRoundNumInputWire;
 
     private final OutputWire<Long> oldestMinimumBirthRoundOnDiskOutputWire;
 
@@ -122,8 +121,8 @@ public class StateModule {
             @NonNull final SavedStateController savedStateController) {
 
         // Set up wiring
-        this.eventWindowExtractor = new WireTransformer<>(
-                model, "State_EventWindowExtractor", "consensus round", ConsensusRound::getEventWindow);
+        this.roundExtractor =
+                new WireTransformer<>(model, "State_RoundExtractor", "consensus round", Round::getRoundNum);
         this.stateDispatcher =
                 new WireTransformer<>(model, "ReservedSignedStateDispatcher", "signed state", UnaryOperator.identity());
 
@@ -159,17 +158,17 @@ public class StateModule {
                 stateSignatureCollectorWiring.getInputWire(StateSignatureCollector::handlePostconsensusSignatures);
         platformStatusInputWire =
                 latestCompleteStateNexusWiring.getInputWire(LatestCompleteStateNexus::updatePlatformStatus);
-        initialEventWindowInputWire =
-                latestCompleteStateNexusWiring.getInputWire(LatestCompleteStateNexus::updateEventWindow);
+        initialRoundNumInputWire =
+                latestCompleteStateNexusWiring.getInputWire(LatestCompleteStateNexus::updateLatestRoundNum);
         clearInputWire = stateSignatureCollectorWiring.getInputWire(StateSignatureCollector::clear);
 
         oldestMinimumBirthRoundOnDiskOutputWire = stateSnapshotManagerWiring.getTransformedOutput(
                 StateSnapshotManager::extractOldestMinimumBirthRoundOnDisk);
 
         // Wire components
-        eventWindowExtractor
+        roundExtractor
                 .getOutputWire()
-                .solderTo(latestCompleteStateNexusWiring.getInputWire(LatestCompleteStateNexus::updateEventWindow));
+                .solderTo(latestCompleteStateNexusWiring.getInputWire(LatestCompleteStateNexus::updateLatestRoundNum));
 
         // Eventually mark unhashed state for storage and forward to StateHasher
         savedStateControllerWiring.getOutputWire().solderTo(stateHasherWiring.getInputWire(StateHasher::hashState));
@@ -320,21 +319,21 @@ public class StateModule {
      *
      * @return the {@link InputWire} for the consensus round
      */
-    @InputWireLabel("consensus round")
+    @InputWireLabel("round")
     @NonNull
-    public InputWire<ConsensusRound> consensusRoundInputWire() {
-        return eventWindowExtractor.getInputWire();
+    public InputWire<Round> roundInputWire() {
+        return roundExtractor.getInputWire();
     }
 
     /**
-     * {@link InputWire} for the initial event window.
+     * {@link InputWire} for the initial round number.
      *
-     * @return the {@link InputWire} for the initial event window
+     * @return the {@link InputWire} for the initial round number
      */
-    @InputWireLabel("initial event window")
+    @InputWireLabel("initial round number")
     @NonNull
-    public InputWire<EventWindow> initialEventWindowInputWire() {
-        return initialEventWindowInputWire;
+    public InputWire<Long> initialRoundNumInputWire() {
+        return initialRoundNumInputWire;
     }
 
     /**

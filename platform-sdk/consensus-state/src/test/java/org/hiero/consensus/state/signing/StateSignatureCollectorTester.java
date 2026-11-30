@@ -61,7 +61,7 @@ public class StateSignatureCollectorTester extends DefaultStateSignatureCollecto
                 .setLatestConsensusRound(reservedSignedState.get().getRound())
                 .build();
 
-        latestSignedState.updateEventWindow(window);
+        latestSignedState.updateLatestRoundNum(window);
 
         return processStates(super.addReservedState(reservedSignedState));
     }

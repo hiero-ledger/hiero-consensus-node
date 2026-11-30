@@ -145,7 +145,7 @@ public class ConsensusLayerWiring {
         consensusRoundOutputWire.solderTo(buildingBlocks.gossipModule().consensusRoundInputWire(), INJECT);
         consensusRoundOutputWire.solderTo(buildingBlocks.pcesModule().consensusRoundInputWire(), INJECT);
         consensusRoundOutputWire.solderTo(buildingBlocks.eventCreatorModule().consensusRoundInputWire(), INJECT);
-        consensusRoundOutputWire.solderTo(buildingBlocks.stateModule().consensusRoundInputWire(), INJECT);
+        consensusRoundOutputWire.solderTo(buildingBlocks.stateModule().roundInputWire(), INJECT);
 
         consensusRoundOutputWire.solderTo(
                 buildingBlocks.transactionHandlingModule().handleConsensusRoundInputWire());
@@ -168,7 +168,9 @@ public class ConsensusLayerWiring {
         eventWindowOutputWire.solderTo(buildingBlocks.gossipModule().initialEventWindowInputWire(), INJECT);
         eventWindowOutputWire.solderTo(buildingBlocks.pcesModule().initialEventWindowInputWire(), INJECT);
         eventWindowOutputWire.solderTo(buildingBlocks.eventCreatorModule().initialEventWindowInputWire(), INJECT);
-        eventWindowOutputWire.solderTo(buildingBlocks.stateModule().initialEventWindowInputWire());
+        eventWindowOutputWire
+                .buildTransformer("eventWindow to roundNum", "eventWindow", EventWindow::latestConsensusRound)
+                .solderTo(buildingBlocks.stateModule().initialRoundNumInputWire());
     }
 
     /**
