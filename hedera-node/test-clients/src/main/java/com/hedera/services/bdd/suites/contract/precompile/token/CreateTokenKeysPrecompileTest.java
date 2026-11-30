@@ -13,7 +13,7 @@ import static com.hedera.services.bdd.spec.utilops.CustomSpecAssert.allRunFor;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.newKeyNamed;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.withOpContext;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HBAR;
-import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_TRANSACTION_BODY;
+import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_KEY_ENCODING;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.SUCCESS;
 
 import com.esaulpaugh.headlong.abi.Address;
@@ -41,7 +41,7 @@ import org.junit.jupiter.api.Tag;
 
 /**
  * Characterizes the key types accepted by the HTS create functions. An entry whose key type has no defined bit (zero
- * or only undefined bits) selects no key, so the whole create is rejected with INVALID_TRANSACTION_BODY, whereas an
+ * or only undefined bits) selects no key, so the whole create is rejected with INVALID_KEY_ENCODING, whereas an
  * empty key list, or undefined bits next to a defined one, still create the token.
  */
 @Tag(SMART_CONTRACT)
@@ -147,7 +147,7 @@ public class CreateTokenKeysPrecompileTest {
 
     /**
      * Calls the given create function with the entries. The contract does not revert on a rejection, so the call must
-     * succeed and return the response code of the precompile, SUCCESS or, if {@code rejected}, INVALID_TRANSACTION_BODY,
+     * succeed and return the response code of the precompile, SUCCESS or, if {@code rejected}, INVALID_KEY_ENCODING,
      * which is also the status of the child record.
      */
     private DynamicTest creating(
@@ -184,11 +184,11 @@ public class CreateTokenKeysPrecompileTest {
                 withOpContext((spec, _) -> allRunFor(
                         spec,
                         createTokenKeysContract
-                                .call(function, (Object) entries.apply(ed25519Of(spec, NEW_KEY)))
+                                .call(function, (Object) entries.apply(ed25519Of(spec)))
                                 .via(txnName)
                                 .sending(HTS_FEE)
                                 .gas(GAS_NEEDED))),
-                returnedByCreate(txnName, function, rejected ? INVALID_TRANSACTION_BODY : SUCCESS),
+                returnedByCreate(txnName, function, rejected ? INVALID_KEY_ENCODING : SUCCESS),
                 withOpContext((spec, _) -> {
                     if (createdTokenAsserts != null) {
                         final var createdToken = getTokenInfo(tokenName);
@@ -223,8 +223,11 @@ public class CreateTokenKeysPrecompileTest {
                 : Optional.of(new AssertionError("Expected " + status + " but returned " + Arrays.toString(returned)));
     }
 
-    private static byte[] ed25519Of(@NonNull final HapiSpec spec, @NonNull final String keyName) {
-        return spec.registry().getKey(keyName).getEd25519().toByteArray();
+    private static byte[] ed25519Of(@NonNull final HapiSpec spec) {
+        return spec.registry()
+                .getKey(CreateTokenKeysPrecompileTest.NEW_KEY)
+                .getEd25519()
+                .toByteArray();
     }
 
     private static Tuple keyEntry(@NonNull final BigInteger keyType, @NonNull final byte[] ed25519) {

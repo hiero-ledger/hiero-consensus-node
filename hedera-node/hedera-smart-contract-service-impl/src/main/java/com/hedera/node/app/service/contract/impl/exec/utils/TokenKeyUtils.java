@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.service.contract.impl.exec.utils;
 
-import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BODY;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_KEY_ENCODING;
 import static com.hedera.node.app.service.contract.impl.exec.utils.TokenKeyWrapper.KEY_TYPES_167;
 import static com.hedera.node.app.service.contract.impl.exec.utils.TokenKeyWrapper.KEY_TYPES_16C;
 import static com.hedera.node.app.service.contract.impl.utils.ConversionUtils.asNumericContractId;
@@ -95,7 +95,7 @@ public final class TokenKeyUtils {
                 throw new IllegalArgumentException();
             }
             if (tokenKeyWrapper.selectsNoKey(definedKeyTypes)) {
-                status = INVALID_TRANSACTION_BODY;
+                status = INVALID_KEY_ENCODING;
             } else {
                 if (tokenKeyWrapper.isUsedForAdminKey()) {
                     builder.adminKey(key);

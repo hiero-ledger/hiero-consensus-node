@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.service.contract.impl.test.exec.utils;
 
-import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BODY;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_KEY_ENCODING;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -135,10 +135,10 @@ class TokenKeyUtilsTest {
         final var create = TokenCreateTransactionBody.newBuilder();
 
         assertEquals(
-                INVALID_TRANSACTION_BODY,
+                INVALID_KEY_ENCODING,
                 TokenKeyUtils.addTokenKeys(List.of(entry(0, KEY_A)), false, TokenKeyBuilder.of(update)));
         assertEquals(
-                INVALID_TRANSACTION_BODY,
+                INVALID_KEY_ENCODING,
                 TokenKeyUtils.addTokenKeys(List.of(entry(0, KEY_A)), true, TokenKeyBuilder.of(create)));
 
         assertEquals(TokenUpdateTransactionBody.DEFAULT, update.build());
@@ -150,12 +150,12 @@ class TokenKeyUtilsTest {
         for (int bit = 8; bit < 16; bit++) {
             final var entries = List.of(entry(1 << bit, KEY_A));
             assertEquals(
-                    INVALID_TRANSACTION_BODY,
+                    INVALID_KEY_ENCODING,
                     TokenKeyUtils.addTokenKeys(
                             entries, true, TokenKeyBuilder.of(TokenUpdateTransactionBody.newBuilder())),
                     "bit " + bit);
             assertEquals(
-                    INVALID_TRANSACTION_BODY,
+                    INVALID_KEY_ENCODING,
                     TokenKeyUtils.addTokenKeys(
                             entries, false, TokenKeyBuilder.of(TokenCreateTransactionBody.newBuilder())),
                     "bit " + bit);
@@ -170,8 +170,7 @@ class TokenKeyUtilsTest {
 
         assertNull(TokenKeyUtils.addTokenKeys(entries, true, TokenKeyBuilder.of(withMetadata)));
         assertEquals(
-                INVALID_TRANSACTION_BODY,
-                TokenKeyUtils.addTokenKeys(entries, false, TokenKeyBuilder.of(withoutMetadata)));
+                INVALID_KEY_ENCODING, TokenKeyUtils.addTokenKeys(entries, false, TokenKeyBuilder.of(withoutMetadata)));
 
         assertEquals(KEY_A, withMetadata.build().metadataKey());
         assertFalse(withoutMetadata.build().hasMetadataKey());
@@ -205,7 +204,7 @@ class TokenKeyUtilsTest {
 
         // The caller does not dispatch on a rejection, so the valid entry being applied to the builder is harmless
         assertEquals(
-                INVALID_TRANSACTION_BODY,
+                INVALID_KEY_ENCODING,
                 TokenKeyUtils.addTokenKeys(
                         List.of(entry(SUPPLY, KEY_A), entry(0x100, KEY_B)), false, TokenKeyBuilder.of(builder)));
     }
