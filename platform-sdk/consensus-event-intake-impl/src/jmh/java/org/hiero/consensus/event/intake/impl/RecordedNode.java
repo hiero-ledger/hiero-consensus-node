@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.event.intake.impl;
 
+import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.List;
 import org.hiero.base.crypto.SigningSchema;
 import org.hiero.consensus.main.model.NodeId;
@@ -31,11 +32,17 @@ final class RecordedNode {
     /** The number of events the recorded node releases from its orphan buffer, its own included. */
     private static final int NUMBER_OF_EVENTS = 115_000;
 
+    @NonNull
     private final NodeId nodeId;
+
+    @NonNull
     private final RosterWrapper roster;
+
+    @NonNull
     private final List<Step> steps;
 
-    private RecordedNode(final NodeId nodeId, final RosterWrapper roster, final List<Step> steps) {
+    private RecordedNode(
+            @NonNull final NodeId nodeId, @NonNull final RosterWrapper roster, @NonNull final List<Step> steps) {
         this.nodeId = nodeId;
         this.roster = roster;
         this.steps = steps;
@@ -47,6 +54,7 @@ final class RecordedNode {
      *
      * @return the recorded node
      */
+    @NonNull
     static RecordedNode record() {
         final Recording recording = FalconRecorder.record(RecordingSpec.builder(NUMBER_OF_NODES, SEED, NUMBER_OF_EVENTS)
                 .signingSchema(SigningSchema.RSA)
@@ -61,6 +69,7 @@ final class RecordedNode {
     /**
      * @return the ID of the recorded node
      */
+    @NonNull
     NodeId nodeId() {
         return nodeId;
     }
@@ -68,6 +77,7 @@ final class RecordedNode {
     /**
      * @return the nodes of the network
      */
+    @NonNull
     RosterWrapper roster() {
         return roster;
     }
@@ -75,6 +85,7 @@ final class RecordedNode {
     /**
      * @return the recorded steps of the node without echoes, in the order of their times; unmodifiable
      */
+    @NonNull
     List<Step> steps() {
         return steps;
     }
@@ -82,7 +93,7 @@ final class RecordedNode {
     /**
      * Tells whether a step is an echo: the node receiving one of its own events.
      */
-    private static boolean isEcho(final Step step, final NodeId nodeId) {
+    private static boolean isEcho(@NonNull final Step step, @NonNull final NodeId nodeId) {
         return step instanceof final Received received
                 && received.event().getCreatorId().equals(nodeId);
     }

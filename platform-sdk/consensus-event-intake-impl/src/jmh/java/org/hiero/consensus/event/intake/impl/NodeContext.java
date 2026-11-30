@@ -8,6 +8,8 @@ import com.swirlds.base.time.Time;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
 import com.swirlds.metrics.api.Metrics;
+import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ScheduledExecutorService;
@@ -49,28 +51,47 @@ final class NodeContext {
      */
     private static final TransactionLimits TRANSACTION_LIMITS = new TransactionLimits(33_554_432, 33_554_432);
 
+    @NonNull
     private final Configuration configuration;
+
+    @NonNull
     private final DefaultPlatformMetrics metrics;
+
+    @NonNull
     private final Time time;
+
+    @NonNull
     private final RosterWrapperHistory rosterHistory;
+
+    @Nullable
     private final EventPipelineTracker eventPipelineTracker;
+
+    @NonNull
     private final IntakeEventCounter intakeEventCounter;
+
+    @NonNull
     private final ScheduledExecutorService metricsExecutor;
+
+    @NonNull
     private final ForkJoinPool pool;
+
+    @NonNull
     private final WiringModel model;
+
+    @NonNull
     private final UncaughtExceptionCollector exceptions;
 
     private NodeContext(
-            final Configuration configuration,
-            final DefaultPlatformMetrics metrics,
-            final Time time,
-            final RosterWrapperHistory rosterHistory,
-            final EventPipelineTracker eventPipelineTracker,
-            final IntakeEventCounter intakeEventCounter,
-            final ScheduledExecutorService metricsExecutor,
-            final ForkJoinPool pool,
-            final WiringModel model,
-            final UncaughtExceptionCollector exceptions) {
+            @NonNull final Configuration configuration,
+            @NonNull final DefaultPlatformMetrics metrics,
+            @NonNull final Time time,
+            @NonNull final RosterWrapperHistory rosterHistory,
+            @Nullable final EventPipelineTracker eventPipelineTracker,
+            @NonNull final IntakeEventCounter intakeEventCounter,
+            @NonNull final ScheduledExecutorService metricsExecutor,
+            @NonNull final ForkJoinPool pool,
+            @NonNull final WiringModel model,
+            @NonNull final UncaughtExceptionCollector exceptions) {
         this.configuration = configuration;
         this.metrics = metrics;
         this.time = time;
@@ -90,7 +111,8 @@ final class NodeContext {
      * @param roster the nodes of the network, active from the first round
      * @return the context
      */
-    static NodeContext create(final NodeId selfId, final RosterWrapper roster) {
+    @NonNull
+    static NodeContext create(@NonNull final NodeId selfId, @NonNull final RosterWrapper roster) {
         final Configuration configuration = new TestConfigBuilder().getOrCreateConfig();
 
         final MetricsConfig metricsConfig = configuration.getConfigData(MetricsConfig.class);
@@ -138,6 +160,7 @@ final class NodeContext {
     /**
      * @return the default configuration
      */
+    @NonNull
     Configuration configuration() {
         return configuration;
     }
@@ -145,6 +168,7 @@ final class NodeContext {
     /**
      * @return the production metrics implementation, not started
      */
+    @NonNull
     Metrics metrics() {
         return metrics;
     }
@@ -152,6 +176,7 @@ final class NodeContext {
     /**
      * @return the system clock
      */
+    @NonNull
     Time time() {
         return time;
     }
@@ -159,13 +184,16 @@ final class NodeContext {
     /**
      * @return the roster history: the roster of the network, active from the first round
      */
+    @NonNull
     RosterWrapperHistory rosterHistory() {
         return rosterHistory;
     }
 
     /**
-     * @return the event pipeline tracker of the node, which every module registers its stage in
+     * @return the event pipeline tracker of the node, which every module registers its stage in, or {@code null} if
+     * the configuration disables its metrics
      */
+    @Nullable
     EventPipelineTracker eventPipelineTracker() {
         return eventPipelineTracker;
     }
@@ -173,6 +201,7 @@ final class NodeContext {
     /**
      * @return the intake event counter of the node; it starts empty
      */
+    @NonNull
     IntakeEventCounter intakeEventCounter() {
         return intakeEventCounter;
     }
@@ -180,6 +209,7 @@ final class NodeContext {
     /**
      * @return the transaction limits of the execution layer
      */
+    @NonNull
     TransactionLimits transactionLimits() {
         return TRANSACTION_LIMITS;
     }
@@ -187,6 +217,7 @@ final class NodeContext {
     /**
      * @return the wiring model, not started until {@link #start()}
      */
+    @NonNull
     WiringModel model() {
         return model;
     }
@@ -194,6 +225,7 @@ final class NodeContext {
     /**
      * @return the collector of the exceptions thrown on the wiring model's threads
      */
+    @NonNull
     UncaughtExceptionCollector exceptions() {
         return exceptions;
     }
