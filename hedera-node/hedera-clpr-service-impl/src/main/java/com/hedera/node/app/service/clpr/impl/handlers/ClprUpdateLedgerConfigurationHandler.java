@@ -4,6 +4,8 @@ package com.hedera.node.app.service.clpr.impl.handlers;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_CLPR_CONFIGURATION;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BODY;
 import static com.hedera.node.app.service.clpr.impl.ClprThrottlesValidator.areValidThrottles;
+import static com.hedera.node.app.service.clpr.impl.ClprThrottlesValidator.capDeliveryLimits;
+import static com.hedera.node.app.service.clpr.impl.ClprThrottlesValidator.preserveAdvertisedLimits;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CLPR_SERVICE_ADDRESS;
 import static com.hedera.node.app.spi.workflows.HandleException.validateTrue;
 import static com.hedera.node.app.spi.workflows.PreCheckException.validateTruePreCheck;
@@ -18,6 +20,7 @@ import com.hedera.node.app.spi.workflows.HandleException;
 import com.hedera.node.app.spi.workflows.PreCheckException;
 import com.hedera.node.app.spi.workflows.PreHandleContext;
 import com.hedera.node.app.spi.workflows.PureChecksContext;
+import com.hedera.node.config.data.ClprConfig;
 import com.hedera.node.config.data.ContractsConfig;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
@@ -28,8 +31,10 @@ import javax.inject.Singleton;
  * Handler for {@link HederaFunctionality#CLPR_UPDATE_LEDGER_CONFIGURATION} transactions.
  *
  * <p>Updates the local CLPR ledger configuration. Requires an authorized CLPR admin payer.
- * The handler preserves the immutable chain_id and
- * protocol_version (set at genesis) and auto-sets the timestamp. The service_address
+ * The handler preserves the chain_id and protocol_version (set at genesis) and auto-sets the
+ * timestamp. Only post-upgrade setup changes the chain_id, once, replacing an ID outside the
+ * {@code eip155} namespace (such as the 0.79 default {@code hiero:localnet}) with
+ * {@code eip155:<contracts.chainId>}. The service_address
  * must be the CLPR system contract's EVM address ({@code 0x16e}, the value this ledger's
  * endpoint manifest carries) and defaults to it when omitted. The max_gas_per_message throttle
  * must not exceed {@code contracts.maxGasPerTransaction} (network property defined in
@@ -76,18 +81,26 @@ public class ClprUpdateLedgerConfigurationHandler extends AbstractClprHandler {
     protected void doHandle(@NonNull final HandleContext context) throws HandleException {
         final var op = context.body().clprUpdateLedgerConfigurationOrThrow();
         final var supplied = op.configurationOrThrow();
+        final var requested = supplied.throttlesOrThrow();
 
         // Inbound messages are dispatched as contract calls with up to max_gas_per_message gas, and a
         // call above contracts.maxGasPerTransaction is refused. Reject such a value instead of storing
         // and advertising a per-message budget this ledger can never grant.
         final var maxGasPerTransaction =
                 context.configuration().getConfigData(ContractsConfig.class).maxGasPerTransaction();
-        validateTrue(
-                supplied.throttlesOrThrow().maxGasPerMessage() <= maxGasPerTransaction, INVALID_CLPR_CONFIGURATION);
+        validateTrue(requested.maxGasPerMessage() <= maxGasPerTransaction, INVALID_CLPR_CONFIGURATION);
 
         final var storeFactory = context.storeFactory();
         final var configStore = storeFactory.writableStore(WritableLedgerConfigurationStore.class);
         final var existing = configStore.getConfiguration();
+
+        final var current = existing.throttlesOrElse(ClprThrottles.DEFAULT);
+        final int queueDepthCeiling =
+                context.configuration().getConfigData(ClprConfig.class).maxQueueDepthCeiling();
+        validateTrue(
+                preserveAdvertisedLimits(capDeliveryLimits(requested, queueDepthCeiling), current)
+                        .equals(requested),
+                INVALID_CLPR_CONFIGURATION);
 
         // Build the updated configuration, preserving immutable fields from genesis.
         // Source the trust anchor from this transaction's consensus state. Signed snapshot

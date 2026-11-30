@@ -47,6 +47,7 @@ import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.VersionedConfiguration;
 import com.hedera.node.config.data.BlockStreamConfig;
 import com.hedera.node.config.data.ClprConfig;
+import com.hedera.node.config.data.JumboTransactionsConfig;
 import com.hedera.node.config.testfixtures.ClprConfigBuilder;
 import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
@@ -54,10 +55,12 @@ import com.swirlds.state.BinaryState;
 import com.swirlds.state.State;
 import com.swirlds.state.binary.MerkleProof;
 import edu.umd.cs.findbugs.annotations.Nullable;
+import io.grpc.Deadline;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.RejectedExecutionException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -121,13 +124,18 @@ class ClprStreamingSynchronizerTest {
                         .enabled(true)
                         .syncPeerExclusionEnabled(true)
                         .build());
+        lenient()
+                .when(versionedConfig.getConfigData(JumboTransactionsConfig.class))
+                .thenReturn(HederaTestConfigBuilder.createConfig().getConfigData(JumboTransactionsConfig.class));
         // Simulate the configured digest type
         lenient()
                 .when(versionedConfig.getConfigData(BlockStreamConfig.class))
                 .thenReturn(HederaTestConfigBuilder.createConfig().getConfigData(BlockStreamConfig.class));
         // Peer selection is covered by ClprPeerSelectorTest; here it just hands back the one peer.
         lenient().when(peerSelector.selectEndpoint(any(), any())).thenReturn(new SelectedPeer(PEER_ID, endpoint()));
-        lenient().when(clientCache.clientFor(any(), anyInt(), anyBoolean())).thenReturn(client);
+        lenient()
+                .when(clientCache.clientFor(any(), anyInt(), anyBoolean(), any()))
+                .thenReturn(client);
         lenient().when(client.sync(any())).thenReturn(streamingCall);
         lenient().when(bundleSubmitter.submitBundle(any())).thenReturn(true);
         subject = new ClprStreamingSynchronizer(
@@ -366,7 +374,9 @@ class ClprStreamingSynchronizerTest {
 
         synchronize(channel(1L, 0L, 0L));
 
-        verify(clientCache).clientFor(PEER_HOST, PEER_PORT, true);
+        final var deadline = ArgumentCaptor.forClass(Deadline.class);
+        verify(clientCache).clientFor(eq(PEER_HOST), eq(PEER_PORT), eq(true), deadline.capture());
+        verify(client).sync(deadline.getValue());
         verify(streamingCall).halfClose();
     }
 
@@ -381,7 +391,7 @@ class ClprStreamingSynchronizerTest {
 
         synchronize(channel(1L, 0L, 0L));
 
-        verify(clientCache).clientFor(PEER_HOST, PEER_PORT, false);
+        verify(clientCache).clientFor(eq(PEER_HOST), eq(PEER_PORT), eq(false), any());
         verify(streamingCall).halfClose();
     }
 
@@ -560,12 +570,22 @@ class ClprStreamingSynchronizerTest {
         @Test
         @DisplayName("given the TLS client cannot be built, then the peer is penalized")
         void givenClientCannotBeBuilt_thenPeerIsPenalized() {
-            given(clientCache.clientFor(any(), anyInt(), anyBoolean()))
+            given(clientCache.clientFor(any(), anyInt(), anyBoolean(), any()))
                     .willThrow(new ClientException("bad TLS context", new IllegalArgumentException()));
 
             synchronize(channel(6L, 0L, 0L));
 
             thenFailureIsRecorded();
+        }
+
+        @Test
+        void localResolverSaturationDefersSyncWithoutPenalizingPeer() {
+            given(clientCache.clientFor(any(), anyInt(), anyBoolean(), any()))
+                    .willThrow(new RejectedExecutionException("DNS resolver busy"));
+            synchronize(channel(6L, 0L, 0L));
+            verify(peerSelector, never()).recordFailure(any());
+            verify(peerSelector, never()).recordSuccess(any());
+            verifyNoInteractions(client);
         }
 
         @ParameterizedTest

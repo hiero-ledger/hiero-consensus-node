@@ -19,10 +19,6 @@ class LatencyRecorderTest {
     /** Much more than the measured calls allocate, small enough not to trigger a garbage collection. */
     private static final int PAUSED_ALLOCATION = 1 << 20;
 
-    /** Keeps the allocation in the paused work from being optimized away. */
-    @SuppressWarnings("unused")
-    private static byte[] sink;
-
     @Test
     void pausedTimeIsNotRecorded() throws InterruptedException {
         final LatencyRecorder recorder = new LatencyRecorder();
@@ -34,7 +30,7 @@ class LatencyRecorderTest {
         recorder.lap();
         recorder.stopMeasurement();
 
-        assertThat(recorder.discardedPasses()).isZero();
+        assertThat(recorder.discardedInvocations()).isZero();
         assertThat(recorder.histogram().totalCount()).isEqualTo(2);
         assertThat(recorder.histogram().max()).isLessThan(PAUSED_WORK.toNanos());
     }
@@ -48,7 +44,7 @@ class LatencyRecorderTest {
         recorder.lap();
         recorder.stopMeasurement();
 
-        assertThat(recorder.discardedPasses()).isZero();
+        assertThat(recorder.discardedInvocations()).isZero();
         assertThat(recorder.histogram().max()).isGreaterThanOrEqualTo(PAUSED_WORK.toNanos());
     }
 
@@ -59,12 +55,12 @@ class LatencyRecorderTest {
         recorder.startMeasurement();
         recorder.lap();
         recorder.pause();
-        sink = new byte[PAUSED_ALLOCATION];
+        SmallArrays.allocate(PAUSED_ALLOCATION);
         recorder.resume();
         recorder.lap();
         recorder.stopMeasurement();
 
-        assertThat(recorder.discardedPasses()).isZero();
+        assertThat(recorder.discardedInvocations()).isZero();
         assertThat(recorder.allocatedBytes()).isLessThan(PAUSED_ALLOCATION);
     }
 
@@ -74,11 +70,11 @@ class LatencyRecorderTest {
         final LatencyRecorder recorder = new LatencyRecorder();
         recorder.startMeasurement();
         recorder.lap();
-        sink = new byte[PAUSED_ALLOCATION];
+        SmallArrays.allocate(PAUSED_ALLOCATION);
         recorder.lap();
         recorder.stopMeasurement();
 
-        assertThat(recorder.discardedPasses()).isZero();
+        assertThat(recorder.discardedInvocations()).isZero();
         assertThat(recorder.allocatedBytes()).isGreaterThanOrEqualTo(PAUSED_ALLOCATION);
     }
 

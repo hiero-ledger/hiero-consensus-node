@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Three-stage block-stream cutover from a published CN baseline to the checkout's local CN build:
-#   0. Genesis on the published CN baseline (v0.78.1) with record streaming only, without a BN.
+#   0. Genesis on the published CN baseline (v0.79.2) with record streaming only, without a BN.
 #   1. 0.79.0 configuration: upgrade to the local build; WRB streaming + disk hashes with mock
 #      signatures, without a BN.
 #   2. 0.79.1 configuration: generate jumpstart.bin with offline Block Node tooling,
@@ -23,7 +23,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../../../" && pwd)"
 # ---- Pinned versions ------------------------------------------------------------------------
 # Published CN release deployed at genesis, before the three local-build stages.
 # DEPLOY_RELEASE_TAG is accepted as a legacy alias (the workflows' starting-tag input).
-CN_BASELINE_RELEASE_TAG="${CN_BASELINE_RELEASE_TAG:-${DEPLOY_RELEASE_TAG:-v0.78.1}}"
+# Must be 0.79 or later: the local build cannot read the SHA-384 events of older releases.
+CN_BASELINE_RELEASE_TAG="${CN_BASELINE_RELEASE_TAG:-${DEPLOY_RELEASE_TAG:-v0.79.2}}"
 # The one Block Node pin is block-node-version in .citr-env; fail here rather than let Solo pick a chart.
 CITR_ENV_FILE="${REPO_ROOT}/.github/workflows/support/citr/.citr-env"
 CITR_BLOCK_NODE_VERSION="$(sed -n 's/^block-node-version=//p' "${CITR_ENV_FILE}" | head -n 1)"
@@ -55,7 +56,7 @@ LOCAL_BUILD_PATH="${LOCAL_BUILD_PATH:-${REPO_ROOT}/hedera-node/data}"
 # concurrent provers from starving consensus on shared CI runners. Set empty (or 0) to use all cores.
 WRAPS_NUM_CORES="${WRAPS_NUM_CORES:-1}"
 
-APP_PROPS_BASELINE_FILE="${APP_PROPS_BASELINE_FILE:-${SCRIPT_DIR}/resources/0.78.1/application.properties}"
+APP_PROPS_BASELINE_FILE="${APP_PROPS_BASELINE_FILE:-${SCRIPT_DIR}/resources/baseline/application.properties}"
 APP_PROPS_STAGE1_FILE="${APP_PROPS_STAGE1_FILE:-${SCRIPT_DIR}/resources/0.79.0/application.properties}"
 APP_PROPS_STAGE2_FILE="${APP_PROPS_STAGE2_FILE:-${SCRIPT_DIR}/resources/0.79.1/application.properties}"
 APP_PROPS_STAGE3_FILE="${APP_PROPS_STAGE3_FILE:-${SCRIPT_DIR}/resources/0.80.0/application.properties}"
@@ -1781,6 +1782,47 @@ verify_live_chain_synced_to_vote() {
   log "${node}: live wrapped chain synced to finalized vote (leafCount=${synced_leaf})"
 }
 
+# While migration root hash voting is in progress, a node must not stream the wrapped record blocks
+# it closes, because their chain values are not agreed yet. The finalization line reports block N,
+# the last block closed before the finalizing vote, so that vote is handled in block N+1 and every
+# skipped block must be <= N. Zero skipped blocks is valid: every vote can reach consensus in the
+# first block after the upgrade. Block boundaries and vote handling both follow consensus time, so
+# every node must skip the same blocks.
+verify_wrb_streaming_gated_on_vote() {
+  local finalized_block="$1" node lines skipped count block
+  local reference_node="" reference_skipped="" nodes=()
+  IFS=',' read -r -a nodes <<< "${NODE_ALIASES}"
+  for node in "${nodes[@]}"; do
+    lines="$(kubectl -n "${SOLO_NAMESPACE}" exec "network-${node}-0" -c root-container -- sh -c \
+      "grep -F 'because migration root hash voting is in progress' '${HAPI_PATH}/output/hgcaa.log' || true")" || {
+      echo "${node}: could not read hgcaa.log to check WRB streaming during voting" >&2
+      return 1
+    }
+    skipped="$(printf '%s\n' "${lines}" | sed -nE 's/.*Not streaming WRB for block ([0-9]+) .*/\1/p' | sort -nu)"
+    if [[ -n "${skipped}" ]]; then
+      count="$(printf '%s\n' "${skipped}" | wc -l | tr -d ' ')"
+    else
+      count=0
+    fi
+    for block in ${skipped}; do
+      if (( block > finalized_block )); then
+        echo "${node}: skipped the WRB for block ${block}, but voting finalized in block $((finalized_block + 1))" >&2
+        return 1
+      fi
+    done
+    skipped="$(printf '%s' "${skipped}" | paste -sd, -)"
+    if [[ -z "${reference_node}" ]]; then
+      reference_node="${node}"
+      reference_skipped="${skipped}"
+    elif [[ "${skipped}" != "${reference_skipped}" ]]; then
+      echo "${node}: skipped WRBs for blocks [${skipped}], but ${reference_node} skipped [${reference_skipped}]" >&2
+      return 1
+    fi
+    log "${node}: skipped ${count} WRB(s) while voting was in progress: [${skipped}]"
+  done
+  log "WRB streaming gated on the vote: every node skipped the same ${count} block(s), none after block ${finalized_block}"
+}
+
 verify_stage2_migration_votes() {
   local node expected_block nodes=()
   parse_migration_vote_from_hgcaa
@@ -1794,6 +1836,7 @@ verify_stage2_migration_votes() {
     MIGRATION_COMPARE_LOG="${GENERATED_DIR}/${node}-migration-compare.log" compare_replay_to_migration_vote
     verify_live_chain_synced_to_vote "${node}"
   done
+  verify_wrb_streaming_gated_on_vote "${expected_block}"
 }
 
 # ======================================================================================
