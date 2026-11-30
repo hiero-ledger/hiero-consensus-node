@@ -67,6 +67,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Tag;
@@ -138,6 +139,10 @@ public class ClprCantonInboundBundleTest {
                 sourcingContextual(spec -> feedInboundBundle(channel.get(), cantonReplyToFirstMessage(channel.get()))));
     }
 
+    @Disabled("This test intentionally submits a bad bundle, causing a warning in the logs. However, "
+            + "we don't want to drop that warning completely. Re-enable this test when we "
+            + "have a way to assert the bundle was dropped without relying on the log "
+            + "validation.")
     @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS, requirement = PROPERTY_OVERRIDES)
     @DisplayName("Inbound Canton REPLY to a message sent to another target is dropped before submission")
     final Stream<DynamicTest> inboundCantonReplyToAnotherTargetIsDroppedBeforeSubmission() {
