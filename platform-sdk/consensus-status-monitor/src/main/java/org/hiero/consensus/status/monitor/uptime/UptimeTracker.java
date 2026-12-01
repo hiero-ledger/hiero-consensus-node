@@ -9,6 +9,7 @@ import com.swirlds.base.time.Time;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.metrics.api.Metrics;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
@@ -37,7 +38,7 @@ public class UptimeTracker {
     private final Duration degradationThreshold;
 
     /**
-     * The last consensus time a self event was created.
+     * The consensus time of the latest self event that was created in the current runtime and reached consensus.
      */
     private final AtomicReference<Instant> lastSelfEventTime = new AtomicReference<>();
 
@@ -70,25 +71,25 @@ public class UptimeTracker {
     /**
      * Look at the events in a round to determine which nodes are up and which nodes are down.
      *
+     * <p>Self events that were not created in the current runtime are ignored, see
+     * {@link #getLatestEventByCreator(ConsensusRound)}.
+     *
      * @param round the round to analyze
-     * @return a {@link SelfEventRoundSignal} describing whether this round contains a new self
-     *         event reaching consensus and, if so, whether any such event was created in the
-     *         current runtime
+     * @return true if a new self event that was created in the current runtime was found in this round
      */
-    @NonNull
-    public SelfEventRoundSignal trackRound(@NonNull final ConsensusRound round) {
+    public boolean trackRound(@NonNull final ConsensusRound round) {
 
         if (round.isEmpty()) {
-            return SelfEventRoundSignal.NONE;
+            return false;
         }
 
         final Instant start = time.now();
 
         final RosterWrapper roster = round.getConsensusRosterWrapper();
         addAndRemoveNodes(uptimeData, roster);
-        final Map<NodeId, ConsensusEvent> lastEventsInRoundByCreator = new HashMap<>();
-        final SelfEventRoundSignal signal = scanRound(round, lastEventsInRoundByCreator);
-        updateUptimeData(roster, uptimeData, lastEventsInRoundByCreator, round.getRoundNum());
+        final Map<NodeId, ConsensusEvent> latestEventByCreator = getLatestEventByCreator(round);
+        final boolean newSelfEvent = updateLastSelfEventTime(latestEventByCreator.get(selfId));
+        updateUptimeData(roster, uptimeData, latestEventByCreator, round.getRoundNum());
         reportUptime(roster, uptimeData, round.getConsensusTimestamp(), round.getRoundNum());
 
         final Instant end = time.now();
@@ -96,7 +97,7 @@ public class UptimeTracker {
         uptimeMetrics
                 .getUptimeComputationTimeMetric()
                 .update(UNIT_NANOSECONDS.convertTo(elapsed.toNanos(), UNIT_MICROSECONDS));
-        return signal;
+        return newSelfEvent;
     }
 
     /**
@@ -142,42 +143,41 @@ public class UptimeTracker {
     }
 
     /**
-     * Scan all events in the round, recording the last event per creator and detecting whether
-     * this round contains a new self event reaching consensus.
+     * Find the latest event of each creator in the round.
      *
-     * @param round                      the round
-     * @param lastEventsInRoundByCreator the last event in the round by creator, is updated by this method
-     * @return the {@link SelfEventRoundSignal} describing this round's self-event situation
+     * <p>For this node, only events with origin {@link EventOrigin#RUNTIME} are considered. A self event that was
+     * replayed from local storage or received via gossip was created before this runtime started, so it says nothing
+     * about whether this node is currently able to create events that reach consensus.
+     *
+     * @param round the round
+     * @return the latest event in the round by creator
      */
     @NonNull
-    private SelfEventRoundSignal scanRound(
-            @NonNull final ConsensusRound round,
-            @NonNull final Map<NodeId, ConsensusEvent> lastEventsInRoundByCreator) {
-
-        // capture previous self event consensus timestamp, so we can tell if the current round contains a
-        // new self event
-        final Instant previousSelfEventConsensusTimestamp = lastSelfEventTime.get();
-
-        boolean runtimeSelfEventSeen = false;
+    private Map<NodeId, ConsensusEvent> getLatestEventByCreator(@NonNull final ConsensusRound round) {
+        final Map<NodeId, ConsensusEvent> latestEventByCreator = new HashMap<>();
         for (final PlatformEvent event : round.getConsensusEvents()) {
-            lastEventsInRoundByCreator.put(event.getCreatorId(), event);
-            if (!runtimeSelfEventSeen
-                    && event.getCreatorId().equals(selfId)
-                    && event.getOrigin() == EventOrigin.RUNTIME) {
-                runtimeSelfEventSeen = true;
+            final NodeId creatorId = event.getCreatorId();
+            if (creatorId.equals(selfId) && event.getOrigin() != EventOrigin.RUNTIME) {
+                continue;
             }
+            latestEventByCreator.put(creatorId, event);
         }
+        return latestEventByCreator;
+    }
 
-        final ConsensusEvent lastSelfEvent = lastEventsInRoundByCreator.get(selfId);
-        if (lastSelfEvent == null) {
-            return SelfEventRoundSignal.NONE;
+    /**
+     * Record the consensus time of the latest self event in a round.
+     *
+     * @param latestSelfEvent the latest self event in the round, or null if the round contains none
+     * @return true if the event is a new self event, i.e. its consensus time differs from the one recorded before
+     */
+    private boolean updateLastSelfEventTime(@Nullable final ConsensusEvent latestSelfEvent) {
+        if (latestSelfEvent == null) {
+            return false;
         }
-        final Instant lastSelfEventConsensusTimestamp = lastSelfEvent.getConsensusTimestamp();
-        if (lastSelfEventConsensusTimestamp.equals(previousSelfEventConsensusTimestamp)) {
-            return SelfEventRoundSignal.NONE;
-        }
-        lastSelfEventTime.set(lastSelfEventConsensusTimestamp);
-        return runtimeSelfEventSeen ? SelfEventRoundSignal.RUNTIME_PRESENT : SelfEventRoundSignal.NON_RUNTIME_ONLY;
+        final Instant consensusTimestamp = latestSelfEvent.getConsensusTimestamp();
+        final Instant previousConsensusTimestamp = lastSelfEventTime.getAndSet(consensusTimestamp);
+        return !consensusTimestamp.equals(previousConsensusTimestamp);
     }
 
     /**
