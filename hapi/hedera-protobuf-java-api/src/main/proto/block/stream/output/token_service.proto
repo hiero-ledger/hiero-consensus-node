@@ -19,6 +19,8 @@ option java_package = "com.hedera.hapi.block.stream.output.protoc";
 // <<<pbj.java_package = "com.hedera.hapi.block.stream.output">>> This comment is special code for setting PBJ Compiler java package
 option java_multiple_files = true;
 
+import "services/transaction_record.proto";
+
 /**
  * Block Stream data for a `createToken` transaction.
  *
@@ -153,4 +155,12 @@ message UpdateTokenNftsOutput {}
  * This message SHALL NOT duplicate information already contained in
  * the original transaction.
  */
-message TokenAirdropOutput {}
+message TokenAirdropOutput {
+    /**
+     * The pending airdrops reported in `TransactionRecord.new_pending_airdrops`
+     * for this operation, in record stream order. For a fungible token, the
+     * amount SHALL be the pending balance immediately after this operation.
+     * A transfer that settles immediately SHALL contribute no entry.
+     */
+    repeated proto.PendingAirdropRecord new_pending_airdrops = 1;
+}
