@@ -3,6 +3,7 @@ package com.hedera.node.config.testfixtures;
 
 import com.hedera.node.config.data.ClprConfig;
 import java.time.Duration;
+import java.util.Set;
 
 /**
  * Test-only fluent builder for {@link ClprConfig}. Each field is initialized to the
@@ -14,6 +15,7 @@ public final class ClprConfigBuilder {
     private int protocolVersion = 1;
     private String ledgerConfigurationFile = "data/config/clprLedgerConfiguration.json";
     private String upgradeLedgerConfigurationFile = "clprLedgerConfiguration.json";
+    private int maxQueueDepthCeiling = 10_000;
     private long minLockedStake = 100_000_000L;
     private long stakingAccount = 803L;
     private long slashBasePenalty = 10_000_000L;
@@ -30,6 +32,9 @@ public final class ClprConfigBuilder {
     private long retryMaxDelayMs = 30_000L;
     private int retryMaxAttempts = 5;
     private int circuitBreakerCooldownSeconds = 120;
+    private boolean publishDnsEndpoints = false;
+    private boolean allowDnsPeerEndpoints = false;
+    private Set<String> additionalPeerEndpointCidrs = Set.of();
     private boolean syncPeerExclusionEnabled = false;
     private int connectorQueueQuotaPct = 50;
     private long verifierGasLimit = 300_000L;
@@ -71,6 +76,11 @@ public final class ClprConfigBuilder {
 
     public ClprConfigBuilder minLockedStake(final long minLockedStake) {
         this.minLockedStake = minLockedStake;
+        return this;
+    }
+
+    public ClprConfigBuilder maxQueueDepthCeiling(final int maxQueueDepthCeiling) {
+        this.maxQueueDepthCeiling = maxQueueDepthCeiling;
         return this;
     }
 
@@ -149,6 +159,21 @@ public final class ClprConfigBuilder {
         return this;
     }
 
+    public ClprConfigBuilder publishDnsEndpoints(final boolean publishDnsEndpoints) {
+        this.publishDnsEndpoints = publishDnsEndpoints;
+        return this;
+    }
+
+    public ClprConfigBuilder allowDnsPeerEndpoints(final boolean allowDnsPeerEndpoints) {
+        this.allowDnsPeerEndpoints = allowDnsPeerEndpoints;
+        return this;
+    }
+
+    public ClprConfigBuilder additionalPeerEndpointCidrs(final Set<String> additionalPeerEndpointCidrs) {
+        this.additionalPeerEndpointCidrs = Set.copyOf(additionalPeerEndpointCidrs);
+        return this;
+    }
+
     public ClprConfigBuilder syncPeerExclusionEnabled(final boolean syncPeerExclusionEnabled) {
         this.syncPeerExclusionEnabled = syncPeerExclusionEnabled;
         return this;
@@ -215,6 +240,7 @@ public final class ClprConfigBuilder {
                 protocolVersion,
                 ledgerConfigurationFile,
                 upgradeLedgerConfigurationFile,
+                maxQueueDepthCeiling,
                 minLockedStake,
                 stakingAccount,
                 slashBasePenalty,
@@ -231,6 +257,9 @@ public final class ClprConfigBuilder {
                 retryMaxDelayMs,
                 retryMaxAttempts,
                 circuitBreakerCooldownSeconds,
+                publishDnsEndpoints,
+                allowDnsPeerEndpoints,
+                additionalPeerEndpointCidrs,
                 syncPeerExclusionEnabled,
                 connectorQueueQuotaPct,
                 verifierGasLimit,

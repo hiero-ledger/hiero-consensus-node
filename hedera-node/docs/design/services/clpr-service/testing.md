@@ -18,16 +18,17 @@
 All tagged `CLPR` (`TestTags.CLPR`). Multi-network ones additionally tagged
 `MULTINETWORK`.
 
-|             Suite              |                        Tags                         |                                                                              Covers                                                                               |
-|--------------------------------|-----------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `ClprConnectorSuite`           | CLPR                                                | Connector commit-reveal (CLPR-3.1, 3.2): commitment, reveal, stake locking, error paths.                                                                          |
-| `ClprCloseChannelSuite`        | CLPR                                                | Admin auth + channel status transitions for `closeChannel`.                                                                                                       |
-| `ClprLedgerConfigurationSuite` | CLPR                                                | Admin auth + validation for `updateLedgerConfiguration` (CLPR-1.2): seed-endpoint limits, invalid configs.                                                        |
-| `ClprRedactMessageSuite`       | CLPR                                                | Admin-key redaction; running-hash preservation.                                                                                                                   |
-| `ClprSendMessageSuite`         | CLPR                                                | EVM `0x16e.sendMessage` happy path + throttle / authorization revert paths.                                                                                       |
-| `ClprSubmitBundleSuite`        | CLPR                                                | Submit-bundle handler validation incl. proof verification failure paths.                                                                                          |
-| `ClprOrchestratorSubmitTest`   | CLPR + `@LeakyEmbeddedHapiTest(NEEDS_STATE_ACCESS)` | Embedded test of the orchestrator submitting a bundle through the regular consensus path.                                                                         |
-| `ClprHieroToHieroSuite`        | CLPR + MULTINETWORK + `@MultiNetworkHapiTest`       | End-to-end against two real subprocess networks: register, complete channels+connectors, contract calls, cross-ledger transfer; asserts message delivery on peer. |
+|             Suite              |                        Tags                         |                                                                           Covers                                                                            |
+|--------------------------------|-----------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `ClprConnectorSuite`           | CLPR                                                | Connector registration, stake locking, and error paths.                                                                                                     |
+| `ClprDeleteChannelSuite`       | CLPR                                                | Admin auth + channel status transitions for `deleteChannel`.                                                                                                |
+| `ClprForceCloseEmbeddedTest`   | CLPR + `@LeakyEmbeddedHapiTest(NEEDS_STATE_ACCESS)` | Force-close authorization, immediate terminal status, sparse multi-batch cleanup, connector counts, and idempotent completion.                              |
+| `ClprLedgerConfigurationSuite` | CLPR                                                | Admin auth + validation for `updateLedgerConfiguration` (CLPR-1.2): seed-endpoint limits, invalid configs.                                                  |
+| `ClprRedactMessageSuite`       | CLPR                                                | Admin-key redaction; running-hash preservation.                                                                                                             |
+| `ClprSendMessageSuite`         | CLPR                                                | EVM `0x16e.sendMessage` happy path + throttle / authorization revert paths.                                                                                 |
+| `ClprSubmitBundleSuite`        | CLPR                                                | Submit-bundle handler validation incl. proof verification failure paths.                                                                                    |
+| `ClprOrchestratorSubmitTest`   | CLPR + `@LeakyEmbeddedHapiTest(NEEDS_STATE_ACCESS)` | Embedded test of the orchestrator submitting a bundle through the regular consensus path.                                                                   |
+| `ClprHieroToHieroSuite`        | CLPR + MULTINETWORK + `@MultiNetworkHapiTest`       | End-to-end against two real subprocess networks: open channels, create connectors, contract calls, cross-ledger transfer; asserts message delivery on peer. |
 
 ## Multi-network harness (`bdd/junit/`)
 
@@ -73,6 +74,9 @@ directories and non-overlapping port ranges per network. See
 # All CLPR-tagged BDD suites
 ./gradlew :test-clients:test --tests '*Clpr*'
 
+# Force-close through the embedded HAPI transaction pipeline
+./gradlew :test-clients:hapiTestClprEmbedded --tests '*ClprForceCloseEmbeddedTest'
+
 # Multi-network E2E only (slow; spawns 2 networks)
 ./gradlew :test-clients:test --tests '*ClprHieroToHiero*'
 ```
@@ -83,7 +87,7 @@ to run two consensus nodes simultaneously.
 ## Patterns to follow when adding tests
 
 - For any **new handler**: add a suite under `bdd/suites/clpr/` driven by
-  `HapiSpecOperations` mirroring the patterns in the connector / close-channel suites.
+  `HapiSpecOperations` mirroring the patterns in the connector / delete-channel suites.
 - For **EVM precompile changes**: extend `ClprSendMessageSuite` (HAPI-level) plus a
   unit test under `hedera-smart-contract-service-impl/src/test/...`.
 - For **consensus-path features that need real sync**: use the multi-network harness.

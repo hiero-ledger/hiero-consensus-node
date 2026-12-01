@@ -191,20 +191,20 @@ import org.hiero.base.constructable.RuntimeConstructable;
 import org.hiero.base.crypto.Hash;
 import org.hiero.base.crypto.Signature;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.model.event.Event;
-import org.hiero.consensus.model.hashgraph.Round;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.adapter.transaction.TransactionPoolNexus;
+import org.hiero.consensus.main.model.Event;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.Round;
+import org.hiero.consensus.main.model.TimestampedTransaction;
+import org.hiero.consensus.main.model.Transaction;
+import org.hiero.consensus.main.model.TransactionLimits;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
-import org.hiero.consensus.model.transaction.TimestampedTransaction;
-import org.hiero.consensus.model.transaction.Transaction;
 import org.hiero.consensus.platformstate.PlatformStateService;
 import org.hiero.consensus.platformstate.ReadablePlatformStateStore;
 import org.hiero.consensus.roster.ReadableRosterStore;
 import org.hiero.consensus.roster.ReadableRosterStoreImpl;
 import org.hiero.consensus.roster.RosterUtils;
-import org.hiero.consensus.transaction.TransactionLimits;
-import org.hiero.consensus.transaction.TransactionPoolNexus;
 
 /*
  ****************        ****************************************************************************************
@@ -709,14 +709,14 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
         transactionPool.reportUnhealthyDuration(duration);
     }
 
+    @SuppressWarnings("unchecked")
     @Override
     public void processStaleEvent(@NonNull final Event event) {
         requireNonNull(event);
         if (quiescenceEnabled) {
             final var app = requireNonNull(daggerApp);
             // First set a minimal PreHandleResult on every event so the quiescence controller can classify them
-            final var transactions = new ArrayList<Transaction>(1000);
-            event.forEachTransaction(transactions::add);
+            final var transactions = (List<Transaction>) event.getTransactions();
             final int maxBytes = configProvider
                     .getConfiguration()
                     .getConfigData(HederaConfig.class)
@@ -732,7 +732,7 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
             app.quiescenceController().staleEvent(event);
             // If this is a self-created event, decrement in-flight counts by stale transactions that landed
             if (event.getCreatorId().equals(platform.getSelfId())) {
-                app.txPipelineTracker().countLanded(transactions.iterator());
+                app.txPipelineTracker().countLanded(transactions);
             }
         }
     }
@@ -804,7 +804,11 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
                         .stageFlushedTriageBlocks(
                                 app.issDetectionStagingCoordinator().currentIncidentFolder());
             }
-            case BEHIND -> BlockHashSigning.cancelAndRemoveAll(rsaSignings);
+            case BEHIND -> {
+                // A node that has fallen behind will never produce the blocks these signing attempts are for
+                BlockHashSigning.cancelAndRemoveAll(rsaSignings);
+                hintsService.cancelSignings();
+            }
             case FREEZING -> {
                 if (pendingTransactionsSaver != null) {
                     pendingTransactionsSaver.drain();
@@ -1268,6 +1272,7 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
     /**
      * Invoked by the platform to handle pre-consensus events. This only happens after {@link #run()} has been called.
      */
+    @SuppressWarnings("unchecked")
     @Override
     public void onPreHandle(
             @NonNull final Event event,
@@ -1284,15 +1289,14 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
                 stateSignatureTxnCallback.accept(scopedTxn);
             }
         };
-        final var transactions = new ArrayList<Transaction>(1000);
-        event.forEachTransaction(transactions::add);
+        final var transactions = (List<Transaction>) event.getTransactions();
         app.preHandleWorkflow()
                 .preHandle(readableStoreFactory, creatorInfo, transactions.stream(), shortCircuitTxnCallback);
         if (quiescenceEnabled) {
             app.quiescenceController().onPreHandle(transactions);
             // If this is a self-created event, decrement in-flight counts by the transactions that landed
             if (event.getCreatorId().equals(platform.getSelfId())) {
-                app.txPipelineTracker().countLanded(event.transactionIterator());
+                app.txPipelineTracker().countLanded(transactions);
             }
         }
     }

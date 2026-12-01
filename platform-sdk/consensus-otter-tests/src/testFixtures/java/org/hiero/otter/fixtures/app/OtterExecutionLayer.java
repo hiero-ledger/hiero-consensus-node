@@ -12,10 +12,11 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.util.List;
 import java.util.Random;
+import org.hiero.consensus.adapter.transaction.TransactionPoolNexus;
+import org.hiero.consensus.main.model.TimestampedTransaction;
 import org.hiero.consensus.model.status.PlatformStatus;
-import org.hiero.consensus.model.transaction.TimestampedTransaction;
-import org.hiero.consensus.transaction.TransactionPoolNexus;
 import org.hiero.otter.fixtures.TransactionFactory;
+import org.hiero.otter.fixtures.network.transactions.OtterTransaction;
 
 /**
  * An implementation of the {@link ExecutionLayer} for the Otter tests.
@@ -24,7 +25,7 @@ public class OtterExecutionLayer implements ExecutionLayer {
     /** The maximum number of transaction to store in the transaction pool */
     private static final int TX_QUEUE_SIZE = 100_000;
 
-    /** the transaction pool, stores transactions that should be sumbitted to the network */
+    /** the transaction pool, stores transactions that should be submitted to the network */
     private final TransactionPoolNexus transactionPool;
 
     private final Random random;
@@ -51,9 +52,8 @@ public class OtterExecutionLayer implements ExecutionLayer {
      */
     @Override
     public void submitStateSignature(@NonNull final StateSignatureTransaction transaction) {
-        transactionPool.submitPriorityTransaction(
-                Bytes.wrap(TransactionFactory.createStateSignatureTransaction(random.nextLong(), transaction)
-                        .toByteArray()));
+        transactionPool.submitPriorityTransaction(OtterTransaction.PROTOBUF.toBytes(
+                TransactionFactory.createStateSignatureTransaction(random.nextLong(), transaction)));
     }
 
     /**

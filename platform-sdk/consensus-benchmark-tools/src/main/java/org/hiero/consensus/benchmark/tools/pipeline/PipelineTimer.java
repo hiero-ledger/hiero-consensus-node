@@ -3,10 +3,9 @@ package org.hiero.consensus.benchmark.tools.pipeline;
 
 import static java.util.Objects.requireNonNull;
 
-import com.sun.management.ThreadMXBean;
+import com.swirlds.base.time.Time;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
-import java.lang.management.ManagementFactory;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -21,9 +20,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
-import org.hiero.consensus.benchmark.tools.histogram.LatencyHistogram;
 import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
 import org.hiero.consensus.benchmark.tools.histogram.LatencyRecorder;
+import org.hiero.consensus.benchmark.tools.histogram.PipelineRecorder;
 import org.hiero.consensus.wiring.framework.wires.SolderType;
 import org.hiero.consensus.wiring.framework.wires.input.InputWire;
 import org.hiero.consensus.wiring.framework.wires.output.OutputWire;
@@ -51,7 +50,6 @@ import org.hiero.consensus.wiring.framework.wires.output.OutputWire;
  *             .entryPoint(
  *                     CreationAttempt.class, CreationAttempt::created, intake.nonValidatedEventsInputWire(), INJECT)
  *             .exitPoint(intake.validatedEventsOutputWire(), step -> step instanceof Received)
- *             .speedup(SPEEDUP)
  *             .drain(intake::flush)
  *             .build();
  *     model.start();
@@ -75,22 +73,24 @@ import org.hiero.consensus.wiring.framework.wires.output.OutputWire;
  * }
  * }</pre>
  *
- * <p>Run the benchmark with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}. The timer adds
- * every pass to the profiler's recorder, which reports the latencies as {@code latency.*}.
+ * <p>Run the benchmark with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}. The timer
+ * records every pass with the profiler's {@link PipelineRecorder}, and the profiler reports the latencies as
+ * {@code latency.*}.
  *
  * <h2>Inputs</h2>
  *
  * <p>{@link Builder#entryPoint} maps every input of a type to an entry point of the pipeline, a {@link Consumer} or an
  * {@link InputWire}. Its value function takes from the input what enters the pipeline; inputs whose value is
  * {@code null}, and inputs of a type without an entry point, are not replayed. The inputs must be in the order of their
- * times. {@link Builder#speedup} replays the times faster.
+ * times, and are replayed at their recorded rate. {@link Builder#speedup} replays them faster. The latency can depend
+ * on the rate. Use it only after measuring that it does not change the latency, or to measure the pipeline's capacity.
  *
  * <h2>Exit point</h2>
  *
  * <p>A timer has one exit point, attached when {@link Builder#exitPoint} is called, so the builder is used before the
  * wiring model starts. The exit point recognizes a value by its identity: the pipeline must hand on the object it got.
- * An optional predicate on the inputs selects the values that count; the others are ignored. A value that did not enter
- * in the running pass, or a counted value that arrives twice, is an error, which {@link #replay()} throws after the
+ * An optional predicate on the inputs selects the values whose latencies are recorded; the others are ignored. A value
+ * that did not enter in the running pass, or a recorded value that arrives twice, is an error, which {@link #replay()} throws after the
  * drain. Latencies to intermediate points are not supported, because percentiles of parts do not add up to percentiles
  * of the whole; a benchmark that needs a second exit point uses a second benchmark method.
  *
@@ -100,34 +100,63 @@ import org.hiero.consensus.wiring.framework.wires.output.OutputWire;
  *   <li>{@link #prepare()}, in a per-invocation setup: calls {@link TimedInput#pristine()} on every replayed input and
  *       applies its value function, outside the measured time. The pipeline must be idle.</li>
  *   <li>{@link #replay()}, the benchmark method: hands each input to its entry point at its due time, on the calling
- *       thread, busy-waiting until then. The latency counts from the due time, so an entry point that holds the timer
- *       up counts. After the last input, it runs the drain, for example the pipeline's {@code flush()}.</li>
- *   <li>Once the drain returns, {@code replay()} puts the latency of every counted value that arrived during the pass
- *       into the pass's histogram, and adds that to {@link LatencyProfiler#recorder()}. Values that never arrived are
- *       skipped; {@link #arrivals()} returns how many did, for the benchmark's exact check.</li>
+ *       thread, busy-waiting until then. The latency is measured from the due time, so the time an entry point holds
+ *       the timer up is part of it. After the last input, it runs the drain, for example the pipeline's {@code flush()}. With
+ *       {@link Builder#measureFrom}, the inputs before the first measured one fill the pipeline: they are replayed,
+ *       but nothing of theirs is measured.</li>
+ *   <li>Once the drain returns, {@code replay()} hands the latency of every recorded value that arrived during the
+ *       pass to {@link LatencyProfiler#pipelineRecorder()}. Values that never arrived are skipped;
+ *       {@link #arrivals()} returns how many did, for the benchmark's exact check.</li>
+ *   <li>If the pipeline did not keep up, {@code replay()} discards the pass (see below).</li>
  * </ol>
+ *
+ * <h2>Saturation</h2>
+ *
+ * <p>A pipeline that gets its inputs faster than it can process them falls behind: every input waits longer than the
+ * one before, so the latencies depend on the length of the pass and say nothing about the pipeline. If the inputs come
+ * a fraction ε faster than the pipeline's capacity, the latency grows by ε seconds per second of the pass. The timer
+ * compares the median latency of the inputs due in the last quarter of the pass's measured part with that of the first
+ * quarter, and divides the difference by the time between the quarters' centers. If that growth exceeds
+ * {@value #MAX_LATENCY_GROWTH} (1%), {@code replay()} discards the pass, which the profiler counts in
+ * {@code measured.saturation.discardedInvocations}, and {@link #saturated()} returns true. At the recorded rate, passes
+ * discarded regularly mean that the pipeline no longer keeps up with production; with a speedup, that the speedup is
+ * too high. A pass with fewer than
+ * {@value #MIN_LATENCIES_PER_QUARTER} latencies in either quarter is not judged. Below capacity, the event intake and
+ * the self-check {@code PipelineTimerBenchmark} grew by less than 0.13%, even in passes with short bursts. Above
+ * capacity, the self-check's growth matched its overload.
+ *
+ * <p>A pipeline that drops inputs it cannot process in time, such as the intake, which drops events that turn ancient
+ * while they wait, shows saturation as missing arrivals rather than as growing latencies. The benchmark's exact check
+ * of {@link #arrivals()} catches it.
  *
  * <h2>Allocation and garbage collection</h2>
  *
- * <p>A pipeline allocates on its own threads, so the timer counts the bytes all threads of the JVM allocate during the
- * pass ({@code com.sun.management.ThreadMXBean#getTotalThreadAllocatedBytes}). {@code LatencyProfiler} reports them per
- * counted value as {@code alloc.norm}. Unlike a pass of {@link LatencyRecorder#startMeasurement()}, a pass with a
- * garbage collection is not discarded: collections stop every pipeline thread, as in production, so they count as
- * latency.
+ * <p>A pipeline allocates on its own threads, so {@link PipelineRecorder} counts the bytes all threads of the JVM
+ * allocate during the pass's measured part, and {@code LatencyProfiler} reports them per recorded value as
+ * {@code alloc.norm}. A pass during whose measured part a garbage collection ran is discarded, as with
+ * {@link LatencyRecorder}.
  *
  * <h2>Threads</h2>
  *
- * <p>{@code prepare()}, {@code replay()}, and {@code arrivals()} run on the benchmark thread. The exit point runs on
- * the pipeline's threads, any number of them at once: it reads the clock, looks up the value's position in a map that
- * {@code prepare()} filled, and writes the time into an {@link AtomicLongArray}, without allocating.
+ * <p>{@code prepare()}, {@code replay()}, {@code arrivals()}, and {@code saturated()} run on the benchmark thread, and
+ * a pipeline benchmark has only one (see {@link PipelineRecorder}). The handler of the configured pipeline exit is
+ * called on the pipeline's threads, possibly by several at the same time: the handler reads the clock, looks up the
+ * value's position in a map that {@code prepare()} filled, and writes the time into an {@link AtomicLongArray},
+ * without allocating.
  */
 public final class PipelineTimer {
 
     /** The arrival time of a value that has not arrived. */
     private static final long NOT_ARRIVED = Long.MIN_VALUE;
 
-    /** Measures the bytes allocated by all threads. */
-    private static final ThreadMXBean THREAD_MX_BEAN = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+    /**
+     * The largest growth of the latency, in seconds per second of the pass, of a pipeline that keeps up (see the class
+     * description).
+     */
+    static final double MAX_LATENCY_GROWTH = 0.01;
+
+    /** The fewest latencies in each of the two quarters for the saturation check to judge a pass. */
+    static final int MIN_LATENCIES_PER_QUARTER = 100;
 
     /** The replayed inputs, in their order. */
     private final List<TimedInput> inputs;
@@ -141,8 +170,11 @@ public final class PipelineTimer {
     /** The time each replayed input is due, from the start of the pass. */
     private final long[] dueNanos;
 
-    /** Whether the value of each replayed input counts at the exit point. */
-    private final boolean[] counted;
+    /** Whether the latency of each replayed input's value is recorded. */
+    private final boolean[] recorded;
+
+    /** The position of the first measured input; the inputs before it fill the pipeline. */
+    private final int firstMeasured;
 
     /** Runs after the last input, until the pipeline is done. */
     private final Runnable drain;
@@ -153,37 +185,48 @@ public final class PipelineTimer {
     /** Receives the values at the exit point. */
     private final Output output;
 
-    /** The latencies of the latest pass. */
-    private final LatencyHistogram pass = LatencyRecorder.newHistogram();
+    /** The latency of each replayed input in the latest pass, or -1 for one that is not recorded or did not arrive. */
+    private final long[] passLatencies;
+
+    /** The clock of the due times and the arrivals. */
+    private final Time time;
 
     /** The recorder of the current iteration, or {@code null} before the first {@link #prepare()}. */
     @Nullable
-    private LatencyRecorder recorder;
+    private PipelineRecorder recorder;
 
     /** Whether {@link #prepare()} ran since the latest pass. */
     private boolean prepared;
 
-    /** The counted values that arrived in the latest pass, or -1 before the first pass. */
+    /** The recorded values that arrived in the latest pass, or -1 before the first pass. */
     private int arrivals = -1;
+
+    /** Whether the latest pass failed the saturation check. */
+    private boolean saturated;
 
     @SuppressWarnings("unchecked")
     private PipelineTimer(
-            @NonNull final List<TimedInput> inputs,
+            @NonNull final List<? extends TimedInput> inputs,
             @NonNull final List<Function<TimedInput, Object>> valueFunctions,
             @NonNull final List<Entry> entries,
             @NonNull final long[] dueNanos,
-            @NonNull final boolean[] counted,
+            @NonNull final boolean[] recorded,
+            final int firstMeasured,
             @NonNull final Runnable drain,
-            @NonNull final Output output) {
+            @NonNull final Output output,
+            @NonNull final Time time) {
         this.inputs = List.copyOf(inputs);
         this.valueFunctions = valueFunctions.toArray(new Function[0]);
         this.entries = entries.toArray(new Entry[0]);
         this.dueNanos = dueNanos;
-        this.counted = counted;
+        this.recorded = recorded;
+        this.firstMeasured = firstMeasured;
         this.drain = drain;
         this.output = output;
+        this.time = time;
         this.passValues = new Object[dueNanos.length];
-        output.configure(counted);
+        this.passLatencies = new long[dueNanos.length];
+        output.configure(recorded, time);
     }
 
     /**
@@ -199,8 +242,10 @@ public final class PipelineTimer {
     }
 
     /**
-     * Prepares the next pass: gets an untouched instance of every replayed input ({@link TimedInput#pristine()}) and
-     * applies its value function. Call it before every pass, in a per-invocation setup, while the pipeline is idle; end
+     * Prepares the next pass: gets an untouched instance of every replayed input ({@link TimedInput#pristine()}),
+     * applies its value function, and prepares the profiler's {@link PipelineRecorder} for the pass
+     * ({@link PipelineRecorder#preparePass()}). Call it before every pass, in a per-invocation setup, while the
+     * pipeline is idle; end
      * that setup with {@link System#gc()}, so that the garbage of the preparation is not collected during the pass.
      *
      * @throws IllegalStateException if a value is {@code null} although it was not when the timer was built, or if two
@@ -222,60 +267,135 @@ public final class PipelineTimer {
             passValues[i] = value;
             output.arrivalNanos.setPlain(i, NOT_ARRIVED);
         }
-        recorder = LatencyProfiler.recorder();
+        recorder = LatencyProfiler.pipelineRecorder();
+        recorder.preparePass();
         prepared = true;
     }
 
     /**
-     * Replays the inputs prepared by {@link #prepare()} into the pipeline at their due times, runs the drain, and adds
-     * the latencies of the counted values to the profiler's recorder.
+     * Replays the inputs prepared by {@link #prepare()} into the pipeline at their due times, runs the drain, and
+     * hands the latencies of the recorded values to the profiler's {@link PipelineRecorder}. Discards the pass if the
+     * pipeline did not keep up (see the class description).
      *
      * @throws IllegalStateException if {@link #prepare()} did not run since the latest pass, or if the exit point saw a
-     * value that did not enter in this pass, or a counted value twice
+     * value that did not enter in this pass, or a recorded value twice
      */
     public void replay() {
         if (!prepared) {
             throw new IllegalStateException("prepare() must run before every pass");
         }
         prepared = false;
-        final long allocatedBefore = THREAD_MX_BEAN.getTotalThreadAllocatedBytes();
+        final PipelineRecorder passRecorder = requireNonNull(recorder);
         output.replaying = true;
-        final long start = System.nanoTime();
+        final long start = time.nanoTime();
+        final long adjustedStart;
         try {
-            for (int i = 0; i < passValues.length; i++) {
-                final long due = start + dueNanos[i];
-                while (due - System.nanoTime() > 0) {
-                    Thread.onSpinWait();
-                }
-                entries[i].enter(passValues[i]);
-            }
+            replaySlice(0, firstMeasured, start);
+            passRecorder.startPass();
+            // how late the timer is for the first measured input; the measured part moves later by that much
+            final long overrun = Math.max(0, time.nanoTime() - (start + dueNanos[firstMeasured]));
+            adjustedStart = start + overrun;
+            replaySlice(firstMeasured, passValues.length, adjustedStart);
             drain.run();
         } finally {
             output.replaying = false;
         }
-        final long allocatedBytes = THREAD_MX_BEAN.getTotalThreadAllocatedBytes() - allocatedBefore;
         // the pass's copies can be collected before the next pass
         output.positions.clear();
         Arrays.fill(passValues, null);
         output.throwIfErrors();
 
-        pass.reset();
+        // feed the latencies of the recorded values to the recorder, and count how many arrived; only inputs of the
+        // measured part are recorded, and they were due at adjustedStart plus their due times
         int arrived = 0;
         for (int i = 0; i < passValues.length; i++) {
             final long arrival = output.arrivalNanos.get(i);
-            if (counted[i] && arrival != NOT_ARRIVED) {
-                pass.record(arrival - (start + dueNanos[i]));
+            if (recorded[i] && arrival != NOT_ARRIVED) {
+                final long latency = arrival - (adjustedStart + dueNanos[i]);
+                passRecorder.record(latency);
+                passLatencies[i] = latency;
                 arrived++;
+            } else {
+                passLatencies[i] = -1;
             }
         }
+        // before the saturation check, which allocates
+        passRecorder.endPass();
         arrivals = arrived;
-        requireNonNull(recorder).recordPass(pass, allocatedBytes);
+
+        saturated = latencyGrowth(dueNanos, passLatencies, firstMeasured) > MAX_LATENCY_GROWTH;
+        if (saturated) {
+            passRecorder.discardSaturatedPass();
+        }
     }
 
     /**
-     * Returns how many counted values arrived at the exit point in the latest pass.
+     * Hands the inputs at the given positions to their entry points, each at its due time.
      *
-     * @return the number of counted values that arrived
+     * @param from the position of the first input
+     * @param to the position after the last input
+     * @param start the start of the pass, from which the due times are measured
+     */
+    private void replaySlice(final int from, final int to, final long start) {
+        for (int i = from; i < to; i++) {
+            final long due = start + dueNanos[i];
+            while (due - time.nanoTime() > 0) {
+                Thread.onSpinWait();
+            }
+            entries[i].enter(passValues[i]);
+        }
+    }
+
+    /**
+     * Computes how fast the latency grew during the measured part of a pass: the median latency of the inputs due in
+     * the last quarter of the measured part minus that of the first quarter, divided by the time between the quarters'
+     * centers.
+     *
+     * @param dueNanos the time each input was due, from the start of the pass, in ascending order
+     * @param latencies the latency of each input, or a negative value for one without a latency
+     * @param firstMeasured the position of the first measured input
+     * @return the growth in seconds per second, or {@link Double#NaN} if the measured part has no length or a quarter
+     * has fewer than {@link #MIN_LATENCIES_PER_QUARTER} latencies
+     */
+    static double latencyGrowth(
+            @NonNull final long[] dueNanos, @NonNull final long[] latencies, final int firstMeasured) {
+        if (firstMeasured >= dueNanos.length) {
+            return Double.NaN;
+        }
+        final long measuredFirstDue = dueNanos[firstMeasured];
+        final long measuredLastDue = dueNanos[dueNanos.length - 1];
+        final long span = measuredLastDue - measuredFirstDue;
+        if (span <= 0) {
+            return Double.NaN;
+        }
+        final long firstQuarterEnd = measuredFirstDue + span / 4;
+        final long lastQuarterStart = measuredLastDue - span / 4;
+        final long[] first = new long[latencies.length];
+        final long[] last = new long[latencies.length];
+        int firstCount = 0;
+        int lastCount = 0;
+        for (int i = firstMeasured; i < latencies.length; i++) {
+            if (latencies[i] >= 0) {
+                if (dueNanos[i] < firstQuarterEnd) {
+                    first[firstCount++] = latencies[i];
+                } else if (dueNanos[i] >= lastQuarterStart) {
+                    last[lastCount++] = latencies[i];
+                }
+            }
+        }
+        if (firstCount < MIN_LATENCIES_PER_QUARTER || lastCount < MIN_LATENCIES_PER_QUARTER) {
+            return Double.NaN;
+        }
+        Arrays.sort(first, 0, firstCount);
+        Arrays.sort(last, 0, lastCount);
+        // the quarters' centers are 3/4 of the span apart
+        return (last[lastCount / 2] - first[firstCount / 2]) / (0.75 * span);
+    }
+
+    /**
+     * Returns how many recorded values arrived at the exit point in the latest pass.
+     *
+     * @return the number of recorded values that arrived
      * @throws IllegalStateException if no pass has run
      */
     public int arrivals() {
@@ -283,6 +403,19 @@ public final class PipelineTimer {
             throw new IllegalStateException("No pass has run");
         }
         return arrivals;
+    }
+
+    /**
+     * Returns whether the latest pass failed the saturation check, so that {@link #replay()} discarded it.
+     *
+     * @return true if the pipeline did not keep up in the latest pass
+     * @throws IllegalStateException if no pass has run
+     */
+    public boolean saturated() {
+        if (arrivals < 0) {
+            throw new IllegalStateException("No pass has run");
+        }
+        return saturated;
     }
 
     /** Hands a value to the pipeline. */
@@ -303,11 +436,14 @@ public final class PipelineTimer {
         /** The position of each value of the current pass. */
         private final Map<Object, Integer> positions = new IdentityHashMap<>();
 
-        /** Whether the value at each position counts; set when the timer is built. */
-        private boolean[] counted = new boolean[0];
+        /** Whether the latency of the value at each position is recorded; set when the timer is built. */
+        private boolean[] recorded = new boolean[0];
 
         /** The arrival time of the value at each position, or {@link #NOT_ARRIVED}. */
         private AtomicLongArray arrivalNanos = new AtomicLongArray(0);
+
+        /** The clock of the arrivals; set when the timer is built. */
+        private Time time = Time.getCurrent();
 
         /** The first error. */
         private final AtomicReference<String> firstError = new AtomicReference<>();
@@ -315,14 +451,15 @@ public final class PipelineTimer {
         /** The number of errors. */
         private final AtomicLong errors = new AtomicLong();
 
-        void configure(@NonNull final boolean[] counted) {
-            this.counted = counted;
-            this.arrivalNanos = new AtomicLongArray(counted.length);
+        void configure(@NonNull final boolean[] recorded, @NonNull final Time time) {
+            this.recorded = recorded;
+            this.arrivalNanos = new AtomicLongArray(recorded.length);
+            this.time = time;
         }
 
         /** Notes the arrival of a value; runs on a pipeline thread. */
         void arrive(@NonNull final Object value) {
-            final long now = System.nanoTime();
+            final long now = time.nanoTime();
             if (!replaying) {
                 error("A value arrived outside a pass: " + describe(value));
                 return;
@@ -332,7 +469,7 @@ public final class PipelineTimer {
                 error("A value arrived that did not enter the pipeline in this pass: " + describe(value));
                 return;
             }
-            if (counted[position] && !arrivalNanos.compareAndSet(position, NOT_ARRIVED, now)) {
+            if (recorded[position] && !arrivalNanos.compareAndSet(position, NOT_ARRIVED, now)) {
                 error("The value of input " + position + " arrived twice");
             }
         }
@@ -372,12 +509,18 @@ public final class PipelineTimer {
         private Output output;
 
         @NonNull
-        private Predicate<? super I> counts = _ -> true;
+        private Predicate<? super I> recorded = _ -> true;
 
         private double speedup = 1;
 
         @Nullable
+        private Predicate<? super I> measureFrom;
+
+        @Nullable
         private Runnable drain;
+
+        @NonNull
+        private Time time = Time.getCurrent();
 
         private boolean built;
 
@@ -458,8 +601,8 @@ public final class PipelineTimer {
         }
 
         /**
-         * Attaches the exit point to a source of values, for example {@code wire::solderForMonitoring}; every value
-         * counts.
+         * Attaches the exit point to a source of values, for example {@code wire::solderForMonitoring}; the latency of
+         * every value is recorded.
          *
          * @param source attaches the consumer of the values that leave the pipeline
          * @param <T> the type of the values
@@ -472,20 +615,20 @@ public final class PipelineTimer {
         }
 
         /**
-         * Attaches the exit point to a source of values, for example {@code wire::solderForMonitoring}; only the values
-         * of the inputs the predicate accepts count.
+         * Attaches the exit point to a source of values, for example {@code wire::solderForMonitoring}; only the
+         * latencies of the values whose inputs the predicate accepts are recorded.
          *
          * @param source attaches the consumer of the values that leave the pipeline
-         * @param counts selects the inputs whose values count
+         * @param recorded selects the inputs whose latencies are recorded
          * @param <T> the type of the values
          * @return this builder
          * @throws IllegalStateException if the timer has an exit point already
          */
         @NonNull
         public <T> Builder<I> exitPoint(
-                @NonNull final Consumer<Consumer<T>> source, @NonNull final Predicate<? super I> counts) {
+                @NonNull final Consumer<Consumer<T>> source, @NonNull final Predicate<? super I> recorded) {
             requireNonNull(source);
-            requireNonNull(counts);
+            requireNonNull(recorded);
             if (output != null) {
                 throw new IllegalStateException(
                         "A timer has one exit point; a benchmark that needs a second one uses a second benchmark"
@@ -494,12 +637,13 @@ public final class PipelineTimer {
             final Output newOutput = new Output();
             source.accept(newOutput::arrive);
             this.output = newOutput;
-            this.counts = counts;
+            this.recorded = recorded;
             return this;
         }
 
         /**
-         * Attaches the exit point to an output wire, with {@link OutputWire#solderForMonitoring}; every value counts.
+         * Attaches the exit point to an output wire, with {@link OutputWire#solderForMonitoring}; the latency of every
+         * value is recorded.
          *
          * @param wire the output wire
          * @param <T> the type of the values
@@ -512,22 +656,24 @@ public final class PipelineTimer {
         }
 
         /**
-         * Attaches the exit point to an output wire, with {@link OutputWire#solderForMonitoring}; only the values of
-         * the inputs the predicate accepts count.
+         * Attaches the exit point to an output wire, with {@link OutputWire#solderForMonitoring}; only the latencies of
+         * the values whose inputs the predicate accepts are recorded.
          *
          * @param wire the output wire
-         * @param counts selects the inputs whose values count
+         * @param recorded selects the inputs whose latencies are recorded
          * @param <T> the type of the values
          * @return this builder
          * @throws IllegalStateException if the timer has an exit point already
          */
         @NonNull
-        public <T> Builder<I> exitPoint(@NonNull final OutputWire<T> wire, @NonNull final Predicate<? super I> counts) {
-            return exitPoint(wire::solderForMonitoring, counts);
+        public <T> Builder<I> exitPoint(
+                @NonNull final OutputWire<T> wire, @NonNull final Predicate<? super I> recorded) {
+            return exitPoint(wire::solderForMonitoring, recorded);
         }
 
         /**
-         * Replays the times of the inputs this many times faster; 1 if not called.
+         * Replays the times of the inputs this many times faster; 1, the recorded rate, if not called. A faster rate
+         * changes the latency (see the class description).
          *
          * @param speedup the factor
          * @return this builder
@@ -539,6 +685,36 @@ public final class PipelineTimer {
                 throw new IllegalArgumentException("The speedup must be positive and finite, but is " + speedup);
             }
             this.speedup = speedup;
+            return this;
+        }
+
+        /**
+         * Fills the pipeline before measuring it, so that a pipeline with state is measured in a state like that of a
+         * long run. The replayed inputs before the first input the predicate accepts fill the pipeline. They are
+         * replayed at their due times, but their latencies and arrivals are not recorded. Allocation and garbage
+         * collections are recorded from the first measured input on, including work the pipeline still does then on
+         * fill inputs.
+         *
+         * <p>Without this method, the whole pass is measured.
+         *
+         * @param first accepts the first measured input
+         * @return this builder
+         */
+        @NonNull
+        public Builder<I> measureFrom(@NonNull final Predicate<? super I> first) {
+            this.measureFrom = requireNonNull(first);
+            return this;
+        }
+
+        /**
+         * Sets the clock of the due times and the arrivals; the real clock if not called. Only tests need another one.
+         *
+         * @param time the clock
+         * @return this builder
+         */
+        @NonNull
+        Builder<I> time(@NonNull final Time time) {
+            this.time = requireNonNull(time);
             return this;
         }
 
@@ -558,11 +734,12 @@ public final class PipelineTimer {
 
         /**
          * Ends the configuration: keeps the inputs that have an entry point and a non-null value, and computes their
-         * due times and whether their values count.
+         * due times and whether their latencies are recorded.
          *
          * @return the timer
          * @throws IllegalStateException if the timer has no exit point or no drain, if this builder built a timer
-         * already, or if no input is replayed
+         * already, if no input is replayed, or, with {@link #measureFrom}, if it accepts no replayed input or no
+         * recorded input follows the one it accepts
          * @throws IllegalArgumentException if the inputs are not in the order of their times, or if an input has more
          * than one entry point
          */
@@ -579,10 +756,10 @@ public final class PipelineTimer {
                         "No drain; call drain(...), with () -> {} for a pipeline that is done when its last entry"
                                 + " point returns");
             }
-            final List<TimedInput> kept = new ArrayList<>();
+            final List<I> kept = new ArrayList<>();
             final List<Function<TimedInput, Object>> keptValues = new ArrayList<>();
             final List<Entry> keptEntries = new ArrayList<>();
-            final List<Boolean> keptCounted = new ArrayList<>();
+            final List<Boolean> keptRecorded = new ArrayList<>();
             Instant previous = null;
             for (int i = 0; i < inputs.size(); i++) {
                 final I input = requireNonNull(inputs.get(i), "Input " + i + " is null");
@@ -597,22 +774,52 @@ public final class PipelineTimer {
                     kept.add(input);
                     keptValues.add(registration.value());
                     keptEntries.add(registration.entry());
-                    keptCounted.add(counts.test(input));
+                    keptRecorded.add(recorded.test(input));
                 }
             }
             if (kept.isEmpty()) {
                 throw new IllegalStateException("No input has an entry point and a non-null value");
             }
+            final int firstMeasured = firstMeasured(kept);
             final Instant first = kept.getFirst().time();
             final long[] dueNanos = new long[kept.size()];
-            final boolean[] counted = new boolean[kept.size()];
+            final boolean[] recordedLatencies = new boolean[kept.size()];
+            boolean anyRecorded = false;
             for (int i = 0; i < kept.size(); i++) {
                 dueNanos[i] =
                         Math.round(Duration.between(first, kept.get(i).time()).toNanos() / speedup);
-                counted[i] = keptCounted.get(i);
+                recordedLatencies[i] = i >= firstMeasured && keptRecorded.get(i);
+                anyRecorded |= recordedLatencies[i];
+            }
+            if (measureFrom != null && !anyRecorded) {
+                throw new IllegalStateException(
+                        "No recorded input follows the first input that measureFrom(...) accepts, input "
+                                + firstMeasured + " of the replayed ones");
             }
             built = true;
-            return new PipelineTimer(kept, keptValues, keptEntries, dueNanos, counted, drain, output);
+            return new PipelineTimer(
+                    kept, keptValues, keptEntries, dueNanos, recordedLatencies, firstMeasured, drain, output, time);
+        }
+
+        /**
+         * Finds the first measured input: the first input that {@link #measureFrom} accepts, or the first input if it
+         * was not called.
+         *
+         * @param kept the replayed inputs
+         * @return the position of the first measured input among the replayed ones
+         * @throws IllegalStateException if {@link #measureFrom} accepts none of them
+         */
+        private int firstMeasured(@NonNull final List<I> kept) {
+            final Predicate<? super I> first = measureFrom;
+            if (first == null) {
+                return 0;
+            }
+            for (int i = 0; i < kept.size(); i++) {
+                if (first.test(kept.get(i))) {
+                    return i;
+                }
+            }
+            throw new IllegalStateException("measureFrom(...) accepts none of the replayed inputs");
         }
 
         @NonNull
