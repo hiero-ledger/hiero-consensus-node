@@ -166,7 +166,11 @@ public class SwirldsPlatform implements Platform {
      */
     @Override
     public void quiescenceCommand(@NonNull final QuiescenceCommand quiescenceCommand) {
-        buildingBlocks.consensusLayer().getStatusMonitorModule().quiescenceCommandInputWire().inject(quiescenceCommand);
+        buildingBlocks
+                .consensusLayer()
+                .getStatusMonitorModule()
+                .quiescenceCommandInputWire()
+                .inject(quiescenceCommand);
         buildingBlocks.eventCreatorModule().quiescenceCommandInputWire().inject(quiescenceCommand);
     }
 

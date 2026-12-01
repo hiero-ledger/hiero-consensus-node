@@ -293,7 +293,7 @@ public class StateModule {
     @InputWireLabel("preconsensus state signatures")
     @NonNull
     public InputWire<Queue<ScopedSystemTransaction<StateSignatureTransaction>>>
-    preconsensusSystemTransactionsInputWire() {
+            preconsensusSystemTransactionsInputWire() {
         return preconsensusSystemTransactionsInputWire;
     }
 
@@ -305,7 +305,7 @@ public class StateModule {
     @InputWireLabel("post consensus state signatures")
     @NonNull
     public InputWire<Queue<ScopedSystemTransaction<StateSignatureTransaction>>>
-    postconsensusSystemTranscationsInputWire() {
+            postconsensusSystemTranscationsInputWire() {
         return postconsensusSystemTranscationsInputWire;
     }
 

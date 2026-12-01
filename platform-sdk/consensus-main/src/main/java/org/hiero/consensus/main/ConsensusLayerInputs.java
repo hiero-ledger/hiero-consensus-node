@@ -1,22 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.main;
 
-import com.hedera.hapi.node.base.SemanticVersion;
 import com.hedera.hapi.node.state.roster.Roster;
-import com.hedera.hapi.platform.state.ConsensusSnapshot;
 import com.swirlds.base.time.Time;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.metrics.api.Metrics;
 import edu.umd.cs.findbugs.annotations.NonNull;
-import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
-import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.io.RecycleBin;
-import org.hiero.consensus.main.model.ConsensusLayerRosterInputs;
-import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
-import org.hiero.consensus.main.model.RunningEventHashOverride;
-import org.hiero.consensus.main.model.TransactionLimits;
 
 /**
  * This record contains all the required and optional inputs when creating the {@link ConsensusLayer}.
@@ -37,40 +28,40 @@ public record ConsensusLayerInputs(
         @NonNull Configuration configuration,
         @NonNull Metrics metrics,
         @NonNull Time time,
-//        @NonNull ConsensusLayerRosterInputs rosterInputs,
-//        @NonNull KeysAndCerts keysAndCerts,
+        //        @NonNull ConsensusLayerRosterInputs rosterInputs,
+        //        @NonNull KeysAndCerts keysAndCerts,
         @NonNull NodeId selfId
-//        @NonNull RecycleBin recycleBin,
-//        @NonNull FileSystemManager fileSystemManager,
-//        @NonNull ExecutionLayerCallbacks executionLayerCallbacks,
-//        @Nullable ConsensusSnapshot consensusSnapshot,
-//        @Nullable RunningEventHashOverride runningEventHashOverride,
-//        @NonNull String consensusEventStreamName,
-//        @NonNull SemanticVersion version,
-//        long transactionOffsetNanos,
-//        @NonNull TransactionLimits transactionLimits,
-//        @Nullable Instant freezeTime) {
-) {
+        //        @NonNull RecycleBin recycleBin,
+        //        @NonNull FileSystemManager fileSystemManager,
+        //        @NonNull ExecutionLayerCallbacks executionLayerCallbacks,
+        //        @Nullable ConsensusSnapshot consensusSnapshot,
+        //        @Nullable RunningEventHashOverride runningEventHashOverride,
+        //        @NonNull String consensusEventStreamName,
+        //        @NonNull SemanticVersion version,
+        //        long transactionOffsetNanos,
+        //        @NonNull TransactionLimits transactionLimits,
+        //        @Nullable Instant freezeTime) {
+        ) {
 
-//    public ConsensusLayerInputs copyWithNewValues(
-//            @NonNull final ConsensusSnapshot newSnapshot,
-//            @NonNull final RunningEventHashOverride newRunningEventHashOverride) {
-//        return new ConsensusLayerInputs(
-//                configuration(),
-//                metrics(),
-//                time(),
-//                rosterInputs(),
-//                keysAndCerts(),
-//                selfId(),
-//                recycleBin(),
-//                fileSystemManager(),
-//                executionLayerCallbacks(),
-//                newSnapshot,
-//                newRunningEventHashOverride,
-//                consensusEventStreamName(),
-//                version(),
-//                transactionOffsetNanos(),
-//                transactionLimits(),
-//                freezeTime());
-//    }
+    //    public ConsensusLayerInputs copyWithNewValues(
+    //            @NonNull final ConsensusSnapshot newSnapshot,
+    //            @NonNull final RunningEventHashOverride newRunningEventHashOverride) {
+    //        return new ConsensusLayerInputs(
+    //                configuration(),
+    //                metrics(),
+    //                time(),
+    //                rosterInputs(),
+    //                keysAndCerts(),
+    //                selfId(),
+    //                recycleBin(),
+    //                fileSystemManager(),
+    //                executionLayerCallbacks(),
+    //                newSnapshot,
+    //                newRunningEventHashOverride,
+    //                consensusEventStreamName(),
+    //                version(),
+    //                transactionOffsetNanos(),
+    //                transactionLimits(),
+    //                freezeTime());
+    //    }
 }

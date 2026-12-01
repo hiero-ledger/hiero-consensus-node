@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.main;
 
 import static com.swirlds.logging.legacy.LogMarker.EXCEPTION;
@@ -87,7 +88,6 @@ public class ConsensusLayerFactory {
         final StatusMonitorModule statusMonitorModule = createStatusMonitorModule();
         return new ConsensusLayerImpl(statusMonitorModule);
     }
-
 
     @NonNull
     private StatusMonitorModule createStatusMonitorModule() {

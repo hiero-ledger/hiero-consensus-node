@@ -51,7 +51,11 @@ public class ReconnectCoordinator {
      * @see StatusMonitorModule#platformStatusActionInputWire()
      */
     public void submitStatusAction(@NonNull final PlatformStatusAction action) {
-        buildingBlocks.consensusLayer().getStatusMonitorModule().platformStatusActionInputWire().put(action);
+        buildingBlocks
+                .consensusLayer()
+                .getStatusMonitorModule()
+                .platformStatusActionInputWire()
+                .put(action);
     }
 
     /**

@@ -62,6 +62,7 @@ module com.swirlds.platform.core {
     requires transitive org.hiero.consensus.gossip;
     requires transitive org.hiero.consensus.hashgraph;
     requires transitive org.hiero.consensus.iss.detection;
+    requires transitive org.hiero.consensus.main;
     requires transitive org.hiero.consensus.main.model;
     requires transitive org.hiero.consensus.metrics;
     requires transitive org.hiero.consensus.model;
@@ -84,7 +85,6 @@ module com.swirlds.platform.core {
     requires org.bouncycastle.pkix;
     requires org.bouncycastle.provider;
     requires static transitive com.github.spotbugs.annotations;
-    requires org.hiero.consensus.main;
 
     uses EventCreatorModule;
     uses EventIntakeModule;

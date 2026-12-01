@@ -309,7 +309,8 @@ public class TurtleNode extends AbstractNode implements Node, SimulatorTimeManag
                             wrapConsumerWithNodeContext(resultsCollector::addConsensusRound));
 
             buildingBlocks
-                    .consensusLayer().getStatusMonitorModule()
+                    .consensusLayer()
+                    .getStatusMonitorModule()
                     .platformStatusOutputWire()
                     .solderTo(
                             "nodePlatformStatusCollector",

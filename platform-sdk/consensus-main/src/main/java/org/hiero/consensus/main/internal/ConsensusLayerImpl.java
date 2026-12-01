@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.main.internal;
 
 import static java.util.Objects.requireNonNull;
@@ -23,42 +24,30 @@ public class ConsensusLayerImpl implements ConsensusLayer {
     }
 
     @Override
-    public void start() {
-
-    }
+    public void start() {}
 
     @Override
-    public void destroy() {
-
-    }
+    public void destroy() {}
 
     @Override
-    public void requestNextRound(@Nullable final Roster newRoster, @Nullable final Instant freezeTime) {
-
-    }
+    public void requestNextRound(@Nullable final Roster newRoster, @Nullable final Instant freezeTime) {}
 
     @Override
-    public void sendQuiescenceCommand(@NonNull final QuiescenceCommand command) {
-
-    }
+    public void sendQuiescenceCommand(@NonNull final QuiescenceCommand command) {}
 
     @Override
-    public void oldestRestartableSnapshot(@NonNull final ConsensusSnapshot consensusSnapshot) {
-
-    }
+    public void oldestRestartableSnapshot(@NonNull final ConsensusSnapshot consensusSnapshot) {}
 
     @Override
-    public void setReconnectPeerProtocolFactory() {
-
-    }
+    public void setReconnectPeerProtocolFactory() {}
 
     @Override
     public void onStatusUpdate(@NonNull final StatusUpdate status) {
         switch (status) {
             case FREEZE_COMPLETE ->
-                    statusMonitorModule.platformStatusActionInputWire().inject(new FreezeCompleteAction());
+                statusMonitorModule.platformStatusActionInputWire().inject(new FreezeCompleteAction());
             case CATASTROPHIC_FAILURE ->
-                    statusMonitorModule.platformStatusActionInputWire().inject(new CatastrophicFailureAction());
+                statusMonitorModule.platformStatusActionInputWire().inject(new CatastrophicFailureAction());
             default -> throw new IllegalArgumentException("Unknown status: " + status);
         }
     }

@@ -47,8 +47,7 @@ public class AdapterWiring {
      * @param inputs         the inputs to the consensus layer
      * @param buildingBlocks the building blocks of the consensus layer
      */
-    public static void wire(
-            @NonNull final AdapterInputs inputs, @NonNull final AdapterBuildingBlocks buildingBlocks) {
+    public static void wire(@NonNull final AdapterInputs inputs, @NonNull final AdapterBuildingBlocks buildingBlocks) {
         Objects.requireNonNull(inputs);
         Objects.requireNonNull(buildingBlocks);
 
@@ -155,7 +154,8 @@ public class AdapterWiring {
                 .buildTransformer("RoundsToCesEvents", "consensus rounds", ConsensusRound::getStreamedEvents)
                 .solderTo(buildingBlocks.consensusEventStreamWiring().getInputWire(ConsensusEventStream::addEvents));
 
-        consensusRoundOutputWire.solderTo(buildingBlocks.consensusLayer().getStatusMonitorModule().consensusRoundInputWire());
+        consensusRoundOutputWire.solderTo(
+                buildingBlocks.consensusLayer().getStatusMonitorModule().consensusRoundInputWire());
     }
 
     /**
@@ -227,8 +227,10 @@ public class AdapterWiring {
                         INJECT);
 
         state.freezeCompleteOutputWire()
-                .solderTo("freezeCompleteStatusUpdate", "freezeCompleteStatusUpdate", (_) -> buildingBlocks.consensusLayer().onStatusUpdate(
-                StatusUpdate.FREEZE_COMPLETE));
+                .solderTo(
+                        "freezeCompleteStatusUpdate",
+                        "freezeCompleteStatusUpdate",
+                        (_) -> buildingBlocks.consensusLayer().onStatusUpdate(StatusUpdate.FREEZE_COMPLETE));
     }
 
     /**
@@ -238,7 +240,8 @@ public class AdapterWiring {
         final OutputWire<IssNotification> issNotification =
                 buildingBlocks.issDetectionModule().issNotificationOutputWire();
 
-        issNotification.solderTo(buildingBlocks.consensusLayer().getStatusMonitorModule().issNotificationInputWire());
+        issNotification.solderTo(
+                buildingBlocks.consensusLayer().getStatusMonitorModule().issNotificationInputWire());
         issNotification.solderTo(buildingBlocks.notifierWiring().getInputWire(AppNotifier::sendIssNotification));
     }
 
@@ -272,8 +275,7 @@ public class AdapterWiring {
         platformStatus.solderTo("ExecutionStatusHandler", "status updates", inputs.executionLayer()::newPlatformStatus);
         platformStatus.solderTo(buildingBlocks.gossipModule().platformStatusInputWire(), INJECT);
         platformStatus
-                .buildTransformer(
-                        "platformStatusConverter", "platformStatus", PlatformStatus::toConsensusLayerStatus)
+                .buildTransformer("platformStatusConverter", "platformStatus", PlatformStatus::toConsensusLayerStatus)
                 .solderTo(buildingBlocks.stateModule().consensusLayerStatusInputWire(), INJECT);
         platformStatus.solderTo(
                 buildingBlocks.notifierWiring().getInputWire(AppNotifier::sendPlatformStatusChangeNotification));
