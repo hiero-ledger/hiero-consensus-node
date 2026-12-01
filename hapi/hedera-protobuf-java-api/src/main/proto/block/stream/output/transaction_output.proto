@@ -138,6 +138,7 @@ message TransactionOutput {
         /**
          * Pending airdrops from a successful tokenAirdrop transaction.
          * This output SHALL be present even when all transfers settle immediately.
+         * It SHALL be absent if the transaction fails or its effects are rolled back.
          */
         TokenAirdropOutput token_airdrop = 8;
     }
