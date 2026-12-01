@@ -17,7 +17,12 @@ import static com.hedera.node.app.service.clpr.impl.verifier.canton.CantonFixtur
 import static com.hedera.node.app.service.clpr.impl.verifier.canton.CantonFixtures.hex;
 import static com.hedera.node.app.service.clpr.impl.verifier.canton.CantonFixtures.versionedV30;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.times;
 
 import com.hedera.node.app.hapi.utils.MiscCryptoUtils;
 import com.hedera.node.app.service.clpr.impl.verifier.Rlp;
@@ -28,6 +33,7 @@ import java.util.List;
 import org.hiero.base.crypto.Ed25519;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 /**
  * Tests for {@link CantonTopologyVerifier#applyRotations} against the real topology fixtures of a Canton network
@@ -1001,6 +1007,102 @@ class CantonTopologyVerifierTest {
                     new Pb().field(1, txBytes).field(4, multi.build()).build()));
 
             assertThat(error(owners(OWNER_A), mediators(), r)).isEqualTo("InvalidTopologySignature");
+        }
+    }
+
+    /**
+     * One signature entry is verified at most once per transaction, however many checks of the same signer key reach
+     * it, so that pricing a rotation per signature entry bounds the verifications it costs.
+     */
+    @Nested
+    class EachSignatureVerifiedOnce {
+        private final byte[] body = lsuBody(SYNC_LOGICAL + "::35-1");
+
+        @Test
+        void aKeyListedManyTimesInAnOwnerToKeyMappingIsVerifiedOnce() {
+            final Rot r = otk(
+                    ADD,
+                    2,
+                    List.of(KEY_NEW, KEY_NEW, KEY_NEW, KEY_NEW),
+                    List.of(MEDIATOR_ROOT, KEY_NEW),
+                    List.of(MEDIATOR_ROOT));
+            try (final MockedStatic<CantonMediators> mediators =
+                    mockStatic(CantonMediators.class, CALLS_REAL_METHODS)) {
+                run(owners(OWNER_A), mediators(), r);
+
+                // One verification for the root's entry, one for the new key's entry.
+                mediators.verify(() -> CantonMediators.verify(any(), any(), any()), times(2));
+            }
+        }
+
+        @Test
+        void aDelegateSharedByTwoOwnersIsVerifiedOnce() {
+            final CantonSets.Delegation shared = new CantonSets.Delegation(DELEGATE_1.key(), 0, 0, 1, false);
+            final List<Signer> roots = new ArrayList<>(List.of(OWNER_A, OWNER_B));
+            roots.sort((x, y) -> Arrays.compareUnsigned(x.ns(), y.ns()));
+            final byte[] ownerSet = new CantonSets.Owners(
+                            1,
+                            1,
+                            roots.stream()
+                                    .map(o -> new CantonSets.Owner(o.ns(), o.key(), List.of(shared)))
+                                    .toList())
+                    .encode();
+            final Rot r = rot(tx(ADD, 1, CantonTopology.MAPPING_LSU_ANNOUNCEMENT, body, DELEGATE_1));
+            try (final MockedStatic<CantonMediators> mediators =
+                    mockStatic(CantonMediators.class, CALLS_REAL_METHODS)) {
+                assertThat(run(ownerSet, mediators(), r).newAnchor().successorSynchronizerId())
+                        .isEqualTo(SYNC_LOGICAL + "::35-1");
+
+                mediators.verify(() -> CantonMediators.verify(any(), any(), any()), times(1));
+            }
+        }
+
+        @Test
+        void aRepeatedCheckOfTheSameKeyReturnsTheFirstResultWithoutVerifyingAgain() {
+            final CantonTopology.Transaction t =
+                    CantonTopology.readTransaction(tx(ADD, 1, CantonTopology.MAPPING_LSU_ANNOUNCEMENT, body, OWNER_A));
+            try (final MockedStatic<CantonMediators> mediators =
+                    mockStatic(CantonMediators.class, CALLS_REAL_METHODS)) {
+                assertThat(t.signedBy(OWNER_A.key())).isTrue();
+                assertThat(t.signedBy(OWNER_A.key())).isTrue();
+
+                mediators.verify(() -> CantonMediators.verify(any(), any(), any()), times(1));
+            }
+        }
+
+        @Test
+        void aRepeatedCheckOfASignatureThatDoesNotVerifyThrowsAgainWithoutVerifyingAgain() {
+            final CantonTopology.Transaction t = CantonTopology.readTransaction(
+                    badlySignedTx(ADD, 1, CantonTopology.MAPPING_LSU_ANNOUNCEMENT, body, OWNER_A));
+            try (final MockedStatic<CantonMediators> mediators =
+                    mockStatic(CantonMediators.class, CALLS_REAL_METHODS)) {
+                for (int i = 0; i < 2; ++i) {
+                    assertThatThrownBy(() -> t.signedBy(OWNER_A.key()))
+                            .isInstanceOfSatisfying(
+                                    CantonProofException.class,
+                                    e -> assertThat(e.errorName()).isEqualTo("InvalidTopologySignature"));
+                }
+
+                mediators.verify(() -> CantonMediators.verify(any(), any(), any()), times(1));
+            }
+        }
+
+        @Test
+        void anotherKeyWithTheSameFingerprintIsVerifiedOnItsOwn() {
+            final CantonTopology.Transaction t =
+                    CantonTopology.readTransaction(tx(ADD, 1, CantonTopology.MAPPING_LSU_ANNOUNCEMENT, body, OWNER_A));
+            final CantonSets.Key impostor = new CantonSets.Key(
+                    OWNER_A.ns(),
+                    OWNER_B.key().keySpec(),
+                    OWNER_B.key().fingerprintMode(),
+                    OWNER_B.key().x(),
+                    OWNER_B.key().y());
+
+            assertThat(t.signedBy(OWNER_A.key())).isTrue();
+            assertThatThrownBy(() -> t.signedBy(impostor))
+                    .isInstanceOfSatisfying(
+                            CantonProofException.class,
+                            e -> assertThat(e.errorName()).isEqualTo("InvalidTopologySignature"));
         }
     }
 
