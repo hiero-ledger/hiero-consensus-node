@@ -212,8 +212,14 @@ jobs:
       VERSION: ${{ needs.resolve.outputs.version }}
       COMMIT_SHORT: ${{ needs.resolve.outputs.commit-short }}
     steps:
+      # The checkout is required: google-github-auth writes to .git/info/exclude and fails without one.
       - name: Prepare Runner
         uses: pandaswhocode/initialize-github-job@c96d9edf7816b4f333b558f2e07fe81ebf1e822d # v1.3.0
+        with:
+          checkout: "true"
+          checkout-ref: ${{ needs.resolve.outputs.commit }}
+          checkout-token: ${{ secrets.GITHUB_TOKEN }}
+          checkout-persist: "false"
 
       - name: Authenticate to Google Cloud
         uses: step-security/google-github-auth@40f6deebd366f16c782d7a0ad0844e3b96a032a6 # v2.1.10
@@ -280,8 +286,14 @@ jobs:
       contents: read
       id-token: write
     steps:
+      # The checkout is required: google-github-auth writes to .git/info/exclude and fails without one.
       - name: Prepare Runner
         uses: pandaswhocode/initialize-github-job@c96d9edf7816b4f333b558f2e07fe81ebf1e822d # v1.3.0
+        with:
+          checkout: "true"
+          checkout-ref: ${{ needs.resolve.outputs.commit }}
+          checkout-token: ${{ secrets.GITHUB_TOKEN }}
+          checkout-persist: "false"
 
       - name: Restore Node Build Archive
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -583,12 +595,15 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry-run-enabled }}
         run: |
-          if [[ -n "$(gsutil ls "gs://${SDK_RELEASE_BUCKET}/${TAG}/" 2>/dev/null)" ]]; then
+          if LISTING="$(gsutil ls "gs://${SDK_RELEASE_BUCKET}/${TAG}/" 2>&1)"; then
             if [[ "${DRY_RUN}" != "true" ]]; then
               echo "::error title=Already Published::gs://${SDK_RELEASE_BUCKET}/${TAG}/ already holds SDK archives. They are not overwritten."
               exit 1
             fi
             echo "::warning title=Already Published::gs://${SDK_RELEASE_BUCKET}/${TAG}/ already holds SDK archives."
+          elif [[ "${LISTING}" != *"matched no objects"* ]]; then
+            echo "::error title=SDK Bucket Not Readable::${LISTING//$'\n'/ }"
+            exit 1
           fi
 
       - name: Install GnuPG Tools
@@ -610,7 +625,8 @@ jobs:
       - name: Gradle Assemble
         run: ./gradlew assemble
 
-      # Stages, archives and signs the SDK exactly as 850 does.
+      # Stages, archives and signs the SDK as 850 does: data/apps is optional, because the build no
+      # longer fills it and only older tags have it. Unlike 850, a missing data/lib is an error.
       - name: Stage and Sign SDK Release Archives
         working-directory: platform-sdk
         run: |
@@ -632,20 +648,24 @@ jobs:
           PUBLIC_ARCHIVE_FILE="${SDK_ARCHIVE_DIR}/platform-sdk-public-v${VERSION}-${COMMIT_SHORT}.zip"
 
           cd "${SDK_RELEASE_DIR}"
-          for DIR in data/lib data/apps; do
-            if [[ ! -d "${DIR}" || -z "$(ls -A "${DIR}")" ]]; then
-              echo "::error title=SDK Directory Empty::${DIR} is missing or empty after assemble."
-              exit 1
-            fi
-          done
+          if [[ ! -d data/lib || -z "$(ls -A data/lib)" ]]; then
+            echo "::error title=SDK Directory Empty::data/lib is missing or empty after assemble."
+            exit 1
+          fi
+          ARCHIVES=("${LIB_ARCHIVE_FILE}" "${PUBLIC_ARCHIVE_FILE}")
           zip -r "${LIB_ARCHIVE_FILE}" data/lib
-          zip -r "${APPS_ARCHIVE_FILE}" data/apps
+          if [[ -d data/apps && -n "$(ls -A data/apps)" ]]; then
+            zip -r "${APPS_ARCHIVE_FILE}" data/apps
+            ARCHIVES+=("${APPS_ARCHIVE_FILE}")
+          else
+            echo "::warning title=No Apps Found::data/apps is missing or empty after assemble; no apps archive is published."
+          fi
           # remove testing tools (if present) before building the public release artifact
           rm -vf data/apps/*TestingTool.jar || true
           zip -r "${PUBLIC_ARCHIVE_FILE}" *
 
           cd "${SDK_ARCHIVE_DIR}"
-          for ARCHIVE in "${LIB_ARCHIVE_FILE}" "${APPS_ARCHIVE_FILE}" "${PUBLIC_ARCHIVE_FILE}"; do
+          for ARCHIVE in "${ARCHIVES[@]}"; do
             sha256sum "${ARCHIVE}" >"${ARCHIVE}.sha256"
             gpg --output "${ARCHIVE}.asc" --detach-sig "${ARCHIVE}"
             gpg --output "${ARCHIVE}.sha256.asc" --detach-sig "${ARCHIVE}.sha256"
