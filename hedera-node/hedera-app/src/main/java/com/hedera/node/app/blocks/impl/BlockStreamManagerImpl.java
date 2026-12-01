@@ -727,7 +727,6 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
                     hasReplayBaseline && blockStreamConfig.stateChangePartialsEnabled();
             final int partialMinSaving = blockStreamConfig.stateChangePartialMinSaving();
             immediateStateChangeListener.beginBlock(stateChangePartialsEnabled, partialMinSaving);
-            boundaryStateChangeListener.beginBlock(stateChangePartialsEnabled, partialMinSaving);
 
             lifecycle.onOpenBlock(state);
 
@@ -974,7 +973,7 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
             quiescenceController.finishHandlingInProgressBlock();
             state.commitSingletons();
             // Flush all boundary state changes besides the BlockStreamInfo
-            flushChangesFromListener(boundaryStateChangeListener, true);
+            flushChangesFromListener(boundaryStateChangeListener);
             worker.sync();
 
             // This block's starting state hash is the end state hash of the last non-empty round
@@ -1029,8 +1028,8 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
             blockStreamInfoState.put(newBlockStreamInfo);
             ((CommittableWritableStates) writableState).commit();
 
-            // Keep this final checkpoint full: reconstructLastBlockHash recreates its exact bytes from saved state.
-            flushChangesFromListener(boundaryStateChangeListener, false);
+            // Flush the final BlockStreamInfo checkpoint
+            flushChangesFromListener(boundaryStateChangeListener);
             worker.sync();
 
             final var stateChangesHash = Bytes.wrap(stateChangesHasher.computeRootHash());
@@ -2190,9 +2189,8 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
         return Optional.ofNullable(eventIndexInBlock.get(eventHash));
     }
 
-    private void flushChangesFromListener(
-            @NonNull final BoundaryStateChangeListener boundaryStateChangeListener, final boolean allowPartial) {
-        final var changes = boundaryStateChangeListener.allStateChanges(allowPartial);
+    private void flushChangesFromListener(@NonNull final BoundaryStateChangeListener boundaryStateChangeListener) {
+        final var changes = boundaryStateChangeListener.allStateChanges();
         writeItem(BlockItem.newBuilder()
                 .stateChanges(new StateChanges(lastUsedTime, changes))
                 .build());

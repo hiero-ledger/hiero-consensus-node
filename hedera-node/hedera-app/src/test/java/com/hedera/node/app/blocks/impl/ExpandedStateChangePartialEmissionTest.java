@@ -34,13 +34,12 @@ class ExpandedStateChangePartialEmissionTest {
         assertThat(StateChangePartials.applyMap(1, prior, update)).isEqualTo(next);
         final var singletons = new BoundaryStateChangeListener(
                 new StoreMetricsServiceImpl(new NoOpMetrics()), HederaTestConfigBuilder::createConfig);
-        singletons.beginBlock(true);
         final var oldInfo =
                 BlockInfo.newBuilder().blockHashes(Bytes.wrap("h".repeat(200))).build();
         final var newInfo = oldInfo.copyBuilder().lastBlockNumber(5).build();
         singletons.singletonUpdateChange(3, oldInfo, newInfo);
         final var singleton = singletons.allStateChanges().getFirst().singletonUpdateOrThrow();
-        assertThat(singleton.partial()).isTrue();
+        assertThat(singleton.partial()).isFalse();
         assertThat(StateChangePartials.applySingleton(3, oldInfo, singleton)).isEqualTo(newInfo);
     }
 

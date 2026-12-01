@@ -203,9 +203,8 @@ class StateChangePartialEmissionTest {
     }
 
     @Test
-    void coalescesSingletonsAgainstFirstPriorAndDrainsAtFlush() {
+    void coalescesSingletonsFullAndDrainsAtFlush() {
         final var listener = boundaryListener();
-        listener.beginBlock(true);
         final int stateId = STATE_ID_THROTTLE_USAGE_SNAPSHOTS.protoOrdinal();
         final var a = ThrottleUsageSnapshots.newBuilder()
                 .tpsThrottles(java.util.Collections.nCopies(32, new ThrottleUsageSnapshot(1, null)))
@@ -221,14 +220,14 @@ class StateChangePartialEmissionTest {
         listener.singletonUpdateChange(stateId, b, c);
         final var changes = listener.allStateChanges();
         final var update = changes.getFirst().singletonUpdateOrThrow();
-        assertThat(update.partial()).isTrue();
+        assertThat(update.partial()).isFalse();
         assertThat(StateChangePartials.applySingleton(stateId, a, update)).isEqualTo(c);
         listener.stateChangesEmitted(changes);
         listener.singletonUpdateChange(stateId, c, a);
         listener.singletonUpdateChange(stateId, a, c);
         final var noop = listener.allStateChanges().getFirst().singletonUpdateOrThrow();
-        assertThat(noop.partial()).isTrue();
-        assertThat(noop.throttleUsageSnapshotsValueOrThrow()).isEqualTo(ThrottleUsageSnapshots.DEFAULT);
+        assertThat(noop.partial()).isFalse();
+        assertThat(noop.throttleUsageSnapshotsValueOrThrow()).isEqualTo(c);
         assertThat(StateChangePartials.applySingleton(stateId, c, noop)).isEqualTo(c);
     }
 
@@ -243,7 +242,6 @@ class StateChangePartialEmissionTest {
                         .partial())
                 .isFalse();
         listener.reset();
-        listener.beginBlock(true);
         final int blockInfo =
                 com.hedera.hapi.block.stream.output.StateIdentifier.STATE_ID_BLOCK_STREAM_INFO.protoOrdinal();
         final var prior = BlockStreamInfo.newBuilder()
@@ -251,12 +249,7 @@ class StateChangePartialEmissionTest {
                 .build();
         listener.singletonUpdateChange(
                 blockInfo, prior, prior.copyBuilder().blockNumber(123).build());
-        assertThat(listener.allStateChanges(true)
-                        .getFirst()
-                        .singletonUpdateOrThrow()
-                        .partial())
-                .isTrue();
-        assertThat(listener.allStateChanges(false)
+        assertThat(listener.allStateChanges()
                         .getFirst()
                         .singletonUpdateOrThrow()
                         .partial())
@@ -273,9 +266,8 @@ class StateChangePartialEmissionTest {
             .build();
 
     @Test
-    void singletonBaselineFollowsMidBlockEmissions() {
+    void midBlockSingletonEmissionsStayFullAndReplayCleanly() {
         final var listener = boundaryListener();
-        listener.beginBlock(true, 0);
         final var scheduled = COUNTS.copyBuilder().numSchedules(11).build();
         final var purged =
                 scheduled.copyBuilder().numSchedules(10).numAccounts(1_001).build();
@@ -285,19 +277,17 @@ class StateChangePartialEmissionTest {
         assertThat(reader).isEqualTo(scheduled);
         listener.singletonUpdateChange(ENTITY_COUNTS, scheduled, purged);
         final var atClose = listener.allStateChanges();
-        assertThat(atClose.getFirst().singletonUpdateOrThrow().partial()).isTrue();
-        // num_schedules is back at its block-start value, but readers hold 11
+        assertThat(atClose.getFirst().singletonUpdateOrThrow().partial()).isFalse();
         assertThat(replaySingletons(reader, atClose)).isEqualTo(purged);
     }
 
     @Test
-    void unrelatedMidBlockPublicationPreservesTheFirstPendingBaseline() {
+    void unrelatedMidBlockPublicationPreservesPendingBoundarySingleton() {
         final var listener = boundaryListener();
-        listener.beginBlock(true, 0);
         final var moreFiles = COUNTS.copyBuilder().numFiles(1_000_001).build();
         final var moreAccounts = moreFiles.copyBuilder().numAccounts(1_001).build();
         listener.singletonUpdateChange(ENTITY_COUNTS, COUNTS, moreFiles);
-        // Transaction-owned CLPR changes do not disturb a pending boundary baseline.
+        // Transaction-owned CLPR changes do not disturb a pending boundary singleton.
         listener.singletonUpdateChange(MANIFEST, ClprEndpointManifest.DEFAULT, NEXT_MANIFEST);
         listener.singletonUpdateChange(ENTITY_COUNTS, moreFiles, moreAccounts);
         assertThat(replaySingletons(COUNTS, listener.allStateChanges())).isEqualTo(moreAccounts);
@@ -306,15 +296,12 @@ class StateChangePartialEmissionTest {
     @Test
     void singletonPendingWhenBlockBeginsOrRecreatedStaysFull() {
         final var listener = boundaryListener();
-        listener.beginBlock(true, 0);
         final var first = COUNTS.copyBuilder().numAccounts(1_001).build();
         final var second = first.copyBuilder().numAccounts(1_002).build();
         final var third = second.copyBuilder().numAccounts(1_003).build();
         listener.singletonUpdateChange(ENTITY_COUNTS, COUNTS, first);
         emitAll(listener);
-        // Committed between blocks, as PlatformState is before each round; a restarted node has no baseline
         listener.singletonUpdateChange(ENTITY_COUNTS, first, second);
-        listener.beginBlock(true, 0);
         listener.singletonUpdateChange(ENTITY_COUNTS, second, third);
         final var pending = listener.allStateChanges().getFirst().singletonUpdateOrThrow();
         assertThat(pending.partial()).isFalse();
@@ -340,7 +327,6 @@ class StateChangePartialEmissionTest {
     void immediatePublicationLeavesBoundaryUpdatesPending() {
         final var listener = boundaryListener();
         final var immediate = new ImmediateStateChangeListener();
-        listener.beginBlock(false);
         listener.singletonUpdateChange(
                 ENTITY_COUNTS, COUNTS, COUNTS.copyBuilder().numAccounts(1_001).build());
         listener.singletonUpdateChange(MANIFEST, ClprEndpointManifest.DEFAULT, NEXT_MANIFEST);
@@ -364,10 +350,9 @@ class StateChangePartialEmissionTest {
     }
 
     @Test
-    void singletonEncodingFailureFallsBackToFullValue() {
+    void immediateSingletonAlwaysEmitsFullValueEvenWithMismatchedPrior() {
         final var listener = new ImmediateStateChangeListener();
         listener.beginBlock(true, 0);
-        // A baseline of the wrong type makes the encoder throw at commit time
         listener.singletonUpdateChange(MANIFEST, COUNTS, NEXT_MANIFEST);
         final var changes = listener.getSingletonStateChanges();
         assertThat(changes).hasSize(1);
@@ -382,9 +367,7 @@ class StateChangePartialEmissionTest {
         final var listener = boundaryListener();
         final Map<Integer, Object> reader = new HashMap<>(Map.of(
                 PLATFORM_STATE, platformStateAt(1), ENTITY_COUNTS, COUNTS, MANIFEST, ClprEndpointManifest.DEFAULT));
-        // The platform commits PlatformState before each round, so it is pending when the block begins
         listener.singletonUpdateChange(PLATFORM_STATE, platformStateAt(1), platformStateAt(2));
-        listener.beginBlock(true, 0);
         final var moreAccounts = COUNTS.copyBuilder().numAccounts(1_001).build();
         listener.singletonUpdateChange(ENTITY_COUNTS, COUNTS, moreAccounts);
         final var immediate = new ImmediateStateChangeListener();
@@ -392,6 +375,7 @@ class StateChangePartialEmissionTest {
         immediate.singletonUpdateChange(MANIFEST, ClprEndpointManifest.DEFAULT, NEXT_MANIFEST);
         final var midBlock = immediate.getSingletonStateChanges();
         assertThat(midBlock).extracting(StateChange::stateId).containsExactly(MANIFEST);
+        assertThat(midBlock.getFirst().singletonUpdateOrThrow().partial()).isFalse();
         replay(reader, midBlock);
         // A later round of the same block
         listener.singletonUpdateChange(PLATFORM_STATE, platformStateAt(2), platformStateAt(3));
@@ -404,17 +388,14 @@ class StateChangePartialEmissionTest {
         assertThat(reader)
                 .containsExactlyInAnyOrderEntriesOf(Map.of(
                         PLATFORM_STATE, platformStateAt(3), ENTITY_COUNTS, evenMoreAccounts, MANIFEST, NEXT_MANIFEST));
-        // Pending when the block began, so still full for nodes that restarted at the block boundary
-        assertThat(atClose.stream()
-                        .filter(change -> change.stateId() == PLATFORM_STATE)
-                        .map(change -> change.singletonUpdateOrThrow().partial()))
-                .containsExactly(false);
+        assertThat(atClose)
+                .allSatisfy(change ->
+                        assertThat(change.singletonUpdateOrThrow().partial()).isFalse());
     }
 
     @Test
     void pendingSingletonUpdatedBeforeSelectedPublicationIsEmittedWithItsLatestValue() {
         final var listener = boundaryListener();
-        listener.beginBlock(true, 0);
         final var first = COUNTS.copyBuilder().numAccounts(1_001).build();
         final var second = first.copyBuilder().numFiles(1_000_001).build();
         listener.singletonUpdateChange(ENTITY_COUNTS, COUNTS, first);
@@ -428,8 +409,6 @@ class StateChangePartialEmissionTest {
     @Test
     void nodeRestartedAtTheBlockBoundaryEmitsTheSameBytes() {
         final var running = boundaryListener();
-        // This node streamed the previous block with partials enabled
-        running.beginBlock(true, 0);
         running.singletonUpdateChange(
                 ENTITY_COUNTS, COUNTS, COUNTS.copyBuilder().numFiles(1_000_001).build());
         running.singletonUpdateChange(PLATFORM_STATE, platformStateAt(1), platformStateAt(2));
@@ -437,15 +416,15 @@ class StateChangePartialEmissionTest {
         final var fromRunning = clprBlockFrom(running);
         final var fromRestarted = clprBlockFrom(boundaryListener());
         assertThat(fromRunning)
-                .anyMatch(change -> change.singletonUpdateOrThrow().partial());
+                .allSatisfy(change ->
+                        assertThat(change.singletonUpdateOrThrow().partial()).isFalse());
         assertThat(BlockItem.PROTOBUF.toBytes(item(fromRestarted)))
                 .isEqualTo(BlockItem.PROTOBUF.toBytes(item(fromRunning)));
     }
 
     @Test
-    void inspectingAnUnpublishedSelectionDoesNotAdvanceItsBaseline() {
+    void inspectingAnUnpublishedSelectionDoesNotDrainPendingUpdate() {
         final var listener = boundaryListener();
-        listener.beginBlock(true, 0);
         final var first = COUNTS.copyBuilder().numAccounts(1_001).build();
         listener.singletonUpdateChange(ENTITY_COUNTS, COUNTS, first);
         // Inspection or a failed publication does not acknowledge this update.
@@ -461,7 +440,6 @@ class StateChangePartialEmissionTest {
     private static List<StateChange> clprBlockFrom(final BoundaryStateChangeListener listener) {
         final var counts = COUNTS.copyBuilder().numFiles(1_000_001).build();
         listener.singletonUpdateChange(PLATFORM_STATE, platformStateAt(2), platformStateAt(3));
-        listener.beginBlock(true, 0);
         listener.singletonUpdateChange(
                 ENTITY_COUNTS, counts, counts.copyBuilder().numAccounts(1_001).build());
         final var immediate = new ImmediateStateChangeListener();

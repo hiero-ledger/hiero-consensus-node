@@ -30,7 +30,6 @@ import com.hedera.hapi.node.state.token.NodeRewards;
 import com.hedera.hapi.node.transaction.ExchangeRateSet;
 import com.hedera.hapi.platform.state.NodeId;
 import com.hedera.hapi.platform.state.PlatformState;
-import com.hedera.node.app.hapi.utils.blocks.StateChangePartials;
 import com.hedera.node.app.spi.metrics.StoreMetricsService;
 import com.hedera.node.config.data.AccountsConfig;
 import com.hedera.node.config.data.ContractsConfig;
@@ -39,12 +38,12 @@ import com.hedera.node.config.data.NodesConfig;
 import com.hedera.node.config.data.SchedulingConfig;
 import com.hedera.node.config.data.TokensConfig;
 import com.hedera.node.config.data.TopicsConfig;
+import com.hedera.pbj.runtime.CopyBuilderTracked;
 import com.hedera.pbj.runtime.OneOf;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.state.StateChangeListener;
 import com.swirlds.state.spi.CopyBuilderTracking;
 import edu.umd.cs.findbugs.annotations.NonNull;
-import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
@@ -56,7 +55,7 @@ import java.util.function.Supplier;
 /**
  * A state change listener that accumulates state changes that are only reported at a block boundary; either
  * because all that affects the root hash is the latest value in state, or it is simply more efficient to report
- * them in bulk. In the current system, these are the singleton and queue updates.
+ * them in bulk. In the current system, these are the singleton updates, which are always emitted in full.
  */
 public class BoundaryStateChangeListener implements StateChangeListener {
     private static final Set<StateType> TARGET_DATA_TYPES = EnumSet.of(SINGLETON);
@@ -65,49 +64,6 @@ public class BoundaryStateChangeListener implements StateChangeListener {
      * Maintains insertion order so we externalize changes in the same order they were applied during genesis.
      */
     private final Map<Integer, StateChange> singletonUpdates = new LinkedHashMap<>();
-
-    private final Map<Integer, Object> singletonBaselines = new LinkedHashMap<>();
-
-    private int partialMinSaving = StateChangePartials.DEFAULT_MIN_SAVING;
-    private boolean partialsEnabled;
-
-    /** Fixes encoding mode for this block. Migration listeners remain disabled. */
-    public void beginBlock(final boolean enablePartials) {
-        beginBlock(enablePartials, StateChangePartials.DEFAULT_MIN_SAVING);
-    }
-
-    public void beginBlock(final boolean enablePartials, final int minSaving) {
-        if (minSaving < 0) throw new IllegalArgumentException("Minimum saving must be nonnegative");
-        partialMinSaving = minSaving;
-        partialsEnabled = enablePartials;
-        singletonBaselines.clear();
-    }
-
-    @Override
-    public boolean requiresPreviousValue() {
-        return partialsEnabled;
-    }
-
-    @Override
-    public boolean requiresPreviousValue(final int stateId) {
-        return partialsEnabled && !ImmediateStateChangeListener.isImmediateSingleton(stateId);
-    }
-
-    @Override
-    public <V> void singletonUpdateChange(final int stateId, @Nullable final V previousValue, @NonNull final V value) {
-        if (requiresPreviousValue(stateId) && !singletonUpdates.containsKey(stateId)) {
-            singletonBaselines.put(stateId, previousValue);
-        }
-        singletonUpdateChange(stateId, value);
-    }
-
-    @Override
-    public void singletonDeleteChange(final int stateId) {
-        if (requiresPreviousValue(stateId)) {
-            // Preserve legacy deletion behavior; any later recreation must be full.
-            singletonBaselines.put(stateId, null);
-        }
-    }
 
     @NonNull
     private final StoreMetricsService storeMetricsService;
@@ -156,44 +112,26 @@ public class BoundaryStateChangeListener implements StateChangeListener {
      */
     public void reset() {
         singletonUpdates.clear();
-        singletonBaselines.clear();
     }
 
     /**
      * Returns all the state changes that have been accumulated, preserving insertion order.
+     * Singletons are always emitted as full updates.
+     *
      * @return the state changes
      */
     public List<StateChange> allStateChanges() {
-        return allStateChanges(true);
+        return new LinkedList<>(singletonUpdates.values());
     }
 
-    /** Clears published singleton updates and their baselines; immediate map and queue changes are ignored. */
+    /** Clears published singleton updates; immediate map and queue changes are ignored. */
     public void stateChangesEmitted(@NonNull final List<StateChange> changes) {
         requireNonNull(changes);
         for (final var change : changes) {
             if (change.hasSingletonUpdate()) {
                 singletonUpdates.remove(change.stateId());
-                singletonBaselines.remove(change.stateId());
             }
         }
-    }
-
-    /** The final block-hash checkpoint must be recoverable from saved state alone. */
-    public List<StateChange> allStateChanges(final boolean allowPartial) {
-        final var allStateChanges = new LinkedList<StateChange>();
-        for (final var entry : singletonUpdates.entrySet()) {
-            final var full = entry.getValue();
-            // Keep provenance until diff selection, then retain only the selected wire payload.
-            final var wireUpdate = StateChangePartials.encodeSingletonOrFull(
-                    entry.getKey(),
-                    singletonBaselines.get(entry.getKey()),
-                    full.singletonUpdateOrThrow(),
-                    allowPartial && partialsEnabled,
-                    partialMinSaving);
-            allStateChanges.add(CopyBuilderTracking.untracked(
-                    full.copyBuilder().singletonUpdate(wireUpdate).build()));
-        }
-        return allStateChanges;
     }
 
     @Override
@@ -207,10 +145,12 @@ public class BoundaryStateChangeListener implements StateChangeListener {
         if (ImmediateStateChangeListener.isImmediateSingleton(stateId)) {
             return;
         }
-        final var stateChange = StateChange.newBuilder()
+        final var wireUpdate = new SingletonUpdateChange(
+                false, List.of(), singletonUpdateChangeValueFor(CopyBuilderTracked.untracked(value)));
+        final var stateChange = CopyBuilderTracking.untracked(StateChange.newBuilder()
                 .stateId(stateId)
-                .singletonUpdate(new SingletonUpdateChange(false, List.of(), singletonUpdateChangeValueFor(value)))
-                .build();
+                .singletonUpdate(wireUpdate)
+                .build());
         singletonUpdates.put(stateId, stateChange);
         if (stateId == ENTITY_COUNTS_STATE_ID) {
             updateEntityCountsMetrics((EntityCounts) value);

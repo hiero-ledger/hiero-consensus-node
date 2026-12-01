@@ -34,9 +34,9 @@ import org.hiero.base.crypto.DigestType;
  * @param blockFileBufferOuterSizeKb block file writer outer buffer size (in kilobytes) (see FileBlockItemWriter#openBlock(long) for details)
  * @param blockFileBufferInnerSizeKb block file writer inner buffer size (in kilobytes) (see FileBlockItemWriter#openBlock(long) for details)
  * @param blockFileBufferGzipSizeKb block file writer GZIP buffer size (in kilobytes) (see FileBlockItemWriter#openBlock(long) for details)
- * @param enableStateChangePartials whether to emit {@code partial} map and singleton updates (top-level field
+ * @param enableStateChangePartials whether to emit {@code partial} map updates (top-level field
  *                                  replacements and clears) in complete block streams; only effective in
- *                                  {@code StreamMode.BLOCKS}
+ *                                  {@code StreamMode.BLOCKS}. Singleton updates are always emitted full.
  * @param stateChangePartialMinSaving minimum bytes a partial update must save over the full value, after its
  *                                    metadata overhead, to be emitted instead of the full value
  * @param digestType the digest algorithm to use for block-root Merkle hashing; {@code SHA_256} (the default) uses

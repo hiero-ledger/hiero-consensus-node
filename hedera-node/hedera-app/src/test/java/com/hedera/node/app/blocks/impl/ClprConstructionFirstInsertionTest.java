@@ -97,7 +97,7 @@ class ClprConstructionFirstInsertionTest {
     }
 
     @Test
-    void laterReplacementsAreImmediateAndUseTheInsertedValueAsBaseline() {
+    void laterReplacementsAreImmediateAndEmittedFull() {
         final var harness = new Harness(true);
         final var preceding = harness.root.createIrreversiblePrecedingBuilder();
         initialize(preceding, HederaFunctionality.NODE_STAKE_UPDATE, 1);
@@ -110,7 +110,7 @@ class ClprConstructionFirstInsertionTest {
         assertThat(harness.outputChanges()).hasSize(2);
         assertThat(harness.boundary.allStateChanges()).isEmpty();
         final var update = harness.outputChanges().getLast().singletonUpdateOrThrow();
-        assertThat(update.partial()).isTrue();
+        assertThat(update.partial()).isFalse();
         assertThat(StateChangePartials.applySingleton(ENDPOINT_MANIFEST_CONSTRUCTION_STATE_ID, INITIAL, update))
                 .isEqualTo(updated);
     }
@@ -171,7 +171,6 @@ class ClprConstructionFirstInsertionTest {
 
         private Harness(final boolean partialsEnabled) {
             immediate.beginBlock(partialsEnabled);
-            boundary.beginBlock(partialsEnabled);
             final var construction = new FunctionWritableSingletonState<>(
                     ENDPOINT_MANIFEST_CONSTRUCTION_STATE_ID,
                     "ENDPOINT_MANIFEST_CONSTRUCTION",

@@ -1105,7 +1105,7 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
             if (streamMode != RECORDS && blockStreamService.isBsiSchemaOverwriteExecuted()) {
                 markBsiSchemaOverwriteExecuted(state);
             }
-            final var changes = boundaryStateChangeListener.allStateChanges(false);
+            final var changes = boundaryStateChangeListener.allStateChanges();
             migrationStateChanges.add(StateChanges.newBuilder().stateChanges(changes));
             boundaryStateChangeListener.stateChangesEmitted(changes);
         }

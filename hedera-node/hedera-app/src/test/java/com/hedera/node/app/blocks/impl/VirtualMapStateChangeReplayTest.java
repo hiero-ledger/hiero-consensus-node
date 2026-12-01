@@ -87,12 +87,13 @@ class VirtualMapStateChangeReplayTest extends MerkleTestBase {
                     storedAccount.copyBuilder().tinybarBalance(2).build(),
                     storedConstruction.copyBuilder().graceExtensionsUsed(1).build());
             final var updates = serialized(listener.getStateChanges());
-            assertThat(updates)
-                    .allSatisfy(change -> assertThat(
-                                    change.hasMapUpdate()
-                                            ? change.mapUpdateOrThrow().partial()
-                                            : change.singletonUpdateOrThrow().partial())
-                            .isEqualTo(partialsEnabled));
+            assertThat(updates).allSatisfy(change -> {
+                if (change.hasMapUpdate()) {
+                    assertThat(change.mapUpdateOrThrow().partial()).isEqualTo(partialsEnabled);
+                } else {
+                    assertThat(change.singletonUpdateOrThrow().partial()).isFalse();
+                }
+            });
             apply(replay, updates);
 
             // Freezing each map makes its root hash available while retaining a mutable fork for lifecycle cleanup.

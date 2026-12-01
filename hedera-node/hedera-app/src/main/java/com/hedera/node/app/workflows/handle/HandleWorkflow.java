@@ -1170,7 +1170,7 @@ public class HandleWorkflow {
                 // singleton first written earlier in the block must be inserted before any key the action adds
                 // when the stream is replayed. Changes are marked emitted after streaming, so the block's closing
                 // flush neither drops nor repeats them.
-                final var singletonChanges = boundaryStateChangeListener.allStateChanges(false);
+                final var singletonChanges = boundaryStateChangeListener.allStateChanges();
                 if (!singletonChanges.isEmpty()) {
                     blockStreamManager.writeItem((now) -> BlockItem.newBuilder()
                             .stateChanges(new StateChanges(now, new ArrayList<>(singletonChanges)))

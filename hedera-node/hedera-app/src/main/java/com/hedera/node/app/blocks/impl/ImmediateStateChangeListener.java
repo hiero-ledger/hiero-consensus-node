@@ -80,8 +80,10 @@ import com.hedera.hapi.services.auxiliary.hints.CrsPublicationTransactionBody;
 import com.hedera.hapi.services.auxiliary.tss.TssMessageTransactionBody;
 import com.hedera.hapi.services.auxiliary.tss.TssVoteTransactionBody;
 import com.hedera.node.app.hapi.utils.blocks.StateChangePartials;
+import com.hedera.pbj.runtime.CopyBuilderTracked;
 import com.hedera.pbj.runtime.OneOf;
 import com.swirlds.state.StateChangeListener;
+import com.swirlds.state.spi.CopyBuilderTracking;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.ArrayList;
@@ -123,6 +125,11 @@ public class ImmediateStateChangeListener implements StateChangeListener {
         return partialsEnabled;
     }
 
+    @Override
+    public boolean requiresPreviousValue(final int stateId) {
+        return partialsEnabled && !isImmediateSingleton(stateId);
+    }
+
     @Nullable
     private Predicate<Object> logicallyIdenticalMapping;
 
@@ -135,23 +142,22 @@ public class ImmediateStateChangeListener implements StateChangeListener {
 
     @Override
     public <V> void singletonUpdateChange(final int stateId, @NonNull final V value) {
-        singletonUpdateChange(stateId, null, value);
-    }
-
-    /** Selects the payload for each transaction-owned singleton update at terminal commit. */
-    @Override
-    public <V> void singletonUpdateChange(final int stateId, @Nullable final V previousValue, @NonNull final V value) {
         requireNonNull(value);
         if (!isImmediateSingleton(stateId)) {
             return;
         }
-        final var full = new SingletonUpdateChange(false, List.of(), singletonUpdateChangeValueFor(value));
-        final var wireChange = StateChangePartials.encodeSingletonOrFull(
-                stateId, previousValue, full, partialsEnabled, partialMinSaving);
-        singletonStateChanges.add(StateChange.newBuilder()
+        final var wireChange = new SingletonUpdateChange(
+                false, List.of(), singletonUpdateChangeValueFor(CopyBuilderTracked.untracked(value)));
+        singletonStateChanges.add(CopyBuilderTracking.untracked(StateChange.newBuilder()
                 .stateId(stateId)
                 .singletonUpdate(wireChange)
-                .build());
+                .build()));
+    }
+
+    /** Transaction-owned singleton updates are always emitted in full at terminal commit. */
+    @Override
+    public <V> void singletonUpdateChange(final int stateId, @Nullable final V previousValue, @NonNull final V value) {
+        singletonUpdateChange(stateId, value);
     }
 
     /** Resets transaction-associated singleton changes without discarding queue changes. */

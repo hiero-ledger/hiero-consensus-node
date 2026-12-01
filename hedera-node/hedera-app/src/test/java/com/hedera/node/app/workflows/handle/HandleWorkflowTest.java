@@ -557,7 +557,6 @@ class HandleWorkflowTest {
                 new com.hedera.node.app.metrics.StoreMetricsServiceImpl(
                         new org.hiero.consensus.fakes.noop.NoOpMetrics()),
                 HederaTestConfigBuilder::createConfig);
-        boundaryStateChangeListener.beginBlock(true);
         immediateStateChangeListener = new ImmediateStateChangeListener();
         immediateStateChangeListener.beginBlock(true);
     }
@@ -1683,7 +1682,7 @@ class HandleWorkflowTest {
                 .stateId(ENTITY_COUNTS_STATE_ID)
                 .singletonUpdate(SingletonUpdateChange.DEFAULT)
                 .build();
-        given(boundaryStateChangeListener.allStateChanges(false)).willReturn(new LinkedList<>(List.of(pendingChange)));
+        given(boundaryStateChangeListener.allStateChanges()).willReturn(new LinkedList<>(List.of(pendingChange)));
 
         final var method = HandleWorkflow.class.getDeclaredMethod(
                 "doStreamingAllChanges", WritableStates.class, WritableStates.class, Runnable.class);

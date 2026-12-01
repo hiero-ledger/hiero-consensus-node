@@ -54,7 +54,6 @@ class ImmediateSingletonPartialEmissionTest {
         final var immediate = new ImmediateStateChangeListener();
         final var boundary = new BoundaryStateChangeListener((type, capacity) -> null, () -> null);
         immediate.beginBlock(true);
-        boundary.beginBlock(true);
 
         immediate.singletonUpdateChange(stateId, null, prior);
         immediate.singletonUpdateChange(stateId, prior, next);
@@ -63,13 +62,14 @@ class ImmediateSingletonPartialEmissionTest {
         boundary.singletonUpdateChange(stateId, prior, next);
         assertThat(boundary.allStateChanges()).isEmpty();
         assertThat(boundary.requiresPreviousValue(stateId)).isFalse();
+        assertThat(immediate.requiresPreviousValue(stateId)).isFalse();
         assertThat(immediate.getKvStateChanges()).isEmpty();
         assertThat(immediate.getSingletonStateChanges()).hasSize(3);
 
         Object replay = null;
         for (int i = 0; i < 3; i++) {
             final var update = immediate.getSingletonStateChanges().get(i).singletonUpdateOrThrow();
-            assertThat(update.partial()).isEqualTo(i != 0);
+            assertThat(update.partial()).isFalse();
             final Object wireValue = update.newValue().value();
             assertThat(CopyBuilderTracked.untracked(wireValue)).isSameAs(wireValue);
             replay = StateChangePartials.applySingleton(stateId, replay, update);
