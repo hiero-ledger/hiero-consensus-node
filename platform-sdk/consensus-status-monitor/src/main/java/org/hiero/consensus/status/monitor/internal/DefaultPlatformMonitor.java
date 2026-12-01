@@ -108,15 +108,6 @@ public class DefaultPlatformMonitor implements PlatformMonitor {
     /**
      * {@inheritDoc}
      */
-    @Override
-    public PlatformStatus stateWrittenToDisk(@NonNull final StateSavingResult result) {
-        return statusStateMachine.submitStatusAction(
-                new StateWrittenToDiskAction(result.round(), result.freezeState()));
-    }
-
-    /**
-     * {@inheritDoc}
-     */
     @Nullable
     @Override
     public PlatformStatus issNotification(@NonNull final IssNotification notification) {

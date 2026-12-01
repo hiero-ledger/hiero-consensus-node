@@ -51,7 +51,7 @@ public class ReconnectCoordinator {
      * @see StatusMonitorModule#platformStatusActionInputWire()
      */
     public void submitStatusAction(@NonNull final PlatformStatusAction action) {
-        buildingBlocks.statusMonitorModule().platformStatusActionInputWire().put(action);
+        buildingBlocks.consensusLayer().getStatusMonitorModule().platformStatusActionInputWire().put(action);
     }
 
     /**
@@ -66,7 +66,7 @@ public class ReconnectCoordinator {
 
         // Phase 0: flush the status state machine.
         // When reconnecting, this will force us to adopt a status that will halt event creation and gossip.
-        buildingBlocks.statusMonitorModule().flush();
+        buildingBlocks.consensusLayer().getStatusMonitorModule().flush();
 
         // Phase 1: squelch
         // Break cycles in the system. Flush squelched components just in case there is a task being executed when

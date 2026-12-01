@@ -56,6 +56,9 @@ import org.hiero.consensus.gossip.config.SyncConfig;
 import org.hiero.consensus.hashgraph.HashgraphModule;
 import org.hiero.consensus.io.RecycleBin;
 import org.hiero.consensus.iss.detection.IssDetectionModule;
+import org.hiero.consensus.main.ConsensusLayer;
+import org.hiero.consensus.main.ConsensusLayerFactory;
+import org.hiero.consensus.main.ConsensusLayerInputs;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.metrics.statistics.EventPipelineTracker;
@@ -195,6 +198,11 @@ public class AdapterFactory {
      */
     @NonNull
     public AdapterBuildingBlocks create() {
+        final ConsensusLayerInputs consensusLayerInputs = new ConsensusLayerInputs(configuration, metrics, time, selfId);
+        final ConsensusLayerFactory factory = new ConsensusLayerFactory(consensusLayerInputs);
+        final ConsensusLayer consensusLayer = factory.create();
+        final StatusMonitorModule statusMonitorModule = consensusLayer.getStatusMonitorModule();
+
         final EventCreatorModule eventCreatorModule = createEventCreatorModule();
         final IntakeEventCounter intakeEventCounter = createIntakeEventCounter();
         final EventPipelineTracker eventPipelineTracker = createEventPipelineTracker(eventCreatorModule);
@@ -209,7 +217,6 @@ public class AdapterFactory {
                 intakeEventCounter, latestCompleteStateNexus, reservedSignedStateResultPromise, fallenBehindMonitor);
         final IssDetectionModule issDetectionModule = createIssDetectionModule();
 
-        final StatusMonitorModule statusMonitorModule = createStatusMonitorModule();
         final SignedStateNexus latestImmutableStateNexus = createLatestImmutableStateNexus(initialState);
         final TransactionHandlingModule transactionHandlingModule =
                 createTransactionHandlingModule(latestImmutableStateNexus, statusMonitorModule);
@@ -261,7 +268,7 @@ public class AdapterFactory {
                 runningEventHashOverrideWiring,
                 initialEventWindowDispatcher,
                 notifierWiring,
-                statusMonitorModule,
+                consensusLayer,
                 notificationEngine,
                 savedStateController,
                 reservedSignedStateResultPromise,
@@ -275,11 +282,6 @@ public class AdapterFactory {
         final double fallenBehindThreshold =
                 configuration.getConfigData(FallenBehindConfig.class).fallenBehindThreshold();
         return new FallenBehindMonitor(rosterHistory.activeRoster(), selfId, fallenBehindThreshold);
-    }
-
-    @NonNull
-    private StatusMonitorModule createStatusMonitorModule() {
-        return new StatusMonitorModule(wiringModel, configuration, metrics, time, selfId);
     }
 
     @NonNull

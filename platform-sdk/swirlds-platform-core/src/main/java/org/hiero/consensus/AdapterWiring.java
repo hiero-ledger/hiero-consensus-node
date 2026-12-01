@@ -14,6 +14,7 @@ import java.util.Queue;
 import org.hiero.consensus.event.stream.ConsensusEventStream;
 import org.hiero.consensus.gossip.GossipModule;
 import org.hiero.consensus.hashgraph.HashgraphModule;
+import org.hiero.consensus.main.ConsensusLayer.StatusUpdate;
 import org.hiero.consensus.main.model.RunningEventHashOverride;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
@@ -154,7 +155,7 @@ public class AdapterWiring {
                 .buildTransformer("RoundsToCesEvents", "consensus rounds", ConsensusRound::getStreamedEvents)
                 .solderTo(buildingBlocks.consensusEventStreamWiring().getInputWire(ConsensusEventStream::addEvents));
 
-        consensusRoundOutputWire.solderTo(buildingBlocks.statusMonitorModule().consensusRoundInputWire());
+        consensusRoundOutputWire.solderTo(buildingBlocks.consensusLayer().getStatusMonitorModule().consensusRoundInputWire());
     }
 
     /**
@@ -215,8 +216,6 @@ public class AdapterWiring {
                 .solderTo(buildingBlocks.pcesModule().minimumBirthRoundInputWire(), INJECT);
 
         final OutputWire<StateSavingResult> stateSavingResultOutputWire = state.stateSavingResultOutputWire();
-        stateSavingResultOutputWire.solderTo(
-                buildingBlocks.statusMonitorModule().stateWrittenToDiskInputWire());
         stateSavingResultOutputWire
                 .buildTransformer(
                         "stateSavedNotifier",
@@ -226,6 +225,10 @@ public class AdapterWiring {
                 .solderTo(
                         buildingBlocks.notifierWiring().getInputWire(AppNotifier::sendStateWrittenToDiskNotification),
                         INJECT);
+
+        state.freezeCompleteOutputWire()
+                .solderTo("freezeCompleteStatusUpdate", "freezeCompleteStatusUpdate", (_) -> buildingBlocks.consensusLayer().onStatusUpdate(
+                StatusUpdate.FREEZE_COMPLETE));
     }
 
     /**
@@ -235,7 +238,7 @@ public class AdapterWiring {
         final OutputWire<IssNotification> issNotification =
                 buildingBlocks.issDetectionModule().issNotificationOutputWire();
 
-        issNotification.solderTo(buildingBlocks.statusMonitorModule().issNotificationInputWire());
+        issNotification.solderTo(buildingBlocks.consensusLayer().getStatusMonitorModule().issNotificationInputWire());
         issNotification.solderTo(buildingBlocks.notifierWiring().getInputWire(AppNotifier::sendIssNotification));
     }
 
@@ -257,7 +260,7 @@ public class AdapterWiring {
     private static void wirePlatformMonitorOutputs(
             @NonNull final AdapterInputs inputs, @NonNull final AdapterBuildingBlocks buildingBlocks) {
         final OutputWire<PlatformStatus> platformStatus =
-                buildingBlocks.statusMonitorModule().platformStatusOutputWire();
+                buildingBlocks.consensusLayer().getStatusMonitorModule().platformStatusOutputWire();
 
         platformStatus.solderTo("StateLifecycleManagerFreezeHandler", "status updates", status -> {
             if (PlatformStatus.FREEZING.equals(status)) {

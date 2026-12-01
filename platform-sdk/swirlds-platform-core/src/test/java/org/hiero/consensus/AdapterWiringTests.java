@@ -174,7 +174,7 @@ class AdapterWiringTests {
                 runningEventHashOverrideWiring,
                 initialEventWindowDispatcher,
                 notifierWiring,
-                statusMonitorModule,
+                null,
                 NotificationEngine.buildEngine(getStaticThreadManager()),
                 null,
                 null,

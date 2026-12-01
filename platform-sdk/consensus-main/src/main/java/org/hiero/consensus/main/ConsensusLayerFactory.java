@@ -47,6 +47,15 @@ public class ConsensusLayerFactory {
     private final ExecutorFactory executorFactory;
 
     /**
+     * Creates a new factory with the inputs provided by the execution layer.
+     *
+     * @param inputs inputs for the consensus layer
+     */
+    public ConsensusLayerFactory(@NonNull final ConsensusLayerInputs inputs) {
+        this(inputs, null, null, Map.of());
+    }
+
+    /**
      * Creates a new factory with the inputs provided by the execution layer and the given overrides. This constructor
      * is intended for testing only.
      *

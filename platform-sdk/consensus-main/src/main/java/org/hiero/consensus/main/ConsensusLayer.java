@@ -8,6 +8,7 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
 import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.main.model.Round;
+import org.hiero.consensus.status.monitor.StatusMonitorModule;
 
 /**
  * The public API of the consensus layer. The consensus layer is responsible for producing rounds consisting of
@@ -114,6 +115,10 @@ public interface ConsensusLayer {
      */
     enum StatusUpdate {
         /**
+         * The node has completed reconnecting and the state is on disk. This status is temporary and will be deleted when the adapter work is complete.
+         */
+        RECONNECT_COMPLETE,
+        /**
          * The node has completed the freeze. This is a terminal status.
          */
         FREEZE_COMPLETE,
@@ -123,4 +128,10 @@ public interface ConsensusLayer {
          */
         CATASTROPHIC_FAILURE;
     }
+
+    /**
+     * This method is temporary and will be removed when the adapter work is complete.
+     */
+    @Deprecated
+    StatusMonitorModule getStatusMonitorModule();
 }

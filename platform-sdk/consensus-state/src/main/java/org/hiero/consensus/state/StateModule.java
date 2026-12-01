@@ -90,21 +90,23 @@ public class StateModule {
 
     private final InputWire<NoInput> clearInputWire;
 
+    private final OutputWire<NoInput> freezeCompleteOutputWire;
+
     /**
      * Constructor for {@code TransactionHandlingModule}
      *
-     * @param model the wiring model
-     * @param configuration the configuration
-     * @param metrics the metrics system
-     * @param time the time source
-     * @param fileSystemManager the file system manager
-     * @param keysAndCerts the keys and certs
-     * @param mainClassName the main class name of the application
-     * @param selfId the ID of this node
-     * @param swirldName the swirld name
-     * @param stateLifecycleManager the state lifecycle manager
+     * @param model                    the wiring model
+     * @param configuration            the configuration
+     * @param metrics                  the metrics system
+     * @param time                     the time source
+     * @param fileSystemManager        the file system manager
+     * @param keysAndCerts             the keys and certs
+     * @param mainClassName            the main class name of the application
+     * @param selfId                   the ID of this node
+     * @param swirldName               the swirld name
+     * @param stateLifecycleManager    the state lifecycle manager
      * @param latestCompleteStateNexus the latest complete state nexus
-     * @param savedStateController the saved state controller
+     * @param savedStateController     the saved state controller
      */
     public StateModule(
             @NonNull final WiringModel model,
@@ -256,6 +258,9 @@ public class StateModule {
         stateGarbageCollectorWiring.bind(garbageCollector);
         final SignedStateSentinel signedStateSentinel = new DefaultSignedStateSentinel(configuration);
         signedStateSentinelWiring.bind(signedStateSentinel);
+
+        freezeCompleteOutputWire = stateSnapshotManagerWiring.getTransformedOutput(
+                (ssm, ssr) -> ssr.freezeState() ? NoInput.getInstance() : null);
     }
 
     /**
@@ -288,7 +293,7 @@ public class StateModule {
     @InputWireLabel("preconsensus state signatures")
     @NonNull
     public InputWire<Queue<ScopedSystemTransaction<StateSignatureTransaction>>>
-            preconsensusSystemTransactionsInputWire() {
+    preconsensusSystemTransactionsInputWire() {
         return preconsensusSystemTransactionsInputWire;
     }
 
@@ -300,7 +305,7 @@ public class StateModule {
     @InputWireLabel("post consensus state signatures")
     @NonNull
     public InputWire<Queue<ScopedSystemTransaction<StateSignatureTransaction>>>
-            postconsensusSystemTranscationsInputWire() {
+    postconsensusSystemTranscationsInputWire() {
         return postconsensusSystemTranscationsInputWire;
     }
 
@@ -374,6 +379,16 @@ public class StateModule {
     @NonNull
     public OutputWire<StateSavingResult> stateSavingResultOutputWire() {
         return stateSnapshotManagerWiring.getOutputWire();
+    }
+
+    /**
+     * The output wire the signals the freeze state has been written to disk.
+     *
+     * @return the output wire that signals the freeze state has been written to disk.
+     */
+    @NonNull
+    public OutputWire<NoInput> freezeCompleteOutputWire() {
+        return freezeCompleteOutputWire;
     }
 
     /**

@@ -27,15 +27,6 @@ public interface PlatformMonitor {
     PlatformStatus heartbeat(@NonNull Instant time);
 
     /**
-     * Inform the monitor that a state has been written to disk
-     *
-     * @return the new status after processing this information, or null if the status did not change
-     */
-    @Nullable
-    @InputWireLabel("state saving monitoring")
-    PlatformStatus stateWrittenToDisk(@NonNull StateSavingResult result);
-
-    /**
      * Inform the monitor of ISS notifications
      *
      * @param notification an ISS notifications

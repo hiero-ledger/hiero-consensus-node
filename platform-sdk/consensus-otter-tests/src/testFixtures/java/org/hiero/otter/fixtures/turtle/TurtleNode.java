@@ -296,7 +296,7 @@ public class TurtleNode extends AbstractNode implements Node, SimulatorTimeManag
 
             buildingBlocks = builder.buildingBlocks();
             final InputWire<PlatformStatusAction> platformStatusInputWire =
-                    buildingBlocks.statusMonitorModule().platformStatusActionInputWire();
+                    buildingBlocks.consensusLayer().getStatusMonitorModule().platformStatusActionInputWire();
 
             gossip.provideStatusActionSubmitter(platformStatusInputWire::put);
 
@@ -309,7 +309,7 @@ public class TurtleNode extends AbstractNode implements Node, SimulatorTimeManag
                             wrapConsumerWithNodeContext(resultsCollector::addConsensusRound));
 
             buildingBlocks
-                    .statusMonitorModule()
+                    .consensusLayer().getStatusMonitorModule()
                     .platformStatusOutputWire()
                     .solderTo(
                             "nodePlatformStatusCollector",

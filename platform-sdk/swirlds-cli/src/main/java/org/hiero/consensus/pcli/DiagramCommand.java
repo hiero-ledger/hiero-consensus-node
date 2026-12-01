@@ -230,7 +230,7 @@ public final class DiagramCommand extends AbstractCommand {
                 runningEventHashOverrideWiring,
                 initialEventWindowDispatcher,
                 notifierWiring,
-                statusMonitorModule,
+                null,
                 NotificationEngine.buildEngine(getStaticThreadManager()),
                 null,
                 null,

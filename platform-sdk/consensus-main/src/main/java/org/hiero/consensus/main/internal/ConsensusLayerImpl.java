@@ -62,4 +62,9 @@ public class ConsensusLayerImpl implements ConsensusLayer {
             default -> throw new IllegalArgumentException("Unknown status: " + status);
         }
     }
+
+    @Override
+    public StatusMonitorModule getStatusMonitorModule() {
+        return statusMonitorModule;
+    }
 }

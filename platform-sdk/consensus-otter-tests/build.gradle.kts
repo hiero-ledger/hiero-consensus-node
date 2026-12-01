@@ -65,6 +65,7 @@ testModuleInfo {
     requires("com.swirlds.state.api.test.fixtures")
     requires("org.hiero.consensus.event.stream")
     requires("org.hiero.consensus.fakes")
+    requires("org.hiero.consensus.main")
     requires("org.hiero.consensus.roster")
     requires("org.hiero.consensus.roster.test.fixtures")
     requires("org.hiero.consensus.utility")
