@@ -6,6 +6,23 @@
 - Every test makes a real contract call that reaches the target system contract.
 - The baseline is recorded on unchanged code.
 
+## Decisions
+
+- **Calls go through a contract everywhere.** No direct top-level calls to a system contract address for now.
+- **Stream mode:** `BLOCKS` only (the default). `RECORDS` is being deprecated and is not covered.
+- **Two cases per function.** One insufficient-gas case and one success case with `ENOUGH_GAS` (2,000,000).
+  - The insufficient case uses a gas limit just below what the system contract needs, so the child record is `INSUFFICIENT_GAS`. Cases where the call fails only in the calling contract (a parent-only failure, or a `REVERTED_SUCCESS` child) are not recorded.
+  - No boundary success case: a change of the gas charged shows in the `ENOUGH_GAS` record already. Whether the new `gasRequirement` equals the charge is checked by the tests of the new method, not here.
+- **Masks.** `OUTPUT` for results that differ from run to run (keys, addresses). `CALL_DATA_GAS` where entity addresses are in the call data (the gas that depends on its zero bytes: the child `gas`, and the parent `gasUsed` and transfers). The child `gasUsed` is always kept.
+- **Shared harness.** `ENOUGH_GAS`, `withOps`, `sweep` and the masks live in `GasBaseline`.
+- **HTS uses one wrapper contract, `HtsGasBaselineContract`,** instead of reusing the existing test contracts (about 10 for the views alone).
+  - **Shape:** plain pass-through functions that return the response code and the result, with no `require` and no logic, so the parent overhead is small and constant. Classic functions are non-view and call `IHederaTokenService` at `0x167`. The ERC-20, ERC-721 and HRC-719 functions call the token address and are declared `view`.
+  - **Scope:** `0x167` functions only. The `0x16c` variants come later.
+  - **Later phases** add their functions (mint, burn, transfer, associate, create) to the same contract. If it gets too big, a second HTS contract is the fallback.
+  - **Build:** compiled with `solc 0.8.29 --via-ir --optimize --bin --abi`, and the `.sol`, `.bin` and `.json` are committed. The bytecode defines the baselines, so it is not shared with other tests, and a recompile with another compiler version means re-recording.
+  - HAS and HSS keep their existing contracts, they use one to four each.
+- **HTS is done in parts.** 3a (views) first, then 3b to 3e. A limited set of the most important functions per part is acceptable first.
+
 ## What the harness records, per function
 
 - **Sufficient gas:** `gasUsed` and the full record snapshot (parent and child records), with timestamps, hashes and fees masked.
