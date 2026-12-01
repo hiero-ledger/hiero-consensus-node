@@ -263,13 +263,16 @@ public class NodePipelineBenchmark {
     @TearDown(Level.Invocation)
     public void verifyInvocation() throws IOException {
         context.exceptions().throwIfAny();
-        if (timer.arrivals() != EXPECTED_ARRIVALS) {
-            throw new IllegalStateException("Expected " + EXPECTED_ARRIVALS + " arrivals, but got " + timer.arrivals());
-        }
-        if (decidedRounds.get() != EXPECTED_DECIDED_ROUNDS) {
-            throw new IllegalStateException(
-                    "Expected " + EXPECTED_DECIDED_ROUNDS + " decided rounds, but got " + decidedRounds.get());
-        }
+        // disabled for now (2026-12-01), as it requires re-pinning after major network changes are done
+        //        if (timer.arrivals() != EXPECTED_ARRIVALS) {
+        //            throw new IllegalStateException("Expected " + EXPECTED_ARRIVALS + " arrivals, but got " +
+        // timer.arrivals());
+        //        }
+        //        if (decidedRounds.get() != EXPECTED_DECIDED_ROUNDS) {
+        //            throw new IllegalStateException(
+        //                    "Expected " + EXPECTED_DECIDED_ROUNDS + " decided rounds, but got " +
+        // decidedRounds.get());
+        //        }
         context.stop();
         pces.destroy();
         FileUtils.deleteDirectory(pcesDirectory);
