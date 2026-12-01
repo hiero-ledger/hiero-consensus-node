@@ -14,6 +14,7 @@ import static org.hiero.hapi.fees.FeeScheduleUtils.makeServiceFee;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.HederaFunctionality;
 import com.hedera.hapi.node.base.Key;
@@ -27,6 +28,7 @@ import com.hedera.hapi.node.contract.ContractUpdateTransactionBody;
 import com.hedera.hapi.node.contract.EthereumTransactionBody;
 import com.hedera.hapi.node.hooks.HookCreationDetails;
 import com.hedera.hapi.node.state.contract.Bytecode;
+import com.hedera.hapi.node.state.token.Account;
 import com.hedera.hapi.node.transaction.Query;
 import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.node.app.fees.SimpleFeeCalculatorImpl;
@@ -40,6 +42,7 @@ import com.hedera.node.app.service.contract.impl.calculator.ContractGetInfoFeeCa
 import com.hedera.node.app.service.contract.impl.calculator.ContractUpdateFeeCalculator;
 import com.hedera.node.app.service.contract.impl.calculator.EthereumFeeCalculator;
 import com.hedera.node.app.service.contract.impl.state.ContractStateStore;
+import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.spi.fees.FeeContext;
 import com.hedera.node.app.spi.workflows.QueryContext;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
@@ -293,6 +296,7 @@ public class ContractServiceFeeCalculatorsTest {
         final var contractId = ContractID.newBuilder().contractNum(12333).build();
         final var contractStoreMock = mock(ContractStateStore.class);
         when(queryContext.createStore(ContractStateStore.class)).thenReturn(contractStoreMock);
+        when(queryContext.createStore(ReadableAccountStore.class)).thenReturn(mock(ReadableAccountStore.class));
         when(contractStoreMock.getBytecode(contractId))
                 .thenReturn(Bytecode.newBuilder().code(Bytes.EMPTY).build());
 
@@ -309,6 +313,7 @@ public class ContractServiceFeeCalculatorsTest {
         final var contractId = ContractID.newBuilder().contractNum(12333).build();
         final var contractStoreMock = mock(ContractStateStore.class);
         when(queryContext.createStore(ContractStateStore.class)).thenReturn(contractStoreMock);
+        when(queryContext.createStore(ReadableAccountStore.class)).thenReturn(mock(ReadableAccountStore.class));
         when(contractStoreMock.getBytecode(contractId))
                 .thenReturn(
                         Bytecode.newBuilder().code(Bytes.wrap(new byte[20_005])).build());
@@ -323,10 +328,40 @@ public class ContractServiceFeeCalculatorsTest {
     }
 
     @Test
+    void testContractGetBytecodeByEvmAddressChargesProcessingBytesExtra() {
+        final var numericId = ContractID.newBuilder().contractNum(12333).build();
+        final var evmAddressId = ContractID.newBuilder()
+                .evmAddress(Bytes.fromHex("abcdefabcdefabcdefabcdefabcdefabcdefabcd"))
+                .build();
+        final var contractStoreMock = mock(ContractStateStore.class);
+        final var accountStoreMock = mock(ReadableAccountStore.class);
+        when(queryContext.createStore(ContractStateStore.class)).thenReturn(contractStoreMock);
+        when(queryContext.createStore(ReadableAccountStore.class)).thenReturn(accountStoreMock);
+        when(accountStoreMock.getContractById(evmAddressId))
+                .thenReturn(Account.newBuilder()
+                        .accountId(AccountID.newBuilder().accountNum(12333).build())
+                        .smartContract(true)
+                        .build());
+        // Bytecode is only stored under the numeric id of the contract
+        when(contractStoreMock.getBytecode(numericId))
+                .thenReturn(
+                        Bytecode.newBuilder().code(Bytes.wrap(new byte[20_005])).build());
+
+        final var query = Query.newBuilder()
+                .contractGetBytecode(ContractGetBytecodeQuery.newBuilder().contractID(evmAddressId))
+                .build();
+        final var result = feeCalculator.calculateQueryFee(query, new SimpleFeeContextImpl(null, queryContext));
+
+        // Same fee as the numeric id form of the query: 20_005 bytes against 20_000 included.
+        assertThat(result.totalTinycents()).isEqualTo(691);
+    }
+
+    @Test
     void testContractGetBytecodeWithoutBytecodeInStateStore() {
         final var contractId = ContractID.newBuilder().contractNum(12333).build();
         final var contractStoreMock = mock(ContractStateStore.class);
         when(queryContext.createStore(ContractStateStore.class)).thenReturn(contractStoreMock);
+        when(queryContext.createStore(ReadableAccountStore.class)).thenReturn(mock(ReadableAccountStore.class));
         when(contractStoreMock.getBytecode(contractId)).thenReturn(null);
 
         final var query = Query.newBuilder()
