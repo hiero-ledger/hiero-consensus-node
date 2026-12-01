@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.services.bdd.suites.hip904;
 
+import static com.hedera.hapi.block.stream.output.TransactionOutput.TransactionOneOfType.CONTRACT_CALL;
 import static com.hedera.hapi.block.stream.output.TransactionOutput.TransactionOneOfType.TOKEN_AIRDROP;
 import static com.hedera.node.app.hapi.utils.CommonPbjConverters.protoToPbj;
 import static com.hedera.node.app.hapi.utils.CommonPbjConverters.toPbj;
@@ -16,19 +17,25 @@ import static com.hedera.services.bdd.spec.transactions.TxnVerbs.tokenAssociate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.tokenCreate;
 import static com.hedera.services.bdd.spec.transactions.token.CustomFeeSpecs.fractionalFee;
 import static com.hedera.services.bdd.spec.transactions.token.TokenMovement.moving;
+import static com.hedera.services.bdd.spec.utilops.UtilVerbs.blockingOrder;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.newKeyNamed;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.sourcingContextual;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.streamMustIncludePassWithReplayFrom;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.withAddressOfKey;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HUNDRED_HBARS;
 import static com.hedera.services.bdd.suites.HapiSuite.SECP_256K1_SHAPE;
+import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CONTRACT_REVERT_EXECUTED;
+import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.REVERTED_SUCCESS;
 import static java.math.BigInteger.ZERO;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.esaulpaugh.headlong.abi.Function;
+import com.hedera.hapi.block.stream.output.TransactionOutput.TransactionOneOfType;
 import com.hedera.hapi.node.transaction.PendingAirdropRecord;
 import com.hedera.services.bdd.junit.HapiTest;
 import com.hedera.services.bdd.junit.support.translators.RoleFreeBlockUnitSplit;
+import com.hedera.services.bdd.junit.support.translators.inputs.BlockTransactionParts;
 import com.hedera.services.bdd.spec.SpecOperation;
 import com.hedera.services.bdd.spec.dsl.annotations.Account;
 import com.hedera.services.bdd.spec.dsl.annotations.Contract;
@@ -42,6 +49,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalLong;
+import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Tag;
@@ -94,6 +102,7 @@ class PendingAirdropOutputTest {
             @Account(name = RECEIVER, maxAutoAssociations = 0) final SpecAccount receiver,
             @FungibleToken(name = TOKEN, initialSupply = 100L) final SpecFungibleToken token) {
         final var records = new ArrayList<TransactionRecord>();
+        final var reverted = new ArrayList<TransactionRecord>();
         return hapiTest(
                 sender.authorizeContract(airdrop),
                 sender.transferHBarsTo(airdrop, ONE_HUNDRED_HBARS / 2),
@@ -109,19 +118,45 @@ class PendingAirdropOutputTest {
                                     receiver.addressOn(network),
                                     10L)
                             .array();
-                    return caller.call("setCallSet", ZERO, ZERO, airdrop, new byte[][] {call, call}, ZERO, ZERO, false)
-                            .gas(3_000_000L)
-                            .via("multicall");
+                    final byte[][] calls = {call, call};
+                    return blockingOrder(
+                            caller.call("setCallSet", ZERO, ZERO, airdrop, calls, ZERO, ZERO, true)
+                                    .gas(3_000_000L)
+                                    .via("revertedMulticall")
+                                    .andAssert(op -> op.hasKnownStatus(CONTRACT_REVERT_EXECUTED)),
+                            caller.call("setCallSet", ZERO, ZERO, airdrop, calls, ZERO, ZERO, false)
+                                    .gas(3_000_000L)
+                                    .via("multicall"));
                 }),
+                getTxnRecord("revertedMulticall")
+                        .exposingAllTo(all -> all.stream()
+                                .filter(record -> record.getReceipt().getStatus() == REVERTED_SUCCESS)
+                                .forEach(reverted::add)),
+                streamMustIncludePassWithReplayFrom(
+                        spec -> {
+                            assertEquals(
+                                    2, reverted.size(), "Both airdrops must have executed before the outer revert");
+                            return forMatchingResults(reverted, (record, parts) -> {
+                                assertTrue(parts.body().hasTokenAirdrop());
+                                assertEquals(toPbj(REVERTED_SUCCESS), parts.status());
+                                assertEquals(0, record.getNewPendingAirdropsCount());
+                                assertTrue(
+                                        parts.outputIfPresent(TOKEN_AIRDROP).isEmpty(),
+                                        "Reverted airdrop emitted an output");
+                            });
+                        },
+                        Duration.ofSeconds(30)),
                 getTxnRecord("multicall")
                         .exposingAllTo(all -> all.stream()
                                 .filter(record -> record.getNewPendingAirdropsCount() > 0)
                                 .forEach(records::add)),
-                assertPendingOutputs(records, List.of(10L, 20L)));
+                assertPendingOutputs(records, List.of(10L, 20L), CONTRACT_CALL));
     }
 
     private static SpecOperation assertPendingOutputs(
-            final List<TransactionRecord> records, final List<Long> balances) {
+            final List<TransactionRecord> records,
+            final List<Long> balances,
+            final TransactionOneOfType... additionalOutputs) {
         return streamMustIncludePassWithReplayFrom(
                 spec -> {
                     assertEquals(balances.size(), records.size());
@@ -131,35 +166,47 @@ class PendingAirdropOutputTest {
                                 .specializedForPendingAirdrop(spec);
                         assertEquals(expected, records.get(i).getNewPendingAirdropsList());
                     }
-                    final var timestamps = records.stream()
-                            .map(r -> toPbj(r.getConsensusTimestamp()))
-                            .toList();
-                    return (BlockStreamAssertion) block -> {
-                        for (final var unit : new RoleFreeBlockUnitSplit().split(block)) {
-                            final var airdrops = unit.blockTransactionParts().stream()
-                                    .filter(parts -> timestamps.contains(parts.consensusTimestamp()))
-                                    .toList();
-                            if (airdrops.isEmpty()) {
-                                continue;
-                            }
-                            assertEquals(records.size(), airdrops.size());
-                            for (int i = 0; i < records.size(); i++) {
-                                final var parts = airdrops.get(i);
-                                assertEquals(timestamps.get(i), parts.consensusTimestamp());
-                                final var output = parts.outputIfPresent(TOKEN_AIRDROP)
-                                        .orElseThrow(() -> new AssertionError(
-                                                "Missing airdrop output at " + parts.consensusTimestamp()));
-                                final var expected = records.get(i).getNewPendingAirdropsList().stream()
-                                        .map(r -> protoToPbj(r, PendingAirdropRecord.class))
-                                        .toList();
-                                assertEquals(
-                                        expected, output.tokenAirdropOrThrow().newPendingAirdrops());
-                            }
-                            return true;
+                    return forMatchingResults(records, (record, parts) -> {
+                        for (final var kind : additionalOutputs) {
+                            assertTrue(
+                                    parts.outputIfPresent(kind).isPresent(),
+                                    () -> "Missing " + kind + " at " + parts.consensusTimestamp());
                         }
-                        return false;
-                    };
+                        final var output = parts.outputIfPresent(TOKEN_AIRDROP)
+                                .orElseThrow(() ->
+                                        new AssertionError("Missing airdrop output at " + parts.consensusTimestamp()));
+                        final var expected = record.getNewPendingAirdropsList().stream()
+                                .map(r -> protoToPbj(r, PendingAirdropRecord.class))
+                                .toList();
+                        assertEquals(expected, output.tokenAirdropOrThrow().newPendingAirdrops());
+                    });
                 },
                 Duration.ofSeconds(30));
+    }
+
+    private static BlockStreamAssertion forMatchingResults(
+            final List<TransactionRecord> records,
+            final BiConsumer<TransactionRecord, BlockTransactionParts> assertion) {
+        final var timestamps =
+                records.stream().map(r -> toPbj(r.getConsensusTimestamp())).toList();
+        return block -> {
+            for (final var unit : new RoleFreeBlockUnitSplit().split(block)) {
+                final var matches = unit.blockTransactionParts().stream()
+                        .filter(BlockTransactionParts::hasResult)
+                        .filter(parts -> timestamps.contains(parts.consensusTimestamp()))
+                        .toList();
+                if (matches.isEmpty()) {
+                    continue;
+                }
+                assertEquals(records.size(), matches.size());
+                for (int i = 0; i < records.size(); i++) {
+                    final var parts = matches.get(i);
+                    assertEquals(timestamps.get(i), parts.consensusTimestamp());
+                    assertion.accept(records.get(i), parts);
+                }
+                return true;
+            }
+            return false;
+        };
     }
 }
