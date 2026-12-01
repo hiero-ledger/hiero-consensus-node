@@ -41,4 +41,9 @@ public interface ReconnectModule {
             @NonNull StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager,
             @NonNull ConsensusStateEventHandler consensusStateEventHandler,
             @NonNull NodeId selfId);
+
+    /**
+     * Destroys the module.
+     */
+    void destroy();
 }

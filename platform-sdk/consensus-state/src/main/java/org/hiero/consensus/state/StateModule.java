@@ -91,6 +91,12 @@ public class StateModule {
 
     private final InputWire<NoInput> clearInputWire;
 
+    private final StateSignatureCollector stateSignatureCollector;
+
+    private final LatestCompleteStateNexus latestCompleteStateNexus;
+
+    private final StateGarbageCollector garbageCollector;
+
     /**
      * Constructor for {@code TransactionHandlingModule}
      *
@@ -236,8 +242,7 @@ public class StateModule {
         final StateSigner stateSigner = new DefaultStateSigner(new PlatformSigner(keysAndCerts));
         stateSignerWiring.bind(stateSigner);
         final SignedStateMetrics signedStateMetrics = new SignedStateMetrics(metrics);
-        final StateSignatureCollector stateSignatureCollector =
-                new DefaultStateSignatureCollector(configuration, signedStateMetrics);
+        this.stateSignatureCollector = new DefaultStateSignatureCollector(configuration, signedStateMetrics);
         stateSignatureCollectorWiring.bind(stateSignatureCollector);
         final StateConfig stateConfig = configuration.getConfigData(StateConfig.class);
         final String actualMainClassName = stateConfig.getMainClassName(mainClassName);
@@ -252,8 +257,9 @@ public class StateModule {
                 stateLifecycleManager);
         stateSnapshotManagerWiring.bind(stateSnapshotManager);
         savedStateControllerWiring.bind(savedStateController);
+        this.latestCompleteStateNexus = latestCompleteStateNexus;
         latestCompleteStateNexusWiring.bind(latestCompleteStateNexus);
-        final StateGarbageCollector garbageCollector = new DefaultStateGarbageCollector(metrics);
+        this.garbageCollector = new DefaultStateGarbageCollector(metrics);
         stateGarbageCollectorWiring.bind(garbageCollector);
         final SignedStateSentinel signedStateSentinel = new DefaultSignedStateSentinel(configuration);
         signedStateSentinelWiring.bind(signedStateSentinel);
@@ -406,5 +412,14 @@ public class StateModule {
         if (!offerResult) {
             stateReservedForHasher.close();
         }
+    }
+
+    /**
+     * Destroys the module.
+     */
+    public void destroy() {
+        stateSignatureCollector.clear(NoInput.getInstance());
+        latestCompleteStateNexus.clear();
+        garbageCollector.destroy();
     }
 }

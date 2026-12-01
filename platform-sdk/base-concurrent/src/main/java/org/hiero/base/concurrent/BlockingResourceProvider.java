@@ -49,6 +49,8 @@ public class BlockingResourceProvider<T> {
     private final Condition resourceProvided = lock.newCondition();
     /** signaled by the consumer when it is done with the resource */
     private final Condition resourceReleased = lock.newCondition();
+    /** {@code true} once the consumer has taken the resource of the current cycle; guarded by {@link #lock} */
+    private boolean handedOver;
     /** {@code true} while the consumer is blocked in {@link #waitForResource()} */
     private final AtomicBoolean waitingForResource = new AtomicBoolean(false);
 
@@ -85,22 +87,26 @@ public class BlockingResourceProvider<T> {
      * If the consumer {@link #isWaitingForResource()}, delivers a resource to the consumer.
      * Must only be called after acquiring the permit via
      * {@link #acquireProvidePermit()}. Blocks until the consumer closes the {@link LockedResource},
-     * completing the cycle.
+     * completing the cycle. The wait can't be cut short by an interrupt, as the consumer holds the lock until it
+     * closes the {@link LockedResource}; the interrupt status of the calling thread is preserved.
      *
      * @apiNote If a consumer waiting for this resource gets
      *   interrupted before signaling resourceReleased to the thread calling this method, it will get blocked indefinitely.
      * @param resource the resource to deliver
-     * @throws InterruptedException if the provider thread is interrupted while waiting
+     * @return {@code true} if the consumer took the resource, {@code false} if it didn't (no consumer was waiting, or
+     *   the consumer was interrupted before taking it). If {@code false}, the caller still owns the resource and is
+     *   responsible for releasing it
      */
-    public void provide(final T resource) throws InterruptedException {
+    public boolean provide(final T resource) {
         lock.lock();
         try {
             if (!isWaitingForResource()) {
                 // In this case, the consumer for some reason (error or otherwise)
                 // is not waiting anymore (it was when we got the permit), if we send the resource eitherway
                 // the provider will become blocked as it will never get the notification back
-                return;
+                return false;
             }
+            handedOver = false;
             this.resource.setResource(resource);
             // Signal the consumer that there is a resource available
             resourceProvided.signalAll();
@@ -108,8 +114,9 @@ public class BlockingResourceProvider<T> {
                 // waiting for the resource to be used and closed by the consumer
                 // It is responsibility of the consumer to signal even if it was interrupted
                 // otherwise this provider will block indefinitely
-                resourceReleased.await();
+                resourceReleased.awaitUninterruptibly();
             }
+            return handedOver;
         } finally {
             lock.unlock();
             // releases the permit to allow other providers
@@ -132,6 +139,7 @@ public class BlockingResourceProvider<T> {
             while (resource.getResource() == null) {
                 resourceProvided.await();
             }
+            handedOver = true;
             return resource;
         } catch (final InterruptedException e) {
             // Makes sure that, in case the consumer was interrupted we close the resource to allow
