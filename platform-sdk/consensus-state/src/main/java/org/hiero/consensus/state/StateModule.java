@@ -259,8 +259,12 @@ public class StateModule {
         final SignedStateSentinel signedStateSentinel = new DefaultSignedStateSentinel(configuration);
         signedStateSentinelWiring.bind(signedStateSentinel);
 
-        freezeCompleteOutputWire = stateSnapshotManagerWiring.getTransformedOutput(
-                (ssm, ssr) -> ssr.freezeState() ? NoInput.getInstance() : null);
+        freezeCompleteOutputWire = stateSnapshotManagerWiring
+                .getOutputWire()
+                .buildTransformer(
+                        "freezeStateToDisk",
+                        "freezeStateToDisk",
+                        ssr -> ssr != null && ssr.freezeState() ? NoInput.getInstance() : null);
     }
 
     /**

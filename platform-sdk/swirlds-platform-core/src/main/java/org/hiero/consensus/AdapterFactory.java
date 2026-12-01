@@ -200,7 +200,8 @@ public class AdapterFactory {
     public AdapterBuildingBlocks create() {
         final ConsensusLayerInputs consensusLayerInputs =
                 new ConsensusLayerInputs(configuration, metrics, time, selfId);
-        final ConsensusLayerFactory factory = new ConsensusLayerFactory(consensusLayerInputs);
+        final ConsensusLayerFactory factory =
+                new ConsensusLayerFactory(consensusLayerInputs, wiringModel, null, Map.of());
         final ConsensusLayer consensusLayer = factory.create();
         final StatusMonitorModule statusMonitorModule = consensusLayer.getStatusMonitorModule();
 

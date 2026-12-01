@@ -115,10 +115,6 @@ public interface ConsensusLayer {
      */
     enum StatusUpdate {
         /**
-         * The node has completed reconnecting and the state is on disk. This status is temporary and will be deleted when the adapter work is complete.
-         */
-        RECONNECT_COMPLETE,
-        /**
          * The node has completed the freeze. This is a terminal status.
          */
         FREEZE_COMPLETE,
@@ -128,6 +124,15 @@ public interface ConsensusLayer {
          */
         CATASTROPHIC_FAILURE;
     }
+
+    /**
+     * This method is temporary and will be removed when the adapter work is complete.
+     *
+     * @param roundNum the round number of the state just written to disk
+     * @param isFreezeState true if the state written to disk is the freeze state
+     */
+    @Deprecated
+    void stateWrittenToDisk(long roundNum, boolean isFreezeState);
 
     /**
      * This method is temporary and will be removed when the adapter work is complete.

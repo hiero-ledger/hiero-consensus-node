@@ -59,13 +59,15 @@ public class ConsensusLayerFactory {
     /**
      * Creates a new factory with the inputs provided by the execution layer and the given overrides. This constructor
      * is intended for testing only.
+     * <p>
+     * In the future, this constructor will be made protected and used by test fixtures only.
      *
      * @param inputs               inputs for the consensus layer
      * @param wiringModel          the wiring model to use, or {@code null} to create a new one
      * @param secureRandom         the source of randomness to use, or {@code null} to use a strong {@link SecureRandom}
      * @param additionalProperties additional properties passed to the modules
      */
-    protected ConsensusLayerFactory(
+    public ConsensusLayerFactory(
             @NonNull final ConsensusLayerInputs inputs,
             @Nullable final WiringModel wiringModel,
             @Nullable final SecureRandom secureRandom,

@@ -13,6 +13,7 @@ import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.status.monitor.StatusMonitorModule;
 import org.hiero.consensus.status.monitor.actions.CatastrophicFailureAction;
 import org.hiero.consensus.status.monitor.actions.FreezeCompleteAction;
+import org.hiero.consensus.status.monitor.actions.StateWrittenToDiskAction;
 
 public class ConsensusLayerImpl implements ConsensusLayer {
 
@@ -50,6 +51,13 @@ public class ConsensusLayerImpl implements ConsensusLayer {
                 statusMonitorModule.platformStatusActionInputWire().inject(new CatastrophicFailureAction());
             default -> throw new IllegalArgumentException("Unknown status: " + status);
         }
+    }
+
+    @Override
+    public void stateWrittenToDisk(long roundNum, boolean isFreezeState) {
+        statusMonitorModule
+                .platformStatusActionInputWire()
+                .inject(new StateWrittenToDiskAction(roundNum, isFreezeState));
     }
 
     @Override

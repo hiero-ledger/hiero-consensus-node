@@ -170,7 +170,7 @@ public class AdapterWiring {
         eventWindowOutputWire.solderTo(buildingBlocks.pcesModule().initialEventWindowInputWire(), INJECT);
         eventWindowOutputWire.solderTo(buildingBlocks.eventCreatorModule().initialEventWindowInputWire(), INJECT);
         eventWindowOutputWire
-                .buildTransformer("eventWindow to roundNum", "eventWindow", EventWindow::latestConsensusRound)
+                .buildTransformer("eventWindow_to_roundNum", "eventWindow", EventWindow::latestConsensusRound)
                 .solderTo(buildingBlocks.stateModule().initialRoundNumInputWire());
     }
 
@@ -231,6 +231,11 @@ public class AdapterWiring {
                         "freezeCompleteStatusUpdate",
                         "freezeCompleteStatusUpdate",
                         (_) -> buildingBlocks.consensusLayer().onStatusUpdate(StatusUpdate.FREEZE_COMPLETE));
+
+        stateSavingResultOutputWire.solderTo(
+                "stateWrittenToDiskActionInputWire",
+                "stateWrittenToDiskActionInputWire",
+                ssr -> buildingBlocks.consensusLayer().stateWrittenToDisk(ssr.round(), ssr.freezeState()));
     }
 
     /**

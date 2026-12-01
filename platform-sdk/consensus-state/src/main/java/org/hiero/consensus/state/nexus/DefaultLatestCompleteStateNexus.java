@@ -89,7 +89,7 @@ public class DefaultLatestCompleteStateNexus implements LatestCompleteStateNexus
      * {@inheritDoc}
      */
     @Override
-    public synchronized void updateLatestRoundNum(final long latestRoundNum) {
+    public synchronized void updateLatestRoundNum(final Long latestRoundNum) {
         // Any state older than this is unconditionally removed, even if it is the latest
         final long earliestPermittedRound = latestRoundNum - stateConfig.roundsToKeepForSigning() + 1;
 

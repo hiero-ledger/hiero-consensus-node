@@ -17,7 +17,7 @@ public interface LatestCompleteStateNexus extends SignedStateNexus {
      * time since a state has been completely signed.
      */
     @InputWireLabel("round number")
-    void updateLatestRoundNum(long latestRoundNum);
+    void updateLatestRoundNum(Long latestRoundNum);
 
     /**
      * Replace the current state with the given state if the given state is newer than the current state.
