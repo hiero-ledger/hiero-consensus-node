@@ -15,6 +15,7 @@ import com.hedera.node.config.ConfigProvider;
 import com.hedera.pbj.runtime.grpc.GrpcException;
 import com.hedera.pbj.runtime.grpc.GrpcStatus;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -168,7 +169,7 @@ class AbstractBlockNodeConnectionTest extends BlockNodeCommunicationTestBase {
     }
 
     @Test
-    void dispatchesHandlerForCommittedState() {
+    void activationIsSkippedWhenACloseLandsFirst() {
         final BlockNodeConfiguration config = mock(BlockNodeConfiguration.class);
         final AtomicReference<AbstractBlockNodeConnection> connectionRef = new AtomicReference<>();
         final AtomicBoolean armed = new AtomicBoolean(false);
@@ -214,9 +215,43 @@ class AbstractBlockNodeConnectionTest extends BlockNodeCommunicationTestBase {
 
         assertThat(armed).isFalse();
         assertThat(connection.currentState()).isEqualTo(ConnectionState.CLOSING);
+        // the connection is closing by the time the activating thread looks again, so there is nothing to activate
+        assertThat(activeTransitions).hasValue(0);
+        assertThat(terminalTransitions).hasValue(2);
+        assertThat(connection.activeTimestamp()).isNull();
+    }
+
+    @Test
+    void activationSideEffectsRunAtMostOnce() {
+        final AtomicInteger activeTransitions = new AtomicInteger();
+        final AbstractBlockNodeConnection connection =
+                new AbstractBlockNodeConnection(
+                        ConnectionType.SERVER_STATUS, newBlockNodeConfig("localhost", 8080, 1), configProvider, 0L) {
+                    @Override
+                    void initialize() {
+                        // do nothing
+                    }
+
+                    @Override
+                    public void close() {
+                        // do nothing
+                    }
+
+                    @Override
+                    void onActiveStateTransition() {
+                        activeTransitions.incrementAndGet();
+                    }
+                };
+
+        assertThat(connection.updateConnectionState(ConnectionState.UNINITIALIZED, ConnectionState.ACTIVE))
+                .isTrue();
+        final Instant activeTimestamp = connection.activeTimestamp();
+        // an ACTIVE to ACTIVE update is permitted, but must not activate the connection a second time
+        assertThat(connection.updateConnectionState(ConnectionState.ACTIVE, ConnectionState.ACTIVE))
+                .isTrue();
+
         assertThat(activeTransitions).hasValue(1);
-        assertThat(terminalTransitions).hasValue(1);
-        assertThat(connection.activeTimestamp()).isNotNull();
+        assertThat(connection.activeTimestamp()).isSameAs(activeTimestamp);
     }
 
     @Test

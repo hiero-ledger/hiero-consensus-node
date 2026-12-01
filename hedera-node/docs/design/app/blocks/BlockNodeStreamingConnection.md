@@ -366,7 +366,7 @@ The connection implements a configurable rate limiting mechanism for EndOfStream
 <dd>The maximum amount of time between attempting to send block items to a block node, regardless of the number of items ready to send.</dd>
 
 <dt>blockNode.closeAtBlockBoundaryTimeout</dt>
-<dd>The maximum time to wait for a block boundary before a connection that was asked to close at the boundary is closed anyway. Default: 30 seconds.</dd>
+<dd>The maximum time to wait for a block boundary before a connection that was asked to close at the boundary is closed anyway. Zero or a negative value closes the connection on its worker's next pass. Default: 30 seconds.</dd>
 
 <dt>pipelineOperationTimeout</dt>
 <dd>The maximum duration allowed for pipeline onNext() and onComplete() operations before considering the block node unresponsive. Default: 30 seconds.</dd>

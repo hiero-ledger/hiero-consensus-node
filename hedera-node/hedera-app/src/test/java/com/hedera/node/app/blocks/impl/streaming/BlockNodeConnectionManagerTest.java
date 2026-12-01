@@ -2743,6 +2743,8 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
     @Test
     void testTryNewObservingConnection_activationFailure() throws Throwable {
         final BlockNode node = mockBlockNode("localhost", 8080, 1);
+        final BlockNodeConfiguration nodeConfig = node.configuration();
+        blockNodes().put(nodeConfig.streamingEndpoint(), node);
 
         assertThat(activeObservingConnections()).isEmpty();
 
@@ -2752,6 +2754,15 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
                             .when(mock)
                             .updateConnectionState(ConnectionState.ACTIVE);
                     when(mock.connectionType()).thenReturn(ConnectionType.ACK_OBSERVING);
+                    when(mock.blockNode()).thenReturn(node);
+                    when(mock.configuration()).thenReturn(nodeConfig);
+                    // like a real close, the close notifies the manager, which stops tracking the connection
+                    doAnswer(_ -> {
+                                connectionManager.notifyConnectionClosed(mock);
+                                return null;
+                            })
+                            .when(mock)
+                            .close(CloseReason.INTERNAL_ERROR, true, EndStream.Code.ERROR);
                 })) {
             final boolean success = invoke_tryNewObservingConnection(node);
 
@@ -2765,7 +2776,10 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
             verify(newConnection).updateConnectionState(ConnectionState.ACTIVE);
             verify(newConnection).close(CloseReason.INTERNAL_ERROR, true, EndStream.Code.ERROR);
             verify(newConnection).connectionType();
+            verify(newConnection).blockNode();
+            verify(newConnection).configuration();
             verifyNoMoreInteractions(newConnection);
+            verify(node).onClose(newConnection);
         }
 
         assertThat(activeObservingConnections()).isEmpty();
@@ -2773,7 +2787,63 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
         verify(metrics).recordConnectionCreateFailure(ConnectionType.ACK_OBSERVING);
         verifyNoMoreInteractions(metrics);
         verifyNoInteractions(blockingIoExecutor);
-        verifyNoInteractions(bufferService);
+        verify(bufferService).notifyBlockNodeDisconnected(nodeConfig.streamingEndpoint());
+        verifyNoMoreInteractions(bufferService);
+    }
+
+    @Test
+    void testTryNewObservingConnection_closedBeforeActivation() throws Throwable {
+        final BlockNode node = mockBlockNode("localhost", 8080, 1);
+        final LogCaptor logCaptor = new LogCaptor(LogManager.getLogger(BlockNodeConnectionManager.class));
+
+        try (final MockedConstruction<BlockNodeObservingConnection> obsConnection = mockConstruction(
+                BlockNodeObservingConnection.class,
+                (mock, _) -> doThrow(
+                                // e.g. shutdown or a stream error closed the observer before the monitor activated it
+                                new IllegalConnectionStateTransition(
+                                        ConnectionId.newConnectionId(NODE_ID, ConnectionType.ACK_OBSERVING),
+                                        ConnectionState.CLOSED,
+                                        ConnectionState.ACTIVE))
+                        .when(mock)
+                        .updateConnectionState(ConnectionState.ACTIVE))) {
+            final boolean success = invoke_tryNewObservingConnection(node);
+
+            assertThat(success).isFalse();
+            final BlockNodeObservingConnection newConnection =
+                    obsConnection.constructed().getFirst();
+            verify(newConnection).initialize();
+            verify(newConnection).updateConnectionState(ConnectionState.ACTIVE);
+            // the connection is already closed, so it is neither closed again nor counted as a failed creation
+            verifyNoMoreInteractions(newConnection);
+        } finally {
+            logCaptor.stopCapture();
+        }
+
+        verifyNoInteractions(metrics);
+        assertThat(logCaptor.warnLogs()).noneMatch(log -> log.contains("Failed to activate observer"));
+    }
+
+    @Test
+    void testTryNewObservingConnection_closeWinsRaceWithActivation() throws Throwable {
+        final BlockNode node = mockBlockNode("localhost", 8080, 1);
+
+        try (final MockedConstruction<BlockNodeObservingConnection> obsConnection =
+                mockConstruction(BlockNodeObservingConnection.class, (mock, _) -> {
+                    // the activation's update lost the race with a concurrent close
+                    when(mock.currentState()).thenReturn(ConnectionState.CLOSED);
+                })) {
+            final boolean success = invoke_tryNewObservingConnection(node);
+
+            assertThat(success).isFalse();
+            final BlockNodeObservingConnection newConnection =
+                    obsConnection.constructed().getFirst();
+            verify(newConnection).initialize();
+            verify(newConnection).updateConnectionState(ConnectionState.ACTIVE);
+            verify(newConnection).currentState();
+            verifyNoMoreInteractions(newConnection);
+        }
+
+        verifyNoInteractions(metrics);
     }
 
     @Test
@@ -2826,6 +2896,7 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
 
             verify(newConnection).initialize();
             verify(newConnection).updateConnectionState(ConnectionState.ACTIVE);
+            verify(newConnection).currentState();
             verifyNoMoreInteractions(newConnection);
         }
 

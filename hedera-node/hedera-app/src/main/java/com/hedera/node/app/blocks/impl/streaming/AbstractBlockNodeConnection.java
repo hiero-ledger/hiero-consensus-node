@@ -254,13 +254,15 @@ public abstract class AbstractBlockNodeConnection extends BlockStreamingBase imp
 
         logger.debug("{} Connection state transitioned from {} to {}", this, fromState, newState);
 
-        // dispatch on the committed destination; a concurrent update may already have moved the state on
-        if (newState == ConnectionState.ACTIVE) {
-            activeTimestampRef.set(Instant.now());
-            onActiveStateTransition();
-        } else if (newState.isTerminal()) {
-            if (newState == ConnectionState.CLOSED) {
-                closeTimestampRef.set(Instant.now());
+        // act on the latest state; a concurrent close may already have moved it past ACTIVE
+        final ConnectionState state = stateRef.get();
+        if (state == ConnectionState.ACTIVE) {
+            if (activeTimestampRef.compareAndSet(null, Instant.now())) {
+                onActiveStateTransition(); // at most once for the lifespan of this connection
+            }
+        } else if (state.isTerminal()) {
+            if (state == ConnectionState.CLOSED) {
+                closeTimestampRef.compareAndSet(null, Instant.now());
             }
 
             onTerminalStateTransition();

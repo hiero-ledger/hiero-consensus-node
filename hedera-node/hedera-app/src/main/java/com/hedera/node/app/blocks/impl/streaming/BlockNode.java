@@ -693,7 +693,7 @@ public class BlockNode extends BlockStreamingBase {
                 "[{}:{}] Block node is in cool down until {} (reason: {})",
                 endpoint.host(),
                 endpoint.port(),
-                newCoolDownTimestamp,
+                actualCoolDownTimestamp,
                 reason);
     }
 

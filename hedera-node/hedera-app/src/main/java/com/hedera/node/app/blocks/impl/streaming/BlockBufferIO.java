@@ -223,7 +223,7 @@ public class BlockBufferIO {
             Files.createDirectories(tmpDirectoryPath);
 
             logger.debug(
-                    "Created new block buffer directory: {}",
+                    "Created temporary block buffer directory: {}",
                     tmpDirectoryPath.toFile().getAbsolutePath());
 
             for (final BlockState block : blocks) {
@@ -232,6 +232,10 @@ public class BlockBufferIO {
             }
 
             Files.move(tmpDirectoryPath, directoryPath, StandardCopyOption.ATOMIC_MOVE);
+            logger.debug(
+                    "Moved temporary block buffer directory {} to {}",
+                    tmpDirectoryPath.toFile().getAbsolutePath(),
+                    directoryPath.toFile().getAbsolutePath());
             // also removes the temporary directories of earlier writes that failed or were cut short
             cleanupOldFiles(directoryPath);
         }

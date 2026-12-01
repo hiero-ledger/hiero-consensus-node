@@ -208,7 +208,8 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
         }
 
         if (!updateConnectionState(ConnectionState.UNINITIALIZED, ConnectionState.READY)) {
-            throw new RuntimeException("Connection closed while creating pipeline");
+            // only close() moves a connection out of UNINITIALIZED while it is being initialized
+            throw new RuntimeException("Connection was closed while creating pipeline (state: " + currentState() + ")");
         }
         if (logger.isDebugEnabled()) {
             logger.debug("{} Request pipeline initialized (success: {})", this, isRequestClientActive());
@@ -384,8 +385,9 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
     }
 
     /**
-     * Closes this connection. If an end stream code is specified and the connection was active, then before the
-     * connection is closed an attempt will be made to send the aforementioned end stream message to the block node.
+     * Closes this connection. If an end stream code is specified and the connection was initialized (its stream to
+     * the block node is open, whether or not it became ACTIVE), then before the connection is closed an attempt will
+     * be made to send the aforementioned end stream message to the block node.
      * Only the caller that moves the connection to CLOSING performs the close; concurrent callers return immediately.
      *
      * @param closeReason the reason for closing this connection
@@ -410,8 +412,8 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
         logger.info("{} Closing connection (reason: {})", this, closeReason);
         setCloseReason(closeReason);
 
-        // only a stream that was carrying blocks gets an EndStream
-        if (endStreamCode != null && priorState == ConnectionState.ACTIVE) {
+        // an initialized connection has an open stream, which gets an EndStream even if it never became ACTIVE
+        if (endStreamCode != null && isRequestClientActive()) {
             try {
                 sendEndStream(endStreamCode);
             } catch (final Exception _) {

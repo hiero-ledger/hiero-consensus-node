@@ -309,6 +309,9 @@ public class BlockNodeConfigService {
         // Every parser error is reported before any recovery, so the listener stops the parse at the first one
         parser.addErrorListener(FAIL_ON_SYNTAX_ERROR);
         final JSONParser.ObjContext root = parser.json().value().obj();
+        if (root == null) {
+            throw new ParseException("The configuration must be a JSON object");
+        }
         // Allow unknown/removed fields so block-node configuration remains compatible across versions.
         return BlockNodeConnectionInfo.JSON.parse(root, false, Codec.DEFAULT_MAX_DEPTH, Codec.DEFAULT_MAX_SIZE);
     }

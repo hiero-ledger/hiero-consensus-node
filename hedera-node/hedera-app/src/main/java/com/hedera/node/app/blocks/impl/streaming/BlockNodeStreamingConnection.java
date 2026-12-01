@@ -694,18 +694,17 @@ public class BlockNodeStreamingConnection extends BlockNodePublisherConnection {
                 return true;
             }
 
-            // an open block the buffer dropped (e.g. on shutdown) can never close, but a closed one may still be sent;
-            // isClosed() is read again after the lookup because the block may close and be dropped in between
-            if (pendingClose != null
-                    && block != null
-                    && !block.isClosed()
-                    && bufferService().getBlockState(block.blockNumber()) != block
-                    && !block.isClosed()) {
-                logger.info(
-                        "{} Block boundary unreachable (open block no longer buffered); closing connection",
-                        BlockNodeStreamingConnection.this);
-                close(pendingClose.reason(), true, EndStream.Code.RESET);
-                return true;
+            // an open block the buffer dropped (e.g. on shutdown) can never close, but a closed one may still be sent
+            if (pendingClose != null && block != null && !block.isClosed()) {
+                final boolean dropped = bufferService().getBlockState(block.blockNumber()) != block;
+                // checked again: the block may close, and then be dropped, between the first check and the lookup
+                if (dropped && !block.isClosed()) {
+                    logger.info(
+                            "{} Block boundary unreachable (open block no longer buffered); closing connection",
+                            BlockNodeStreamingConnection.this);
+                    close(pendingClose.reason(), true, EndStream.Code.RESET);
+                    return true;
+                }
             }
 
             switchBlockIfNeeded();
@@ -1231,13 +1230,17 @@ public class BlockNodeStreamingConnection extends BlockNodePublisherConnection {
             if (block == null
                     && (latestActiveBlockNumber < bufferService().getEarliestAvailableBlockNumber()
                             || latestActiveBlockNumber < bufferService().getLastBlockNumberProduced())) {
-                // Indicate that the block node should catch up from another trustworthy block node
-                logger.warn(
-                        "{} Wanted block ({}) is not obtainable; notifying block node it is too far behind and closing connection",
-                        BlockNodeStreamingConnection.this,
-                        latestActiveBlockNumber);
-                close(CloseReason.BLOCK_NODE_BEHIND, true, EndStream.Code.TOO_FAR_BEHIND);
-                return;
+                // a block is buffered before it counts as produced, so look again: it may have been produced meanwhile
+                block = bufferService().getBlockState(latestActiveBlockNumber);
+                if (block == null) {
+                    // Indicate that the block node should catch up from another trustworthy block node
+                    logger.warn(
+                            "{} Wanted block ({}) is not obtainable; notifying block node it is too far behind and closing connection",
+                            BlockNodeStreamingConnection.this,
+                            latestActiveBlockNumber);
+                    close(CloseReason.BLOCK_NODE_BEHIND, true, EndStream.Code.TOO_FAR_BEHIND);
+                    return;
+                }
             }
 
             resetForBlockStart(false);

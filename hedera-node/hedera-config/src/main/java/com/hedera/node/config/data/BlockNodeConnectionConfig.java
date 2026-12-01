@@ -50,7 +50,7 @@ import java.time.Duration;
  * @param grpcCompressionType the type of compression to use while communicating to the block node
  * @param maxObserverIdleSeconds the maximum amount of time (in seconds) that an observing connection can go without receiving an acknowledgement before being closed
  * @param idealObserversCoolDownSeconds the minimum amount of time (in seconds) to permit trying to establish the ideal number of observers when the minimum number is already established
- * @param closeAtBlockBoundaryTimeout the maximum time to wait for a block boundary before a connection that was asked to close at the boundary is closed anyway
+ * @param closeAtBlockBoundaryTimeout the maximum time to wait for a block boundary before a connection that was asked to close at the boundary is closed anyway; zero (or a negative value, which {@code @Min} cannot reject for a Duration) closes the connection on its worker's next pass
  */
 // spotless:off
 @ConfigData("blockNode")

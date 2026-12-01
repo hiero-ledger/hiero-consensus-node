@@ -257,7 +257,8 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
         // clear connection monitor thread reference
         connectionMonitorThreadRef.set(null);
 
-        // Close the publishers before the buffer is cleared; the streamer may still finish an in-flight block
+        // Asked before the buffer is cleared: the streamer still finishes a completed block, closes at once if the
+        // buffer drops its open block, and closes after blockNode.closeAtBlockBoundaryTimeout at the latest
         retireStreamingConnection(streamingConnection, CloseReason.SHUTDOWN);
         for (final BlockNodeObservingConnection observingConnection : observingConnections) {
             try {
@@ -1336,7 +1337,7 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
         }
         if (lifecycleEndedWhileOpening) {
             // the lifecycle of this pass has ended, so nothing else would close this connection
-            newConnection.close(CloseReason.SHUTDOWN, true, null);
+            newConnection.close(CloseReason.SHUTDOWN, true, EndStream.Code.RESET);
             return false;
         }
 
@@ -1459,21 +1460,25 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
         }
         if (lifecycleEnded) {
             // the lifecycle of this pass has ended, so nothing else would close this connection
-            newConnection.close(CloseReason.SHUTDOWN, true, null);
+            newConnection.close(CloseReason.SHUTDOWN, true, EndStream.Code.RESET);
             return false;
         }
 
-        boolean wasSuccessful = true;
+        boolean wasSuccessful;
         // activating the connection should happen AFTER the connection has been inserted into the connection map
         // this is to avoid a scenario where the connection fails upon activation, and we insert a dead-on-arrival
-        // connection into the tracking map
+        // connection into the tracking map; a closed connection removes itself from the map when it notifies us
         try {
             newConnection.updateConnectionState(ConnectionState.ACTIVE);
+            // a concurrent close (e.g. a stream error) can win the race with the activation
+            final ConnectionState state = newConnection.currentState();
+            wasSuccessful = state != ConnectionState.CLOSING && state != ConnectionState.CLOSED;
+        } catch (final IllegalConnectionStateTransition e) {
+            // already closed (e.g. by shutdown or a stream error), so there is nothing to activate
+            logger.debug("{} Observer was closed before it could be activated", newConnection);
+            wasSuccessful = false;
         } catch (final Exception e) {
             logger.warn("{} Failed to activate observer - suppressing", newConnection, e);
-            synchronized (registrationLock) {
-                activeObservingConnections.remove(node, newConnection);
-            }
             blockStreamMetrics.recordConnectionCreateFailure(newConnection.connectionType());
             // depending on the failure we may or may not be able to send an EndStream message, so err on the side of
             // caution and pass in an EndStream code so we attempt to send it if possible

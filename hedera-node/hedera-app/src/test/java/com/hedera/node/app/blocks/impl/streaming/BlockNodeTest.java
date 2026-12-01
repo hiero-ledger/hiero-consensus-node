@@ -30,9 +30,12 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodHandles.Lookup;
 import java.lang.invoke.VarHandle;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -588,6 +591,41 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
         assertThat(globalActiveStreamingConnectionCount).hasValue(1);
         assertThat(localActiveStreamingConnectionCount()).hasValue(1);
         verify(connection, never()).closeAtBlockBoundary(any());
+    }
+
+    @Test
+    void closeFinishingOnAnotherThreadDuringRegistrationIsCounted() throws Exception {
+        final BlockNodeStreamingConnection candidate = mock(BlockNodeStreamingConnection.class);
+        final ConnectionId id = new ConnectionId(NODE_ID, ConnectionType.BLOCK_STREAMING, 1);
+        when(candidate.configuration()).thenReturn(configuration);
+        when(candidate.connectionId()).thenReturn(id);
+        when(candidate.closeReason()).thenReturn(CloseReason.CONNECTION_ERROR);
+        final CountDownLatch checking = new CountDownLatch(1);
+        final CountDownLatch closeFinished = new CountDownLatch(1);
+        // the registration checks the state while a close of the same connection is under way on another thread
+        when(candidate.currentState()).thenAnswer(_ -> {
+            checking.countDown();
+            // without the connection lock the close finishes here, before the connection is registered
+            closeFinished.await(500, TimeUnit.MILLISECONDS);
+            return ConnectionState.CLOSING;
+        });
+        final Thread closer = Thread.ofPlatform().start(() -> {
+            try {
+                checking.await();
+                node.onClose(candidate);
+                closeFinished.countDown();
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        node.onActive(candidate);
+        assertThat(closer.join(Duration.ofSeconds(5))).isTrue();
+
+        // the close is recorded against the registration, so nothing stays counted as active
+        assertThat(globalActiveStreamingConnectionCount).hasValue(0);
+        assertThat(localActiveStreamingConnectionCount()).hasValue(0);
+        assertThat(connectionHistories().get(id).closeReason).isEqualTo(CloseReason.CONNECTION_ERROR);
     }
 
     @Test

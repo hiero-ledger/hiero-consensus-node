@@ -442,6 +442,14 @@ class BlockNodeConfigServiceTest extends BlockNodeCommunicationTestBase {
                 .hasMessageMatching("line \\d+:\\d+ .+");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"[]", "[{\"address\": \"localhost\"}]", "1", "\"nodes\"", "true", "null"})
+    void testParseStrictly_topLevelValueMustBeAnObject(final String json) {
+        assertThatThrownBy(() -> invoke_parseStrictly(json))
+                .isInstanceOf(ParseException.class)
+                .hasMessage("The configuration must be a JSON object");
+    }
+
     @Test
     void testLoadConfiguration_emptyConfigs() throws Throwable {
         // write an empty config file

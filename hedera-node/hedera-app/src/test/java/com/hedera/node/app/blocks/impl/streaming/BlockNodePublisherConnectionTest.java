@@ -376,9 +376,9 @@ public class BlockNodePublisherConnectionTest extends BlockNodeCommunicationTest
         verifyNoMoreInteractions(requestCall);
     }
 
-    // Tests close operation when connection is not in ACTIVE state
+    // Tests close operation when connection is initialized (READY) but was never promoted to ACTIVE
     @Test
-    void testClose_notActiveState() {
+    void testClose_readyStateSendsEndStream() {
         openConnectionAndResetMocks();
         connection.updateConnectionState(ConnectionState.READY);
 
@@ -387,10 +387,17 @@ public class BlockNodePublisherConnectionTest extends BlockNodeCommunicationTest
         assertThat(connection.currentState()).isEqualTo(ConnectionState.CLOSED);
         assertThat(connection.closeReason()).isEqualTo(CloseReason.UNKNOWN);
 
+        // the stream to the block node is open, so it gets an EndStream even though it never became active
+        verify(requestCall).sendRequest(any(), anyBoolean());
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_STREAM);
+        verify(metrics).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics).recordPublisherRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.RESET);
+        verify(bufferService).getEarliestAvailableBlockNumber();
+        verify(bufferService).getHighestAckedBlockNumber();
         // Should call onComplete when callOnComplete=true and state transitions to CLOSING
         verify(requestCall).completeRequests();
         verify(metrics).recordConnectionClosed(connection.connectionType(), CloseReason.UNKNOWN);
-        // no EndStream is sent because the connection was never active
         verifyNoMoreInteractions(metrics);
         verifyNoMoreInteractions(requestCall);
         verifyNoMoreInteractions(bufferService);
@@ -452,7 +459,7 @@ public class BlockNodePublisherConnectionTest extends BlockNodeCommunicationTest
         // Should not interact with pipeline since it's null
         verifyNoInteractions(requestCall);
         verify(metrics).recordConnectionClosed(connection.connectionType(), CloseReason.UNKNOWN);
-        // no EndStream is sent because the connection was never active
+        // no EndStream is sent because the connection was never initialized, so there is no stream to send it on
         verifyNoMoreInteractions(metrics);
         verifyNoMoreInteractions(bufferService);
     }
@@ -628,7 +635,7 @@ public class BlockNodePublisherConnectionTest extends BlockNodeCommunicationTest
 
         assertThatThrownBy(connection::initialize)
                 .isInstanceOf(RuntimeException.class)
-                .hasMessage("Connection closed while creating pipeline");
+                .hasMessage("Connection was closed while creating pipeline (state: CLOSED)");
 
         assertThat(connection.currentState()).isEqualTo(ConnectionState.CLOSED);
         verify(publishBytesClient).close();

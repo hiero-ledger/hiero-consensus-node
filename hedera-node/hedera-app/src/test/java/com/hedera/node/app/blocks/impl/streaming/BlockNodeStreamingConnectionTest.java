@@ -1117,6 +1117,34 @@ class BlockNodeStreamingConnectionTest extends BlockNodeCommunicationTestBase {
     }
 
     @Test
+    void testConnectionWorker_blockProducedAfterLookupIsNotTooFarBehind() throws Exception {
+        activateConnection();
+        final AtomicLong streamingBlockNumber = streamingBlockNumber();
+        streamingBlockNumber.set(10);
+        final BlockState block10 = new BlockState(10, 2_000L);
+        block10.addItem(newBlockHeaderItem(10));
+        final AtomicLong lastProduced = new AtomicLong(9L);
+        when(bufferService.getEarliestAvailableBlockNumber()).thenReturn(5L);
+        when(bufferService.getLastBlockNumberProduced()).thenAnswer(_ -> lastProduced.get());
+        // the worker stalls right after its first lookup while blocks 10 and 11 are produced
+        final AtomicBoolean firstLookup = new AtomicBoolean(true);
+        when(bufferService.getBlockState(10L)).thenAnswer(_ -> {
+            if (firstLookup.compareAndSet(true, false)) {
+                lastProduced.set(11L);
+                return null;
+            }
+            return block10;
+        });
+
+        final Object worker = createWorker();
+        invokeDoWork(worker);
+
+        assertThat(connection.currentState()).isEqualTo(ConnectionState.ACTIVE);
+        assertThat(connection.closeReason()).isNull();
+        verify(connectionManager, never()).notifyConnectionClosed(any());
+    }
+
+    @Test
     void testConnectionWorker_blockJump() throws Exception {
         activateConnection();
         final AtomicLong streamingBlockNumber = streamingBlockNumber();
