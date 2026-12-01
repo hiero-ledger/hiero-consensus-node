@@ -8,7 +8,6 @@ module org.hiero.consensus.model {
     exports org.hiero.consensus.model.sequence.map;
     exports org.hiero.consensus.model.sequence.set;
     exports org.hiero.consensus.model.sequence;
-    exports org.hiero.consensus.model.state;
     exports org.hiero.consensus.model.status;
     exports org.hiero.consensus.model.stream;
     exports org.hiero.consensus.model.transaction;

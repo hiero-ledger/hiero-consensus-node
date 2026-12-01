@@ -3,8 +3,8 @@ package org.hiero.consensus.state.persistence;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
-import org.hiero.consensus.model.state.StateSavingResult;
 import org.hiero.consensus.state.saved.StateDumpRequest;
+import org.hiero.consensus.state.saved.StateSavingResult;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 
 /**
