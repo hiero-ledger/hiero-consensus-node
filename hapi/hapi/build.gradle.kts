@@ -18,6 +18,8 @@ pbj {
 // and then fix the reported issues.
 tasks.withType<JavaCompile>().configureEach {
     options.compilerArgs.add("-Xlint:-exports,-deprecation,-removal")
+    options.isFork = true
+    options.forkOptions.memoryMaximumSize = "2g"
 }
 
 // If the 'block-node-protobuf-sources.jar' would also contain the generated Java classes, we could
