@@ -75,7 +75,10 @@ public class BlockBufferService extends BlockStreamingBase {
      * This tracks the earliest block number in the buffer.
      */
     private final AtomicLong earliestBlockNumber = new AtomicLong(Long.MIN_VALUE);
-
+    /**
+     * This tracks the latest (highest) block that has been closed.
+     */
+    private final AtomicLong lastBlockClosed = new AtomicLong(Long.MIN_VALUE);
     /**
      * This tracks the highest block number that has been acknowledged by the connected block node. This is kept
      * separately instead of individual acknowledgement tracking on a per-block basis because it is possible that after
@@ -237,6 +240,7 @@ public class BlockBufferService extends BlockStreamingBase {
         highestAckedBlockNumber.set(Long.MIN_VALUE);
         highestAcknowledgementByBlockNode.clear();
         lastProducedBlockNumber.set(-1);
+        lastBlockClosed.set(Long.MIN_VALUE);
         earliestBlockNumber.set(Long.MIN_VALUE);
         lastPruningResultRef.set(PruneResult.NIL);
         bufferSizeInBytes.reset();
@@ -426,6 +430,7 @@ public class BlockBufferService extends BlockStreamingBase {
         blockStreamMetrics.recordBlockItemsPerBlock(blockState.itemCount());
         blockStreamMetrics.recordBlockBytes(blockState.sizeBytes());
         blockState.closeBlock();
+        lastBlockClosed.updateAndGet(old -> Math.max(old, blockNumber));
     }
 
     /**
@@ -589,7 +594,7 @@ public class BlockBufferService extends BlockStreamingBase {
 
         if (orderedBlockAcks.size() < minAcknowledgementsRequired) {
             logger.warn(
-                    "Not enough block nodes available ({}) to reach block acknowledgement threshold ({})",
+                    "Not enough unique acknowledgements received to reach block acknowledgement threshold (received: {}, threshold: {})",
                     orderedBlockAcks.size(),
                     minAcknowledgementsRequired);
             return getHighestAckedBlockNumber();
@@ -702,6 +707,15 @@ public class BlockBufferService extends BlockStreamingBase {
     }
 
     /**
+     * Retrieves the latest (highest) block number that was closed.
+     * @return the latest block closed or -1 if no blocks have been closed yet
+     */
+    public long getLastBlockClosed() {
+        final long latest = lastBlockClosed.get();
+        return latest == Long.MIN_VALUE ? -1 : latest;
+    }
+
+    /**
      * Ensures that there is enough capacity in the block buffer to permit a new block being created. If there is not
      * enough capacity - i.e. the buffer is saturated - then this method will block until there is enough capacity.
      */
@@ -783,6 +797,8 @@ public class BlockBufferService extends BlockStreamingBase {
                 ++numBlocksLoaded;
                 bufferSizeInBytes.add(blockItemTotalSize);
                 totalBlockSizeLoaded = totalBlockSizeLoaded.add(BigInteger.valueOf(blockItemTotalSize));
+                lastProducedBlockNumber.updateAndGet(old -> Math.max(old, block.blockNumber()));
+                lastBlockClosed.updateAndGet(old -> Math.max(old, block.blockNumber()));
             }
         }
 
@@ -1013,6 +1029,7 @@ public class BlockBufferService extends BlockStreamingBase {
                 now, unackedBlockCountSaturation, unackedBlockBytesSaturation, inProgressBlocksSaturation);
         final int liveBlockCount = blockBuffer.size();
         final long liveByteCount = bufferSizeInBytes.sum();
+        final int minAcknowledgementsRequired = bufferConfig().minAcksRequiredPerBlock();
 
         blockStreamMetrics.recordBufferedBlocks(liveBlockCount);
         blockStreamMetrics.recordBufferedBlocksPendingAck(finalUnackedBlockCount);
@@ -1021,13 +1038,15 @@ public class BlockBufferService extends BlockStreamingBase {
         blockStreamMetrics.recordInProgressBlocksSaturation(inProgressBlocksSaturation.percentage());
         blockStreamMetrics.recordUnackedBlocksSaturation(unackedBlockCountSaturation.percentage());
         blockStreamMetrics.recordUnackedBytesSaturation(unackedBlockBytesSaturation.percentage());
+        blockStreamMetrics.recordMinimumAcknowledgementsRequired(minAcknowledgementsRequired);
 
         if (logger.isDebugEnabled()) {
             logger.debug(
-                    "Block Buffer Status - Config(MaxBlocks: {}, MaxBytes: {}, MaxAckedBlocksToRetain: {}) CheckInfo(Checked: {}, InProgress: {}, PendingAck: {}) PruneInfo(Blocks: {}, Bytes: {}) LiveInfo(Blocks: {}, Bytes: {}, HighestBlockAcked: {}) SaturationInfo(ByBlockCount: {}%, ByTotalBytes: {}%, ByInProgressBlocks: {}%)",
+                    "Block Buffer Status - Config(MaxBlocks: {}, MaxBytes: {}, MaxAckedBlocksToRetain: {}, MinAcksRequired: {}) CheckInfo(Checked: {}, InProgress: {}, PendingAck: {}) PruneInfo(Blocks: {}, Bytes: {}) LiveInfo(Blocks: {}, Bytes: {}, HighestBlockAcked: {}) SaturationInfo(ByBlockCount: {}%, ByTotalBytes: {}%, ByInProgressBlocks: {}%)",
                     maxBlocksAllowed,
                     maxBytesAllowed,
                     maxAckedBlocksToRetain,
+                    minAcknowledgementsRequired,
                     numChecked,
                     finalNumInProgress,
                     finalUnackedBlockCount,
@@ -1043,7 +1062,7 @@ public class BlockBufferService extends BlockStreamingBase {
 
         return new PruneResult(
                 now,
-                new PruneConfig(maxBlocksAllowed, maxBytesAllowed, maxAckedBlocksToRetain),
+                new PruneConfig(maxBlocksAllowed, maxBytesAllowed, maxAckedBlocksToRetain, minAcknowledgementsRequired),
                 new CheckInfo(numChecked, finalNumInProgress, finalUnackedBlockCount),
                 new PruneInfo(numPruned, bytesPruned, blocksPruned),
                 new LiveBufferInfo(liveBlockCount, liveByteCount, finalHighestAckedBlock),
@@ -1061,8 +1080,8 @@ public class BlockBufferService extends BlockStreamingBase {
         return new SaturationDetail(percentage.doubleValue(), isAtActionStage, current, maxAllowed);
     }
 
-    record PruneConfig(int maxBlocks, long maxBytes, int maxAckedBlocksToRetain) {
-        static final PruneConfig NIL = new PruneConfig(-1, -1, -1);
+    record PruneConfig(int maxBlocks, long maxBytes, int maxAckedBlocksToRetain, int minAcksRequired) {
+        static final PruneConfig NIL = new PruneConfig(-1, -1, -1, -1);
     }
 
     record CheckInfo(int blocksChecked, int blocksInProgress, int blocksPendingAck) {

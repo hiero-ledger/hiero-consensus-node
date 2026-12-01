@@ -11,8 +11,8 @@ import java.time.Duration;
 import java.util.List;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.otter.fixtures.InstrumentedNode;
 import org.hiero.otter.fixtures.TimeManager;
 import org.hiero.otter.fixtures.container.proto.InstrumentationPingRequest;
@@ -76,10 +76,8 @@ public class InstrumentedContainerNode extends ContainerNode implements Instrume
     public void ping(@NonNull final String message) {
         throwIsNotInLifecycle(RUNNING, "Cannot ping a node that is not running");
         log.info("Sending instrumentation ping '{}' to node {}", message, selfId);
-        nodeCommBlockingStub
-                .withDeadlineAfter(PING_TIMEOUT)
-                .instrumentationPing(InstrumentationPingRequest.newBuilder()
-                        .setMessage(message)
-                        .build());
+        final InstrumentationPingRequest request =
+                InstrumentationPingRequest.newBuilder().message(message).build();
+        nodeCommConnection.call(client -> client.instrumentationPing(request), PING_TIMEOUT);
     }
 }

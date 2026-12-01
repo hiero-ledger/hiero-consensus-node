@@ -49,11 +49,11 @@ import org.hiero.consensus.PathsConfig;
 import org.hiero.consensus.event.stream.config.EventConfig;
 import org.hiero.consensus.io.RecycleBin;
 import org.hiero.consensus.io.RecycleBinImpl;
+import org.hiero.consensus.main.model.ConsensusLayerRosterInputs;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.model.quiescence.QuiescenceCommand;
-import org.hiero.consensus.model.roster.ConsensusLayerRosterInputs;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.roster.RosterStateId;
 import org.hiero.consensus.roster.WritableRosterStore;
@@ -402,7 +402,8 @@ public class TurtleNode extends AbstractNode implements Node, SimulatorTimeManag
                 return;
             }
 
-            transactions.forEach(tx -> executionLayer.submitApplicationTransaction(tx.toByteArray()));
+            transactions.forEach(tx -> executionLayer.submitApplicationTransaction(
+                    OtterTransaction.PROTOBUF.toBytes(tx).toByteArray()));
         }
     }
 

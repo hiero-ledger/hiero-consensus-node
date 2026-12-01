@@ -22,7 +22,7 @@ import static com.hedera.node.app.workflows.handle.HandleWorkflow.ALERT_MESSAGE;
 import static com.hedera.node.config.types.StreamMode.BLOCKS;
 import static com.hedera.node.config.types.StreamMode.BOTH;
 import static java.util.Objects.requireNonNull;
-import static org.hiero.consensus.model.quiescence.QuiescenceCommand.QUIESCE;
+import static org.hiero.consensus.main.model.QuiescenceCommand.QUIESCE;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.creationSemanticVersionOf;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -119,9 +119,9 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.concurrent.AbstractTask;
 import org.hiero.base.crypto.DigestType;
 import org.hiero.base.crypto.Hash;
-import org.hiero.consensus.model.event.ConsensusEvent;
-import org.hiero.consensus.model.hashgraph.Round;
-import org.hiero.consensus.model.quiescence.QuiescenceCommand;
+import org.hiero.consensus.main.model.ConsensusEvent;
+import org.hiero.consensus.main.model.QuiescenceCommand;
+import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.platformstate.PlatformStateService;
 import org.hiero.consensus.platformstate.ReadablePlatformStateStore;
 import org.hiero.consensus.platformstate.V0540PlatformStateSchema;
@@ -1157,6 +1157,11 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
                         }
                     })
                     .exceptionally(t -> {
+                        if (t instanceof CancellationException || t.getCause() instanceof CancellationException) {
+                            // Expected when the node falls BEHIND and cancels in-flight hinTS signings
+                            log.info("Signing cancelled for block #{} ({})", signedBlockNumber, finalBlockRootHash);
+                            return null;
+                        }
                         if (t.getCause() instanceof IllegalStateException illegalStateException) {
                             if (HintsContext.INVALID_AGGREGATE_SIGNATURE_MESSAGE.equals(
                                     illegalStateException.getMessage())) {
@@ -2333,7 +2338,7 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
     }
 
     private static Instant firstConsensusTimestampOf(final Round round) {
-        for (final ConsensusEvent consensusEvent : round) {
+        for (final ConsensusEvent consensusEvent : round.getConsensusEvents()) {
             final var eventTimestamp = consensusEvent.getConsensusTimestamp();
             if (eventTimestamp != null && eventTimestamp.isAfter(Instant.EPOCH)) {
                 return eventTimestamp;

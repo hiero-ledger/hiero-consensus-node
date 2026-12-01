@@ -11,9 +11,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.otter.fixtures.TransactionGenerator;
 import org.hiero.otter.fixtures.internal.AbstractNetwork;
@@ -196,8 +196,8 @@ public abstract class SimulatedNetwork extends AbstractNetwork implements TimeTi
          * {@inheritDoc}
          */
         @Override
-        public void resetCursor(@NonNull final NodeId nodeId) {
-            simulatedNetworkConnectivity().resetCursor(nodeId);
+        public void nodeRestarted(@NonNull final NodeId nodeId) {
+            simulatedNetworkConnectivity().nodeRestarted(nodeId);
         }
     }
 }
