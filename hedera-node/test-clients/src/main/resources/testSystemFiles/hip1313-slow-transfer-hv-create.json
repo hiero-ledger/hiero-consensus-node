@@ -5,7 +5,7 @@
       "burstPeriod": 1,
       "throttleGroups": [
         {
-          "opsPerSec": 1,
+          "milliOpsPerSec": 10,
           "operations": [ "CryptoTransfer" ]
         }
       ]

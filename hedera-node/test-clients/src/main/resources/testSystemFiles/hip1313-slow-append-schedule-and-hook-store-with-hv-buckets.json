@@ -15,7 +15,7 @@
       "burstPeriod": 1,
       "throttleGroups": [
         {
-          "opsPerSec": 1,
+          "milliOpsPerSec": 10,
           "operations": [ "FileAppend" ]
         }
       ]
@@ -25,7 +25,7 @@
       "burstPeriod": 1,
       "throttleGroups": [
         {
-          "opsPerSec": 1,
+          "milliOpsPerSec": 10,
           "operations": [ "ScheduleCreate" ]
         }
       ]
@@ -35,7 +35,7 @@
       "burstPeriod": 1,
       "throttleGroups": [
         {
-          "opsPerSec": 1,
+          "milliOpsPerSec": 10,
           "operations": [ "HookStore" ]
         }
       ]

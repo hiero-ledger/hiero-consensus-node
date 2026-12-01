@@ -18,8 +18,10 @@ This covers:
 
 This does not cover legacy congestion multipliers unrelated to HIP-1313 high-volume pricing.
 
-For operations outside the high-volume set, the `high_volume` flag is ignored: they use their normal throttles and
-prices, and need no `HV*` bucket, `HVTotalThrottles` entry or `highVolumeRates`.
+When high-volume throttling is enabled (`networkAdmin.highVolumeThrottlesEnabled=true`), the `high_volume` flag is
+ignored for operations outside the high-volume set: they use their normal throttles and prices, and need no `HV*`
+bucket, `HVTotalThrottles` entry or `highVolumeRates`. When it is disabled, ingest rejects any transaction that sets
+the flag with `NOT_SUPPORTED`.
 
 `CryptoTransfer` is high-volume only for the accounts it creates, so it has no `HV*` bucket or `HVTotalThrottles` entry
 of its own. With the `high_volume` flag, a transfer that creates N accounts takes one unit of the normal

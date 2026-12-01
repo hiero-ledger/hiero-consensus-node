@@ -113,6 +113,8 @@ public class Hip1313EnabledTest {
     private static final String HOOK_CONTRACT = "StorageAccessHook";
     private static final String HOOK_OWNER = "hip1313HookOwner";
     private static final long HOOK_ID = 1313L;
+    // Each BUSY pair goes to one node, whose normal bucket admits one operation and then takes minutes to refill
+    private static final String INGEST_NODE = "3";
 
     @BeforeAll
     static void beforeAll(@NonNull final TestLifecycle testLifecycle) {
@@ -370,7 +372,7 @@ public class Hip1313EnabledTest {
 
     @LeakyHapiTest(
             requirement = {THROTTLE_OVERRIDES},
-            throttles = "testSystemFiles/hip1313-one-tps-append-schedule-and-hook-store-with-hv-buckets.json")
+            throttles = "testSystemFiles/hip1313-slow-append-schedule-and-hook-store-with-hv-buckets.json")
     final Stream<DynamicTest> highVolumeFlagIsIgnoredForFileAppendScheduleCreateAndHookStoreWithHighVolumeBuckets() {
         return hapiTest(
                 fileCreate("hvBucketsTarget").contents("0").payingWith(CIVILIAN_PAYER),
@@ -378,19 +380,22 @@ public class Hip1313EnabledTest {
                         .content("1")
                         .payingWith(CIVILIAN_PAYER)
                         .withHighVolume()
+                        .setNode(INGEST_NODE)
                         .deferStatusResolution()
                         .hasPrecheck(OK),
-                // Both have high-volume buckets with room, but their one-per-second normal capacity is used up
+                // Each has room in its high-volume buckets, but its normal bucket's one operation is used up
                 fileAppend("hvBucketsTarget")
                         .content("2")
                         .payingWith(CIVILIAN_PAYER)
                         .withHighVolume()
+                        .setNode(INGEST_NODE)
                         .hasPrecheck(BUSY),
                 scheduleCreate(
                                 "hvBucketsSchedule1",
                                 cryptoTransfer(movingHbar(1).between(CIVILIAN_PAYER, GENESIS)))
                         .payingWith(CIVILIAN_PAYER)
                         .withHighVolume()
+                        .setNode(INGEST_NODE)
                         .deferStatusResolution()
                         .hasPrecheck(OK),
                 scheduleCreate(
@@ -398,12 +403,14 @@ public class Hip1313EnabledTest {
                                 cryptoTransfer(movingHbar(2).between(CIVILIAN_PAYER, GENESIS)))
                         .payingWith(CIVILIAN_PAYER)
                         .withHighVolume()
+                        .setNode(INGEST_NODE)
                         .hasPrecheck(BUSY),
                 accountEvmHookStore(HOOK_OWNER, HOOK_ID)
                         .putSlot(Bytes.wrap("hvBuckets1"), Bytes.wrap("value"))
                         .payingWith(HOOK_OWNER)
                         .signedBy(HOOK_OWNER)
                         .withHighVolume()
+                        .setNode(INGEST_NODE)
                         .deferStatusResolution()
                         .hasPrecheck(OK),
                 accountEvmHookStore(HOOK_OWNER, HOOK_ID)
@@ -411,6 +418,7 @@ public class Hip1313EnabledTest {
                         .payingWith(HOOK_OWNER)
                         .signedBy(HOOK_OWNER)
                         .withHighVolume()
+                        .setNode(INGEST_NODE)
                         .hasPrecheck(BUSY));
     }
 
@@ -452,7 +460,7 @@ public class Hip1313EnabledTest {
 
     @LeakyHapiTest(
             requirement = {THROTTLE_OVERRIDES},
-            throttles = "testSystemFiles/hip1313-one-tps-transfer-hv-create.json")
+            throttles = "testSystemFiles/hip1313-slow-transfer-hv-create.json")
     final Stream<DynamicTest> highVolumeAutoCreatingTransferStillUsesNormalTransferCapacity() {
         return hapiTest(
                 newKeyNamed("firstHvAlias"),
@@ -460,12 +468,14 @@ public class Hip1313EnabledTest {
                 cryptoTransfer(movingHbar(ONE_HBAR).between(CIVILIAN_PAYER, "firstHvAlias"))
                         .payingWith(CIVILIAN_PAYER)
                         .withHighVolume()
+                        .setNode(INGEST_NODE)
                         .deferStatusResolution()
                         .hasPrecheck(OK),
-                // The high-volume CryptoCreate bucket has room, but the one-per-second transfer capacity is used up
+                // The high-volume CryptoCreate bucket has room, but the one normal transfer operation is used up
                 cryptoTransfer(movingHbar(ONE_HBAR).between(CIVILIAN_PAYER, "secondHvAlias"))
                         .payingWith(CIVILIAN_PAYER)
                         .withHighVolume()
+                        .setNode(INGEST_NODE)
                         .hasPrecheck(BUSY));
     }
 

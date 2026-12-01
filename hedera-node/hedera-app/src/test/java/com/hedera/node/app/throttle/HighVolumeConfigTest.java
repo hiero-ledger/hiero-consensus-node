@@ -73,6 +73,11 @@ class HighVolumeConfigTest {
                 .filter(ThrottleBucket::highVolume)
                 .toList();
         final Predicate<ThrottleBucket> isTotal = bucket -> TOTAL_BUCKET.equals(bucket.name());
+        // Two buckets with this name would each enforce their own cap instead of one shared cap
+        assertThat(buckets)
+                .filteredOn(isTotal)
+                .as("buckets named %s", TOTAL_BUCKET)
+                .hasSize(1);
         assertThat(operationsOf(buckets, isTotal))
                 .as("operations in %s", TOTAL_BUCKET)
                 .containsExactlyInAnyOrderElementsOf(BUCKETED_FUNCTIONS);
