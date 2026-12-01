@@ -2,7 +2,7 @@
 package org.hiero.consensus.state.nexus;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
-import org.hiero.consensus.main.ConsensusLayerStatus;
+import org.hiero.consensus.main.model.ConsensusLayerStatus;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.wiring.framework.component.InputWireLabel;

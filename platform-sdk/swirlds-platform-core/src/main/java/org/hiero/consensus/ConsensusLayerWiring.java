@@ -6,6 +6,7 @@ import static org.hiero.consensus.wiring.framework.wires.SolderType.INJECT;
 import com.hedera.hapi.platform.event.StateSignatureTransaction;
 import com.swirlds.platform.components.AppNotifier;
 import com.swirlds.platform.listeners.StateWriteToDiskCompleteNotification;
+import com.swirlds.platform.system.Platform;
 import com.swirlds.platform.system.state.notifications.StateHashedNotification;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
@@ -15,7 +16,7 @@ import java.util.Queue;
 import org.hiero.consensus.event.stream.ConsensusEventStream;
 import org.hiero.consensus.gossip.GossipModule;
 import org.hiero.consensus.hashgraph.HashgraphModule;
-import org.hiero.consensus.main.ConsensusLayerStatus;
+import org.hiero.consensus.main.model.ConsensusLayerStatus;
 import org.hiero.consensus.main.model.RunningEventHashOverride;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
@@ -272,26 +273,10 @@ public class ConsensusLayerWiring {
         platformStatus.solderTo(buildingBlocks.gossipModule().platformStatusInputWire(), INJECT);
         platformStatus
                 .buildTransformer(
-                        "platformStatusConverter", "platformStatus", ConsensusLayerWiring::toConsensusLayerStatus)
+                        "platformStatusConverter", "platformStatus", PlatformStatus::toConsensusLayerStatus)
                 .solderTo(buildingBlocks.stateModule().consensusLayerStatusInputWire(), INJECT);
         platformStatus.solderTo(
                 buildingBlocks.notifierWiring().getInputWire(AppNotifier::sendPlatformStatusChangeNotification));
-    }
-
-    @Nullable
-    private static ConsensusLayerStatus toConsensusLayerStatus(final PlatformStatus platformStatus) {
-        return switch (platformStatus) {
-            case STARTING_UP -> ConsensusLayerStatus.STARTING_UP;
-            case REPLAYING_EVENTS -> ConsensusLayerStatus.REPLAYING_EVENTS;
-            case OBSERVING -> ConsensusLayerStatus.OBSERVING;
-            case CHECKING -> ConsensusLayerStatus.CHECKING;
-            case ACTIVE -> ConsensusLayerStatus.ACTIVE;
-            case BEHIND -> ConsensusLayerStatus.BEHIND;
-            case FREEZING -> ConsensusLayerStatus.FREEZING;
-            case FREEZE_COMPLETE -> ConsensusLayerStatus.FREEZE_COMPLETE;
-            case RECONNECT_COMPLETE -> null;
-            case CATASTROPHIC_FAILURE -> ConsensusLayerStatus.CATASTROPHIC_FAILURE;
-        };
     }
 
     /**

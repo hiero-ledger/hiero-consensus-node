@@ -17,7 +17,7 @@ import java.util.Queue;
 import java.util.function.UnaryOperator;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.consensus.crypto.PlatformSigner;
-import org.hiero.consensus.main.ConsensusLayerStatus;
+import org.hiero.consensus.main.model.ConsensusLayerStatus;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.Round;

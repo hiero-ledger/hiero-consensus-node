@@ -9,5 +9,5 @@ module org.hiero.consensus.main {
     requires transitive org.hiero.base.utility;
     requires transitive org.hiero.consensus.main.model;
     requires transitive org.hiero.consensus.utility;
-    requires com.github.spotbugs.annotations;
+    requires com.github.spotbugs.annotations; requires org.hiero.consensus.status.monitor; requires org.hiero.consensus.hashgraph;
 }
