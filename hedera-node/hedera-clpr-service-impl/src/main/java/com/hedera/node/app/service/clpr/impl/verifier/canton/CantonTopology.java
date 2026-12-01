@@ -70,37 +70,80 @@ final class CantonTopology {
             @NonNull byte[] hash,
             @NonNull byte[] signature) {}
 
-    /** A signed topology transaction: its operation, serial, mapping kind, mapping body, hash, and signatures. */
+    /**
+     * A signed topology transaction: its operation, serial, mapping kind, mapping body, hash, and signatures, with
+     * the outcomes of the signature checks already made on it.
+     */
     record Transaction(
             long operation,
             long serial,
             long mappingKind,
             @NonNull byte[] body,
             @NonNull byte[] hash,
-            @NonNull List<Signature> signatures) {
+            @NonNull List<Signature> signatures,
+            @NonNull SignatureChecks checks) {
+
+        /** A transaction on which no signature has been checked yet. */
+        Transaction(
+                final long operation,
+                final long serial,
+                final long mappingKind,
+                @NonNull final byte[] body,
+                @NonNull final byte[] hash,
+                @NonNull final List<Signature> signatures) {
+            this(operation, serial, mappingKind, body, hash, signatures, new SignatureChecks());
+        }
 
         /**
          * Whether {@code key} signed this transaction. A signature that names {@code key} and does not verify
          * throws {@code InvalidTopologySignature}. Mirrors the reference {@code signedBy}.
+         *
+         * <p>Each signature entry is verified at most once for the same key: a repeat check returns, or throws,
+         * as the first did. The outcome is the reference's; only the repeated verification is saved.
          *
          * <p>Unlike the Solidity reference, no {@code IEd25519Verifier} argument is needed: this port verifies
          * Ed25519 through the static {@link Ed25519Verify}, as {@link CantonMediators#verify} does.
          */
         boolean signedBy(@NonNull final CantonSets.Key key) {
             Objects.requireNonNull(key, "key");
-            for (final Signature s : signatures) {
+            for (int i = 0; i < signatures.size(); i++) {
+                final Signature s = signatures.get(i);
                 if (!Arrays.equals(s.fingerprint(), key.fingerprint())) {
                     continue;
                 }
-                final CantonMediators.SignerKey k =
-                        new CantonMediators.SignerKey(true, 0, key.keySpec(), key.x(), key.y());
-                final byte[] message = concat(MULTIHASH_PREFIX, s.hash());
-                if (!CantonMediators.verify(k, message, s.signature())) {
+                if (!checks.verify(i, s, key)) {
                     throw CantonProofException.invalidTopologySignature();
                 }
                 return true;
             }
             return false;
+        }
+    }
+
+    /**
+     * The outcomes of the signature checks made on one transaction, by signature entry and signer key material
+     * ({@code keySpec}, {@code x}, {@code y}, all that verification reads), so that no check is made twice. Not
+     * thread-safe: it belongs to the one parsed transaction that a single verification works on.
+     */
+    static final class SignatureChecks {
+        private record Check(int entry, int keySpec, byte[] x, byte[] y, boolean valid) {}
+
+        private final List<Check> made = new ArrayList<>();
+
+        /** Whether entry {@code entry}, {@code s}, verifies under {@code key}; verified only the first time asked. */
+        private boolean verify(final int entry, final Signature s, final CantonSets.Key key) {
+            for (final Check c : made) {
+                if (c.entry() == entry
+                        && c.keySpec() == key.keySpec()
+                        && Arrays.equals(c.x(), key.x())
+                        && Arrays.equals(c.y(), key.y())) {
+                    return c.valid();
+                }
+            }
+            final CantonMediators.SignerKey k = new CantonMediators.SignerKey(true, 0, key.keySpec(), key.x(), key.y());
+            final boolean valid = CantonMediators.verify(k, concat(MULTIHASH_PREFIX, s.hash()), s.signature());
+            made.add(new Check(entry, key.keySpec(), key.x().clone(), key.y().clone(), valid));
+            return valid;
         }
     }
 
