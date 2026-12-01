@@ -164,7 +164,7 @@ A full transition diagram is maintained (outside this KB) at
 
 The state machine's output — a new `PlatformStatus` on each change, emitted on
 the module's `platformStatusOutputWire()` — is soldered by
-[`ConsensusLayerWiring`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java)`#wirePlatformMonitorOutputs`
+[`AdapterWiring`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java)`#wirePlatformMonitorOutputs`
 to every component that gates on it:
 
 - **Event creator** — the

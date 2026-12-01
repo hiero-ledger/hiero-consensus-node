@@ -29,12 +29,12 @@ import org.apache.logging.log4j.Logger;
 /**
  * Performs setup that should be done only once per JVM.
  */
-public final class ConsensusLayerStaticSetup {
+public final class AdapterStaticSetup {
 
     /**
      * The logger for this class
      */
-    private static final Logger logger = LogManager.getLogger(ConsensusLayerStaticSetup.class);
+    private static final Logger logger = LogManager.getLogger(AdapterStaticSetup.class);
 
     /**
      * The path to the settings file (i.e. the file with the optional settings).
@@ -43,7 +43,7 @@ public final class ConsensusLayerStaticSetup {
 
     private static boolean staticSetupCompleted = false;
 
-    private ConsensusLayerStaticSetup() {}
+    private AdapterStaticSetup() {}
 
     /**
      * Setup static setup of the consensus layer. If running multiple platforms in the same JVM and this method is

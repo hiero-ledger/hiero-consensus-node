@@ -41,9 +41,9 @@ import java.util.Map;
 import java.util.Set;
 import org.hiero.base.crypto.KeyGeneratingException;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
-import org.hiero.consensus.ConsensusLayerInputs;
-import org.hiero.consensus.ConsensusLayerWiring;
+import org.hiero.consensus.AdapterBuildingBlocks;
+import org.hiero.consensus.AdapterInputs;
+import org.hiero.consensus.AdapterWiring;
 import org.hiero.consensus.PathsConfig;
 import org.hiero.consensus.event.creator.EventCreatorModule;
 import org.hiero.consensus.event.intake.EventIntakeModule;
@@ -160,7 +160,7 @@ public final class DiagramCommand extends AbstractCommand {
         final WiringModel model =
                 WiringModelBuilder.create(new NoOpMetrics(), Time.getCurrent()).build();
 
-        final ConsensusLayerInputs inputs = new ConsensusLayerInputs(
+        final AdapterInputs inputs = new AdapterInputs(
                 configuration,
                 new NoOpMetrics(),
                 Time.getCurrent(),
@@ -214,7 +214,7 @@ public final class DiagramCommand extends AbstractCommand {
         final ComponentWiring<AppNotifier, Void> notifierWiring =
                 new ComponentWiring<>(model, AppNotifier.class, DIRECT_THREADSAFE_CONFIGURATION);
 
-        final ConsensusLayerBuildingBlocks buildingBlocks = new ConsensusLayerBuildingBlocks(
+        final AdapterBuildingBlocks buildingBlocks = new AdapterBuildingBlocks(
                 model,
                 configuration,
                 RosterWrapperHistory.of(rosterInputs),
@@ -238,7 +238,7 @@ public final class DiagramCommand extends AbstractCommand {
                 null,
                 null);
 
-        ConsensusLayerWiring.wire(inputs, buildingBlocks);
+        AdapterWiring.wire(inputs, buildingBlocks);
 
         final String diagramString =
                 model.generateWiringDiagram(parseGroups(), parseSubstitutions(), parseManualLinks(), !lessMystery);

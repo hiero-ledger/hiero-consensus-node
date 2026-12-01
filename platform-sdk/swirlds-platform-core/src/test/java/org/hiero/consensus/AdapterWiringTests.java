@@ -76,9 +76,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
- * Unit tests for {@link ConsensusLayerWiring}
+ * Unit tests for {@link AdapterWiring}
  */
-class ConsensusLayerWiringTests {
+class AdapterWiringTests {
 
     @TempDir
     static Path tmpDir;
@@ -108,7 +108,7 @@ class ConsensusLayerWiringTests {
 
         final ConsensusLayerRosterInputs rosterInputs = fakeRosterInputs();
 
-        final ConsensusLayerInputs inputs = new ConsensusLayerInputs(
+        final AdapterInputs inputs = new AdapterInputs(
                 configuration,
                 new NoOpMetrics(),
                 Time.getCurrent(),
@@ -158,7 +158,7 @@ class ConsensusLayerWiringTests {
         final StateModule stateModule = createNoOpStateManagementModule(
                 model, configuration, fileSystemManager, metrics, time, stateLifecycleManager);
 
-        final ConsensusLayerBuildingBlocks buildingBlocks = new ConsensusLayerBuildingBlocks(
+        final AdapterBuildingBlocks buildingBlocks = new AdapterBuildingBlocks(
                 model,
                 configuration,
                 RosterWrapperHistory.of(rosterInputs),
@@ -181,7 +181,7 @@ class ConsensusLayerWiringTests {
                 null,
                 null,
                 null);
-        ConsensusLayerWiring.wire(inputs, buildingBlocks);
+        AdapterWiring.wire(inputs, buildingBlocks);
 
         eventStreamWiring.bind(mock(ConsensusEventStream.class));
         notifierWiring.bind(mock(AppNotifier.class));

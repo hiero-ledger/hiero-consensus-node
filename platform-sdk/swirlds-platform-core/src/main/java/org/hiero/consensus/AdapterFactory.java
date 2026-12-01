@@ -86,7 +86,7 @@ import org.hiero.consensus.wiring.framework.wires.input.NoInput;
 /**
  * A factory used to construct the consensus layer.
  */
-public class ConsensusLayerFactory {
+public class AdapterFactory {
 
     private static final Logger logger = LogManager.getLogger();
 
@@ -163,7 +163,7 @@ public class ConsensusLayerFactory {
      *
      * @param inputs inputs for the consensus layer
      */
-    public ConsensusLayerFactory(@NonNull final ConsensusLayerInputs inputs) {
+    public AdapterFactory(@NonNull final AdapterInputs inputs) {
         configuration = inputs.configuration();
         modulesConfig = configuration.getConfigData(ModulesConfig.class);
         metrics = inputs.metrics();
@@ -194,7 +194,7 @@ public class ConsensusLayerFactory {
      * @return the result of the factory, containing the platform coordinator and the building blocks
      */
     @NonNull
-    public ConsensusLayerBuildingBlocks create() {
+    public AdapterBuildingBlocks create() {
         final EventCreatorModule eventCreatorModule = createEventCreatorModule();
         final IntakeEventCounter intakeEventCounter = createIntakeEventCounter();
         final EventPipelineTracker eventPipelineTracker = createEventPipelineTracker(eventCreatorModule);
@@ -243,9 +243,9 @@ public class ConsensusLayerFactory {
         initializePcesModule(
                 pcesModule, pipelineFlusher, statusMonitorModule, issDetectionModule, eventPipelineTracker);
 
-        ConsensusLayerStaticSetup.setup(configuration);
+        AdapterStaticSetup.setup(configuration);
 
-        return new ConsensusLayerBuildingBlocks(
+        return new AdapterBuildingBlocks(
                 wiringModel,
                 configuration,
                 rosterHistory,
@@ -334,10 +334,10 @@ public class ConsensusLayerFactory {
      * Setup the reconnect module with the necessary dependencies.
      *
      * @param platform the {@link Platform}
-     * @param buildingBlocks the {@link ConsensusLayerBuildingBlocks}
+     * @param buildingBlocks the {@link AdapterBuildingBlocks}
      */
     public void setupReconnectModule(
-            @NonNull final Platform platform, @NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+            @NonNull final Platform platform, @NonNull final AdapterBuildingBlocks buildingBlocks) {
         final ReconnectModule reconnectModule = createModule(ReconnectModule.class, modulesConfig.reconnect());
         reconnectModule.initialize(
                 configuration,

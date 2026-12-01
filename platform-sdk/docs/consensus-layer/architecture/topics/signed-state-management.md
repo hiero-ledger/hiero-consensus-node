@@ -304,7 +304,7 @@ Every consumer of a state-bearing wire — wired in
 [`StateModule.java`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/StateModule.java),
 with the inter-module fan-outs to ISS detection and the hashed-state
 notifier in
-[`ConsensusLayerWiring.java`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java)
+[`AdapterWiring.java`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java)
 — follows one of three patterns:
 
 - **Terminal.** Wraps the input in `try (reservedState)` and produces a

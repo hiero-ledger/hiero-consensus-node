@@ -27,7 +27,7 @@ import org.hiero.consensus.wiring.framework.component.ComponentWiring;
 import org.hiero.consensus.wiring.framework.model.WiringModel;
 import org.hiero.consensus.wiring.framework.transformers.WireTransformer;
 
-public record ConsensusLayerBuildingBlocks(
+public record AdapterBuildingBlocks(
         @NonNull WiringModel wiringModel,
         @NonNull Configuration configuration,
         @NonNull RosterWrapperHistory rosterHistory,

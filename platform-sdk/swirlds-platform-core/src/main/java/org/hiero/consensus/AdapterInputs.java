@@ -23,7 +23,7 @@ import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.wiring.framework.model.WiringModel;
 
-public record ConsensusLayerInputs(
+public record AdapterInputs(
         @NonNull Configuration configuration,
         @NonNull Metrics metrics,
         @NonNull Time time,

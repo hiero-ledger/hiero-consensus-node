@@ -16,8 +16,8 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.crypto.Signature;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
-import org.hiero.consensus.ConsensusLayerInputs;
+import org.hiero.consensus.AdapterBuildingBlocks;
+import org.hiero.consensus.AdapterInputs;
 import org.hiero.consensus.crypto.PlatformSigner;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
@@ -65,15 +65,15 @@ public class SwirldsPlatform implements Platform {
     private final NotificationEngine notificationEngine;
 
     private final PlatformContext platformContext;
-    private final ConsensusLayerInputs inputs;
-    private final ConsensusLayerBuildingBlocks buildingBlocks;
+    private final AdapterInputs inputs;
+    private final AdapterBuildingBlocks buildingBlocks;
 
     /**
      * Constructor.
      */
     public SwirldsPlatform(
-            @NonNull final ConsensusLayerInputs inputs,
-            @NonNull final ConsensusLayerBuildingBlocks buildingBlocks,
+            @NonNull final AdapterInputs inputs,
+            @NonNull final AdapterBuildingBlocks buildingBlocks,
             final long initialAncientThreshold,
             final long startingRound) {
         this.inputs = requireNonNull(inputs);
