@@ -230,6 +230,8 @@ jobs:
       - name: Setup Google Cloud SDK
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
+      # gsutil splits a file this large into parallel slices and fails if one of them does. Slicing is
+      # off and the download is retried; the SHA-384 check below guards the content.
       - name: Download and Verify the Node Build
         env:
           BUCKET: ${{ secrets.RELEASE_ARTIFACT_BUCKET_NAME }}
@@ -240,8 +242,23 @@ jobs:
           mkdir -p "${RELEASE_DIR}" "${BUILD_DIR}"
 
           for FILE in "${ARTIFACT_NAME}.zip" "${ARTIFACT_NAME}.sha384"; do
-            if ! gsutil cp "gs://${BUCKET}/${FILE}" "${RELEASE_DIR}/${FILE}"; then
-              echo "::error title=Node Build Not Found::${FILE} is not in the DevOps bucket. Did the release build (301) for this tag upload it?"
+            DOWNLOADED="false"
+            for ATTEMPT in 1 2 3; do
+              if OUTPUT="$(gsutil -o "GSUtil:sliced_object_download_threshold=0" \
+                cp "gs://${BUCKET}/${FILE}" "${RELEASE_DIR}/${FILE}" 2>&1)"; then
+                DOWNLOADED="true"
+                break
+              fi
+              echo "${OUTPUT}"
+              if [[ "${OUTPUT}" == *"No URLs matched"* ]]; then
+                echo "::error title=Node Build Not Found::${FILE} is not in the DevOps bucket. Did the release build (301) for this tag upload it?"
+                exit 1
+              fi
+              echo "::warning title=Node Build Download Failed::Attempt ${ATTEMPT} of 3 to download ${FILE} failed."
+              sleep $((ATTEMPT * 10))
+            done
+            if [[ "${DOWNLOADED}" != "true" ]]; then
+              echo "::error title=Node Build Download Failed::${FILE} could not be downloaded from the DevOps bucket. See the gsutil output above."
               exit 1
             fi
           done
@@ -325,7 +342,10 @@ jobs:
           for FILE in "build-v${VERSION}.zip" "build-v${VERSION}.sha384"; do
             LOCAL="${RUNNER_TEMP}/artifact-release/${FILE}"
             if gsutil -q stat "${DESTINATION}/${FILE}"; then
-              if [[ "$(gsutil cat "${DESTINATION}/${FILE}" | sha384sum | cut -d' ' -f1)" == "$(sha384sum "${LOCAL}" | cut -d' ' -f1)" ]]; then
+              # cp decodes a gzip-encoded object, as 850 uploads them; cat would return the compressed bytes
+              REMOTE="${RUNNER_TEMP}/cdn-${FILE}"
+              gsutil -o "GSUtil:sliced_object_download_threshold=0" cp "${DESTINATION}/${FILE}" "${REMOTE}"
+              if cmp -s "${REMOTE}" "${LOCAL}"; then
                 echo "- \`${FILE}\`: already on the CDN with the same content" >>"${GITHUB_STEP_SUMMARY}"
                 continue
               fi
