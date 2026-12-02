@@ -39,8 +39,8 @@ public class InFlightEventWindows extends InFlightConnections<EventWindowInTrans
      * supersedes.
      *
      * <p>A connection whose windows have not arrived yet, or which is down, is passed over and keeps everything it is
-     * holding. As with events, a receiver that refuses a window is taken to be refusing everything, so no further
-     * senders are tried until the next call.
+     * holding. Unlike with events, where only the refused sender is passed over, a receiver that refuses a window is
+     * taken to be refusing everything, so no further senders are tried until the next call.
      *
      * @param now          the current time
      * @param receiverRank the rank of the receiving node
@@ -48,7 +48,7 @@ public class InFlightEventWindows extends InFlightConnections<EventWindowInTrans
      */
     @Override
     void deliverArrived(@NonNull final Instant now, final int receiverRank, @NonNull final EventReceiver receiver) {
-        final long nowNanos = nanosSinceStart(now);
+        final long nowNanos = SimulationTime.nanosSince(start(), now);
         final InFlightQueue<EventWindowInTransit>[] incomingConnections = incomingConnections(receiverRank);
 
         for (int senderRank = 0; senderRank < incomingConnections.length; senderRank++) {
