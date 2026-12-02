@@ -184,11 +184,15 @@ class ClprPeerManifestPolicyTest {
     }
 
     @Test
-    void retainedEndpointWithNulHostRejectsTheManifest() {
-        final var nul = endpointWithHost("\u0000");
-        assertThatThrownBy(() -> boundedManifest(manifest(List.of(ENDPOINT, nul)), 0))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("Peer manifest endpoint 1 host is not an IP address or DNS hostname");
+    void malformedHostIsDroppedAndTheRestKeptInOrder() {
+        final var second = endpointWithHost("10.0.0.2");
+        final var manifest = manifest(List.of(ENDPOINT, endpointWithHost("\u0000"), second));
+
+        final var bounded = boundedManifest(manifest, 0);
+
+        assertThat(bounded.endpoints()).containsExactly(ENDPOINT, second);
+        assertThat(bounded.version()).isEqualTo(manifest.version());
+        assertThat(bounded.serviceAddress()).isEqualTo(manifest.serviceAddress());
     }
 
     @Test
@@ -199,10 +203,10 @@ class ClprPeerManifestPolicyTest {
     }
 
     @Test
-    void endpointDroppedByCountLimitIsNotValidated() {
-        final var bounded =
-                boundedManifest(manifest(List.of(ENDPOINT, endpointWithHost("\u0000"), ClprEndpoint.DEFAULT)), 1);
-        assertThat(bounded.endpoints()).containsExactly(ENDPOINT);
+    void malformedHostDoesNotUseACountLimitSlot() {
+        final var second = endpointWithHost("10.0.0.2");
+        final var bounded = boundedManifest(manifest(List.of(endpointWithHost("\u0000"), ENDPOINT, second)), 2);
+        assertThat(bounded.endpoints()).containsExactly(ENDPOINT, second);
     }
 
     @ParameterizedTest

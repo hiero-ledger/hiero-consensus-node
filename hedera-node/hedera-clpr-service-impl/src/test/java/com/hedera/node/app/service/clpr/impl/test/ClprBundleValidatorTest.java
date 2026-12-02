@@ -33,6 +33,7 @@ import com.hedera.node.app.service.clpr.impl.ClprBundleValidator;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator.ReplyValidation;
 import com.hedera.node.app.service.clpr.impl.ClprHashUtils;
 import com.hedera.node.app.spi.workflows.PreCheckException;
+import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.util.Collections;
 import java.util.List;
@@ -856,25 +857,26 @@ class ClprBundleValidatorTest {
     }
 
     @Test
-    void prevalidationRejectsAdvancingManifestWithMalformedHost() {
-        assertPrevalidationRejected(
-                CHANNEL,
-                ClprBundleContent.newBuilder()
-                        .newEndpointManifest(manifestWithHost(3, "\u0000"))
-                        .build(),
-                CLPR_BUNDLE_VERIFICATION_FAILED);
-    }
+    void malformedManifestHostNeverRejectsTheBundleBeforeConsensus() throws PreCheckException {
+        // A malformed endpoint is dropped from the stored manifest instead of rejecting the bundle. A stale read may
+        // see this manifest as advancing while consensus skips it as superseded and accepts the DATA, so neither
+        // prevalidation step may drop the bundle over it.
+        final var content = bundle(CHANNEL, List.of(dataPayload(1)))
+                .copyBuilder()
+                .newEndpointManifest(manifestWithHost(3, "\u0000"))
+                .build();
+        final var configuration = HederaTestConfigBuilder.create().getOrCreateConfig();
+        final var queue = queue(Map.of());
 
-    @Test
-    void prevalidationIgnoresMalformedManifestThatDoesNotAdvance() throws PreCheckException {
-        // Consensus skips a manifest that does not advance the channel, so it never reaches storage.
-        subject.prevalidate(
-                CHANNEL,
-                anchorBundle(true, true)
-                        .copyBuilder()
-                        .newEndpointManifest(manifestWithHost(2, "\u0000"))
-                        .build(),
-                LEDGER_CONFIG);
+        final var aligned = subject.prevalidate(CHANNEL, content, LEDGER_CONFIG);
+        assertThat(aligned).isNotNull();
+        assertThat(aligned.shouldUpdateManifest()).isTrue();
+        subject.prevalidateCapacity(CHANNEL, aligned, THROTTLES, configuration, queue);
+
+        final var projected =
+                subject.channelAfterStateUpdates(CHANNEL, aligned, THROTTLES, configuration, queue, false);
+        assertThat(projected.endpointManifestVersion()).isEqualTo(3L);
+        assertThat(projected.endpointManifestOrThrow().endpoints()).isEmpty();
     }
 
     @Test

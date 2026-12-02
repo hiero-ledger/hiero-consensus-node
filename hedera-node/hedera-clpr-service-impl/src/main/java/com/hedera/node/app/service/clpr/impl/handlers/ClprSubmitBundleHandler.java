@@ -51,6 +51,7 @@ import com.hedera.node.app.service.clpr.impl.ClprBundleValidator.ReplyValidation
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator.ValidatedBundle;
 import com.hedera.node.app.service.clpr.impl.ClprGasAccounting;
 import com.hedera.node.app.service.clpr.impl.ClprHashUtils;
+import com.hedera.node.app.service.clpr.impl.ClprPeerManifestPolicy;
 import com.hedera.node.app.service.clpr.impl.ClprServiceApiImpl;
 import com.hedera.node.app.service.clpr.impl.ClprSlashingUtils;
 import com.hedera.node.app.service.clpr.impl.ClprThrottlesUtils;
@@ -143,8 +144,8 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
     // One bounded logger for the handler, shared across channels and bundles. The next emitted
     // warning reports how many fallback events were suppressed during the previous interval.
     private final RateLimitedLogger minimumReplyLogger;
-    // Peer manifests come from the channel's verifier, so their rejections are bounded the same way.
-    private final RateLimitedLogger rejectedManifestLogger;
+    // Peer manifests come from the channel's verifier, so warnings about them are bounded the same way.
+    private final RateLimitedLogger peerManifestLogger;
 
     @Inject
     public ClprSubmitBundleHandler(
@@ -167,7 +168,7 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         this.channelLifecycle = requireNonNull(channelLifecycle);
         this.bundleValidator = requireNonNull(bundleValidator);
         minimumReplyLogger = new RateLimitedLogger(log, requireNonNull(time), Duration.ofMinutes(1));
-        rejectedManifestLogger = new RateLimitedLogger(log, time, Duration.ofMinutes(1));
+        peerManifestLogger = new RateLimitedLogger(log, time, Duration.ofMinutes(1));
     }
 
     @Override
@@ -288,7 +289,7 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         } catch (final PreCheckException e) {
             if (validated.shouldUpdateManifest()) {
                 final var newEndpointManifest = bundleContent.newEndpointManifestOrThrow();
-                rejectedManifestLogger.warn(
+                peerManifestLogger.warn(
                         CLPR_MARKER,
                         "[ClprSubmitBundle] verified state update with peer endpoint manifest rejected conn={} "
                                 + "version={}->{} entries={} status={}",
@@ -306,6 +307,18 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             if (validated.shouldUpdateManifest()) {
                 deferredPeerEndpoints.set(
                         channelId, channel.endpointManifestOrThrow().endpoints());
+                final var newEndpointManifest = bundleContent.newEndpointManifestOrThrow();
+                final long malformedEndpoints = ClprPeerManifestPolicy.malformedEndpointCount(newEndpointManifest);
+                if (malformedEndpoints > 0) {
+                    peerManifestLogger.warn(
+                            CLPR_MARKER,
+                            "[ClprSubmitBundle] dropped peer endpoints with a malformed host conn={} version={} "
+                                    + "dropped={} entries={}",
+                            channelId,
+                            newEndpointManifest.version(),
+                            malformedEndpoints,
+                            newEndpointManifest.endpoints().size());
+                }
             }
             log.debug(
                     "[ClprSubmitBundle] updated verified channel state conn={} manifestVersion={} trustAnchorId={}",

@@ -3152,17 +3152,24 @@ class ClprSubmitBundleHandlerTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"\u0000", "10.0.0.5\u0000", "peer\u0000.example.com"})
-    @DisplayName("manifest with a malformed endpoint host is rejected and nothing is stored")
-    void manifestWithMalformedEndpointHostIsRejected(final String host) {
+    @DisplayName("malformed endpoint host is dropped from the manifest and the bundle's messages are processed")
+    void malformedEndpointHostIsDroppedAndBundleProcessed(final String host) {
         putChannelWithManifestVersion(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH, 1L);
         final var before = channelStore.getChannel(CHANNEL_ID);
-        final var bundleContent = buildBundleWithManifest(buildManifest(3L, host), List.of(dataPayload()));
+        final var dialable = buildManifest(3L, "10.0.0.6").endpoints().getFirst();
+        final var manifest = buildManifest(3L, host)
+                .copyBuilder()
+                .endpoints(buildManifest(3L, host).endpoints().getFirst(), dialable)
+                .build();
+        final var bundleContent = buildBundleWithManifest(manifest, List.of(dataPayload()));
         setupHandleContextWithFlags(bundleTxn(bundleContent), true);
 
-        assertThatThrownBy(() -> subject.handle(handleContext))
-                .isInstanceOf(HandleException.class)
-                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
-        assertThat(channelStore.getChannel(CHANNEL_ID)).isEqualTo(before);
+        subject.handle(handleContext);
+
+        final var updated = channelStore.getChannel(CHANNEL_ID);
+        assertThat(updated.endpointManifestVersion()).isEqualTo(3L);
+        assertThat(updated.endpointManifestOrThrow().endpoints()).containsExactly(dialable);
+        assertThat(updated.receivedMessageId()).isEqualTo(before.receivedMessageId() + 1);
     }
 
     @Test

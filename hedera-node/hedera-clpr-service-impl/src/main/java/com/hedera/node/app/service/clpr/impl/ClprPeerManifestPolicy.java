@@ -24,14 +24,18 @@ public final class ClprPeerManifestPolicy {
     private ClprPeerManifestPolicy() {}
 
     /**
-     * Keeps the declared prefix that fits both the local endpoint-count policy and the storage-byte ceiling.
-     * A zero count limit removes only the count restriction; the byte ceiling always applies.
+     * Drops endpoints whose host fails {@link #hasValidHost}, then keeps the prefix of the rest, in manifest order, that
+     * fits both the local endpoint-count policy and the storage-byte ceiling. A zero count limit removes only the count
+     * restriction; the byte ceiling always applies.
+     *
+     * <p>A malformed host never rejects the manifest. Rejecting it would also reject the bundle that carries it,
+     * including its messages, and whether a manifest is applied depends on the channel's version, which a node can
+     * only read stale before consensus.
      *
      * @param manifest the authenticated peer manifest
      * @param maxPeerEndpoints the local count limit, or zero for no count restriction
      * @return the bounded manifest, retaining its authenticated version and service address
-     * @throws IllegalArgumentException if the manifest framing alone exceeds the storage ceiling, or a retained
-     *     endpoint carries a non-empty host that is neither a numeric IP address nor a DNS hostname
+     * @throws IllegalArgumentException if the manifest framing alone exceeds the storage ceiling
      */
     @NonNull
     public static ClprEndpointManifest boundedManifest(
@@ -42,7 +46,7 @@ public final class ClprPeerManifestPolicy {
         if (storedBytes > MAX_STORED_MANIFEST_BYTES) {
             throw new IllegalArgumentException("Peer manifest framing exceeds storage limit");
         }
-        final var endpoints = manifest.endpoints();
+        final var endpoints = wellFormedEndpoints(manifest.endpoints());
         final int countLimit = maxPeerEndpoints > 0 ? Math.min(maxPeerEndpoints, endpoints.size()) : endpoints.size();
         int retained = 0;
         while (retained < countLimit) {
@@ -55,8 +59,7 @@ public final class ClprPeerManifestPolicy {
             storedBytes += framedBytes;
             retained++;
         }
-        validateEndpoints(endpoints, retained);
-        return retained == endpoints.size()
+        return retained == manifest.endpoints().size()
                 ? manifest
                 : manifest.copyBuilder()
                         .endpoints(List.copyOf(endpoints.subList(0, retained)))
@@ -109,16 +112,25 @@ public final class ClprPeerManifestPolicy {
     }
 
     /**
-     * Checks the first {@code count} endpoints with {@link #hasValidHost}. The message names the endpoint index, never
-     * the peer-supplied host.
+     * Counts the endpoints that {@link #boundedManifest} drops for a malformed host.
+     *
+     * @param manifest the peer manifest
+     * @return the number of endpoints whose host fails {@link #hasValidHost}
      */
-    private static void validateEndpoints(@NonNull final List<ClprEndpoint> endpoints, final int count) {
-        for (int i = 0; i < count; i++) {
-            if (!hasValidHost(endpoints.get(i))) {
-                throw new IllegalArgumentException(
-                        "Peer manifest endpoint " + i + " host is not an IP address or DNS hostname");
-            }
-        }
+    public static long malformedEndpointCount(@NonNull final ClprEndpointManifest manifest) {
+        requireNonNull(manifest);
+        return manifest.endpoints().stream()
+                .filter(endpoint -> !hasValidHost(endpoint))
+                .count();
+    }
+
+    /** Returns the endpoints whose host passes {@link #hasValidHost}, in manifest order. */
+    private static List<ClprEndpoint> wellFormedEndpoints(@NonNull final List<ClprEndpoint> endpoints) {
+        return endpoints.stream().allMatch(ClprPeerManifestPolicy::hasValidHost)
+                ? endpoints
+                : endpoints.stream()
+                        .filter(ClprPeerManifestPolicy::hasValidHost)
+                        .toList();
     }
 
     private static int varintSize(int value) {

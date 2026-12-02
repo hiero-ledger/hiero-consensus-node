@@ -306,6 +306,16 @@ public final class ClprCreateChannelHandler extends AbstractClprHandler {
             throw new HandleException(CLPR_VERIFIER_CONFIG_FAILED);
         }
         final List<ClprEndpoint> truncatedPeerEndpoints = storedManifest.endpoints();
+        final long malformedEndpoints = ClprPeerManifestPolicy.malformedEndpointCount(peerManifest);
+        if (malformedEndpoints > 0) {
+            log.warn(
+                    "[ClprCreateChannel] dropped peer endpoints with a malformed host channelId={} version={} "
+                            + "dropped={} entries={}",
+                    shortHex(op.channelId()),
+                    peerManifest.version(),
+                    malformedEndpoints,
+                    peerEndpoints.size());
+        }
         log.debug(
                 "[ClprCreateChannel] endpoint policy channelId={} peerEndpoints={} localMaxPeerEndpoints={} "
                         + "storedEndpoints={}",
