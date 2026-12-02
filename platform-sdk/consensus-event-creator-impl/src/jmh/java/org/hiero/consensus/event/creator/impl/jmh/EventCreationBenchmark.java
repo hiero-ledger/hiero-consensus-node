@@ -328,7 +328,7 @@ public class EventCreationBenchmark {
             throw new IllegalStateException("Expected %d creation attempts, but got %d".formatted(attempt, attempts));
         }
 
-        // disabled for now (2026-11-10), as it requires re-pinning after major network changes are done
+        // Disabled until the work on the simulated network is done, then pin the expected values again
         //        final String expectedLastCreated = expectedLastCreated();
         //        if (lastCreated == null || !lastCreated.toHex(16).equals(expectedLastCreated)) {
         //            throw new IllegalStateException("Expected the last created event %s, but got %s"
