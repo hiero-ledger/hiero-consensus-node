@@ -92,12 +92,14 @@ jobs:
             echo "Solo version ${REQUESTED} is below required minimum ${MIN_VERSION}; using ${MIN_VERSION}"
             RESOLVED="${MIN_VERSION}"
           fi
-          npm install -g "@hashgraph/solo@${RESOLVED}"
+          # Solo publishes as @hiero-ledger/solo; @hashgraph/solo stopped at 0.92.0, so a newer
+          # citr-solo-version is not found there.
+          npm install -g "@hiero-ledger/solo@${RESOLVED}"
 
       # Install kind without creating a cluster; the migration script invokes
       # `kind create cluster -n solo-migration` itself.
       - name: Setup Kind
-        uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           install_only: true
           node_image: kindest/node:v1.31.4@sha256:2cb39f7295fe7eafee0842b1052a599a4fb0f8bcf3f83d96c7f4864c357c6c30
@@ -130,6 +132,9 @@ jobs:
         run: |
           kubectl --context kind-solo-migration logs -n solo -l "app.kubernetes.io/component=importer,app.kubernetes.io/instance=mirror-1" \
             --all-containers --since=24h --timestamps --prefix --tail=-1 > mirror-importer.log || true
+          # Blocks-only baselines (0.80+) feed the mirror node through a block node.
+          kubectl --context kind-solo-migration logs -n solo -l "app.kubernetes.io/name=block-node-1" \
+            --all-containers --since=24h --timestamps --prefix --tail=-1 > block-node.log || true
 
           env -u KUBERNETES_SERVICE_HOST solo deployment diagnostics all -d solo-migration --dev -q || true
           LOG_FOLDER="${HOME}/.solo/logs/solo"
@@ -152,7 +157,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mn-log
-          path: mirror-importer.log
+          path: |
+            mirror-importer.log
+            block-node.log
 
       - name: Upload CN Logs
         if: always()
@@ -169,7 +176,7 @@ jobs:
             echo "### 📜 Logs"
             echo ""
             echo "Artifacts:"
-            echo "- [Mirror Node importer log](${{ steps.upload_mn_logs.outputs.artifact-url }})"
+            echo "- [Mirror Node importer and Block Node logs](${{ steps.upload_mn_logs.outputs.artifact-url }})"
             echo "- [Consensus Node logs](${{ steps.upload_cn_logs.outputs.artifact-url }})"
           } >> "${GITHUB_STEP_SUMMARY}"
 

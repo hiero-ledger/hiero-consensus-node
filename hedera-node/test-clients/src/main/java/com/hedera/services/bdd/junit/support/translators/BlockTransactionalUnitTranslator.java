@@ -2,8 +2,15 @@
 package com.hedera.services.bdd.junit.support.translators;
 
 import static com.hedera.hapi.node.base.HederaFunctionality.ATOMIC_BATCH;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_CREATE_CHANNEL;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_CREATE_CONNECTOR;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_DELETE_CHANNEL;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_DELETE_CONNECTOR;
 import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_ENDPOINT_PUBLICATION;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_EVICT_PEER_ENDPOINT;
 import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_MAINTENANCE;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_SUBMIT_BUNDLE;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_UPDATE_LEDGER_CONFIGURATION;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONSENSUS_CREATE_TOPIC;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONSENSUS_DELETE_TOPIC;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONSENSUS_SUBMIT_MESSAGE;
@@ -203,8 +210,28 @@ public class BlockTransactionalUnitTranslator {
                     put(LEDGER_ID_PUBLICATION, NO_EXPLICIT_SIDE_EFFECTS_TRANSLATOR);
                     put(MIGRATION_ROOT_HASH_VOTE, NO_EXPLICIT_SIDE_EFFECTS_TRANSLATOR);
                     put(CLPR_MAINTENANCE, NO_EXPLICIT_SIDE_EFFECTS_TRANSLATOR);
+                    put(CLPR_UPDATE_LEDGER_CONFIGURATION, NO_EXPLICIT_SIDE_EFFECTS_TRANSLATOR);
+                    put(CLPR_CREATE_CHANNEL, NO_EXPLICIT_SIDE_EFFECTS_TRANSLATOR);
+                    put(CLPR_DELETE_CHANNEL, NO_EXPLICIT_SIDE_EFFECTS_TRANSLATOR);
+                    put(CLPR_SUBMIT_BUNDLE, NO_EXPLICIT_SIDE_EFFECTS_TRANSLATOR);
+                    put(CLPR_CREATE_CONNECTOR, NO_EXPLICIT_SIDE_EFFECTS_TRANSLATOR);
+                    put(CLPR_DELETE_CONNECTOR, NO_EXPLICIT_SIDE_EFFECTS_TRANSLATOR);
+                    put(CLPR_EVICT_PEER_ENDPOINT, NO_EXPLICIT_SIDE_EFFECTS_TRANSLATOR);
                 }
             };
+
+    private static final Set<HederaFunctionality> CLPR_FUNCTIONALITIES = EnumSet.of(
+            CLPR_UPDATE_LEDGER_CONFIGURATION,
+            CLPR_CREATE_CHANNEL,
+            CLPR_DELETE_CHANNEL,
+            CLPR_SUBMIT_BUNDLE,
+            CLPR_CREATE_CONNECTOR,
+            CLPR_DELETE_CONNECTOR,
+            CLPR_ENDPOINT_PUBLICATION,
+            CLPR_EVICT_PEER_ENDPOINT);
+
+    private static final ContractCallTranslator CLPR_DISPATCHED_CONTRACT_CALL_TRANSLATOR =
+            new ContractCallTranslator(true);
 
     /**
      * Constructs a new {@link BlockTransactionalUnitTranslator}.
@@ -242,8 +269,17 @@ public class BlockTransactionalUnitTranslator {
         final List<SingleTransactionRecord> translatedRecords = new ArrayList<>();
         List<TraceData> tracesSoFar = null;
         final var hookMetadata = unit.maybeHookMetadata(baseTranslator.getAliases());
+        // A CLPR transaction, at top level or inside an atomic batch, dispatches contract calls (verifiers,
+        // connectors, applications) as its own child transactions
+        final boolean hasClprTxn = unit.blockTransactionParts().stream()
+                .anyMatch(parts -> CLPR_FUNCTIONALITIES.contains(parts.functionality()));
         for (final var blockTransactionParts : unit.blockTransactionParts()) {
-            final var translator = translators.get(blockTransactionParts.functionality());
+            final var translator = hasClprTxn
+                            && !blockTransactionParts.isTopLevel()
+                            && !blockTransactionParts.isInnerBatchTxn()
+                            && blockTransactionParts.functionality() == CONTRACT_CALL
+                    ? CLPR_DISPATCHED_CONTRACT_CALL_TRANSLATOR
+                    : translators.get(blockTransactionParts.functionality());
             if (translator == null) {
                 log.warn("No translator found for functionality {}, skipping", blockTransactionParts.functionality());
             } else {

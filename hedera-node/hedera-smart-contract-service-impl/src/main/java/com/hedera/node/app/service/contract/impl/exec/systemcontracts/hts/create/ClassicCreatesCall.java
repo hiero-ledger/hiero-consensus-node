@@ -10,6 +10,7 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.OK;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
 import static com.hedera.hapi.node.base.TokenType.FUNGIBLE_COMMON;
 import static com.hedera.node.app.service.contract.impl.exec.failure.CustomExceptionalHaltReason.ERROR_DECODING_PRECOMPILE_INPUT;
+import static com.hedera.node.app.service.contract.impl.exec.scope.AccountAuthorizingVerificationStrategy.withAdditionalPrimitiveStrategy;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.haltResult;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.revertResult;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.successResult;
@@ -38,7 +39,6 @@ import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.node.app.service.contract.impl.exec.gas.SystemContractGasCalculator;
 import com.hedera.node.app.service.contract.impl.exec.scope.ActiveContractVerificationStrategy;
 import com.hedera.node.app.service.contract.impl.exec.scope.ActiveContractVerificationStrategy.UseTopLevelSigs;
-import com.hedera.node.app.service.contract.impl.exec.scope.EitherOrVerificationStrategy;
 import com.hedera.node.app.service.contract.impl.exec.scope.SpecificCryptoVerificationStrategy;
 import com.hedera.node.app.service.contract.impl.exec.scope.VerificationStrategy;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.AbstractCall;
@@ -69,6 +69,9 @@ public class ClassicCreatesCall extends AbstractCall {
     private final VerificationStrategy verificationStrategy;
     private final AccountID spenderId;
 
+    @Nullable
+    private final ResponseCodeEnum preemptingFailureStatus;
+
     /**
      * @param systemContractGasCalculator the gas calculator for the system contract
      * @param enhancement the enhancement to be used
@@ -82,10 +85,29 @@ public class ClassicCreatesCall extends AbstractCall {
             @Nullable final TransactionBody syntheticCreate,
             @NonNull final VerificationStrategy verificationStrategy,
             @NonNull final AccountID spender) {
+        this(systemContractGasCalculator, enhancement, syntheticCreate, verificationStrategy, spender, null);
+    }
+
+    /**
+     * @param systemContractGasCalculator the gas calculator for the system contract
+     * @param enhancement the enhancement to be used
+     * @param syntheticCreate the body of synthetic create operation
+     * @param verificationStrategy the verification strategy to use
+     * @param spender the spender account id
+     * @param preemptingFailureStatus if not null, the status to return instead of dispatching the create
+     */
+    public ClassicCreatesCall(
+            @NonNull final SystemContractGasCalculator systemContractGasCalculator,
+            @NonNull final HederaWorldUpdater.Enhancement enhancement,
+            @Nullable final TransactionBody syntheticCreate,
+            @NonNull final VerificationStrategy verificationStrategy,
+            @NonNull final AccountID spender,
+            @Nullable final ResponseCodeEnum preemptingFailureStatus) {
         super(systemContractGasCalculator, enhancement, false);
         this.verificationStrategy = requireNonNull(verificationStrategy);
         this.spenderId = spender;
         this.syntheticCreate = syntheticCreate;
+        this.preemptingFailureStatus = preemptingFailureStatus;
     }
 
     private record LegacyActivation(long contractNum, Bytes pbjAddress, Address besuAddress) {}
@@ -99,6 +121,10 @@ public class ClassicCreatesCall extends AbstractCall {
                             contractsConfigOf(frame).precompileHtsDefaultGasCost()),
                     INVALID_TRANSACTION_BODY,
                     false);
+        }
+        final var preempted = preemptedResult(FIXED_GAS_COST);
+        if (preempted != null) {
+            return preempted;
         }
         final var timestampSeconds = frame.getBlockValues().getTimestamp();
         final var timestamp = Timestamp.newBuilder().seconds(timestampSeconds).build();
@@ -169,6 +195,21 @@ public class ClassicCreatesCall extends AbstractCall {
         }
     }
 
+    @Nullable
+    @Override
+    public PricedResult preemptedResult(final long gasRequirement) {
+        if (syntheticCreate != null && preemptingFailureStatus != null) {
+            // Report the failure without dispatching or collecting the fee, so nothing of the create is applied
+            return completionWith(
+                    gasRequirement,
+                    systemContractOperations()
+                            .externalizePreemptedDispatch(syntheticCreate, preemptingFailureStatus, TOKEN_CREATE),
+                    RC_AND_ADDRESS_ENCODER.encode(
+                            Tuple.of((long) preemptingFailureStatus.protoOrdinal(), ZERO_ADDRESS)));
+        }
+        return null;
+    }
+
     @NonNull
     @Override
     public SchedulableTransactionBody asSchedulableDispatchIn() {
@@ -198,13 +239,13 @@ public class ClassicCreatesCall extends AbstractCall {
         // If there is a crypto admin key, we need an either/or strategy to let it
         // be activated by a top-level signature with that key
         final var baseVerificationStrategy = hasCryptoAdminKey(op)
-                ? new EitherOrVerificationStrategy(
+                ? withAdditionalPrimitiveStrategy(
                         verificationStrategy, new SpecificCryptoVerificationStrategy(op.adminKeyOrThrow()))
                 : verificationStrategy;
         // And our final dispatch verification strategy must vary depending on if
         // a legacy activation address is active (somewhere on the stack)
         return stackIncludesActiveAddress(frame, legacyActivation.besuAddress())
-                ? new EitherOrVerificationStrategy(
+                ? withAdditionalPrimitiveStrategy(
                         baseVerificationStrategy,
                         new ActiveContractVerificationStrategy(
                                 entityIdFactory(frame).newContractId(legacyActivation.contractNum()),

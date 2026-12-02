@@ -1,8 +1,11 @@
 # CLPR Test Specification
 
 This document defines the testing strategy for the CLPR protocol. It enumerates test types, specific test
-scenarios, and testable assertions derived from the [CLPR Design Document](clpr-service.md) and the
-[Cross-Platform Specification](clpr-service-spec.md). It is organized by test level — from single-ledger
+scenarios, and testable assertions derived from the canonical [CLPR Design Document](https://github.com/LFDT-CLPR/clpr-spec/blob/945082d69e65dd0fd9e9bdf8d59cb8121579f6fd/clpr-service.md) and
+[Cross-Platform Specification](https://github.com/LFDT-CLPR/clpr-spec/blob/945082d69e65dd0fd9e9bdf8d59cb8121579f6fd/clpr-service-spec.md). The canonical
+specification takes precedence over this test plan; channel lifecycle expectations follow its
+[§2.1.1](https://github.com/LFDT-CLPR/clpr-spec/blob/945082d69e65dd0fd9e9bdf8d59cb8121579f6fd/clpr-service-spec.md#211-channel-status-transitions).
+It is organized by test level — from single-ledger
 handler tests through multi-ledger integration, adversarial scenarios, application workflows, performance,
 and recovery. A cross-reference table at the end maps each CLPR specification section to the test IDs that
 cover it, enabling gap analysis and coverage tracking.
@@ -27,7 +30,7 @@ implementation concerns for the teams that build the harnesses.
 CLPR testing builds on three existing Hiero test paradigms and introduces a fourth:
 
 **HAPI Tests.** Black-box tests that submit transactions to an embedded Hiero network and verify state
-mutations. CLPR extends this with new transaction types (`registerChannel`, `sendMessage`, `submitBundle`,
+mutations. CLPR extends this with new transaction types (`createChannel`, `sendMessage`, `submitBundle`,
 etc.) and with multi-network support — the HAPI test framework has already been extended on a separate branch
 to stand up two Hiero networks simultaneously (the ShipOfTheseusTest demonstrates complete roster rotation
 on both sides while maintaining CLPR communication). HAPI tests cannot run block nodes, mirror nodes, or
@@ -207,47 +210,38 @@ require multi-network infrastructure.
 
 ## 3.2 Channel Lifecycle
 
-### 3.2.1 `registerChannel` (Commit Phase)
+### 3.2.1 `createChannel`
 
-- Channel ID must be exactly 32 bytes.
-- Verifier contract must be a deployed smart contract. If it does not exist, registration fails.
-- Handler calls `verifyConfig(config_proof_bytes)` on the verifier to obtain verified peer configuration.
-  If verification fails, registration fails.
-- Duplicate Channel ID is rejected.
-- Initial Channel status is **PENDING** (not ACTIVE). Queue metadata is initialized: `next_message_id = 1`,
-  `acked_message_id = 0`, both running hashes are 32 bytes of zeros.
-- Registration (commit phase) is permissionless — no special key required, no ECDSA signature.
-- The verifier is immutable after registration; its address and code fingerprint are stored on the Channel.
-- A PENDING Channel cannot be used for messaging (`sendMessage` and `submitBundle` are rejected).
+- The expected channel ID and salt are each 32 bytes.
+- The selected verifier must authenticate the peer configuration and endpoint manifest.
+- Deriving the ID on either ledger must produce the same result using the agreed salt and both endpoint identities.
+- An ID mismatch, invalid proof, or duplicate ID must leave channel state intact.
+- A successful call creates an ACTIVE channel and stores the verifier and verified peer configuration.
 
-### 3.2.1a `completeChannel` (Reveal Phase)
+### 3.2.1b `deleteChannel` on PENDING Channels
 
-- Channel must exist and be in PENDING state.
-- Handler verifies `keccak256(channel_id || public_key)` matches the stored ownership commitment.
-  The channel_id is an arbitrary 32-byte value chosen by the registrant.
-  The public key encoding is platform-specific (e.g., 64-byte uncompressed x||y for ECDSA secp256k1).
-- Signature is verified over the completion data. Invalid signatures are rejected. The signature scheme
-  is platform-specific (e.g., ECDSA secp256k1 on Hiero and Ethereum).
-- Transitions the Channel from PENDING to ACTIVE.
-- Completion is permissionless — no special key required (beyond the ECDSA proof of key ownership).
-
-### 3.2.1b `closeChannel` on PENDING Channels
-
-- Admin can call `closeChannel` on a PENDING Channel to clean up abandoned claims.
+- Admin can call `deleteChannel` on a PENDING Channel to clean up abandoned claims.
 - The PENDING Channel is deleted immediately (no drain phase needed).
 - Non-admin callers cannot close a PENDING Channel.
 
 ### 3.2.2 Channel Status Transitions
 
+For tests that assert a persisted CLOSING state after `deleteChannel`, keep at least one outbound
+Data Message unacknowledged. Also cover an already acknowledged outbound queue, which can reach
+DRAINED as part of initiating the close.
+
 - ACTIVE → PAUSED automatically when a response ordering violation is detected during `submitBundle`
   processing. No admin action triggers this transition.
-- ACTIVE → CLOSING via `closeChannel` (admin key required).
+- ACTIVE → CLOSING via `deleteChannel` (admin key required).
 - PAUSED → ACTIVE automatically when the next bundle contains correctly ordered responses (if admin
   hasn't closed). No admin action triggers this transition.
-- PAUSED → CLOSING via `closeChannel` (admin key required). The Channel drains once the peer
+- PAUSED → CLOSING via `deleteChannel` (admin key required). The Channel drains once the peer
   fixes the response ordering.
-- CLOSING → DRAINED automatically when the peer acknowledges all outbound messages.
-- DRAINED → CLOSED automatically when both sides are DRAINED.
+- ACTIVE/PAUSED → CLOSING when verified peer metadata reports CLOSING, DRAINED, or CLOSED.
+- CLOSING → DRAINED automatically when the peer acknowledges all outbound Data Messages.
+  Generated Response Messages may still be unacknowledged at DRAINED entry.
+- DRAINED → CLOSED automatically when peer metadata reports DRAINED or CLOSED and the peer has
+  acknowledged the entire local outbound queue, including generated Response Messages.
 - CLOSED is terminal; no further transitions are accepted.
 
 ### 3.2.3 PAUSED Behavior
@@ -258,20 +252,34 @@ require multi-network infrastructure.
 - Outbound syncs continue (queued messages still flow to the peer).
 - `nextResponseExpectedId` does not advance.
 - Auto-resumes when the next bundle has correctly ordered responses — no admin intervention required.
-- Admin MAY close a PAUSED Channel (`closeChannel` transitions to CLOSING). The Channel cannot
-  drain until the peer fixes the ordering; once fixed, bundles process with `CHANNEL_CLOSED` responses
-  and queues drain normally.
+- Admin MAY close a PAUSED Channel (`deleteChannel` transitions to CLOSING). The Channel cannot
+  drain until the peer fixes the ordering; once fixed, inbound messages are dispatched normally
+  and queues drain without returning to ACTIVE or accepting new local `sendMessage` calls.
 
 ### 3.2.4 CLOSING Behavior
 
-- No new outbound messages are accepted (`sendMessage` is rejected).
-- In-flight Data Messages receive `CHANNEL_CLOSED` responses without dispatch. No slashing occurs.
+- No new locally originated Data Messages are accepted (`sendMessage` is rejected, including from
+  nested application callbacks). Generating responses to inbound Data Messages remains allowed.
+- Inbound Data Messages are dispatched to the target application under the normal Connector
+  charging and response rules. Successful application calls produce `SUCCESS` with their return data;
+  closing does not introduce a special response status or a charging/slashing exemption.
+- Inbound Response Messages continue to be delivered to the originating application.
 - Acknowledgements continue flowing. Queues drain.
-- The `ClprQueueMetadata.state` reflects the Channel status and is propagated to the peer via the next sync.
+- The `ClprQueueMetadata.status` reflects the Channel status and is propagated to the peer via the next sync.
   The peer transitions its side to CLOSING as well.
-- When the peer has acknowledged all outbound messages, the Channel transitions to `DRAINED`.
-- Transitions to CLOSED automatically when both sides are `DRAINED`.
+- When the peer has acknowledged all outbound Data Messages, the Channel transitions to `DRAINED`.
+  Verify this transition can occur while generated Response Messages remain unacknowledged.
 - Closing is irreversible — there is no resume from CLOSING or DRAINED.
+
+### 3.2.4a DRAINED Behavior
+
+- New local `sendMessage` calls remain rejected.
+- Inbound bundles continue to be accepted while the peer drains. Data Messages are dispatched normally,
+  charge the Connector, and generate responses; Response Messages reach the originating application.
+- Generated responses may make the outbound queue temporarily non-empty. Verify the Channel stays
+  DRAINED until the peer reports DRAINED or CLOSED and acknowledges the full outbound queue.
+- A final close-notification bundle reporting peer CLOSED can complete the transition to CLOSED.
+  See canonical [§3.4](https://github.com/LFDT-CLPR/clpr-spec/blob/945082d69e65dd0fd9e9bdf8d59cb8121579f6fd/clpr-service-spec.md#34-endpoint-close-notification-obligation).
 
 ### 3.2.5 CLOSED Behavior
 
@@ -281,13 +289,41 @@ require multi-network infrastructure.
 
 ### 3.2.6 Invalid Transition Rejection
 
-- `closeChannel` on a CLOSING, DRAINED, or CLOSED channel is rejected.
-- `closeChannel` on an ACTIVE or PAUSED channel succeeds (transitions to CLOSING).
+- Graceful `deleteChannel` on a CLOSING or CLOSED channel is rejected.
+- `deleteChannel` on an ACTIVE or PAUSED channel succeeds (use an unacknowledged outbound Data
+  Message to assert a persisted CLOSING state).
+- **Current Hiero behavior:** `deleteChannel` on a DRAINED Channel succeeds and transitions it to
+  CLOSED without checking acknowledgements. Cover both a fully acknowledged outbound queue and one with
+  unacknowledged Response Messages, including recovery when the peer's close-notification cannot be delivered.
+  **Canonical inconsistency:** [§2.1.1](https://github.com/LFDT-CLPR/clpr-spec/blob/945082d69e65dd0fd9e9bdf8d59cb8121579f6fd/clpr-service-spec.md#211-channel-status-transitions),
+  [§3.4](https://github.com/LFDT-CLPR/clpr-spec/blob/945082d69e65dd0fd9e9bdf8d59cb8121579f6fd/clpr-service-spec.md#34-endpoint-close-notification-obligation),
+  and the [§6.2 pseudo-API explanation](https://github.com/LFDT-CLPR/clpr-spec/blob/945082d69e65dd0fd9e9bdf8d59cb8121579f6fd/clpr-service-spec.md#62-channel-management)
+  assume the recovery queue is fully acknowledged and nothing is abandoned, but the pseudo-API lists no
+  explicit acknowledgement guard for DRAINED → CLOSED. The unacknowledged-response case documents current
+  Hiero behavior rather than a settled canonical conformance requirement.
 - No admin halt or resume transactions exist.
+
+### 3.2.7 Administrative Force-close (Hiero)
+
+- The treasury, system admin, and local payer configured by `accounts.clprAdmin`
+  may set `force_close`; other payers are rejected without changing channel state.
+  It cannot be combined with `ownership_commitment` or used for a PENDING channel.
+- An established channel becomes CLOSED immediately, even with unacknowledged slots.
+- Each transaction examines at most 16 consecutive IDs, including missing slots,
+  starting after the actual ACK or at the persisted cleanup cursor. DATA, replies,
+  and controls are discarded without callbacks. Other channels remain unchanged.
+- Purged DATA decrements the connector's in-flight count, with a floor of zero.
+- A subsequent force-close continues cleanup. Once the cursor reaches the next
+  unassigned ID (or 1 for an unused channel), further calls return no-op SUCCESS.
+  SUCCESS alone does not distinguish a partial batch from finished cleanup.
+- The channel's actual ACK, next message ID, and running hashes remain unchanged.
+  Closed channels reject ordinary sends and bundles while cleanup continues.
+- Force-close stops local syncing without notifying the peer. The peer's side and
+  its queued slots need separate administrator cleanup.
 
 ## 3.3 Connector Lifecycle
 
-### 3.3.1 `registerConnector`
+### 3.3.1 `registerConnector` (Hiero `createConnector`)
 
 - Requires initial balance and stake meeting minimum thresholds.
 - Channel must be ACTIVE.
@@ -300,7 +336,7 @@ require multi-network infrastructure.
 - Withdrawal cannot exceed available balance; locked stake cannot be withdrawn while registered.
 - Only the Connector admin can perform these operations.
 
-### 3.3.3 `deregisterConnector`
+### 3.3.3 `deregisterConnector` (Hiero `deleteConnector`)
 
 - Returns remaining balance and locked stake.
 - Rejected if the Connector has unresolved in-flight messages.
@@ -314,7 +350,10 @@ require multi-network infrastructure.
 - Connector must be registered and authorized. The CLPR Service calls `authorizeMessage()` on the
   Connector's authorization contract. If the Connector rejects, the message is not enqueued.
 - Payload size must not exceed the destination's `max_message_payload_bytes`.
-- Queue depth must not exceed `max_queue_depth`.
+- Existing slots plus new DATA must stay below the current local `max_queue_depth`.
+  A config update prepended on that send may use the last ordinary slot.
+  Outstanding DATA plus the new DATA must fit the peer's most recently advertised DATA credit;
+  configuration controls and replies consume local queue space but no peer DATA credit.
 - Message is assigned `next_message_id`; the counter increments.
 - Running hash is updated: `SHA-256(sent_running_hash || serialized_payload)`.
 - The `sender` field is stamped from the transaction caller (not caller-supplied).
@@ -337,9 +376,37 @@ require multi-network infrastructure.
 
 ### 3.4.4 Queue Depth Enforcement
 
-- When the queue reaches `max_queue_depth`, new sendMessage calls are rejected.
-- When the peer acknowledges messages (advancing `acked_message_id`), queue space opens and sendMessage
-  succeeds again.
+- With both peers idle at queue depth 2, a same-depth configuration change must allow each peer
+  to enqueue a ConfigUpdate and DATA together. After both queues drain, each peer can send again.
+  Peer credit counts only outstanding DATA, across all connectors.
+- An empty queue with local limit 10, peer DATA credit 1, and a stale configuration must accept
+  a ConfigUpdate plus one DATA. A second DATA must fail until the first receives a terminal reply.
+- Mixed control/reply slots must not consume peer DATA credit, while still consuming local space.
+  Empty/redacted DATA still consumes credit; an accepted terminal reply releases it before nested
+  response callbacks. Repeated sends must reread current state and preserve connector quotas.
+- Each channel reserves replies using the current local limit `Q = max_queue_depth`.
+  Total outbound depth must remain at most `2 * Q`.
+- Local queue depth, payload bytes, sync bytes and messages per bundle are non-decreasing.
+  Lower each limit individually and expect `INVALID_CLPR_CONFIGURATION` with the full configuration
+  and timestamp preserved. Deliver an already assembled bundle containing a larger DATA head and
+  its smaller successor, and verify both executions, replies and the received running hash.
+  Unchanged values and increases succeed subject to the queue depth ceiling. Cover the ceiling boundary and
+  an existing limit above a subsequently lowered ceiling: retain that credit but reject growth.
+- Genesis caps queue depth at the configured ceiling. Upgrade files retain existing queue credit
+  when a smaller value is requested, cap new growth, and do not fail because of a requested decrease.
+  Retain payload bytes, sync bytes and messages per bundle independently. A normalized no-op must
+  preserve the timestamp. Apply increases and unrelated gas or endpoint changes.
+- Exercise saturated queues and raise-only governance changes with independently delayed config
+  publication. With four local DATA outstanding at limit 5 and peer traffic
+  `[DATA, DATA, DATA, REPLY1, REPLY2, REPLY3, REPLY4]`, bundle sizes 1–7 must progress and drain.
+  Configuration proofs and ConfigUpdate payloads retain their existing encoding.
+- Bundle backpressure accepts the longest fitting prefix, advances its received hash/ID and
+  acknowledgement consistently, and leaves later one-way slots queued. ACK-only/state-only
+  progress still works when the ordinary budget is full.
+- A peer exceeding its advertised credit must not grow the queue beyond `2 * Q`.
+- When the peer acknowledges messages (advancing `acked_message_id`), queue space opens and
+  sendMessage succeeds again. Queue checks occur at consensus, so rejected relay submissions
+  may still pay transaction fees.
 
 ## 3.5 Bundle Verification (`submitBundle`)
 
@@ -480,11 +547,43 @@ require multi-network infrastructure.
 - If `max_sync_bytes` is configured too low (less than `max_message_payload_bytes` plus protocol overhead),
   no valid bundle can be constructed — the Channel is effectively deadlocked. This configuration should
   be prevented by throttle validation in `updateLedgerConfiguration`.
+- The fixed 64 KiB proof allowance is a minimum, not a guarantee for arbitrary channel leaves. The
+  channel leaf includes the cached peer endpoint manifest; an unlimited `max_peer_endpoints` can make
+  even a channel-only proof exceed this allowance. Size `max_sync_bytes` for the largest supported
+  cached manifest and Merkle paths as well as the complete message payload. Exercise both native and
+  compact proofs at that size, and verify oversized proofs are never sent.
+- If a requested manifest crowds out a fitting queued head, both native and compact senders deliver
+  the head with its channel receipt first. Verify that the receiver can acknowledge its outstanding
+  DATA and then install the larger manifest. A native proof can carry the manifest alone when no
+  queued head fits. Compact proofs always include the channel leaf. An unfit head must never result
+  in a channel-only offer attesting a queue tip ahead of the receiver. A duplicate verified manifest
+  returns `CLPR_NO_PROGRESS`.
+- With an empty queue after a terminal reply arrives, verify that a receipt reaches the peer even
+  when a standalone manifest was deferred. The next sync must install the manifest at the same receive ID.
+- Rotate both manifests while each peer has undelivered DATA. Make both combined proofs fit the wire
+  but exceed the receiver's budget for its outstanding slot after manifest growth. With no new
+  application traffic, verify the DATA and terminal replies are delivered, both queues drain, and
+  both new manifests install.
+- Against a 4 MiB peer, queue two maximum-size DATA messages and a successor. Verify that separate
+  prefixes deliver all three in order and that their terminal replies reach the source application.
 
 ### 3.10.3 `MaxGasPerMessage`
 
 - A message whose execution exceeds `max_gas_per_message` is handled according to the platform's gas
   metering. On EVM platforms, the application callback receives a fixed gas stipend.
+
+### 3.10.4 Reply Size and Execution Outcome
+
+- A stateful destination application changes storage and returns a valid ABI result exceeding the
+  serialized reply budget. Its effects (including nested sends) roll back before an empty
+  `APPLICATION_ERROR` is queued, while compensation and executed-gas charges remain. A fitting
+  successful result commits; a genuine application revert also rolls back.
+- A legacy or external peer returns an attested `SUCCESS` reply above the source's payload limit. Acceptance preserves the attested hash, removes the original DATA
+  and advances ACK. The application receives `onClprResponseUnavailable` with `SUCCESS`, and must
+  not compensate for failed destination execution.
+- A fitting empty success uses the ordinary `onClprResponse` callback and is distinguishable from
+  unavailable data. An absent or reverting unavailable-data hook does not trigger an ordinary
+  callback or prevent protocol progress. Connector slashing uses the original attested status.
 
 ## 3.11 Metadata Exchange
 
@@ -588,10 +687,16 @@ rejected, inbound bundles with out-of-order responses are rejected, outbound syn
 queued messages continue syncing.
 - Auto-resume: submit a bundle with correctly ordered responses. Verify the Channel transitions back
 to ACTIVE and normal operation resumes.
-- Close the Channel via `closeChannel`. Verify the Channel transitions to CLOSING, the
-`ClprQueueMetadata.state` carries the Channel status and propagates to the peer, in-flight messages
-receive `CHANNEL_CLOSED` responses without dispatch, the Channel transitions to DRAINED when the
-peer acks all outbound messages, and the Channel reaches CLOSED when both sides are DRAINED.
+- With at least one outbound Data Message still unacknowledged, close the Channel via `deleteChannel`.
+Verify the Channel transitions to CLOSING, the
+`ClprQueueMetadata.status` carries the Channel status and propagates to the peer, and new local
+`sendMessage` calls are rejected on each side after it starts closing. Inbound Data Messages still
+execute, charge the Connector, and generate normal replies. The Channel transitions to DRAINED when the
+peer acknowledges all outbound Data Messages, even if generated responses remain in flight. It reaches
+CLOSED when the peer reports DRAINED or CLOSED and acknowledges the entire local outbound queue.
+Verify that both sides reach CLOSED, including when one side moves from CLOSING to CLOSED in a single
+bundle. This depends on the close-notification bundle, which Hiero does not yet send
+([#28315](https://github.com/hiero-ledger/hiero-consensus-node/issues/28315)).
 
 ### 4.1.4 Config Propagation Across Ledgers
 
@@ -641,7 +746,7 @@ each verifier and verify accept/reject behavior.
 
 ### 4.2.3 Gas Cost Profiling
 
-Measure and record Ethereum gas costs for: `registerChannel`, `registerConnector`, `sendMessage`,
+Measure and record Ethereum gas costs for: `openChannel`, `registerConnector`, `sendMessage`,
 `submitBundle`, `closeChannel`. Verify that costs are within acceptable bounds for production deployment.
 Verify that `max_sync_bytes` is calibrated to keep bundle submission within Ethereum block gas limits.
 
@@ -681,7 +786,7 @@ Connector balances.
 
 ### 4.4.1 Hub-and-Spoke
 
-Deploy three networks: Hiero as hub, Ethereum and a second Hiero as spokes. Register Channels
+Deploy three networks: Hiero as hub, Ethereum and a second Hiero as spokes. Open channels
 Hub↔Spoke1 and Hub↔Spoke2. Send messages on both Channels simultaneously. Verify that traffic on one
 Channel does not affect the other — independent queues, independent Connectors, independent throughput.
 
@@ -822,24 +927,32 @@ enqueued, bundles can be submitted, and responses are correctly ordered. No admi
 
 ### 5.4.4 Admin Closes a PAUSED Channel
 
-While a Channel is PAUSED, call `closeChannel`. Verify the Channel transitions to CLOSING. Submit
-a bundle with out-of-order responses and verify it is still rejected (the ordering violation persists even in
-CLOSING). Then submit a bundle with correctly ordered responses: verify the bundle is processed with
-`CHANNEL_CLOSED` responses (since the Channel is CLOSING), and the Channel drains through
-DRAINED → CLOSED normally.
+While a Channel is PAUSED and has an unacknowledged outbound Data Message, call `deleteChannel`.
+Verify the Channel transitions to CLOSING. Submit a bundle with out-of-order responses and verify it is
+not processed: no dispatch, no acknowledgement update, and no running-hash advance (the ordering violation
+persists even in CLOSING). Then submit a bundle with correctly ordered responses and valid Data Messages:
+verify normal application dispatch, Connector charging, and replies. The Channel must not resume to ACTIVE or accept
+new local `sendMessage` calls; it drains through DRAINED → CLOSED normally.
 
 ### 5.4.5 CLOSING Propagation via Metadata
 
-Call `closeChannel` on an ACTIVE Channel. Verify: the Channel transitions to CLOSING, the
-`ClprQueueMetadata.state` carries the Channel status, the peer sees the state during the next sync and
-transitions its side to CLOSING as well. When the peer acknowledges all outbound messages, the Channel
-transitions to DRAINED. When both sides are DRAINED, the Channel transitions to CLOSED.
+Call `deleteChannel` on an ACTIVE Channel with an unacknowledged outbound Data Message.
+Verify: the Channel transitions to CLOSING, the
+`ClprQueueMetadata.status` carries the Channel status, the peer sees the status during the next sync and
+transitions its side to CLOSING as well. Verify new local sends are rejected on both sides after each
+observes the close. A `SUCCESS` application reply must not hide the closing status in metadata.
+When the peer acknowledges all outbound Data Messages, the Channel transitions to DRAINED. It remains
+DRAINED while generated replies are unacknowledged and reaches CLOSED only when peer metadata reports
+DRAINED or CLOSED and the entire local outbound queue is acknowledged.
 
-### 5.4.6 In-Flight Message Resolution During CLOSING
+### 5.4.6 In-Flight Message Resolution During CLOSING and DRAINED
 
 While a Channel is CLOSING, Data Messages that arrive from the peer (sent before the peer knew about the
-close) receive `CHANNEL_CLOSED` responses without dispatch. Verify: no Connector is charged, no slashing
-occurs, and the response is returned to the source.
+close) are dispatched normally. With a funded Connector and a successful target application, verify the
+application executes, the normal execution charge is applied, and a `SUCCESS` reply carries its return
+data back to the source. Repeat while the local Channel is DRAINED and the peer is still draining.
+Verify generated replies are delivered and acknowledged before CLOSED, and that response callbacks
+cannot use `sendMessage` to originate new Data Messages on either closing or drained side.
 
 ### 5.4.7 Connector Deregistration After Close
 
@@ -1149,9 +1262,13 @@ verifier and new endpoints is operational.
 
 ### 8.3.1 Close Affected Channel
 
-Admin closes a Channel whose verifier is suspected of being compromised via `closeChannel`. Verify
-the Channel transitions to CLOSING, in-flight messages receive `CHANNEL_CLOSED` responses, queues
-drain through DRAINED, and the Channel reaches CLOSED.
+Admin closes a Channel whose verifier is suspected of being compromised via `deleteChannel`.
+Keep an outbound Data Message unacknowledged to exercise CLOSING. Verify
+the Channel transitions to CLOSING and rejects new local sends. Inbound messages continue normal
+dispatch, charging, and response processing during CLOSING and DRAINED; graceful close does not provide
+an immediate inbound execution halt. With a peer that stops originating messages after learning of the
+close and supplies valid proofs, verify queues drain and the Channel reaches CLOSED only after final
+responses are acknowledged.
 
 ### 8.3.2 Migrate to Patched Verifier
 

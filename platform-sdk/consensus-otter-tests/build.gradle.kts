@@ -5,7 +5,7 @@ plugins {
     id("org.hiero.gradle.module.library")
     id("org.hiero.gradle.feature.test-fixtures")
     id("org.hiero.gradle.feature.test-integration")
-    id("org.hiero.gradle.feature.protobuf")
+    id("com.hedera.pbj.pbj-compiler")
 }
 
 description = "Consensus Otter Test Framework"
@@ -21,11 +21,6 @@ testing {
     }
 
     suites.register<JvmTestSuite>("testOtter") {
-        targets.configureEach {
-            // Forwards e.g. -Dfalcon.repetitions=10 to the test JVM
-            testTask { systemProperties(providers.systemPropertiesPrefixedBy("falcon.").get()) }
-        }
-
         targets.named("testOtter") {
             testTask { dependsOn(":consensus-otter-docker-app:assemble") }
         }
@@ -34,26 +29,33 @@ testing {
         targets.register("testContainer") {
             testTask {
                 systemProperty("otter.env", "container")
-                useJUnitPlatform { excludeTags("falcon") }
                 dependsOn(":consensus-otter-docker-app:assemble")
             }
         }
 
         // Runs tests against the Turtle environment
-        targets.register("testTurtle") {
-            testTask {
-                systemProperty("otter.env", "turtle")
-                useJUnitPlatform { excludeTags("falcon") }
-            }
-        }
+        targets.register("testTurtle") { testTask { systemProperty("otter.env", "turtle") } }
+    }
 
-        // Runs tests against the Falcon environment
-        targets.register("testFalcon") { testTask { useJUnitPlatform { includeTags("falcon") } } }
+    // Runs tests against the Falcon environment
+    suites.register<JvmTestSuite>("testFalcon") {
+        targets.named("testFalcon") {
+            // Forwards e.g. -Dfalcon.repetitions=10 to the test JVM
+            testTask { systemProperties(providers.systemPropertiesPrefixedBy("falcon.").get()) }
+            // Attributes the output to each test case instead of the whole class, so a Falcon sweep
+            // with thousands of repetitions does not end up in a single CDATA section that is too
+            // large for the test report parser
+            testTask { reports.junitXml.isOutputPerTestCase = true }
+        }
     }
 
     suites.register<JvmTestSuite>("testChaos") {
         targets.configureEach { testTask { dependsOn(":consensus-otter-docker-app:assemble") } }
     }
+}
+
+testFixturesModuleInfo {
+    runtimeOnly("org.hiero.consensus.event.creator.instrumented.test.fixtures")
 }
 
 testModuleInfo {
@@ -76,17 +78,8 @@ testModuleInfo {
     runtimeOnly("org.hiero.consensus.event.intake.concurrent")
 }
 
-testIntegrationModuleInfo { //
-    runtimeOnly("io.grpc.netty.shaded")
-}
-
 extensions.getByName<GradleOnlyDirectives>("testOtterModuleInfo").apply {
     runtimeOnly("org.hiero.consensus.event.intake.concurrent")
-    runtimeOnly("io.grpc.netty.shaded")
-}
-
-extensions.getByName<GradleOnlyDirectives>("testChaosModuleInfo").apply {
-    runtimeOnly("io.grpc.netty.shaded")
 }
 
 // This is applied to all Test tasks to work across all execution methods (local, CI, etc.)

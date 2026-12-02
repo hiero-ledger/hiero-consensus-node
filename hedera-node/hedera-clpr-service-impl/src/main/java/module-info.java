@@ -9,6 +9,7 @@ module com.hedera.node.app.service.clpr.impl {
     exports com.hedera.node.app.service.clpr.impl.handlers;
     exports com.hedera.node.app.service.clpr.impl.roster;
     exports com.hedera.node.app.service.clpr.impl.schemas;
+    exports com.hedera.node.app.service.clpr.impl.verifier.canton;
     exports com.hedera.node.app.service.clpr.impl.verifier.ethereum;
     exports com.hedera.node.app.service.clpr.impl.verifier.sei;
     exports com.hedera.node.app.service.clpr.impl.verifier;
@@ -24,20 +25,24 @@ module com.hedera.node.app.service.clpr.impl {
     requires transitive com.hedera.node.config;
     requires transitive com.hedera.node.hapi;
     requires transitive com.hedera.pbj.runtime;
+    requires transitive com.swirlds.base;
     requires transitive com.swirlds.config.api;
     requires transitive com.swirlds.state.api;
     requires transitive com.esaulpaugh.headlong;
     requires transitive dagger;
     requires transitive java.compiler; // javax.annotation.processing.Generated
     requires transitive javax.inject;
+    requires com.hedera.cryptography.hints;
+    requires com.hedera.cryptography.libsodium;
     requires com.hedera.node.app.service.contract;
+    requires org.hiero.base.concurrent;
     requires org.hiero.base.crypto;
     requires org.hiero.consensus.roster;
-    requires com.sun.jna;
+    requires com.google.common;
     requires org.apache.logging.log4j;
-    requires org.bouncycastle.provider;
-    requires org.hyperledger.besu.nativelib.secp256k1;
+    requires org.hyperledger.besu.internal.crypto;
     requires org.slf4j;
+    requires tuweni.bytes;
     requires static transitive com.github.spotbugs.annotations;
 
     provides com.hedera.node.app.service.clpr.ClprService with

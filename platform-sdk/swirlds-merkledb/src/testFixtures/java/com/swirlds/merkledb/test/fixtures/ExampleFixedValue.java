@@ -2,11 +2,12 @@
 package com.swirlds.merkledb.test.fixtures;
 
 import com.hedera.pbj.runtime.Codec;
-import com.hedera.pbj.runtime.ParseException;
 import com.hedera.pbj.runtime.io.ReadableSequentialData;
 import com.hedera.pbj.runtime.io.WritableSequentialData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
+import com.hedera.pbj.runtime.io.buffer.RandomAccessData;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.io.IOException;
 import java.util.Random;
 
 public final class ExampleFixedValue extends ExampleByteArrayVirtualValue {
@@ -71,7 +72,7 @@ public final class ExampleFixedValue extends ExampleByteArrayVirtualValue {
         out.writeBytes(data);
     }
 
-    public static class ExampleFixedValueCodec implements Codec<ExampleFixedValue> {
+    public static class ExampleFixedValueCodec extends Codec<ExampleFixedValue> {
 
         @Override
         public ExampleFixedValue getDefaultInstance() {
@@ -81,7 +82,7 @@ public final class ExampleFixedValue extends ExampleByteArrayVirtualValue {
 
         @NonNull
         @Override
-        public ExampleFixedValue parse(
+        protected ExampleFixedValue parseImpl(
                 @NonNull ReadableSequentialData in,
                 boolean strictMode,
                 boolean parseUnknownFields,
@@ -91,25 +92,20 @@ public final class ExampleFixedValue extends ExampleByteArrayVirtualValue {
         }
 
         @Override
-        public void write(@NonNull ExampleFixedValue value, @NonNull WritableSequentialData out) {
+        protected void writeImpl(@NonNull ExampleFixedValue value, @NonNull WritableSequentialData out) {
             value.writeTo(out);
         }
 
         @Override
-        public int measure(@NonNull ReadableSequentialData in) {
-            throw new UnsupportedOperationException("ExampleFixedValueCodec.measure() not implemented");
+        protected long writeImpl(
+                @NonNull final ExampleFixedValue item, @NonNull final RandomAccessData output, final long offset)
+                throws IOException {
+            return output.putBytes(offset, toBytes(item));
         }
 
         @Override
         public int measureRecord(ExampleFixedValue value) {
             return value.getSizeInBytes();
-        }
-
-        @Override
-        public boolean fastEquals(@NonNull ExampleFixedValue value, @NonNull ReadableSequentialData in)
-                throws ParseException {
-            final ExampleFixedValue other = parse(in);
-            return other.equals(value);
         }
     }
 }

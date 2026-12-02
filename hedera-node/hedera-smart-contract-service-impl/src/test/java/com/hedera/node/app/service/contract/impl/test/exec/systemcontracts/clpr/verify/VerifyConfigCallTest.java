@@ -10,6 +10,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.hedera.hapi.block.stream.MerklePath;
+import com.hedera.hapi.block.stream.SiblingNode;
 import com.hedera.hapi.block.stream.StateProof;
 import com.hedera.hapi.block.stream.TssSignedBlockProof;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
@@ -17,6 +18,7 @@ import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
 import com.hedera.hapi.platform.state.StateItem;
 import com.hedera.hapi.platform.state.StateValue;
 import com.hedera.node.app.hapi.utils.blocks.NativeTssVerifier;
+import com.hedera.node.app.hapi.utils.blocks.StateProofVerifier;
 import com.hedera.node.app.hapi.utils.blocks.TssVerifier;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.clpr.verify.VerifyConfigCall;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.Call;
@@ -33,6 +35,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import org.hiero.base.crypto.DigestType;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
@@ -56,7 +62,10 @@ class VerifyConfigCallTest extends CallTestBase {
 
     @BeforeEach
     void setUpFrame() {
-        final Configuration config = HederaTestConfigBuilder.create().getOrCreateConfig();
+        // Pinned to SHA-384 so the SHA-256 proofs in verifiesProofsHashedWithADifferentDigestThanConfigured differ
+        final Configuration config = HederaTestConfigBuilder.create()
+                .withValue("blockStream.digestType", DigestType.SHA_384.name())
+                .getOrCreateConfig();
         given(frame.getMessageFrameStack()).willReturn(new ArrayDeque<>());
         given(frame.getContextVariable(FrameUtils.CONFIG_CONTEXT_VARIABLE)).willReturn(config);
     }
@@ -176,6 +185,9 @@ class VerifyConfigCallTest extends CallTestBase {
     @Test
     @DisplayName("manifest-aware: a valid config proof + valid manifest proof verifies and returns SUCCESS")
     void verifyManifestHappyPath() {
+        // Keep the pre-existing configuration wire shape: local queue accounting is a separate state.
+        assertThat(ClprLedgerConfiguration.PROTOBUF.toBytes(testConfig()))
+                .isEqualTo(Bytes.fromHex("12033239351a14" + "00".repeat(20) + "3a0401020304"));
         final var manifest = ClprEndpointManifest.newBuilder()
                 .version(2L)
                 .serviceAddress(SERVICE_ADDR)
@@ -236,6 +248,56 @@ class VerifyConfigCallTest extends CallTestBase {
         assertThat(result.fullResult().result().state()).isEqualTo(MessageFrame.State.REVERT);
     }
 
+    @Test
+    @DisplayName("verifies config + manifest proofs hashed with SHA-256 while this node is configured for SHA-384")
+    void verifiesProofsHashedWithADifferentDigestThanConfigured() throws ParseException {
+        final var sha256Sibling = List.of(SiblingNode.newBuilder()
+                .isLeft(false)
+                .hash(Bytes.wrap(new byte[32]))
+                .build());
+        final var configProof = proofBytes(
+                StateValue.newBuilder()
+                        .clprServiceILedgerConfiguration(testConfig())
+                        .build(),
+                sha256Sibling);
+        final var manifestProof = proofBytes(
+                StateValue.newBuilder()
+                        .clprServiceIEndpointManifest(ClprEndpointManifest.newBuilder()
+                                .version(2L)
+                                .serviceAddress(SERVICE_ADDR)
+                                .build())
+                        .build(),
+                sha256Sibling);
+
+        final var result = invokeWithManifest(
+                configProof, manifestProof, tssAcceptingRootsOf(DigestType.SHA_256, configProof, manifestProof));
+
+        assertThat(result.responseCode()).isEqualTo(SUCCESS);
+    }
+
+    @Test
+    @DisplayName("falls back to the configured digest (SHA-384) when the proofs carry no hash-length signal")
+    void fallsBackToConfiguredDigestWhenProofsCarryNoHashLengthSignal() throws ParseException {
+        final var configProof = configProofBytes(testConfig());
+        final var manifestProof = validManifestProofBytes();
+
+        final var result = invokeWithManifest(
+                configProof, manifestProof, tssAcceptingRootsOf(DigestType.SHA_384, configProof, manifestProof));
+
+        assertThat(result.responseCode()).isEqualTo(SUCCESS);
+    }
+
+    /** A {@link TssVerifier} that accepts only the block roots of the given proofs computed with {@code digest}. */
+    private static TssVerifier tssAcceptingRootsOf(@NonNull final DigestType digest, @NonNull final byte[]... proofs)
+            throws ParseException {
+        final var roots = new ArrayList<byte[]>();
+        for (final var proof : proofs) {
+            roots.add(StateProofVerifier.computeBlockRootHash(
+                    StateProof.PROTOBUF.parse(Bytes.wrap(proof)), digest.buildDigest()));
+        }
+        return (ledgerId, signature, root) -> roots.stream().anyMatch(r -> Arrays.equals(r, root.toByteArray()));
+    }
+
     @NonNull
     private Call.PricedResult invokeWithManifest(
             @NonNull final byte[] configProof, @NonNull final byte[] manifestProof, @NonNull final TssVerifier tss) {
@@ -281,10 +343,17 @@ class VerifyConfigCallTest extends CallTestBase {
      * proof carrying a non-empty (unchecked — the TssVerifier is stubbed) block signature.
      */
     private static byte[] proofBytes(@NonNull final StateValue stateValue) {
+        return proofBytes(stateValue, List.of());
+    }
+
+    private static byte[] proofBytes(@NonNull final StateValue stateValue, @NonNull final List<SiblingNode> siblings) {
         final var leaf = StateItem.PROTOBUF.toBytes(
                 StateItem.newBuilder().value(stateValue).build());
-        final var path =
-                MerklePath.newBuilder().stateItemLeaf(leaf).nextPathIndex(-1).build();
+        final var path = MerklePath.newBuilder()
+                .stateItemLeaf(leaf)
+                .siblings(siblings)
+                .nextPathIndex(-1)
+                .build();
         final var proof = StateProof.newBuilder()
                 .paths(path)
                 .signedBlockProof(TssSignedBlockProof.newBuilder()

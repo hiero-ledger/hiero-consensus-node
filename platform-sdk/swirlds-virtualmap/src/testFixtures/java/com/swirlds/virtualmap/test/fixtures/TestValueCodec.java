@@ -2,12 +2,13 @@
 package com.swirlds.virtualmap.test.fixtures;
 
 import com.hedera.pbj.runtime.Codec;
-import com.hedera.pbj.runtime.ParseException;
 import com.hedera.pbj.runtime.io.ReadableSequentialData;
 import com.hedera.pbj.runtime.io.WritableSequentialData;
+import com.hedera.pbj.runtime.io.buffer.RandomAccessData;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.io.IOException;
 
-public class TestValueCodec implements Codec<TestValue> {
+public class TestValueCodec extends Codec<TestValue> {
 
     public static final Codec<TestValue> INSTANCE = new TestValueCodec();
 
@@ -20,7 +21,7 @@ public class TestValueCodec implements Codec<TestValue> {
 
     @NonNull
     @Override
-    public TestValue parse(
+    protected TestValue parseImpl(
             @NonNull ReadableSequentialData in,
             boolean strictMode,
             boolean parseUnknownFields,
@@ -30,23 +31,18 @@ public class TestValueCodec implements Codec<TestValue> {
     }
 
     @Override
-    public void write(@NonNull TestValue value, @NonNull WritableSequentialData out) {
+    protected void writeImpl(@NonNull TestValue value, @NonNull WritableSequentialData out) {
         value.writeTo(out);
     }
 
     @Override
-    public int measure(@NonNull ReadableSequentialData in) {
-        throw new UnsupportedOperationException("TestValueCodec.measure() not implemented");
+    protected long writeImpl(@NonNull final TestValue item, @NonNull final RandomAccessData output, final long offset)
+            throws IOException {
+        return output.putBytes(offset, toBytes(item));
     }
 
     @Override
     public int measureRecord(TestValue value) {
         return value.getSizeInBytes();
-    }
-
-    @Override
-    public boolean fastEquals(@NonNull TestValue value, @NonNull ReadableSequentialData in) throws ParseException {
-        final TestValue other = parse(in);
-        return other.equals(value);
     }
 }

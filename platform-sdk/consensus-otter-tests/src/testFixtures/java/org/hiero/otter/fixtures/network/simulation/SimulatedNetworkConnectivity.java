@@ -3,46 +3,59 @@ package org.hiero.otter.fixtures.network.simulation;
 
 import static java.util.Objects.requireNonNull;
 
+import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
 import edu.umd.cs.findbugs.annotations.NonNull;
-import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import org.hiero.consensus.gossip.config.BroadcastConfig;
+import org.hiero.consensus.gossip.config.SyncConfig;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.otter.fixtures.internal.network.ConnectionKey;
 import org.hiero.otter.fixtures.network.Topology.ConnectionState;
+import org.hiero.otter.fixtures.network.simulation.LinkStates.Link;
 import org.hiero.otter.fixtures.turtle.gossip.SimulatedGossip;
-import org.hiero.otter.fixtures.util.CursoredLog;
 import org.hiero.otter.fixtures.util.CursoredLog.Cursor;
 
 /**
  * Connects {@link SimulatedGossip} peers in a simulated network.
- * <p>
- * This gossip simulation is intentionally simplistic. It does not attempt to mimic any real gossip algorithm in any
- * meaningful way and makes no attempt to reduce the rate of duplicate events.
+ *
+ * <p>This is not an implementation of the production gossip protocol: no syncs are run and no messages are exchanged
+ * between peers. Instead, it reproduces when production gossip would deliver each event. A node's own events are
+ * broadcast while the link is in broadcast mode, and everything else arrives with the delay of a sync, see
+ * {@link ArrivalTimes}. Every node that submits an event sends a copy of it to every other node that can use it, see
+ * {@link EventRouter}.
+ *
+ * <p>This class drives the simulation tick by tick and holds its parts together:
+ * <ul>
+ *     <li>{@link LinkStates} keeps the state of the connections, and {@link ArrivalTimes} decides the arrival time of
+ *     everything put onto a connection;</li>
+ *     <li>{@link PendingSubmissions} and {@link NodeEventWindows} hold what the nodes submit and report while they
+ *     run, until the next tick;</li>
+ *     <li>{@link TrackedEvents} keeps the events that have been submitted, and {@link EventRouter} decides which copies
+ *     of them are sent;</li>
+ *     <li>{@link InFlightEvents} and {@link InFlightEventWindows} hold what is in flight until it is delivered.</li>
+ * </ul>
+ *
+ * <p>All of them identify nodes by their rank, which is the index of the node in the roster. This class and
+ * {@link LinkStates} turn node ids into ranks where they come in from outside: in the constructor, in the connection
+ * data, and when a node submits an event, reports an event window or restarts. Times are kept internally as
+ * nanoseconds since the start of the simulation.
+ *
+ * <p>The nodes of the network are fixed when an instance is created and never change. An instance only runs the
+ * network: it is created when the network starts and discarded when the network is shut down. A network with other
+ * nodes, for example after a roster change, is run by a new instance.
  */
-public class SimulatedNetworkConnectivity {
-
-    /**
-     * The initial capacity of the sequence number space for the cursored log of events. This should match the number of
-     * non-expired rounds according to the default configuration of the nodes in the network, but it does not have to be
-     * exact because the log will expand as needed.
-     */
-    private static final int INITIAL_SEQUENCE_NUMBER_CAPACITY = 1000;
-
-    /**
-     * The initial capacity of the event log. This should be large enough to hold all events that are not expired, but
-     * it does not have to be exact because the log will expand as needed. Must be a power of 2.
-     */
-    private static final int INITIAL_EVENT_LOG_CAPACITY = (int) Math.pow(2, 8);
+public class SimulatedNetworkConnectivity implements GossipNetwork {
 
     /**
      * The random number generator to use for simulating network delays.
@@ -50,260 +63,370 @@ public class SimulatedNetworkConnectivity {
     private final Random random;
 
     /**
-     * A cursored log of unique events used for gossiping events between nodes. Each node has its own cursor into this
-     * log, which is used to determine which events to transmit to that node. The log is pruned based on the event
-     * windows reported by the nodes, so that events that are no longer needed by any node are removed from the log.
+     * The instant the simulation starts at. Times are kept internally as nanoseconds since this instant.
      */
-    private final CursoredLog<PlatformEvent> eventLog;
+    private final Instant start;
 
     /**
-     * A map of cursors for each node in the network used to determine which events the node receives nest.
+     * The production broadcast settings the delivery delays are derived from.
      */
-    private final Map<NodeId, Cursor<PlatformEvent>> nodeCursors = new HashMap<>();
+    private final BroadcastConfig broadcastConfig;
 
     /**
-     * Events submitted by each node since the previous tick, held until they can be added to {@link #eventLog}. Nodes
-     * submit while they are running concurrently, so each node appends only to its own list and no node observes the
-     * submissions of another. The iteration order of this map is not relied upon; {@link #submissionOrder} decides the
-     * order the lists are drained in.
+     * The production sync settings the delivery delays are derived from.
      */
-    private final Map<NodeId, List<PlatformEvent>> newlySubmittedEvents = new ConcurrentHashMap<>();
+    private final SyncConfig syncConfig;
 
     /**
-     * Every node in the network, in node id order. Maintained as nodes are added rather than being sorted on each tick,
-     * and never reordered, so that it can serve as the canonical starting point for the shuffle in
-     * {@link #addSubmittedEventsToEventLog()}.
+     * The roster of the network. A node's rank is its index in the roster. Fixed by the constructor.
      */
-    private final List<NodeId> sortedNodeIds = new ArrayList<>();
+    private final RosterWrapper roster;
 
     /**
-     * The order {@link #newlySubmittedEvents} is drained in on the current tick. A shuffled copy of
-     * {@link #sortedNodeIds}, reused across ticks so that producing it does not allocate.
+     * The gossip "component" for each node in the network, indexed by rank.
      */
-    private final List<NodeId> submissionOrder = new ArrayList<>();
+    private final List<EventReceiver> eventReceivers;
 
     /**
-     * The most recent {@link EventWindow} reported by each node. A node's window determines which events are worth
-     * transmitting to it, and the oldest window across all nodes determines what can be pruned from {@link #eventLog}.
+     * The time of the most recent {@link #tick(Instant)}, in nanoseconds since {@link #start}. This is the time that
+     * changes to the connections are taken to happen at, and the time that delivery is judged against. Before the
+     * first tick it is the start of the simulation.
      */
-    private final Map<NodeId, EventWindow> nodeEventWindows = new ConcurrentHashMap<>();
+    private long currentTime = 0;
 
     /**
-     * Event windows reported by each node since the previous tick, held until they can be put on the network. Nodes
-     * report while they are running concurrently, and only the last window a node reports within a tick is kept, since
-     * the ones before it are superseded and would be discarded on arrival anyway.
-     *
-     * <p>Drained by {@link #scheduleEventWindows(Instant)}. Until then it also serves as the record of
-     * whether anything has changed since the last tick, which is what {@link #applyOldestEventWindow()} needs to know.
+     * Events submitted by each node since the previous tick, held until they can be scheduled for delivery.
      */
-    private final Map<NodeId, EventWindow> newlyReportedEventWindows = new ConcurrentHashMap<>();
+    private final PendingSubmissions pendingSubmissions;
 
     /**
-     * Recognizes events that have already been submitted, so that each one is added to {@link #eventLog} exactly once.
+     * The event windows the nodes report.
      */
-    private final EventDeduplicator deduplicator = new EventDeduplicator();
+    private final NodeEventWindows eventWindows;
 
     /**
-     * The highest birth round that has been pruned from {@link #eventLog}. Birth rounds must be pruned in strictly
-     * increasing order, so this records how far the pruning has already progressed.
+     * The ranks of the nodes that have restarted since the previous tick, to which every tracked event is sent again by
+     * {@link #resendToRestartedNodes(long)}. Nodes restart while they are running concurrently.
      */
-    private long lastPrunedBirthRound = ConsensusConstants.ROUND_FIRST - 1;
+    private final Set<Integer> restartedNodes = ConcurrentHashMap.newKeySet();
+
+    /**
+     * The state of every connection and link.
+     */
+    private final LinkStates links;
+
+    /**
+     * Decides the arrival times of everything put onto a connection.
+     */
+    private final ArrivalTimes arrivalTimes;
+
+    /**
+     * The events that have been submitted and are not expired for every node yet.
+     */
+    private final TrackedEvents trackedEvents;
+
+    /**
+     * Decides which copies of the submitted events are sent.
+     */
+    private final EventRouter router;
 
     /**
      * Events that have been transmitted onto the network but not yet delivered.
-     *
-     * <p>Each connection's queue is ordered by arrival time, so delivery does not depend on {@link #arrivalTimeClamp}.
-     * The clamp just keeps each kind of route on a connection from being reordered by jitter.
      */
-    private final InFlightEvents inFlightEvents = new InFlightEvents(this::isConnected);
+    private final InFlightEvents inFlightEvents;
 
     /**
      * Event windows that have been transmitted onto the network but not yet delivered.
      */
-    private final InFlightEventWindows inFlightEventWindows = new InFlightEventWindows(this::isConnected);
+    private final InFlightEventWindows inFlightEventWindows;
 
     /**
      * Everything in flight, in the order it is delivered within a tick: event windows first, then events. Only delivery
      * is driven from this list; what is put in flight comes from different places, see
-     * {@link #scheduleForDelivery(Instant)}.
+     * {@link #scheduleForDelivery(long)}.
      */
-    private final List<InFlightConnections<?>> inFlightInDeliveryOrder = List.of(inFlightEventWindows, inFlightEvents);
+    private final List<InFlightConnections<?>> inFlightInDeliveryOrder;
 
     /**
-     * The gossip "component" for each node in the network.
+     * Is told by {@link #links} about the links that come up, go down or restart. A field rather than this class
+     * implementing the interface, so that the methods it calls stay private.
      */
-    private final Map<NodeId, EventReceiver> eventReceivers = new HashMap<>();
-
-    /**
-     * A map containing the connection state between each pair of nodes in the network. Used to determine if and when an
-     * event should be delivered to a particular node.
-     */
-    private final Map<ConnectionKey, ConnectionState> connections = new HashMap<>();
-
-    /**
-     * Keeps the arrival times of each kind of route on each connection in order, even when network jitter is applied.
-     */
-    private final ArrivalTimeClamp arrivalTimeClamp = new ArrivalTimeClamp();
-
-    /**
-     * Constructor.
-     *
-     * @param random the random number generator to use for simulating network delays
-     */
-    public SimulatedNetworkConnectivity(@NonNull final Random random) {
-        this.random = requireNonNull(random);
-        eventLog = new CursoredLog<>(
-                ConsensusConstants.ROUND_FIRST,
-                INITIAL_SEQUENCE_NUMBER_CAPACITY,
-                INITIAL_EVENT_LOG_CAPACITY,
-                PlatformEvent::getBirthRound);
-    }
-
-    /**
-     * Adds a node that is part of this simulated network.
-     *
-     * <p>Nodes have to be added in a deterministic order to ensure that the simulation is deterministic.
-     *
-     * @param newNodeId        the id of the node to add
-     * @param eventReceiver the event receiver for the node
-     */
-    public void addNode(@NonNull final NodeId newNodeId, @NonNull final EventReceiver eventReceiver) {
-        for (final InFlightConnections<?> inFlight : inFlightInDeliveryOrder) {
-            inFlight.addNode(newNodeId);
+    private final LinkStates.LinkListener linkListener = new LinkStates.LinkListener() {
+        @Override
+        public void linksChanged(@NonNull final List<Link> cameUp, @NonNull final List<Link> wentDown) {
+            // Nothing needs to be done for a link that has gone down: what is in flight on it is held until the link is
+            // back up, as whether a link is up is decided at delivery
+            onLinksCameUp(cameUp);
         }
-        eventReceivers.put(newNodeId, eventReceiver);
-        nodeCursors.put(newNodeId, eventLog.newCursor());
-        nodeEventWindows.put(newNodeId, EventWindow.getGenesisEventWindow());
-        newlySubmittedEvents.put(newNodeId, new ArrayList<>());
-        sortedNodeIds.add(newNodeId);
-        Collections.sort(sortedNodeIds);
+
+        @Override
+        public void linksRestarted(@NonNull final List<Link> restarted) {
+            onLinksRestarted(restarted);
+        }
+    };
+
+    /**
+     * Constructor using the default production broadcast and sync settings.
+     *
+     * @param random         the random number generator to use for simulating network delays
+     * @param start          the instant the simulation starts at
+     * @param roster         the roster of the network
+     * @param eventReceivers the event receiver of every node in the roster, in any order
+     * @throws IllegalArgumentException if the event receivers do not belong to exactly the nodes of the roster
+     */
+    public SimulatedNetworkConnectivity(
+            @NonNull final Random random,
+            @NonNull final Instant start,
+            @NonNull final RosterWrapper roster,
+            @NonNull final Collection<? extends EventReceiver> eventReceivers) {
+        this(
+                random,
+                start,
+                roster,
+                eventReceivers,
+                new TestConfigBuilder()
+                        .withConfigDataType(BroadcastConfig.class)
+                        .getOrCreateConfig()
+                        .getConfigData(BroadcastConfig.class),
+                new TestConfigBuilder()
+                        .withConfigDataType(SyncConfig.class)
+                        .getOrCreateConfig()
+                        .getConfigData(SyncConfig.class));
     }
 
     /**
-     * Set the connection data for this simulated network.
+     * Constructor. Sets up the whole network at once, with one node for every entry of the roster. The nodes cannot be
+     * changed afterwards.
+     *
+     * <p>The nodes are visited in roster order throughout the simulation, whatever order the event receivers are given
+     * in. Visiting them in a fixed order is what keeps the simulation deterministic.
+     *
+     * <p>The network has no connections until {@link #setConnections(Map)} is called for the first time.
+     *
+     * @param random          the random number generator to use for simulating network delays
+     * @param start           the instant the simulation starts at
+     * @param roster          the roster of the network
+     * @param eventReceivers  the event receiver of every node in the roster, in any order
+     * @param broadcastConfig the production broadcast settings the delivery delays are derived from
+     * @param syncConfig      the production sync settings the delivery delays are derived from
+     * @throws IllegalArgumentException if the event receivers do not belong to exactly the nodes of the roster
+     */
+    public SimulatedNetworkConnectivity(
+            @NonNull final Random random,
+            @NonNull final Instant start,
+            @NonNull final RosterWrapper roster,
+            @NonNull final Collection<? extends EventReceiver> eventReceivers,
+            @NonNull final BroadcastConfig broadcastConfig,
+            @NonNull final SyncConfig syncConfig) {
+        this.random = requireNonNull(random);
+        this.start = requireNonNull(start);
+        this.broadcastConfig = requireNonNull(broadcastConfig);
+        this.syncConfig = requireNonNull(syncConfig);
+        this.roster = requireNonNull(roster);
+
+        final Map<NodeId, EventReceiver> receiversById = new HashMap<>();
+        for (final EventReceiver eventReceiver : eventReceivers) {
+            if (receiversById.put(eventReceiver.getNodeId(), eventReceiver) != null) {
+                throw new IllegalArgumentException(
+                        "There is more than one event receiver for " + eventReceiver.getNodeId());
+            }
+        }
+        for (final NodeId nodeId : receiversById.keySet()) {
+            if (!roster.contains(nodeId)) {
+                throw new IllegalArgumentException(
+                        "Node " + nodeId + " has an event receiver but is not in the roster");
+            }
+        }
+        final int nodeCount = roster.size();
+        final List<EventReceiver> receiversByRank = new ArrayList<>(nodeCount);
+        for (final NodeId nodeId : roster.nodeIds()) {
+            final EventReceiver eventReceiver = receiversById.get(nodeId);
+            if (eventReceiver == null) {
+                throw new IllegalArgumentException("Node " + nodeId + " is in the roster but has no event receiver");
+            }
+            receiversByRank.add(eventReceiver);
+        }
+        this.eventReceivers = List.copyOf(receiversByRank);
+
+        eventWindows = new NodeEventWindows(nodeCount);
+        pendingSubmissions = new PendingSubmissions(nodeCount);
+        trackedEvents = new TrackedEvents(roster);
+        links = new LinkStates(roster, random, broadcastConfig);
+        arrivalTimes = new ArrivalTimes(start, random, links, nodeCount, broadcastConfig, syncConfig);
+        inFlightEvents = new InFlightEvents(nodeCount, this::isConnected, eventWindows::latest, start);
+        inFlightEventWindows = new InFlightEventWindows(nodeCount, this::isConnected, start);
+        inFlightInDeliveryOrder = List.of(inFlightEventWindows, inFlightEvents);
+        router = new EventRouter(start, roster, links, arrivalTimes, inFlightEvents, eventWindows);
+    }
+
+    /**
+     * Sets the connection data for this simulated network.
+     *
+     * <p>A link is a pair of nodes, and is up only if both directions are connected. A link that has come up is not
+     * usable until a reconnect delay has passed, and its two ends are each sent the other's latest event window again,
+     * as they would be when a real connection is established. What is in flight on a link that has gone down stays in
+     * flight, and is delivered once the link is back up. See {@link LinkStates#update(Map, long, LinkStates.LinkListener)}
+     * for how the state of links that have gone down is treated, and why the first connection data has no delay.
      *
      * @param newConnections the connection data
+     * @throws IllegalArgumentException if the data does not contain the connection from every node to every other node,
+     *                                  or contains a connection of a node that is not part of the network
      */
     public void setConnections(@NonNull final Map<ConnectionKey, ConnectionState> newConnections) {
-        this.connections.clear();
-        this.connections.putAll(newConnections);
+        links.update(newConnections, currentTime, linkListener);
     }
 
     /**
-     * Submit an event to be gossiped around the network. Safe to be called by multiple nodes in parallel.
+     * Called when new connection data has brought links up, once the state of every link is settled. For each link that
+     * has come up, each end is sent the other's latest event window, as when a real connection is established.
      *
-     * <p>The event is not added to {@link #eventLog} here. Nodes run concurrently while they submit, so the order
-     * submissions arrive in is decided by the thread scheduler, and the log has to be ordered reproducibly. The event
-     * is held until the next call to {@link #tick(Instant)}, which does the appending on a single thread.
+     * @param cameUp the links that have come up, in rank order
+     */
+    private void onLinksCameUp(@NonNull final List<Link> cameUp) {
+        for (final Link link : cameUp) {
+            resendEventWindow(link.lowerRank(), link.higherRank());
+            resendEventWindow(link.higherRank(), link.lowerRank());
+        }
+    }
+
+    /**
+     * Called when a node restarts, with its links that are up: establishes the connection of each link again, by
+     * starting its reconnect delay and sending each of its ends the other's latest event window.
+     *
+     * <p>The link was up all along, so the peer lacks nothing because of it. The restarted node is sent every event
+     * again on the next tick, see {@link #resendToRestartedNodes(long)}.
+     *
+     * @param restarted the links of the restarted node that are up, in rank order of the peer
+     */
+    private void onLinksRestarted(@NonNull final List<Link> restarted) {
+        for (final Link link : restarted) {
+            links.startReconnectDelay(link.lowerRank(), link.higherRank(), currentTime);
+            resendEventWindow(link.lowerRank(), link.higherRank());
+            resendEventWindow(link.higherRank(), link.lowerRank());
+        }
+    }
+
+    /**
+     * Puts the latest event window of a node in flight to a peer. Event windows are otherwise only sent when they
+     * change, so a peer that has only just become reachable would not hear the window until the next change.
+     *
+     * @param sender   the rank of the node whose latest event window is sent
+     * @param receiver the rank of the node it is sent to
+     */
+    private void resendEventWindow(final int sender, final int receiver) {
+        final NodeId senderId = roster.nodeIdAtIndex(sender);
+        final EventWindow eventWindow = eventWindows.latest(sender);
+        final Instant arrivalTime = arrivalTimes.decideBroadcastArrival(sender, receiver, currentTime);
+        inFlightEventWindows.add(sender, receiver, new EventWindowInTransit(eventWindow, senderId, arrivalTime));
+    }
+
+    /**
+     * Submits an event to be gossiped around the network. Safe to be called by multiple nodes in parallel.
+     *
+     * <p>The event is not scheduled here. Nodes run concurrently while they submit, so the order submissions arrive in
+     * is decided by the thread scheduler, and scheduling draws random numbers, which has to happen in a reproducible
+     * order. The event is held until the next call to {@link #tick(Instant)}, which does the scheduling on a single
+     * thread.
      *
      * @param event the event to gossip, with its sender set to the node submitting it
      */
+    @Override
     public void submitEvent(@NonNull final PlatformEvent event) {
         final NodeId submitter = requireNonNull(event.getSenderId(), "a submitted event must have its sender set");
-        newlySubmittedEvents.get(submitter).add(event);
+        pendingSubmissions.submit(rankOf(submitter), event);
     }
 
     /**
-     * Adds the events submitted since the previous tick to {@link #eventLog}, one node at a time, and within a node in
-     * the order it submitted them.
+     * Schedules the events submitted since the previous tick, one node at a time in the order drawn by
+     * {@link PendingSubmissions#shuffledOrder(Random)}, and within a node in the order it submitted them. Every
+     * submission is scheduled once, see {@link EventRouter#scheduleSubmission(TrackedEvent, int, long)}.
      *
-     * <p>The position an event is given in the log decides the order every node's cursor hands it out in, and
-     * therefore which jitter value it draws from {@link #random} and when it arrives. Appending as submissions
-     * arrived would let the thread scheduler decide all of that and break determinism, so the submissions are
-     * held and appended here instead.
+     * <p>The order submissions are scheduled in decides which jitter value each of them draws from {@link #random} and
+     * when it arrives. Scheduling as submissions arrived would let the thread scheduler decide that and break
+     * determinism, so the submissions are held and scheduled here instead.
      *
-     * <p>Which node goes first is drawn from {@link #random} rather than fixed, so that a scenario which always
-     * targets the same node - isolating it, or narrowing its bandwidth - is not always paired with the same position
-     * in the event log. A fixed order would let one node's events systematically precede another's for a whole run.
-     *
-     * <p>Shuffling still leaves the result reproducible, because it depends only on {@link #random} and on the sorted
-     * node ids it starts from, neither of which is affected by how the nodes interleaved their submissions.
+     * @param now the current time, in nanoseconds since the start
      */
-    private void addSubmittedEventsToEventLog() {
-        submissionOrder.clear();
-        submissionOrder.addAll(sortedNodeIds);
-        Collections.shuffle(submissionOrder, random);
-
-        for (final NodeId submitter : submissionOrder) {
-            final List<PlatformEvent> events = newlySubmittedEvents.get(submitter);
-            for (final PlatformEvent event : events) {
+    private void scheduleSubmittedEvents(final long now) {
+        for (final int sender : pendingSubmissions.shuffledOrder(random)) {
+            for (final PlatformEvent event : pendingSubmissions.drain(sender)) {
                 // The same event is submitted by its creator and again by every node that receives it and re-offers
-                // it to gossip. All of those belong in the event log: it records which node transmits an event which
-                // is an important part of simulating gossip.
-                if (deduplicator.addIfUnique(event)) {
-                    eventLog.add(event);
+                // it to gossip. All of those are scheduled: which node transmits an event is an important part of
+                // simulating gossip. Only a node submitting the same event again is ignored.
+                final TrackedEvent tracked = trackedEvents.recordSubmission(event, sender);
+                if (tracked != null) {
+                    router.scheduleSubmission(tracked, sender, now);
                 }
             }
-            events.clear();
         }
     }
 
     /**
-     * Report the latest {@link EventWindow} of a node. Safe to be called by multiple nodes in parallel.
+     * Sends the tracked events again to the nodes that have restarted since the previous tick, see
+     * {@link EventRouter#resendToRestartedNode(TrackedEvent, int, long)}. This runs before the submissions of the
+     * current tick are scheduled, which reach the restarted nodes on their own.
+     *
+     * @param now the current time, in nanoseconds since the start
+     */
+    private void resendToRestartedNodes(final long now) {
+        for (int receiver = 0; receiver < roster.size(); receiver++) {
+            if (!restartedNodes.remove(receiver)) {
+                continue;
+            }
+            final Cursor<TrackedEvent> cursor = trackedEvents.newCursor();
+            while (cursor.hasNext()) {
+                router.resendToRestartedNode(cursor.next(), receiver, now);
+            }
+        }
+    }
+
+    /**
+     * Reports the latest {@link EventWindow} of a node. Safe to be called by multiple nodes in parallel, as long as
+     * each reports only its own window.
      *
      * @param nodeId      the id of the node the event window belongs to
      * @param eventWindow the node's latest event window
      */
+    @Override
     public void updateEventWindow(@NonNull final NodeId nodeId, @NonNull final EventWindow eventWindow) {
-        nodeEventWindows.put(nodeId, eventWindow);
-        newlyReportedEventWindows.put(nodeId, eventWindow);
+        eventWindows.report(rankOf(nodeId), eventWindow);
     }
 
     /**
-     * Finds the event window of the node that is furthest behind and applies it to the deduplicator and the event log.
-     * Everything expired for that node is expired for the whole network, and so is of no further use to anyone.
+     * Finds the event window of the node that is furthest behind and applies it to the tracked events. Everything
+     * expired for that node is expired for the whole network, and so is of no further use to anyone.
      *
      * <p>Does nothing when no node has reported a window since the last tick, since the oldest one cannot have moved.
-     * Reads {@link #newlyReportedEventWindows} rather than draining it; the draining is done later in the tick by
-     * {@link #scheduleEventWindows(Instant)}.
+     * The newly reported windows are taken later in the tick by {@link #scheduleEventWindows(long)}.
      */
     private void applyOldestEventWindow() {
-        if (newlyReportedEventWindows.isEmpty()) {
-            return;
-        }
-
-        EventWindow oldestEventWindow = null;
-        for (final EventWindow eventWindow : nodeEventWindows.values()) {
-            if (oldestEventWindow == null || eventWindow.expiredThreshold() < oldestEventWindow.expiredThreshold()) {
-                oldestEventWindow = eventWindow;
-            }
-        }
-        if (oldestEventWindow == null) {
-            // no nodes have been added yet
-            return;
-        }
-
-        deduplicator.setOldestEventWindow(oldestEventWindow);
-
-        // An event is expired for a node when its birth round is strictly below that node's expired threshold,
-        // so the highest birth round that is expired for all of them is one below the lowest threshold.
-        final long pruneThroughBirthRound = oldestEventWindow.expiredThreshold() - 1;
-        if (pruneThroughBirthRound > lastPrunedBirthRound) {
-            eventLog.removeSequenceNumber(pruneThroughBirthRound);
-            lastPrunedBirthRound = pruneThroughBirthRound;
+        final EventWindow oldestEventWindow = eventWindows.oldestIfChanged();
+        if (oldestEventWindow != null) {
+            trackedEvents.applyOldestEventWindow(oldestEventWindow);
         }
     }
 
     /**
-     * Move time forward to the given instant.
+     * Moves time forward to the given instant.
      *
      * @param now the new time
      */
     public void tick(@NonNull final Instant now) {
-        // The oldest event window is applied first, so that the window the deduplicator discards expired events by
-        // matches the range of birth rounds the log still accepts when the submissions below are appended.
+        currentTime = SimulationTime.nanosSince(start, now);
+        // Events expired for every node are forgotten before this tick's submissions are scheduled, so that none of
+        // them is sent again to a node that restarts. A submission of such an event is still
+        // routed, see EventDeduplicator#recordSubmission.
         applyOldestEventWindow();
-        addSubmittedEventsToEventLog();
         // Events are delivered before new ones are scheduled, so that an event always spends at least one tick in
         // flight. Scheduling first would let a connection configured with no latency deliver an event in the same
         // tick it was sent, with no simulated time passing in between.
         deliverArrived(now);
-        scheduleForDelivery(now);
+        scheduleForDelivery(currentTime);
     }
 
     /**
-     * Deliver what has arrived and can be delivered right now. Every node is given the newest event window each of its
-     * peers has landed at it, and only then is every node given the events that have arrived at it.
+     * Delivers what has arrived and can be delivered right now. Every node is first given the newest event window that
+     * has arrived from each of its peers, and only then is every node given the events that have arrived at it.
      *
      * @param now the current time
      */
@@ -311,173 +434,113 @@ public class SimulatedNetworkConnectivity {
         // The order the nodes are delivered to does not need to be randomized. The nodes are not running on any thread
         // when this method is called, and so the order in which nodes are provided events makes no difference.
         for (final InFlightConnections<?> inFlight : inFlightInDeliveryOrder) {
-            for (final NodeId receiverId : sortedNodeIds) {
-                inFlight.deliverArrived(now, eventReceivers.get(receiverId));
+            for (int receiver = 0; receiver < eventReceivers.size(); receiver++) {
+                inFlight.deliverArrived(now, receiver, eventReceivers.get(receiver));
             }
         }
     }
 
     /**
-     * Reports whether the connection from a sender to a receiver is currently up.
+     * Reports whether things can currently be delivered from a sender to a receiver, see
+     * {@link LinkStates#isConnected(int, int, long)}.
      *
-     * @param sender   the node at the sending end of the connection
-     * @param receiver the node at the receiving end of the connection
-     * @return {@code true} if events can travel from the sender to the receiver
+     * @param sender   the rank of the node at the sending end of the connection
+     * @param receiver the rank of the node at the receiving end of the connection
+     * @return {@code true} if things can travel from the sender to the receiver
      */
-    private boolean isConnected(@NonNull final NodeId sender, @NonNull final NodeId receiver) {
-        final ConnectionState connectionState = connections.get(new ConnectionKey(sender, receiver));
-        return connectionState != null && connectionState.connected();
+    private boolean isConnected(final int sender, final int receiver) {
+        return links.isConnected(sender, receiver, currentTime);
     }
 
     /**
-     * Put onto the network everything that is waiting to be sent: the event windows that nodes have reported since the
-     * previous tick, and the events that each node's cursor has not handed out yet.
+     * Puts onto the network everything that is waiting to be sent: the event windows that nodes have reported since the
+     * previous tick, the events of the restarted nodes, and the events submitted since the previous tick.
      *
-     * <p>The event windows are scheduled first, sender by sender, and then the events, receiver by receiver. This is
-     * the order {@link #deliverArrived(Instant)} follows too, which delivers the event windows to every receiver
-     * before any events. The order is not incidental: everything scheduled draws an arrival time from
-     * {@link #random}, and a window and an event on the same connection share the clamp in
-     * {@link #arrivalTimeClamp}, so which goes first decides the arrival times of both, and the same seed only
-     * reproduces a run if it is always the same.
+     * <p>The event windows are scheduled first, sender by sender, and then the events. This is the order
+     * {@link #deliverArrived(Instant)} follows too, which delivers the event windows to every receiver before any
+     * events. The order is not incidental: everything scheduled draws an arrival time from
+     * {@link #random}, and a window and an event on the same connection share the clamp in {@link ArrivalTimes}, so
+     * which goes first decides the arrival times of both, and the same seed only reproduces a run if it is always the
+     * same.
      *
-     * @param now the current time
+     * @param now the current time, in nanoseconds since the start
      */
-    private void scheduleForDelivery(@NonNull final Instant now) {
-        if (connections.isEmpty()) {
+    private void scheduleForDelivery(final long now) {
+        if (!links.connectionsInitialized()) {
             // No connections have been set, so there is nowhere to send anything.
             return;
         }
 
         scheduleEventWindows(now);
-        for (final NodeId receiver : sortedNodeIds) {
-            scheduleEventsTo(receiver, now);
-        }
+        resendToRestartedNodes(now);
+        scheduleSubmittedEvents(now);
     }
 
     /**
-     * Schedule the event windows reported since the previous tick for delivery, sender by sender, to every node the
+     * Schedules the event windows reported since the previous tick for delivery, sender by sender, to every node the
      * sender has a connection to. A node is not sent its own window, and a node that has not reported since the last
      * tick has nothing to send, because its peers already hold the window it would send.
      *
-     * <p>This drains {@link #newlyReportedEventWindows}.
+     * <p>This takes the newly reported windows from {@link #eventWindows}.
      *
-     * @param now the current time
+     * @param now the current time, in nanoseconds since the start
      */
-    private void scheduleEventWindows(@NonNull final Instant now) {
-        for (final NodeId sender : sortedNodeIds) {
-            final EventWindow eventWindow = newlyReportedEventWindows.remove(sender);
+    private void scheduleEventWindows(final long now) {
+        final int nodeCount = roster.size();
+        for (int sender = 0; sender < nodeCount; sender++) {
+            final EventWindow eventWindow = eventWindows.takeNewlyReported(sender);
             if (eventWindow == null) {
                 continue;
             }
+            final NodeId senderId = roster.nodeIdAtIndex(sender);
 
-            for (final NodeId receiver : sortedNodeIds) {
-                if (sender.equals(receiver)) {
+            for (int receiver = 0; receiver < nodeCount; receiver++) {
+                if (sender == receiver) {
                     continue;
                 }
 
-                // As with events, whether the connection is up is decided at delivery time. A window held through a
-                // partition is superseded by the ones scheduled behind it, so when the connection returns the
-                // receiver is given the sender's current window rather than a stale one.
-                final Instant arrivalTime = nextArrivalTime(sender, receiver, MessageRoute.BROADCAST, now);
-                if (arrivalTime != null) {
-                    inFlightEventWindows.add(receiver, new EventWindowInTransit(eventWindow, sender, arrivalTime));
-                }
+                // Whether the connection is up is decided at delivery time, as it is for a creator's own copy of an
+                // event. A window held through a partition is superseded by the ones scheduled behind it, so when the
+                // connection returns the receiver is given the sender's current window rather than a stale one.
+                final Instant arrivalTime = arrivalTimes.decideBroadcastArrival(sender, receiver, now);
+                inFlightEventWindows.add(
+                        sender, receiver, new EventWindowInTransit(eventWindow, senderId, arrivalTime));
             }
         }
     }
 
     /**
-     * Walk a node's cursor over {@link #eventLog} and schedule every event it has not been sent yet for delivery. A
-     * node is not sent its own events, nor events that are already ancient for it.
+     * Tells the network that a node has restarted and needs to reprocess all events from the beginning. Every event
+     * that is not expired yet is sent to the node again, from the next tick on, see
+     * {@link EventRouter#resendToRestartedNode(TrackedEvent, int, long)}.
      *
-     * <p>When each event arrives is decided by
-     * {@link #nextArrivalTime(NodeId, NodeId, MessageRoute, Instant)}.
+     * <p>Everything in flight towards the node is discarded here. Each of the node's links that is up has to establish
+     * its connection again, see {@link #onLinksRestarted(List)}.
      *
-     * @param receiver the node the events are traveling to
-     * @param now      the current time
+     * @param nodeId the id of the node that has restarted
      */
-    private void scheduleEventsTo(@NonNull final NodeId receiver, @NonNull final Instant now) {
-        final Cursor<PlatformEvent> cursor = nodeCursors.get(receiver);
-        final EventWindow receiverEventWindow = nodeEventWindows.get(receiver);
-
-        while (cursor.hasNext()) {
-            final PlatformEvent event = cursor.next();
-            final NodeId sender = event.getSenderId();
-            assert sender != null;
-
-            // Don't send a node's own events back to it
-            if (receiver.equals(sender)) {
-                continue;
-            }
-
-            // The receiver would discard this event on arrival, so there is no point in transmitting it
-            if (receiverEventWindow.isAncient(event)) {
-                continue;
-            }
-
-            // The sender and receiver may be known to each other, in which case the event is enqueued for delivery.
-            // Whether the connection is up is decided at delivery time rather than here: the cursor is consumed
-            // either way, so an event dropped now would never be offered to this receiver again, and a partition
-            // would permanently deprive it of every event created while the partition was in place.
-            final Instant arrivalTime = nextArrivalTime(sender, receiver, MessageRoute.BROADCAST, now);
-            if (arrivalTime != null) {
-                // create a copy so that nodes don't modify each other's events
-                final PlatformEvent eventToDeliver = event.copyGossipedData();
-                eventToDeliver.setSenderId(sender);
-                eventToDeliver.setTimeReceived(arrivalTime);
-                inFlightEvents.add(receiver, new EventInTransit(eventToDeliver, sender, arrivalTime));
-            }
-        }
-    }
-
-    /**
-     * Picks the time something scheduled onto a connection now will arrive at the other end.
-     *
-     * <p>The time is the current time plus the connection's latency, offset by a jitter value drawn from a truncated
-     * Gaussian distribution. Jitter can pull an arrival time earlier than one already scheduled on the same connection,
-     * so the result is clamped to be no earlier than the previous one of the same kind on the same connection. That
-     * clamp keeps each kind of route in order.
-     *
-     * <p>Picking draws from {@link #random}, so the order callers call this in is part of what a seed reproduces. No
-     * draw is made when the sender and receiver are not known to each other.
-     *
-     * @param sender   the node at the sending end of the connection
-     * @param receiver the node at the receiving end of the connection
-     * @param kind     the route over which message is being scheduled
-     * @param now      the current time
-     * @return the time of arrival at the receiving end, or {@code null} if the two nodes have no connection
-     */
-    @Nullable
-    private Instant nextArrivalTime(
-            @NonNull final NodeId sender,
-            @NonNull final NodeId receiver,
-            @NonNull final MessageRoute kind,
-            @NonNull final Instant now) {
-        final ConnectionKey connectionKey = new ConnectionKey(sender, receiver);
-        final ConnectionState connectionState = connections.get(connectionKey);
-        if (connectionState == null) {
-            return null;
-        }
-
-        // Simulate network latency and jitter using truncated Gaussian distribution
-        final double sigma = connectionState.latency().toNanos() * connectionState.jitter().value / 100.0;
-        final double jitter = Math.clamp(random.nextGaussian() * sigma, -3 * sigma, 3 * sigma);
-        final Instant arrivalTime = now.plus(connectionState.latency()).plusNanos((long) jitter);
-
-        // Ensure arrival time is always incremental within a kind of route
-        return arrivalTimeClamp.clamp(connectionKey, kind, arrivalTime);
-    }
-
-    /**
-     * Reset the cursor for a node to the beginning of the event log. This is useful for testing scenarios where a node
-     * is restarted and needs to reprocess all events from the beginning.
-     *
-     * @param nodeId the id of the node whose cursor should be reset
-     */
-    public void resetCursor(@NonNull final NodeId nodeId) {
-        nodeCursors.get(nodeId).seekToFirst();
+    @Override
+    public void nodeRestarted(@NonNull final NodeId nodeId) {
+        final int node = rankOf(nodeId);
+        restartedNodes.add(node);
         for (final InFlightConnections<?> inFlight : inFlightInDeliveryOrder) {
-            inFlight.clearIncoming(nodeId);
+            inFlight.clearIncoming(node);
         }
+        links.restartLinksOf(node, linkListener);
+    }
+
+    /**
+     * Gets the rank of a node, which is its index in the roster.
+     *
+     * @param nodeId the id of the node
+     * @return the rank of the node
+     * @throws IllegalArgumentException if the node is not part of the network
+     */
+    private int rankOf(@NonNull final NodeId nodeId) {
+        final int rank = roster.index(nodeId);
+        if (rank < 0) {
+            throw new IllegalArgumentException("Node " + nodeId + " is not part of the network");
+        }
+        return rank;
     }
 }

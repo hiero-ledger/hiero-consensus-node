@@ -5,9 +5,13 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.INSUFFICIENT_GAS;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BODY;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.MAX_CHILD_RECORDS_EXCEEDED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
+import static com.hedera.node.app.service.clpr.impl.ClprThrottlesValidator.MAX_MESSAGE_PAYLOAD_BYTES;
+import static com.hedera.node.app.service.clpr.impl.ClprThrottlesValidator.VERIFIABLE_SYNC_BYTES;
+import static com.hedera.node.app.service.clpr.impl.ClprThrottlesValidator.VERIFIER_CALL_OVERHEAD_BYTES;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.haltResult;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.revertResult;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.successResult;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.clpr.sendmessage.SendMessageTranslator.SEND_MESSAGE;
 import static com.hedera.node.app.service.contract.impl.exec.utils.FrameUtils.CallType.UNQUALIFIED_DELEGATE;
 import static com.hedera.node.app.service.contract.impl.exec.utils.FrameUtils.configOf;
 import static com.hedera.node.app.service.contract.impl.exec.utils.FrameUtils.contractsConfigOf;
@@ -25,11 +29,13 @@ import static java.util.Objects.requireNonNull;
 import static org.hyperledger.besu.evm.frame.ExceptionalHaltReason.INVALID_OPERATION;
 import static org.hyperledger.besu.evm.frame.ExceptionalHaltReason.PRECOMPILE_ERROR;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.node.app.service.contract.impl.exec.failure.CustomExceptionalHaltReason;
 import com.hedera.node.app.service.contract.impl.exec.metrics.ContractMetrics;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.AbstractFullContract;
+import com.hedera.node.app.service.contract.impl.exec.systemcontracts.ClprSystemContract;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.HasSystemContract;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.HederaSystemContract;
@@ -63,15 +69,18 @@ public abstract class AbstractNativeSystemContract extends AbstractFullContract 
      */
     public static final int FUNCTION_SELECTOR_LENGTH = 4;
 
+    private static final Bytes SEND_MESSAGE_SELECTOR = Bytes.wrap(SEND_MESSAGE.selector());
     private static final long CLPR_ROUTER_SYSTEM_CONTRACT_NUM = 0x16eL;
     private static final long BESU_QBFT_VERIFIER_SYSTEM_CONTRACT_NUM = 0x16fL;
     private static final long SEI_VERIFIER_SYSTEM_CONTRACT_NUM = 0x170L;
     private static final long ETHEREUM_VERIFIER_SYSTEM_CONTRACT_NUM = 0x171L;
+    private static final long CANTON_VERIFIER_SYSTEM_CONTRACT_NUM = 0x173L;
     private static final byte[] CLPR_ROUTER_EVM_ADDRESS = systemContractAddress(0x6e);
     private static final byte[] BESU_QBFT_VERIFIER_EVM_ADDRESS = systemContractAddress(0x6f);
     private static final byte[] SEI_VERIFIER_EVM_ADDRESS = systemContractAddress(0x70);
 
     private static final byte[] ETHEREUM_VERIFIER_EVM_ADDRESS = systemContractAddress(0x71);
+    private static final byte[] CANTON_VERIFIER_EVM_ADDRESS = systemContractAddress(0x73);
 
     private final CallFactory callFactory;
     private final ContractMetrics contractMetrics;
@@ -135,14 +144,8 @@ public abstract class AbstractNativeSystemContract extends AbstractFullContract 
         AbstractCallAttempt<?> attempt = null;
         FullResult earlyResult = null;
         try {
-            // Input boundary size validation.
-            // With "input <= transactionMaxBytes()" we ensure nobody can send a huge input for parsing or execution,
-            // because parsing or execution can happen before any rejection, e.g. by gas or function param length.
-            final var maxInputBytes = this instanceof AbstractClprSystemContract && isClprDispatch(frame)
-                    ? configOf(frame)
-                            .getConfigData(JumboTransactionsConfig.class)
-                            .maxTxnSize()
-                    : hederaConfigOf(frame).transactionMaxBytes();
+            // Bound the input before ABI decoding or executing the call.
+            final var maxInputBytes = maxInputBytes(input, frame);
             validateTrue(
                     input.size() >= FUNCTION_SELECTOR_LENGTH && input.size() <= maxInputBytes,
                     INVALID_TRANSACTION_BODY);
@@ -371,7 +374,7 @@ public abstract class AbstractNativeSystemContract extends AbstractFullContract 
                             contractID);
                 }
             } else if (logClprVerifier) {
-                log.warn(
+                log.debug(
                         "[CLPR-VERIFY-NATIVE] no externalization path name={} contractID={} selector={} "
                                 + "responseCode={} evmState={} recordBuilderPresent=false isViewCall=false",
                         getName(),
@@ -455,22 +458,43 @@ public abstract class AbstractNativeSystemContract extends AbstractFullContract 
     //
     protected abstract FrameUtils.CallType callTypeOf(@NonNull final MessageFrame frame);
 
-    private static boolean isClprVerifierDebugTarget(@NonNull final ContractID contractID, @NonNull final Bytes input) {
+    @VisibleForTesting
+    static boolean isClprVerifierDebugTarget(@NonNull final ContractID contractID, @NonNull final Bytes input) {
         if (contractID.hasContractNum()) {
             final var num = contractID.contractNumOrThrow();
             return num == CLPR_ROUTER_SYSTEM_CONTRACT_NUM
                     || num == BESU_QBFT_VERIFIER_SYSTEM_CONTRACT_NUM
                     || num == SEI_VERIFIER_SYSTEM_CONTRACT_NUM
-                    || num == ETHEREUM_VERIFIER_SYSTEM_CONTRACT_NUM;
+                    || num == ETHEREUM_VERIFIER_SYSTEM_CONTRACT_NUM
+                    || num == CANTON_VERIFIER_SYSTEM_CONTRACT_NUM;
         }
         if (contractID.hasEvmAddress()) {
             final var evmAddress = contractID.evmAddressOrThrow().toByteArray();
             return Arrays.equals(evmAddress, CLPR_ROUTER_EVM_ADDRESS)
                     || Arrays.equals(evmAddress, BESU_QBFT_VERIFIER_EVM_ADDRESS)
                     || Arrays.equals(evmAddress, SEI_VERIFIER_EVM_ADDRESS)
-                    || Arrays.equals(evmAddress, ETHEREUM_VERIFIER_EVM_ADDRESS);
+                    || Arrays.equals(evmAddress, ETHEREUM_VERIFIER_EVM_ADDRESS)
+                    || Arrays.equals(evmAddress, CANTON_VERIFIER_EVM_ADDRESS);
         }
         return false;
+    }
+
+    private int maxInputBytes(final Bytes input, final MessageFrame frame) {
+        if (this instanceof AbstractClprSystemContract) {
+            if (this instanceof ClprSystemContract && selectorOf(input).equals(SEND_MESSAGE_SELECTOR)) {
+                // Four argument words, two dynamic lengths and at most two words of padding.
+                return Math.max(hederaConfigOf(frame).transactionMaxBytes(), MAX_MESSAGE_PAYLOAD_BYTES + 4 + 8 * 32);
+            }
+            // The verifier ABI also carries the trust anchor and channel context.
+            if (isClprDispatch(frame)) {
+                return Math.max(
+                        configOf(frame)
+                                .getConfigData(JumboTransactionsConfig.class)
+                                .maxTxnSize(),
+                        VERIFIABLE_SYNC_BYTES + VERIFIER_CALL_OVERHEAD_BYTES);
+            }
+        }
+        return hederaConfigOf(frame).transactionMaxBytes();
     }
 
     @NonNull

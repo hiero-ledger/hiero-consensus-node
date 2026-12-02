@@ -135,10 +135,14 @@ jobs:
           AUTHOR_NAME="$(git log -1 --format='%an' "${XTS_COMMIT}")"
           AUTHOR_EMAIL="$(git log -1 --format='%ae' "${XTS_COMMIT}")"
           COMMIT_LIST="$(git log -n 1 --pretty=format:"- [%h: %s](https://github.com/${{ github.repository }}/commit/%H)" "${XTS_COMMIT}")"
-
-          PARSED_COMMIT_LIST="${COMMIT_LIST//\`/}"
-          ESCAPED_COMMIT_LIST="$(jq -Rs . <<< "${PARSED_COMMIT_LIST}")"
-          COMMIT_LIST_STR="${ESCAPED_COMMIT_LIST:1:-1}"
+          # The Slack reports' copy: one commit, in Slack's link syntax, with &, < and > escaped as its mrkdwn
+          # requires. Formatted here rather than by 226's slack-commit-list.sh, which an older checked-out ref
+          # may not have.
+          IFS=$'\x1f' read -r SHORT_SHA FULL_SHA SUBJECT < <(git log -n 1 --pretty=format:'%h%x1f%H%x1f%s%n' "${XTS_COMMIT}")
+          SUBJECT="${SUBJECT//&/&amp;}"
+          SUBJECT="${SUBJECT//</&lt;}"
+          SUBJECT="${SUBJECT//>/&gt;}"
+          SLACK_COMMIT_LIST="• <${{ github.server_url }}/${{ github.repository }}/commit/${FULL_SHA}|${SHORT_SHA}: ${SUBJECT}>"
 
           {
             echo "xts-tag-commit=${XTS_COMMIT}"
@@ -146,7 +150,9 @@ jobs:
             echo "xts-tag-commit-author=${AUTHOR_NAME} <${AUTHOR_EMAIL}>"
             echo "xts-tag-commit-email=${AUTHOR_EMAIL}"
             echo "xts-info=Optional: ${BRANCH_NAME} - ${XTS_SHORT_COMMIT}"
-            echo "commit-list=${COMMIT_LIST_STR}"
+            echo "commit-list<<EOF"
+            echo "${SLACK_COMMIT_LIST}"
+            echo "EOF"
           } >> "${GITHUB_OUTPUT}"
 
           {
@@ -178,7 +184,7 @@ jobs:
       custom-job-label: "XTS (Optional):"
       enable-migration-testing-panel: "true"
       # (FUTURE) Move to 815/xts-execution once the panel proves stable, so failures block build-candidate promotion.
-      enable-078-to-079-cutover-panel: "true"
+      enable-three-stage-block-stream-cutover-panel: true
       java-version: "${{ needs.extract-jdk-version.outputs.jdk-version }}"
     secrets:
       access-token: ${{ secrets.GH_ACCESS_TOKEN }}
@@ -229,7 +235,14 @@ jobs:
   report-failure:
     name: Report XTS optional execution failure
     runs-on: hl-cn-default-lin-sm
+    # Every job xts-optional-execution waits on is listed, so a run cancelled or broken before the tests
+    # start is reported as cancelled or as an environment failure, not as a test failure.
     needs:
+      - extract-citr-vars
+      - verify-citr-vars
+      - compute-solo-ge-0440
+      - parameters
+      - extract-jdk-version
       - candidate-info
       - xts-optional-execution
     if: ${{ !( needs.candidate-info.result == 'success' &&
@@ -248,11 +261,12 @@ jobs:
       - name: Determine Report Category
         id: report-category
         run: |
-          if [[ "${{ needs.xts-optional-execution.result }}" == "cancelled" ]] \
-            || [[ "${{ needs.candidate-info.result }}" == "cancelled" ]]; then
+          if [[ "${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
             echo "category=cancelled" >> "${GITHUB_OUTPUT}"
           elif [[ "${{ needs.candidate-info.result }}" =~ ^(skipped|failure)$ ]] \
-            || [[ "${{ needs.xts-optional-execution.outputs.failure-mode }}" == "workflow" ]]; then
+            || [[ "${{ needs.xts-optional-execution.outputs.failure-mode }}" == "workflow" ]] \
+            || [[ "${{ needs.xts-optional-execution.result }}" == "skipped" ]]; then
+            # A skipped xts-optional-execution means a job it depends on failed: nothing was tested.
             echo "category=environment" >> "${GITHUB_OUTPUT}"
           else
             echo "category=test" >> "${GITHUB_OUTPUT}"
@@ -296,7 +310,7 @@ jobs:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_CITR_BOT_TOKEN }}
           EMAIL: ${{ needs.candidate-info.outputs.xts-tag-commit-email }}
         run: |
-          bash "${{ github.workspace }}/.github/workflows/support/scripts/find-commit-author-slack.sh"
+          source "${{ github.workspace }}/.github/workflows/support/scripts/find-commit-author-slack.sh"
           echo "slack-user-id=${SLACK_USER_ID}" >> "${GITHUB_OUTPUT}"
 
       # NOTE: no Rootly alert is raised here. These panels are non-blocking by
@@ -341,7 +355,6 @@ jobs:
         if: ${{ steps.report-category.outputs.category == 'cancelled' }}
         env:
           SLACK_SUMMARY_TEXT: ":no_entry_sign: XTS optional run cancelled (${{ needs.candidate-info.outputs.xts-info || inputs.ref }}) — candidate `${{ inputs.ref }}` — <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View Run>"
-          XTS_PROCEED: "true"
         run: gomplate -f .github/workflows/templates/slack-cancelled-summary.json.tpl -o slack_payload_summary.json
 
       # Notification routing (mirrors 900):
@@ -383,3 +396,23 @@ jobs:
           webhook-type: incoming-webhook
           payload-templated: true
           payload-file-path: slack_payload_summary.json
+
+  # Never gates the run: nothing depends on it and a failure inside it does not fail this run. See docs/ci-metrics.md.
+  publish-run-metrics:
+    name: Publish Run Metrics
+    needs:
+      - extract-citr-vars
+      - verify-citr-vars
+      - compute-solo-ge-0440
+      - parameters
+      - extract-jdk-version
+      - candidate-info
+      - xts-optional-execution
+      - report-success
+      - report-failure
+    if: ${{ always() && github.event.repository.visibility == 'public' && !github.event.repository.fork }}
+    uses: ./.github/workflows/865-call-publish-run-metrics.yaml
+    with:
+      context: >-
+        ${{ format('{{"ref":{0},"ref_name":{1},"tested_commit":{0}}}',
+        toJSON(inputs.ref), toJSON(github.ref_name)) }}

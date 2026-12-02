@@ -34,10 +34,15 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.function.ToLongFunction;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.hiero.base.crypto.DigestType;
 
 /**
  * Builds real {@code StateProof} payloads from the VirtualMap Merkle tree for CLPR bundle sync.
@@ -50,44 +55,44 @@ import org.apache.logging.log4j.Logger;
 public class ClprStateProofManager {
     private static final Logger log = LogManager.getLogger(ClprStateProofManager.class);
 
-    private static final int MAX_DER_ECDSA_SIGNATURE_LENGTH_BYTES = 72;
-
-    private static final int CHANNEL_ID_LENGTH_BYTES = 32;
-
-    /**
-     * Conservative size of the {@code ClprSyncPayload} fields wrapping the bundle payload:
-     * {@code channel_id} (fixed 32 bytes per spec §6.2), {@code endpoint_signature} (ECDSA
-     * secp256k1, max 72-byte DER), {@code bundle_payload} (tag + 5-byte varint length prefix —
-     * no value bytes since that's the {@code StateProof} content we size against). Subtracted
-     * from {@code peerThrottles.maxSyncBytes()} to get the byte budget available to the
-     * {@code StateProof} itself, so the wire-level envelope stays under the cap.
-     *
-     * <p>Each {@code bytes} field on the wire is encoded as {@code [tag][length][raw bytes]}:
-     * <ul>
-     *   <li><b>tag</b> — a varint packing the field number ({@code .proto} ID) with the wire
-     *       type. All {@code ClprSyncPayload} fields are numbered 1–3, so each tag fits in 1
-     *       byte. (Field numbers ≥ 16 would need 2 bytes.)</li>
-     *   <li><b>varint(len)</b> — the data length, varint-encoded: 1 byte for values ≤ 127,
-     *       2 bytes for ≤ 16,383, up to 5 bytes for any uint32. {@code channel_id} (32 B) and
-     *       {@code endpoint_signature} (≤ 72 B) both fit in 1; {@code bundle_payload} can be
-     *       megabytes, so we budget the full 5.</li>
-     * </ul>
-     */
-    private static final long CLPR_SYNC_ENVELOPE_OVERHEAD_BYTES =
-            (1 + 1 + CHANNEL_ID_LENGTH_BYTES) + (1 + 1 + MAX_DER_ECDSA_SIGNATURE_LENGTH_BYTES) + (1 + 5);
-
     private final BlockProvenSnapshotProvider snapshotProvider;
     private final TssVerifier tssVerifier;
+    private final ClprHieroProofSupport hieroProofSupport;
     private final ConfigProvider configProvider;
+
+    // Node-local retry state shared by successive syncs. At most one outstanding manifest offer per channel.
+    private final ConcurrentMap<Bytes, Long> manifestOfferStarts = new ConcurrentHashMap<>();
 
     @Inject
     public ClprStateProofManager(
             @NonNull final BlockProvenSnapshotProvider snapshotProvider,
             @NonNull final TssVerifier tssVerifier,
-            @NonNull final ConfigProvider configProvider) {
+            @NonNull final ConfigProvider configProvider,
+            @NonNull final ClprHieroProofSupport hieroProofSupport) {
         this.snapshotProvider = requireNonNull(snapshotProvider);
         this.tssVerifier = requireNonNull(tssVerifier);
+        this.hieroProofSupport = requireNonNull(hieroProofSupport);
         this.configProvider = requireNonNull(configProvider);
+    }
+
+    /** Discards retry state when the channel closes. */
+    public void forgetManifestOffer(@NonNull final Bytes channelId) {
+        manifestOfferStarts.remove(channelId);
+    }
+
+    private boolean retryWithoutManifest(
+            final Bytes channelId, final long firstMessageId, final boolean peerNeedsManifest) {
+        if (!peerNeedsManifest) {
+            forgetManifestOffer(channelId);
+            return false;
+        }
+        // If the peer asks for the same range again, skip the manifest for one attempt. Removing the
+        // entry re-arms the manifest even if a pure ACK frees a slot without advancing the receive ID.
+        return manifestOfferStarts.merge(
+                        channelId,
+                        firstMessageId,
+                        (previous, requested) -> previous.equals(requested) ? null : requested)
+                == null;
     }
 
     /**
@@ -97,10 +102,30 @@ public class ClprStateProofManager {
      * {@code BlockStreamManagerImpl.digestOrThrow()}.
      */
     private MessageDigest digestOrThrow() {
-        return CommonUtils.digestOrThrow(configProvider
+        return CommonUtils.digestOrThrow(blockDigestType());
+    }
+
+    private DigestType blockDigestType() {
+        return configProvider
                 .getConfiguration()
                 .getConfigData(BlockStreamConfig.class)
-                .digestType());
+                .digestType();
+    }
+
+    /** The compact V1 profile only supports SHA-256 block roots. */
+    public boolean supportsHieroProofV1() {
+        return blockDigestType() == DigestType.SHA_256;
+    }
+
+    /** Validates a serialized compact envelope before the sender can offer it. */
+    public boolean verifyHieroProof(@NonNull final Bytes envelope, @NonNull final Bytes anchorId) {
+        return hieroProofSupport.verify(envelope, anchorId);
+    }
+
+    /** Reports why a compact bundle could not be sent for a channel. */
+    public void reportHieroProofSkip(
+            @NonNull final Bytes channelId, @NonNull final ClprHieroProofSupport.SkipReason reason) {
+        hieroProofSupport.reportSkip(channelId, reason);
     }
 
     /**
@@ -117,6 +142,18 @@ public class ClprStateProofManager {
      *                      messages and so consumes nothing from the queue
      */
     public record BundleProof(@NonNull Bytes payload, int messageCount, long lastMessageId) {}
+
+    /** Returns a reserved signed snapshot for callers that also need its signing key or history. */
+    @NonNull
+    public Optional<BlockProvenSnapshot> latestSnapshot() {
+        return snapshotProvider.latestSnapshot();
+    }
+
+    /** Wire framing and the verifier ABI wrap the same proof independently. Both envelopes must fit. */
+    public long maxBundlePayloadBytes(@NonNull final ClprThrottles peerThrottles) {
+        return ClprThrottlesValidator.senderProofBudget(
+                configProvider.getConfiguration(), peerThrottles.maxSyncBytes());
+    }
 
     /**
      * Returns this ledger's id as carried on the latest signed snapshot. Empty bytes when no
@@ -139,7 +176,7 @@ public class ClprStateProofManager {
      * {@code ClprLedgerConfiguration} singleton in the latest sealed state.
      *
      * <p>Returned bytes are suitable as input to the peer's
-     * {@code ClprCompleteChannel} {@code config_proof_bytes} whenever the verifier contract
+     * {@code ClprCreateChannel} {@code config_proof_bytes} whenever the verifier contract
      * on that channel knows how to parse a {@code StateProof} (e.g. one that delegates to
      * the CLPR system contract precompile's {@code verifyConfig(bytes,bytes32)} operation).
      *
@@ -173,8 +210,15 @@ public class ClprStateProofManager {
      */
     @Nullable
     public ManifestWithProof buildManifestStateProofWithValue() {
+        return buildManifestStateProofWithValue(false);
+    }
+
+    /** Builds a proof for channel completion, or includes the timestamp path for bundle recovery. */
+    @Nullable
+    public ManifestWithProof buildManifestStateProofWithValue(final boolean forRecovery) {
         return withProvenBinaryState("manifest", (binaryState, snapshot) -> {
-            final var proof = buildSingletonProof(binaryState, snapshot, ENDPOINT_MANIFEST_STATE_ID, "manifest");
+            final var proof =
+                    buildSingletonProof(binaryState, snapshot, ENDPOINT_MANIFEST_STATE_ID, "manifest", forRecovery);
             if (proof == null) {
                 return null;
             }
@@ -197,7 +241,7 @@ public class ClprStateProofManager {
     @Nullable
     private Bytes buildSingletonStateProof(final int stateId, @NonNull final String label) {
         return withProvenBinaryState(
-                label, (binaryState, snapshot) -> buildSingletonProof(binaryState, snapshot, stateId, label));
+                label, (binaryState, snapshot) -> buildSingletonProof(binaryState, snapshot, stateId, label, false));
     }
 
     /**
@@ -245,7 +289,8 @@ public class ClprStateProofManager {
             @NonNull final BinaryState binaryState,
             @NonNull final BlockProvenSnapshot snapshot,
             final int stateId,
-            @NonNull final String label) {
+            @NonNull final String label,
+            final boolean includeTimestamp) {
 
         // Precompute the block-root extension siblings appended to every leaf path
         // (same shape used by buildBundleStateProof: state root → block subtree root → hashed timestamp).
@@ -273,10 +318,12 @@ public class ClprStateProofManager {
             return null;
         }
 
-        final var allPaths = new ArrayList<MerklePath>();
-        allPaths.add(MerklePathBuilder.fromStateApi(singletonMerkleProof, digest)
+        final var singletonProof = MerklePathBuilder.fromStateApi(singletonMerkleProof, digest)
                 .appendSiblingNodes(extendedSibs)
-                .build());
+                .build();
+        final var allPaths = includeTimestamp
+                ? List.of(singletonProof, ClprProofTimestamp.pathFor(singletonProof, tsBytes, digest))
+                : List.of(singletonProof);
 
         final var tssProof = TssSignedBlockProof.newBuilder()
                 .blockSignature(snapshot.tssSignature())
@@ -293,32 +340,31 @@ public class ClprStateProofManager {
      * channel and up to {@code peerThrottles.maxMessagesPerBundle()} queued messages starting
      * from {@code firstMessageId} exist in the latest sealed state.
      *
-     * <p>Trims the message tail so the resulting {@code ClprSyncPayload} envelope never exceeds
-     * {@code peerThrottles.maxSyncBytes()} (spec §1.1 sender-side cap). Messages that don't fit
-     * stay in the outbound queue and are picked up by the next sync tick — no bookkeeping needed
-     * since the queue is keyed by {@code messageId}.
+     * <p>Trims the message tail to fit both the peer's framed sync limit and the local
+     * verifier calldata budget after reserving its ABI arguments. Messages that don't fit
+     * stay queued for a later sync. A stale manifest normally travels with the channel and its
+     * messages. If the first message only fits without the manifest, send the message first.
+     * A native proof can carry a standalone manifest when the queue is empty and the combined
+     * proof does not fit.
      *
-     * <p>When the local outbound queue has no message at {@code firstMessageId} the behaviour
-     * depends on {@code allowPureAck}: responder paths pass {@code true} so the channel-only
-     * proof is still emitted (a pure-ACK bundle carrying just the channel leaf — the peer
-     * learns the current {@code receivedMessageId} / {@code receivedRunningHash} ack frontier).
-     * Initiator paths also pass {@code true} for CLOSING and DRAINED channels so the peer learns
-     * the proven closing status even with an empty queue. Other initiator paths pass {@code false}
-     * to skip the bundle unless it carries messages or an endpoint manifest update.
+     * <p>If the peer still requests the same message range and a manifest update, alternate
+     * manifest offers with channel proofs. A channel proof delivers DATA or a receipt independently
+     * of a manifest the peer cannot yet install. This includes active initiators with an empty queue.
+     * Otherwise, a channel-only proof is permitted only when the caller requests a pure ACK.
      *
      * @param channelId   raw bytes of the channel identifier
      * @param firstMessageId first outbound message ID to include (= ackedMessageId + 1)
      * @param peerThrottles  peer-published throttles governing this bundle (max messages, max bytes)
      * @param allowPureAck   when true, emit a channel-only (pure-ACK) bundle if no message
-     *                       leaves are available; when false, require messages or an endpoint manifest update
-     * @param includeEndpointManifest  when true, embed a Merkle path for this ledger's
+     *                       leaves are available outside a manifest retry
+     * @param includeEndpointManifest  when true, offer a Merkle path for this ledger's
      *                       {@code ClprEndpointManifest} singleton so the peer's verifyBundle can
      *                       return {@code new_endpoint_manifest} and Step 1b applies the update
      *                       (spec §4.5, ADR "Propagating updates"). Callers pass {@code true} only
      *                       when the peer's cached {@code endpoint_manifest_version} is stale
      *                       (see #335).
-     * @return serialised {@code StateProof} bytes, or {@code null} when no snapshot is available
-     *         or when there are no message leaves, {@code allowPureAck} is false, and no manifest is included
+     * @return serialised {@code StateProof} bytes, or {@code null} when no snapshot is available, the proof cannot fit,
+     *         or there are no message leaves, {@code allowPureAck} is false, and no manifest is included
      */
     @Nullable
     public Bytes buildSerializedBundleProof(
@@ -357,40 +403,86 @@ public class ClprStateProofManager {
                         allowPureAck);
                 return null;
             }
-            if (!(snapshot.state() instanceof BinaryState binaryState)) {
-                log.warn(
-                        "CLPR state proof requires BinaryState; got {}",
-                        snapshot.state().getClass().getSimpleName());
-                return null;
-            }
-            try {
-                final var built = buildProof(
-                        binaryState,
-                        snapshot,
+            return buildBundleProof(
+                    snapshot,
+                    channelId,
+                    firstMessageId,
+                    peerThrottles,
+                    allowPureAck,
+                    includeEndpointManifest,
+                    StateProof::protobufSize,
+                    true);
+        }
+    }
+
+    /**
+     * Builds the inner state proof for a compact bundle from a caller-owned snapshot. Message selection
+     * uses the size of the outgoing envelope. The caller must validate the complete envelope before sending.
+     */
+    @Nullable
+    public BundleProof buildBundleProof(
+            @NonNull final BlockProvenSnapshot snapshot,
+            @NonNull final Bytes channelId,
+            final long firstMessageId,
+            @NonNull final ClprThrottles peerThrottles,
+            final boolean allowPureAck,
+            final boolean includeEndpointManifest,
+            @NonNull final ToLongFunction<StateProof> payloadSize) {
+        return buildBundleProof(
+                snapshot,
+                channelId,
+                firstMessageId,
+                peerThrottles,
+                allowPureAck,
+                includeEndpointManifest,
+                payloadSize,
+                false);
+    }
+
+    @Nullable
+    private BundleProof buildBundleProof(
+            @NonNull final BlockProvenSnapshot snapshot,
+            @NonNull final Bytes channelId,
+            final long firstMessageId,
+            @NonNull final ClprThrottles peerThrottles,
+            final boolean allowPureAck,
+            final boolean includeEndpointManifest,
+            @NonNull final ToLongFunction<StateProof> payloadSize,
+            final boolean nativeProof) {
+        if (!(snapshot.state() instanceof BinaryState binaryState)) {
+            log.warn(
+                    "CLPR state proof requires BinaryState; got {}",
+                    snapshot.state().getClass().getSimpleName());
+            return null;
+        }
+        try {
+            final var built = buildProof(
+                    binaryState,
+                    snapshot,
+                    channelId,
+                    firstMessageId,
+                    peerThrottles,
+                    allowPureAck,
+                    includeEndpointManifest,
+                    payloadSize,
+                    nativeProof);
+            if (built == null) {
+                log.debug(
+                        "[CLPR-BUNDLE-BUILD] buildProof returned null conn={} firstMessageId={} allowPureAck={} "
+                                + "maxMessages={} maxSyncBytes={}",
                         channelId,
                         firstMessageId,
-                        peerThrottles,
                         allowPureAck,
-                        includeEndpointManifest);
-                if (built == null) {
-                    log.warn(
-                            "[CLPR-BUNDLE-BUILD] buildProof returned null conn={} firstMessageId={} allowPureAck={} "
-                                    + "maxMessages={} maxSyncBytes={}",
-                            channelId,
-                            firstMessageId,
-                            allowPureAck,
-                            peerThrottles.maxMessagesPerBundle(),
-                            peerThrottles.maxSyncBytes());
-                    return null;
-                }
-                final var validated = assertValidBundleOrNull(built.payload(), snapshot.ledgerId(), channelId);
-                return validated == null
-                        ? null
-                        : new BundleProof(validated, built.messageCount(), built.lastMessageId());
-            } catch (final Exception e) {
-                log.warn("Failed to build CLPR state proof for channel {}: {}", channelId, e.getMessage(), e);
+                        peerThrottles.maxMessagesPerBundle(),
+                        peerThrottles.maxSyncBytes());
                 return null;
             }
+            return !nativeProof || assertValidBundleOrNull(built.payload(), snapshot.ledgerId(), channelId) != null
+                    ? built
+                    : null;
+        } catch (final Exception e) {
+            log.warn("Failed to build CLPR state proof for channel {}: {}", channelId, e.getMessage(), e);
+            return null;
         }
     }
 
@@ -508,11 +600,21 @@ public class ClprStateProofManager {
             final long firstMessageId,
             @NonNull final ClprThrottles peerThrottles,
             final boolean allowPureAck,
-            final boolean includeEndpointManifest) {
+            final boolean includeEndpointManifest,
+            @NonNull final ToLongFunction<StateProof> payloadSize,
+            final boolean nativeProof) {
 
-        final int maxMessages = peerThrottles.maxMessagesPerBundle();
+        final int maxMessages =
+                Math.min(peerThrottles.maxMessagesPerBundle(), ClprThrottlesValidator.MAX_MESSAGES_PER_BUNDLE);
         final long maxSyncBytes = peerThrottles.maxSyncBytes();
-        final long maxBundlePayloadBytes = maxSyncBytes - CLPR_SYNC_ENVELOPE_OVERHEAD_BYTES;
+        final long maxBundlePayloadBytes = maxBundlePayloadBytes(peerThrottles);
+        if (maxBundlePayloadBytes == 0) {
+            log.debug(
+                    "No room for a proof after sync framing and verifier arguments (channel={} maxSyncBytes={})",
+                    channelId,
+                    maxSyncBytes);
+            return null;
+        }
         log.debug(
                 "[CLPR-BUNDLE-BUILD] start conn={} firstMessageId={} maxMessages={} maxSyncBytes={} "
                         + "maxBundlePayloadBytes={} allowPureAck={} snapshotTimestamp={}",
@@ -537,7 +639,8 @@ public class ClprStateProofManager {
         final var connKeyBytes = ProtoBytes.PROTOBUF.toBytes(new ProtoBytes(channelId));
         final long connPath = binaryState.getKvPath(CHANNELS_STATE_ID, connKeyBytes);
         if (connPath < 0) {
-            log.warn("[CLPR-BUNDLE-BUILD] channel leaf missing conn={}; cannot build state proof", channelId);
+            // Expected until the channel is in the latest block-proven snapshot; the sync retries
+            log.debug("[CLPR-BUNDLE-BUILD] channel leaf missing conn={}; cannot build state proof", channelId);
             return null;
         }
         final var connMerkleProof = binaryState.getMerkleProof(connPath);
@@ -557,14 +660,30 @@ public class ClprStateProofManager {
         // can distinguish "no messages" from "channel + manifest but no messages".
         int messageLeafCount = 0;
 
-        // ── Endpoint manifest singleton leaf (spec §4.9) ──────────────────────────
-        if (includeEndpointManifest) {
-            addEndpointManifest(allPaths, binaryState, channelId, extendedSibs, digest);
-        }
-
         final var tssProof = TssSignedBlockProof.newBuilder()
                 .blockSignature(snapshot.tssSignature())
                 .build();
+        final var proofBuilder = StateProof.newBuilder().signedBlockProof(tssProof);
+
+        // ── Endpoint manifest singleton leaf (spec §4.9) ──────────────────────────
+        StateProof standaloneManifest = null;
+        final boolean retryWithoutManifest = retryWithoutManifest(channelId, firstMessageId, includeEndpointManifest);
+        if (includeEndpointManifest && !retryWithoutManifest) {
+            addEndpointManifest(allPaths, binaryState, channelId, extendedSibs, digest);
+            if (nativeProof && allPaths.size() > 1) {
+                allPaths.add(ClprProofTimestamp.pathFor(allPaths.getLast(), tsBytes, digest));
+                standaloneManifest = proofBuilder
+                        .paths(List.copyOf(allPaths.subList(1, allPaths.size())))
+                        .build();
+            }
+            if (allPaths.size() > 1
+                    && payloadSize.applyAsLong(proofBuilder.paths(allPaths).build()) > maxBundlePayloadBytes) {
+                // The channel carries the receipt. Try the queue before falling back to a standalone manifest.
+                allPaths.subList(1, allPaths.size()).clear();
+            }
+        }
+        boolean hasManifestPath = allPaths.size() > 1;
+        boolean headTooLarge = false;
 
         // Spec §1.1 sender-side cap: the serialized ClprSyncPayload envelope MUST NOT exceed
         // the peer's max_sync_bytes. We trim the message tail as we append paths so we never
@@ -606,35 +725,44 @@ public class ClprStateProofManager {
                     .build();
             allPaths.add(candidatePath);
             messageLeafCount++;
-            final int candidateSize = StateProof.newBuilder()
+            long candidateSize = payloadSize.applyAsLong(StateProof.newBuilder()
                     .paths(allPaths)
                     .signedBlockProof(tssProof)
-                    .build()
-                    .protobufSize();
+                    .build());
+            // A receipt or terminal reply can release the space the peer needs to install our manifest.
+            if (id == firstMessageId && hasManifestPath && candidateSize > maxBundlePayloadBytes) {
+                log.debug("Deferring endpoint manifest to fit queued head (channel={} messageId={})", channelId, id);
+                allPaths.subList(1, allPaths.size() - 1).clear();
+                hasManifestPath = false;
+                candidateSize =
+                        payloadSize.applyAsLong(proofBuilder.paths(allPaths).build());
+            }
             if (candidateSize > maxBundlePayloadBytes) {
                 // Drop the last path and stop appending — it will be re-attempted next tick.
                 allPaths.removeLast();
                 messageLeafCount--;
                 if (id == firstMessageId) {
-                    // Head-of-queue message can't fit even alone: the channel is wedged. It will be
-                    // re-attempted (and fail) every sync tick, the peer never acks, the queue never
-                    // drains.
+                    headTooLarge = true;
+                    // No message can advance the queue with this proof's overhead and peer limit.
+                    // A channel-only proof would claim the queue tip ahead of the receiver.
                     log.warn(
-                            "buildBundleStateProof: head message {} alone exceeds peer max_sync_bytes "
-                                    + "(channel={} candidateBytes={} maxSyncBytes={}). Channel will "
-                                    + "deadlock — review peer max_sync_bytes vs. message sizing.",
+                            "buildBundleStateProof: head message {} alone exceeds the effective proof budget "
+                                    + "(channel={} candidateBytes={} maxSyncBytes={} maxBundlePayloadBytes={}). Outbound queue cannot "
+                                    + "advance within the sender and peer limits. Review proof overhead and "
+                                    + "message sizing.",
                             id,
                             channelId,
                             candidateSize,
-                            maxSyncBytes);
+                            maxSyncBytes,
+                            maxBundlePayloadBytes);
                 } else {
                     log.debug(
-                            "buildBundleStateProof: trimmed at message {} to stay within maxSyncBytes "
-                                    + "(channel={} included={} maxSyncBytes={})",
+                            "buildBundleStateProof: trimmed at message {} to stay within the proof budget "
+                                    + "(channel={} included={} maxBundlePayloadBytes={})",
                             id,
                             channelId,
                             messageLeafCount,
-                            maxSyncBytes);
+                            maxBundlePayloadBytes);
                 }
                 break;
             }
@@ -649,21 +777,15 @@ public class ClprStateProofManager {
                     firstMessageId);
         }
 
-        // A proof with no message leaves carries the channel's status and current ack frontier
-        // (channel.receivedMessageId / receivedRunningHash), plus any requested endpoint
-        // manifest. Responder paths (`allowPureAck=true`) need this so they can acknowledge
-        // an inbound message even when the local outbound queue is empty — without it, the
-        // peer never learns its message was received and replays forever. Initiators also pass
-        // `allowPureAck=true` during shutdown to propagate their proven CLOSING or DRAINED status.
-        //
-        // An initiator (`allowPureAck=false`) with an empty queue still has meaningful work when
-        // it must push a manifest advance the peer has not observed — a moved endpoint has to
-        // propagate or peers stay stuck dialing the stale address. So permit a manifest-only
-        // bundle when the manifest will actually be carried (includeEndpointManifest).
-        // Skip only when there are no messages, no permitted channel-only proof, and no manifest to send.
-        final boolean manifestOnlyPayload = includeEndpointManifest;
+        // A responder, a closing initiator, or a manifest retry may carry a receipt without messages.
+        // An undeliverable queued head must never become a channel-only proof attesting a later queue tip.
         if (messageLeafCount == 0) {
-            if (!allowPureAck && !manifestOnlyPayload) {
+            if (!hasManifestPath
+                    && standaloneManifest != null
+                    && payloadSize.applyAsLong(standaloneManifest) <= maxBundlePayloadBytes) {
+                return new BundleProof(StateProof.PROTOBUF.toBytes(standaloneManifest), 0, firstMessageId - 1);
+            }
+            if (headTooLarge || (!allowPureAck && !retryWithoutManifest && !hasManifestPath)) {
                 log.debug(
                         "[CLPR-BUNDLE-BUILD] no queued messages and no manifest to push; skipping initiator "
                                 + "bundle conn={} firstMessageId={}",
@@ -673,33 +795,29 @@ public class ClprStateProofManager {
             }
             log.debug(
                     "[CLPR-BUNDLE-BUILD] building {} bundle conn={} firstMessageId={}",
-                    allowPureAck ? "pure-ack" : "manifest-only",
+                    hasManifestPath ? "channel + manifest" : "pure-ack",
                     channelId,
                     firstMessageId);
         }
 
         // ── Assemble final StateProof ──────────────────────────────────────────────
 
-        final var proof = StateProof.newBuilder()
-                .paths(allPaths)
-                .signedBlockProof(tssProof)
-                .build();
-        final var proofBytes = StateProof.PROTOBUF.toBytes(proof);
+        final var proof = proofBuilder.paths(allPaths).build();
 
-        // Final safety check: if even the channel-only (pure-ACK) proof exceeds the cap, the
-        // Channel is stuck — the peer will reject every bundle we send. Surface loudly so
-        // operators can fix the misconfigured max_sync_bytes (spec §1.1 deadlock warning).
-        if (proofBytes.length() > maxBundlePayloadBytes) {
+        // A channel-only ACK can itself exceed the proof budget.
+        final long finalPayloadSize = payloadSize.applyAsLong(proof);
+        if (nativeProof && finalPayloadSize > maxBundlePayloadBytes) {
             log.warn(
-                    "buildBundleStateProof: bundle exceeds peer max_sync_bytes even after trimming "
-                            + "(channel={} firstMessageId={} bundleBytes={} maxSyncBytes={} envelopeReserve={}). "
-                            + "Channel may deadlock — review peer's max_sync_bytes vs. message+proof sizing.",
+                    "buildBundleStateProof: bundle exceeds the proof budget after trimming "
+                            + "(channel={} firstMessageId={} bundleBytes={} maxSyncBytes={} maxBundlePayloadBytes={})",
                     channelId,
                     firstMessageId,
-                    proofBytes.length(),
+                    finalPayloadSize,
                     maxSyncBytes,
-                    maxSyncBytes - maxBundlePayloadBytes);
+                    maxBundlePayloadBytes);
+            return null;
         }
+        final var proofBytes = StateProof.PROTOBUF.toBytes(proof);
         log.debug(
                 "[CLPR-BUNDLE-BUILD] complete conn={} firstMessageId={} includedMessages={} pathCount={} "
                         + "proofBytes={} maxSyncBytes={} allowPureAck={}",

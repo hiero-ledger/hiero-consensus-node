@@ -3,12 +3,12 @@ package com.hedera.node.app.hapi.utils.sysfiles.validation;
 
 import static com.hedera.node.app.hapi.utils.sysfiles.validation.ExpectedCustomThrottles.ACTIVE_OPS;
 import static com.hedera.node.app.hapi.utils.sysfiles.validation.ExpectedCustomThrottles.CLPR_OPS;
-import static com.hederahashgraph.api.proto.java.HederaFunctionality.ClprCloseChannel;
-import static com.hederahashgraph.api.proto.java.HederaFunctionality.ClprCompleteChannel;
-import static com.hederahashgraph.api.proto.java.HederaFunctionality.ClprDeregisterConnector;
+import static com.hederahashgraph.api.proto.java.HederaFunctionality.ClprCreateChannel;
+import static com.hederahashgraph.api.proto.java.HederaFunctionality.ClprCreateConnector;
+import static com.hederahashgraph.api.proto.java.HederaFunctionality.ClprDeleteChannel;
+import static com.hederahashgraph.api.proto.java.HederaFunctionality.ClprDeleteConnector;
+import static com.hederahashgraph.api.proto.java.HederaFunctionality.ClprEvictPeerEndpoint;
 import static com.hederahashgraph.api.proto.java.HederaFunctionality.ClprGetLedgerConfiguration;
-import static com.hederahashgraph.api.proto.java.HederaFunctionality.ClprRegisterChannel;
-import static com.hederahashgraph.api.proto.java.HederaFunctionality.ClprRegisterConnector;
 import static com.hederahashgraph.api.proto.java.HederaFunctionality.ClprSubmitBundle;
 import static com.hederahashgraph.api.proto.java.HederaFunctionality.ClprUpdateLedgerConfiguration;
 import static com.hederahashgraph.api.proto.java.HederaFunctionality.ConsensusCreateTopic;
@@ -27,7 +27,6 @@ import static com.hederahashgraph.api.proto.java.HederaFunctionality.CryptoAppro
 import static com.hederahashgraph.api.proto.java.HederaFunctionality.CryptoCreate;
 import static com.hederahashgraph.api.proto.java.HederaFunctionality.CryptoDelete;
 import static com.hederahashgraph.api.proto.java.HederaFunctionality.CryptoDeleteAllowance;
-import static com.hederahashgraph.api.proto.java.HederaFunctionality.CryptoGetAccountBalance;
 import static com.hederahashgraph.api.proto.java.HederaFunctionality.CryptoGetAccountRecords;
 import static com.hederahashgraph.api.proto.java.HederaFunctionality.CryptoGetInfo;
 import static com.hederahashgraph.api.proto.java.HederaFunctionality.CryptoTransfer;
@@ -77,7 +76,7 @@ class ExpectedCustomThrottlesTest {
     // Suppress the warning that we use too many assets
     @SuppressWarnings("java:S5961")
     void releaseTwentyHasExpected() {
-        assertEquals(64, ACTIVE_OPS.size());
+        assertEquals(63, ACTIVE_OPS.size());
 
         assertTrue(ACTIVE_OPS.contains(CryptoCreate), "Missing CryptoCreate!");
         assertTrue(ACTIVE_OPS.contains(CryptoTransfer), "Missing CryptoTransfer!");
@@ -123,7 +122,6 @@ class ExpectedCustomThrottlesTest {
         assertTrue(ACTIVE_OPS.contains(ContractGetInfo), "Missing ContractGetInfo!");
         assertTrue(ACTIVE_OPS.contains(ContractGetBytecode), "Missing ContractGetBytecode!");
         assertTrue(ACTIVE_OPS.contains(ContractGetRecords), "Missing ContractGetRecords!");
-        assertTrue(ACTIVE_OPS.contains(CryptoGetAccountBalance), "Missing CryptoGetAccountBalance!");
         assertTrue(ACTIVE_OPS.contains(CryptoGetAccountRecords), "Missing CryptoGetAccountRecords!");
         assertTrue(ACTIVE_OPS.contains(CryptoGetInfo), "Missing CryptoGetInfo!");
         assertTrue(ACTIVE_OPS.contains(FileGetContents), "Missing FileGetContents!");
@@ -136,13 +134,13 @@ class ExpectedCustomThrottlesTest {
         assertTrue(ACTIVE_OPS.contains(EthereumTransaction), "Missing EthereumTransaction!");
         assertTrue(ACTIVE_OPS.contains(UtilPrng), "Missing UtilPrng!");
         assertTrue(ACTIVE_OPS.contains(ClprUpdateLedgerConfiguration), "Missing ClprUpdateLedgerConfiguration!");
-        assertTrue(ACTIVE_OPS.contains(ClprRegisterChannel), "Missing ClprRegisterChannel!");
-        assertTrue(ACTIVE_OPS.contains(ClprCompleteChannel), "Missing ClprCompleteChannel!");
-        assertTrue(ACTIVE_OPS.contains(ClprCloseChannel), "Missing ClprCloseChannel!");
+        assertTrue(ACTIVE_OPS.contains(ClprCreateChannel), "Missing ClprCreateChannel!");
+        assertTrue(ACTIVE_OPS.contains(ClprDeleteChannel), "Missing ClprDeleteChannel!");
+        assertTrue(ACTIVE_OPS.contains(ClprEvictPeerEndpoint), "Missing ClprEvictPeerEndpoint!");
         assertTrue(ACTIVE_OPS.contains(ClprGetLedgerConfiguration), "Missing ClprGetLedgerConfiguration!");
         assertTrue(ACTIVE_OPS.contains(ClprSubmitBundle), "Missing ClprSubmitBundle!");
-        assertTrue(ACTIVE_OPS.contains(ClprRegisterConnector), "Missing ClprRegisterConnector!");
-        assertTrue(ACTIVE_OPS.contains(ClprDeregisterConnector), "Missing ClprDeregisterConnector!");
+        assertTrue(ACTIVE_OPS.contains(ClprCreateConnector), "Missing ClprCreateConnector!");
+        assertTrue(ACTIVE_OPS.contains(ClprDeleteConnector), "Missing ClprDeleteConnector!");
     }
 
     @Test

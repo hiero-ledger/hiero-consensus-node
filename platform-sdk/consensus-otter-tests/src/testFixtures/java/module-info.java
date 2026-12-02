@@ -6,6 +6,7 @@ module org.hiero.otter.fixtures {
     exports org.hiero.otter.fixtures.assertions;
     exports org.hiero.otter.fixtures.chaosbot;
     exports org.hiero.otter.fixtures.exceptions;
+    exports org.hiero.otter.fixtures.falcon.recording;
     exports org.hiero.otter.fixtures.junit;
     exports org.hiero.otter.fixtures.logging;
     exports org.hiero.otter.fixtures.network.transactions;
@@ -29,6 +30,8 @@ module org.hiero.otter.fixtures {
             org.hiero.consensus.otter.docker.app;
     exports org.hiero.otter.fixtures.container.utils to
             org.hiero.consensus.otter.docker.app;
+    exports org.hiero.otter.fixtures.falcon to
+            org.hiero.otter.fixtures.test;
     exports org.hiero.otter.fixtures.internal to
             com.swirlds.config.impl,
             org.hiero.consensus.otter.docker.app,
@@ -58,23 +61,23 @@ module org.hiero.otter.fixtures {
     requires transitive com.swirlds.platform.core;
     requires transitive com.swirlds.state.api;
     requires transitive com.swirlds.state.impl;
+    requires transitive org.hiero.base.crypto;
     requires transitive org.hiero.base.utility;
+    requires transitive org.hiero.consensus.benchmark.tools;
     requires transitive org.hiero.consensus.gossip.impl;
     requires transitive org.hiero.consensus.gossip;
+    requires transitive org.hiero.consensus.main.model;
     requires transitive org.hiero.consensus.model;
+    requires transitive org.hiero.consensus.status.monitor;
     requires transitive org.hiero.consensus.utility.test.fixtures;
     requires transitive org.hiero.consensus.utility;
     requires transitive org.hiero.consensus.wiring.framework;
-    requires transitive com.google.common;
-    requires transitive com.google.protobuf;
-    requires transitive io.grpc.stub;
-    requires transitive io.grpc;
     requires transitive org.apache.logging.log4j.core;
     requires transitive org.apache.logging.log4j;
     requires transitive org.assertj.core;
     requires transitive org.junit.jupiter.api;
     requires transitive org.testcontainers;
-    requires com.hedera.node.app.hapi.utils;
+    requires com.hedera.pbj.grpc.client.helidon;
     requires com.swirlds.base.test.fixtures;
     requires com.swirlds.config.extensions.test.fixtures;
     requires com.swirlds.config.extensions;
@@ -82,9 +85,10 @@ module org.hiero.otter.fixtures {
     requires com.swirlds.platform.core.test.fixtures;
     requires com.swirlds.virtualmap;
     requires org.hiero.base.concurrent;
-    requires org.hiero.base.crypto;
+    requires org.hiero.consensus.adapter;
     requires org.hiero.consensus.event.creator.impl;
     requires org.hiero.consensus.event.creator;
+    requires org.hiero.consensus.event.intake.impl;
     requires org.hiero.consensus.event.intake;
     requires org.hiero.consensus.event.stream;
     requires org.hiero.consensus.fakes;
@@ -99,14 +103,14 @@ module org.hiero.otter.fixtures {
     requires org.hiero.consensus.reconnect;
     requires org.hiero.consensus.roster;
     requires org.hiero.consensus.state;
-    requires org.hiero.consensus.status.monitor;
     requires com.fasterxml.jackson.annotation;
     requires com.fasterxml.jackson.core;
     requires com.fasterxml.jackson.databind;
     requires com.fasterxml.jackson.dataformat.yaml;
     requires com.fasterxml.jackson.datatype.jsr310;
     requires com.github.dockerjava.api;
-    requires io.grpc.protobuf;
+    requires io.helidon.common.tls;
+    requires io.helidon.webclient.api;
     requires java.net.http;
     requires org.antlr.antlr4.runtime;
     requires org.apache.commons.lang3;

@@ -44,11 +44,13 @@ class BlockStreamUtilsTest {
 
     @ParameterizedTest
     @CsvSource({
-        "STATE_ID_CLPR_PENDING_CONNECTOR_COMMITMENTS, ClprService.PENDING_CONNECTOR_COMMITMENTS",
+        "STATE_ID_CLPR_CONNECTOR_REGISTRATION_HISTORY, ClprService.CONNECTOR_REGISTRATION_HISTORY",
         "STATE_ID_CLPR_ENDPOINT_MANIFEST, ClprService.ENDPOINT_MANIFEST",
-        "STATE_ID_CLPR_ENDPOINT_MANIFEST_CONSTRUCTION, ClprService.ENDPOINT_MANIFEST_CONSTRUCTION"
+        "STATE_ID_CLPR_ENDPOINT_MANIFEST_CONSTRUCTION, ClprService.ENDPOINT_MANIFEST_CONSTRUCTION",
+        "STATE_ID_HINTS_KEY_PROVENANCE, HistoryService.HINTS_KEY_PROVENANCE",
+        "STATE_ID_HINTS_KEY_WITNESSES, HistoryService.HINTS_KEY_WITNESSES"
     })
-    void mapsAllClprStateIdentifiers(final StateIdentifier stateIdentifier, final String expectedStateName) {
+    void mapsStateIdentifiers(final StateIdentifier stateIdentifier, final String expectedStateName) {
         assertEquals(expectedStateName, BlockStreamUtils.stateNameOf(stateIdentifier.protoOrdinal()));
     }
 }
