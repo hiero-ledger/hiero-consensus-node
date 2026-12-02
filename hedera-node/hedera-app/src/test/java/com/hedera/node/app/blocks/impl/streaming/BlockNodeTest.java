@@ -50,6 +50,7 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
 
     private static final VarHandle configurationRefHandle;
     private static final VarHandle nodeCoolDownTimestampRefHandle;
+    private static final VarHandle observerCoolDownTimestampRefHandle;
     private static final VarHandle connectionHistoriesHandle;
     private static final VarHandle activeStreamingConnectionRefHandle;
     private static final VarHandle activeObservingConnectionRefHandle;
@@ -66,6 +67,8 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
             configurationRefHandle = lookup.findVarHandle(cls, "configurationRef", AtomicReference.class);
             nodeCoolDownTimestampRefHandle =
                     lookup.findVarHandle(cls, "nodeCoolDownTimestampRef", AtomicReference.class);
+            observerCoolDownTimestampRefHandle =
+                    lookup.findVarHandle(cls, "observerCoolDownTimestampRef", AtomicReference.class);
             connectionHistoriesHandle = lookup.findVarHandle(cls, "connectionHistories", ConcurrentMap.class);
             activeStreamingConnectionRefHandle =
                     lookup.findVarHandle(cls, "activeStreamingConnectionRef", AtomicReference.class);
@@ -145,7 +148,7 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
         node.writeInformation(sb);
 
         final String expectedOutput = """
-                Block Node (host: localhost, port: 1234, priority: 1, isStreamingCandidate: true, isObservingCandidate: true, coolDownTimestamp: -, activeStreamingConnections: 0, activeObservingConnections: 0)
+                Block Node (host: localhost, port: 1234, priority: 1, isStreamingCandidate: true, isObservingCandidate: true, coolDownTimestamp: -, observerCoolDownTimestamp: -, activeStreamingConnections: 0, activeObservingConnections: 0)
                   Connection History
                     <none>""";
 
@@ -205,7 +208,7 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
 
         final String expectedOutput =
                 """
-                Block Node (host: localhost, port: 1234, priority: 1, isStreamingCandidate: false, isObservingCandidate: false, coolDownTimestamp: 2026-04-02T18:00:15Z, activeStreamingConnections: 1, activeObservingConnections: 0)
+                Block Node (host: localhost, port: 1234, priority: 1, isStreamingCandidate: false, isObservingCandidate: false, coolDownTimestamp: 2026-04-02T18:00:15Z, observerCoolDownTimestamp: -, activeStreamingConnections: 1, activeObservingConnections: 0)
                   Connection History
                     N0-STR3%s => created: 2026-04-02T12:00:00Z, activated: 2026-04-02T12:00:01Z, closed: *, duration: *, closeReason: *, reqSendAttempts: 100*, reqSendSuccesses: 100*, lastHeartbeat: 20000*, numBlocksAcked: 43*, lastBlockAcked: 92*, numBlocksSent: 44*, lastBlockSent: 93*
                     N0-OBS1%s => created: 2026-04-02T11:00:00Z, activated: 2026-04-02T11:00:01Z, closed: 2026-04-02T11:00:05Z, duration: PT4S, closeReason: CONNECTION_ERROR, reqSendAttempts: 5, reqSendSuccesses: 4, lastHeartbeat: 15000, numBlocksAcked: 3, lastBlockAcked: 9
@@ -723,12 +726,14 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
         activeObservingConnectionRef().set(observingConnection);
         isTerminated().set(true);
         nodeCoolDownTimestampRef().set(Instant.now(clock).plusSeconds(90));
+        observerCoolDownTimestampRef().set(Instant.now(clock).plusSeconds(90));
         final BlockNodeConfiguration newConfig = newBlockNodeConfig("localhost", 1234, 3);
 
         node.onRevive(newConfig);
 
         assertThat(node.isTerminated()).isFalse();
         assertThat(nodeCoolDownTimestampRef()).hasNullValue();
+        assertThat(observerCoolDownTimestampRef()).hasNullValue();
         assertThat(node.configuration()).isSameAs(newConfig);
         assertThat(activeStreamingConnectionRef()).hasValue(streamingConnection);
         assertThat(activeObservingConnectionRef()).hasValue(observingConnection);
@@ -1073,10 +1078,12 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
         final BlockNodeObservingConnection observingConnection = mock(BlockNodeObservingConnection.class);
         activeObservingConnectionRef().set(observingConnection);
         nodeCoolDownTimestampRef().set(Instant.now());
+        observerCoolDownTimestampRef().set(Instant.now(clock).plusSeconds(90));
 
         node.onConfigUpdate(newBlockNodeConfig("localhost", 1234, 1));
 
         assertThat(nodeCoolDownTimestampRef()).hasNullValue();
+        assertThat(observerCoolDownTimestampRef()).hasNullValue();
 
         verify(streamingConnection).closeAtBlockBoundary(CloseReason.CONFIG_UPDATE);
         verify(observingConnection).close(CloseReason.CONFIG_UPDATE, true, EndStream.Code.RESET);
@@ -1173,6 +1180,45 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
         activeStreamingConnectionRef().set(null);
         activeObservingConnectionRef().set(null);
 
+        assertThat(node.isObservingCandidate()).isTrue();
+    }
+
+    @Test
+    void applyObserverCoolDownStopsObservingButNotStreaming() {
+        node.applyObserverCoolDown();
+
+        assertThat(observerCoolDownTimestampRef()).hasValue(Instant.now(clock).plusSeconds(EXTENDED_COOL_DOWN_SECONDS));
+        assertThat(nodeCoolDownTimestampRef()).hasNullValue();
+        assertThat(node.isObservingCandidate()).isFalse();
+        assertThat(node.isStreamingCandidate()).isTrue();
+    }
+
+    @Test
+    void observingResumesAfterObserverCoolDown() {
+        observerCoolDownTimestampRef().set(Instant.now(clock).minusSeconds(10));
+
+        assertThat(node.isObservingCandidate()).isTrue();
+    }
+
+    @Test
+    void applyObserverCoolDownKeepsLaterCoolDown() {
+        final Instant later = Instant.now(clock).plusSeconds(90);
+        observerCoolDownTimestampRef().set(later);
+
+        node.applyObserverCoolDown();
+
+        assertThat(observerCoolDownTimestampRef()).hasValue(later);
+    }
+
+    @Test
+    void applyObserverCoolDownDoesNothingWhenCoolDownIsZero() {
+        final BlockNodeConnectionConfig bncConfig =
+                configProvider.getConfiguration().getConfigData(BlockNodeConnectionConfig.class);
+        when(bncConfig.extendedNodeCoolDownSeconds()).thenReturn(0);
+
+        node.applyObserverCoolDown();
+
+        assertThat(observerCoolDownTimestampRef()).hasNullValue();
         assertThat(node.isObservingCandidate()).isTrue();
     }
 
@@ -1357,6 +1403,11 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
     @SuppressWarnings("unchecked")
     AtomicReference<Instant> nodeCoolDownTimestampRef() {
         return (AtomicReference<Instant>) nodeCoolDownTimestampRefHandle.get(node);
+    }
+
+    @SuppressWarnings("unchecked")
+    AtomicReference<Instant> observerCoolDownTimestampRef() {
+        return (AtomicReference<Instant>) observerCoolDownTimestampRefHandle.get(node);
     }
 
     @SuppressWarnings("unchecked")

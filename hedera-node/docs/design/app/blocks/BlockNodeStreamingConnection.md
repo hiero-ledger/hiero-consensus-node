@@ -253,7 +253,7 @@ still sending EndStream(`RESET`). Observing connections are closed immediately.
 - **UNINITIALIZED**: Initial state when a connection object is created. The bidi RequestObserver needs to be created.
 - **READY**: The bidi RequestObserver is established, but this connection has not been chosen as the active one (priority-based selection).
 - **ACTIVE**: Connection is active and the Block Stream Worker Thread is sending `PublishStreamRequest`s to the block node through the async bidirectional stream. Only one connection can be ACTIVE at a time.
-- **CLOSING**: The connection is being closed. This is a terminal state where only cleanup operations are permitted. The only request still permitted is the final EndStream sent by the thread that moved the connection to CLOSING (and only if the connection was ACTIVE).
+- **CLOSING**: The connection is being closed. This is a terminal state where only cleanup operations are permitted. The only request still permitted is the final EndStream sent by the thread that moved the connection to CLOSING (and only if the connection's stream was opened, whether or not it became ACTIVE).
 - **CLOSED**: Connection has been fully closed and the pipeline terminated. This is a terminal state. No more requests can be sent and no more responses will be received.
 
 ## State Machine Diagrams

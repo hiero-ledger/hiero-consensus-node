@@ -98,6 +98,11 @@ frequently, but it is scoped to just a specific block node. Depending on the clo
 down period may be used. These periods are configured by `blockNode.basicNodeCoolDownSeconds` and
 `blockNode.extendedNodeCoolDownSeconds`, respectively.
 
+Observing connections count EndOfStream responses separately from the streaming connection. If the observing connections
+to a block node receive more than `blockNode.maxEndOfStreamsAllowed` EndOfStream responses within
+`blockNode.endOfStreamTimeFrame`, the block node is not selected as an observer for `blockNode.extendedNodeCoolDownSeconds`.
+This observer cool down does not stop the block node from being selected for streaming.
+
 Thus, for selecting which block node to connect to, we first read which block nodes are configured in the `block-nodes.json`
 file and then filter out block nodes that are in a cool down. Once a set of candidates nodes is chosen, these nodes are
 grouped by configured priority (lower number = higher priority), and each group is evaluated in ascending priority order.
@@ -196,19 +201,14 @@ sequenceDiagram
     participant Buffer as BlockBufferService
 
     alt shutdown
-      Manager -> Manager: Deactivate connection manager and detach the registered connections (lifecycle ends)
-      Note over Manager: The connection monitor exits after its current pass
+      Manager -> Manager: Deactivate connection manager
+      Note over Manager: The connection monitor exits after its current pass<br/>and closes any connection it is still activating
       Manager -> Manager: Shutdown shared status executor service
-      Manager ->> Conn: Close at the next block boundary
-      Note over Conn: Bounded by blockNode.closeAtBlockBoundaryTimeout<br/>Closes at once if the buffer no longer holds its open block
-      loop over all observing connections
-        Manager ->> Obs: Close connection now
-        Obs ->> Obs: Transition to CLOSING state
-        Obs ->> Obs: Close pipeline
-        Obs ->> Obs: Transition to CLOSED state
-      end
       loop over all block nodes
         Manager ->> Node: Terminate
+        Node ->> Conn: Close at the next block boundary
+        Note over Conn: Bounded by blockNode.closeAtBlockBoundaryTimeout<br/>Closes at once if the buffer no longer holds its open block
+        Node ->> Obs: Close connection now
       end
       Manager -> Manager: Stop configuration watcher
       Manager ->> Buffer: Shutdown (persist the buffer, then clear it)

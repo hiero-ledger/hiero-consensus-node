@@ -33,7 +33,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -87,14 +86,11 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
     private final ConcurrentMap<BlockNode, BlockNodeObservingConnection> activeObservingConnections =
             new ConcurrentHashMap<>();
     /**
-     * Lock held for every write to {@link #activeStreamingConnectionRef}, {@link #activeObservingConnections} and
-     * {@link #activatingStreamers}. Nothing that may call back into this manager is invoked while holding it.
+     * Makes a candidate's close notification atomic with the monitor publishing it, and orders shutdown against the
+     * monitor's checks of {@link #isConnectionManagerActive}. Nothing that may call back into this manager is invoked
+     * while holding it.
      */
     private final Object registrationLock = new Object();
-    /**
-     * Incremented when the manager shuts down, so work begun before the shutdown can tell that it happened.
-     */
-    private final AtomicLong lifecycleGeneration = new AtomicLong();
     /**
      * The streaming connections currently being activated; each is removed by its own close notification. Guarded by
      * {@link #registrationLock}.
@@ -228,24 +224,11 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
      * Gracefully shuts down the connection manager, closing the active connection.
      */
     public void shutdown() {
-        final boolean wasActive;
-        final BlockNodeStreamingConnection streamingConnection;
-        final List<BlockNodeObservingConnection> observingConnections;
         synchronized (registrationLock) {
-            wasActive = isConnectionManagerActive.compareAndSet(true, false);
-            if (wasActive) {
-                lifecycleGeneration.incrementAndGet();
-                streamingConnection = activeStreamingConnectionRef.getAndSet(null);
-                observingConnections = List.copyOf(activeObservingConnections.values());
-                activeObservingConnections.clear();
-            } else {
-                streamingConnection = null;
-                observingConnections = List.of();
+            if (!isConnectionManagerActive.compareAndSet(true, false)) {
+                logger.info("Attempted to shutdown block node connection manager, but it is already shutdown");
+                return;
             }
-        }
-        if (!wasActive) {
-            logger.info("Attempted to shutdown block node connection manager, but it is already shutdown");
-            return;
         }
         logger.info("Shutting down block node connection manager...");
 
@@ -257,17 +240,9 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
         // clear connection monitor thread reference
         connectionMonitorThreadRef.set(null);
 
-        // Asked before the buffer is cleared: the streamer still finishes a completed block, closes at once if the
-        // buffer drops its open block, and closes after blockNode.closeAtBlockBoundaryTimeout at the latest
-        retireStreamingConnection(streamingConnection, CloseReason.SHUTDOWN);
-        for (final BlockNodeObservingConnection observingConnection : observingConnections) {
-            try {
-                observingConnection.close(CloseReason.SHUTDOWN, true, EndStream.Code.RESET);
-            } catch (final Exception e) {
-                logger.warn("{} Failed to close observer - suppressing", observingConnection, e);
-            }
-        }
-
+        // Before the buffer is cleared: each block node closes its observer and asks its streamer to close at the block
+        // boundary (at once if the buffer drops its open block, after blockNode.closeAtBlockBoundaryTimeout at the
+        // latest). A connection the monitor is still activating is closed by the monitor.
         for (final BlockNode node : nodes.values()) {
             node.onTerminate(CloseReason.SHUTDOWN);
         }
@@ -507,12 +482,10 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
             } else if (connection instanceof final BlockNodeObservingConnection observingConnection) {
                 activeObservingConnections.remove(observingConnection.blockNode(), observingConnection);
             }
-
-            // ACKs only start to expire once no registered publisher is left to refresh them
-            if (!hasLivePublisher(streamingEndpoint)) {
-                blockBufferService.notifyBlockNodeDisconnected(streamingEndpoint);
-            }
         }
+
+        // regardless of whether the node is in the local node map, always notify the block buffer of the disconnect
+        blockBufferService.notifyBlockNodeDisconnected(streamingEndpoint);
 
         final BlockNode node = nodes.get(streamingEndpoint);
         if (node == null) {
@@ -521,38 +494,6 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
         } else {
             node.onClose(connection);
         }
-    }
-
-    /**
-     * Checks whether an active connection registered with this manager publishes to the specified endpoint. Requires
-     * the registration lock.
-     *
-     * @param streamingEndpoint the endpoint to check
-     * @return true if a registered or activating connection to the endpoint is active, else false
-     */
-    private boolean hasLivePublisher(@NonNull final BlockNodeEndpoint streamingEndpoint) {
-        if (isActiveOn(activeStreamingConnectionRef.get(), streamingEndpoint)) {
-            return true;
-        }
-        for (final BlockNodeStreamingConnection streamingConnection : activatingStreamers) {
-            if (isActiveOn(streamingConnection, streamingEndpoint)) {
-                return true;
-            }
-        }
-        for (final BlockNodeObservingConnection observingConnection : activeObservingConnections.values()) {
-            if (isActiveOn(observingConnection, streamingEndpoint)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isActiveOn(
-            @Nullable final BlockNodePublisherConnection connection,
-            @NonNull final BlockNodeEndpoint streamingEndpoint) {
-        return connection != null
-                && connection.isActive()
-                && streamingEndpoint.equals(connection.configuration().streamingEndpoint());
     }
 
     /**
@@ -578,16 +519,11 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
      * Task that performs the connectivity checks and any corrective actions for the lifespan of the connection manager.
      */
     class ConnectionMonitorTask implements Runnable {
-        /**
-         * The lifecycle this monitor belongs to; connections it opens after that lifecycle ended are closed.
-         */
-        private final long generation = lifecycleGeneration.get();
-
         @Override
         public void run() {
             while (isConnectionManagerActive.get()) {
                 try {
-                    updateConnectionIfNeeded(generation);
+                    updateConnectionIfNeeded();
                 } catch (final Exception e) {
                     logger.warn("Error caught in connection monitor loop; continuing", e);
                 }
@@ -625,11 +561,8 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
 
     /**
      * Checks if the current state of connectivity is healthy and if not, it will attempt to take corrective actions.
-     *
-     * @param generation the lifecycle generation of the monitor pass; connections it opens after that lifecycle ended
-     *                   are closed instead of registered
      */
-    private void updateConnectionIfNeeded(final long generation) {
+    private void updateConnectionIfNeeded() {
         // record the latest number of active connections
         blockStreamMetrics.recordActiveStreamingConnectionCount(globalActiveStreamingConnectionCount.get());
         blockStreamMetrics.recordActiveObservingConnectionCount(globalActiveObservingConnectionCount.get());
@@ -687,7 +620,7 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
 
             if (changes == MASK_OBSERVERS_CHANGED) {
                 // the only trigger is a lack of observers, so just handle that
-                updated |= refreshObservingConnections(generation);
+                updated |= refreshObservingConnections();
             } else {
                 /*
                 There are other triggers aside from too few observers. In this case, refresh everything - streaming and
@@ -702,9 +635,8 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
                  */
 
                 final boolean forceStreamingUpdate = (changes & MASK_NO_ACTIVE_CONNECTION) != 0;
-                updated |= selectNewStreamingBlockNode(
-                        forceStreamingUpdate, criteria, closeReason, activeConnection, generation);
-                updated |= refreshObservingConnections(generation);
+                updated |= selectNewStreamingBlockNode(forceStreamingUpdate, criteria, closeReason, activeConnection);
+                updated |= refreshObservingConnections();
             }
 
             if (updated) {
@@ -1003,10 +935,9 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
     /**
      * Refreshes the set of observing connections.
      *
-     * @param generation the lifecycle generation of the monitor pass making this call
      * @return true if the observing connections were updated, else false
      */
-    private boolean refreshObservingConnections(final long generation) {
+    private boolean refreshObservingConnections() {
         final int numAcksRequired = bufferConfig().minAcksRequiredPerBlock();
         final int activeObserverCount = activeObservingConnections.size();
         if (numAcksRequired == 1) {
@@ -1088,7 +1019,7 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
                 .map(BlockNodeResult::node)
                 .toList();
 
-        return maybeUpdateObservingConnections(rankedBlockNodes, numAcksRequired, generation).updated;
+        return maybeUpdateObservingConnections(rankedBlockNodes, numAcksRequired).updated;
     }
 
     /**
@@ -1136,21 +1067,12 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
             return new ObservingConnectionsUpdateResult(false, Set.of(), activeObservingConnections.keySet(), Set.of());
         }
 
-        final List<Map.Entry<BlockNode, BlockNodeObservingConnection>> entriesToPrune = new ArrayList<>();
-        synchronized (registrationLock) {
-            for (final Map.Entry<BlockNode, BlockNodeObservingConnection> entry :
-                    activeObservingConnections.entrySet()) {
-                if (entriesToPrune.size() == numToPrune) {
-                    break;
-                }
-                if (activeObservingConnections.remove(entry.getKey(), entry.getValue())) {
-                    entriesToPrune.add(Map.entry(entry.getKey(), entry.getValue()));
-                }
-            }
-        }
-
+        final Iterator<Map.Entry<BlockNode, BlockNodeObservingConnection>> it =
+                activeObservingConnections.entrySet().iterator();
         final Set<BlockNode> prunedObservers = new HashSet<>();
-        for (final Map.Entry<BlockNode, BlockNodeObservingConnection> entry : entriesToPrune) {
+
+        while (it.hasNext()) {
+            final Map.Entry<BlockNode, BlockNodeObservingConnection> entry = it.next();
             final BlockNode node = entry.getKey();
             final BlockNodeObservingConnection connection = entry.getValue();
             final BlockNodeEndpoint streamingEndpoint = node.configuration().streamingEndpoint();
@@ -1161,7 +1083,12 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
                 // suppress any failures on close
                 logger.debug("{} Failed to close observer - suppressing", connection, e);
             } finally {
+                it.remove();
                 prunedObservers.add(node);
+            }
+
+            if (numToPrune == prunedObservers.size()) {
+                break;
             }
         }
 
@@ -1173,11 +1100,10 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
      *
      * @param rankedNodes the available block nodes to observe, in order of preference
      * @param numObserversWanted the number of observing connection desired
-     * @param generation the lifecycle generation of the monitor pass making this call
      * @return result of the update attempt
      */
     private ObservingConnectionsUpdateResult maybeUpdateObservingConnections(
-            @NonNull final List<BlockNode> rankedNodes, final int numObserversWanted, final long generation) {
+            @NonNull final List<BlockNode> rankedNodes, final int numObserversWanted) {
         if (numObserversWanted < 1) {
             return new ObservingConnectionsUpdateResult(false, Set.of(), activeObservingConnections.keySet(), Set.of());
         }
@@ -1208,8 +1134,8 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
         }
 
         if (numObserversWanted != observers.size()) {
-            // once the lifecycle ends every further candidate would be opened only to be closed again
-            while (nodesIt.hasNext() && lifecycleGeneration.get() == generation) {
+            // after shutdown every further candidate would be opened only to be closed again
+            while (nodesIt.hasNext() && isConnectionManagerActive.get()) {
                 final BlockNode node = nodesIt.next();
                 if (activeObservingConnections.containsKey(node)) {
                     // this block node is already acting as an observer so we don't need to do anything else
@@ -1217,7 +1143,7 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
                     existingObservers.add(node);
                 } else {
                     // found a new observer block node to connect to
-                    if (tryNewObservingConnection(node, generation)) {
+                    if (tryNewObservingConnection(node)) {
                         observers.add(node);
                         newObservers.add(node);
                         updated = true;
@@ -1230,7 +1156,7 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
             }
         }
 
-        if (lifecycleGeneration.get() != generation) {
+        if (!isConnectionManagerActive.get()) {
             // shutdown already closed the registered observers, so there is nothing left to prune or count
             return new ObservingConnectionsUpdateResult(updated, newObservers, existingObservers, Set.of());
         }
@@ -1238,27 +1164,25 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
         final Set<BlockNode> prunedObservers = new HashSet<>();
 
         // shutdown any observers not known during this iteration
-        final List<Map.Entry<BlockNode, BlockNodeObservingConnection>> obsoleteEntries = new ArrayList<>();
-        synchronized (registrationLock) {
-            for (final Map.Entry<BlockNode, BlockNodeObservingConnection> entry :
-                    activeObservingConnections.entrySet()) {
-                if (!observers.contains(entry.getKey())
-                        && activeObservingConnections.remove(entry.getKey(), entry.getValue())) {
-                    obsoleteEntries.add(Map.entry(entry.getKey(), entry.getValue()));
+        final Iterator<Map.Entry<BlockNode, BlockNodeObservingConnection>> obsIt =
+                activeObservingConnections.entrySet().iterator();
+        while (obsIt.hasNext()) {
+            final Map.Entry<BlockNode, BlockNodeObservingConnection> entry = obsIt.next();
+            final BlockNode node = entry.getKey();
+
+            if (!observers.contains(node)) {
+                // found an "old" observer that isn't needed - close it
+                final BlockNodeObservingConnection connection = entry.getValue();
+                try {
+                    connection.close(CloseReason.NEW_CONNECTION, true, EndStream.Code.RESET);
+                } catch (final Exception e) {
+                    // suppress any failures on close
+                    logger.debug("{} Failed to close observer - suppressing", connection, e);
+                } finally {
+                    updated = true;
+                    prunedObservers.add(node);
+                    obsIt.remove();
                 }
-            }
-        }
-        for (final Map.Entry<BlockNode, BlockNodeObservingConnection> entry : obsoleteEntries) {
-            // found an "old" observer that isn't needed - close it
-            final BlockNodeObservingConnection connection = entry.getValue();
-            try {
-                connection.close(CloseReason.NEW_CONNECTION, true, EndStream.Code.RESET);
-            } catch (final Exception e) {
-                // suppress any failures on close
-                logger.debug("{} Failed to close observer - suppressing", connection, e);
-            } finally {
-                updated = true;
-                prunedObservers.add(entry.getKey());
             }
         }
 
@@ -1292,14 +1216,12 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
      * @param streamingNode the block node to stream to
      * @param closeReason the close reason to assign to the existing streaming connection - if one exists
      * @param activeConnection the active connection being replaced
-     * @param generation the lifecycle generation of the monitor pass making this call
      * @return true if a new streaming connection was established, else false
      */
     private boolean tryUpdateNewStreamingConnection(
             @NonNull final BlockNode streamingNode,
             @NonNull final CloseReason closeReason,
-            @Nullable final BlockNodeStreamingConnection activeConnection,
-            final long generation) {
+            @Nullable final BlockNodeStreamingConnection activeConnection) {
         final BlockNodeEndpoint endpoint = streamingNode.configuration().streamingEndpoint();
         logger.info(
                 "Selected new block node for streaming: {}:{} (wantedBlock: {})",
@@ -1330,19 +1252,26 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
 
         final boolean lifecycleEndedWhileOpening;
         synchronized (registrationLock) {
-            lifecycleEndedWhileOpening = lifecycleGeneration.get() != generation;
+            lifecycleEndedWhileOpening = !isConnectionManagerActive.get();
             if (!lifecycleEndedWhileOpening) {
                 activatingStreamers.add(newConnection);
             }
         }
         if (lifecycleEndedWhileOpening) {
-            // the lifecycle of this pass has ended, so nothing else would close this connection
+            // the manager shut down while this connection was opening, so nothing else would close it
             newConnection.close(CloseReason.SHUTDOWN, true, EndStream.Code.RESET);
             return false;
         }
 
         try {
             newConnection.updateConnectionState(ConnectionState.ACTIVE);
+        } catch (final IllegalConnectionStateTransition e) {
+            // already closed (e.g. by a stream error), so there is nothing to activate
+            synchronized (registrationLock) {
+                activatingStreamers.remove(newConnection);
+            }
+            logger.debug("{} Streaming connection was closed before it could be activated", newConnection);
+            return false;
         } catch (final Exception e) {
             synchronized (registrationLock) {
                 activatingStreamers.remove(newConnection);
@@ -1359,7 +1288,7 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
         BlockNodeStreamingConnection displacedConnection = null;
         BlockNodeObservingConnection observingConnection = null;
         synchronized (registrationLock) {
-            lifecycleEnded = lifecycleGeneration.get() != generation;
+            lifecycleEnded = !isConnectionManagerActive.get();
             final ConnectionState stateAfterActivation = newConnection.currentState();
             // a close that has started but not yet notified this manager also keeps the current streamer in place
             closedDuringActivation = !activatingStreamers.remove(newConnection)
@@ -1372,7 +1301,7 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
         }
 
         if (lifecycleEnded) {
-            // shutdown did not see this connection, so it must be closed here
+            // shutdown may have terminated the block node before this connection registered with it
             newConnection.close(CloseReason.SHUTDOWN, true, EndStream.Code.RESET);
             return false;
         } else if (closedDuringActivation) {
@@ -1424,10 +1353,9 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
      * Attempts to create a new observing connection to the specified block node.
      *
      * @param node the block node to create an observing connection to
-     * @param generation the lifecycle generation of the monitor pass making this call
      * @return true if the observing connection was successfully established, else false
      */
-    private boolean tryNewObservingConnection(@NonNull final BlockNode node, final long generation) {
+    private boolean tryNewObservingConnection(@NonNull final BlockNode node) {
         final BlockNodeEndpoint endpoint = node.configuration().streamingEndpoint();
         logger.info("Selected new block node for observing: {}:{}", endpoint.host(), endpoint.port());
 
@@ -1453,13 +1381,13 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
         final boolean lifecycleEnded;
         BlockNodeObservingConnection oldConnection = null;
         synchronized (registrationLock) {
-            lifecycleEnded = lifecycleGeneration.get() != generation;
+            lifecycleEnded = !isConnectionManagerActive.get();
             if (!lifecycleEnded) {
                 oldConnection = activeObservingConnections.put(node, newConnection);
             }
         }
         if (lifecycleEnded) {
-            // the lifecycle of this pass has ended, so nothing else would close this connection
+            // the manager shut down while this connection was opening, so nothing else would close it
             newConnection.close(CloseReason.SHUTDOWN, true, EndStream.Code.RESET);
             return false;
         }
@@ -1483,6 +1411,12 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
             // depending on the failure we may or may not be able to send an EndStream message, so err on the side of
             // caution and pass in an EndStream code so we attempt to send it if possible
             newConnection.close(CloseReason.INTERNAL_ERROR, true, EndStream.Code.ERROR);
+            wasSuccessful = false;
+        }
+
+        if (wasSuccessful && !isConnectionManagerActive.get()) {
+            // shutdown may have terminated the block node before this observer registered with it
+            newConnection.close(CloseReason.SHUTDOWN, true, EndStream.Code.RESET);
             wasSuccessful = false;
         }
 
@@ -1719,14 +1653,12 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
      * @param force if true, a new block node will be selected regardless if a cool down is in place
      * @param closeReason if there is an active connection and a switch is performed, this reason will be applied to
      *                    the active connection for the reason why the switch was required
-     * @param generation the lifecycle generation of the monitor pass making this call
      */
     private boolean selectNewStreamingBlockNode(
             final boolean force,
             @NonNull final BlockNodeConnectionManager.NodeSelectionCriteria criteria,
             @NonNull final CloseReason closeReason,
-            @Nullable final BlockNodeStreamingConnection activeConnection,
-            final long generation) {
+            @Nullable final BlockNodeStreamingConnection activeConnection) {
         requireNonNull(criteria, "Selection criteria is required");
         pruneNodes();
 
@@ -1798,7 +1730,7 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
             return false;
         }
 
-        return tryUpdateNewStreamingConnection(selectedNode, closeReason, activeConnection, generation);
+        return tryUpdateNewStreamingConnection(selectedNode, closeReason, activeConnection);
     }
 
     /**

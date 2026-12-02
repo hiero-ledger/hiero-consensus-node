@@ -568,6 +568,8 @@ public class BlockNodePublisherConnectionTest extends BlockNodeCommunicationTest
         try {
             assertThatThrownBy(connection::initialize).hasCauseInstanceOf(TimeoutException.class);
         } finally {
+            // the manager closes a connection whose initialize() failed; here before the opener finishes
+            connection.close(CloseReason.INTERNAL_ERROR, true, null);
             releaseFactory.countDown();
             assertThat(openingThread.get().join(Duration.ofSeconds(5))).isTrue();
         }
@@ -579,7 +581,7 @@ public class BlockNodePublisherConnectionTest extends BlockNodeCommunicationTest
     }
 
     @Test
-    void interruptedInitializeAbandonsAttemptAndClosesLateClient() throws Exception {
+    void interruptedInitializeThenCloseClosesLateClient() throws Exception {
         final CountDownLatch factoryEntered = new CountDownLatch(1);
         final CountDownLatch releaseFactory = new CountDownLatch(1);
         final AtomicReference<Thread> openingThread = new AtomicReference<>();
@@ -610,12 +612,14 @@ public class BlockNodePublisherConnectionTest extends BlockNodeCommunicationTest
         } finally {
             // clear the restored flag so the joins below do not fail
             interruptRestored = Thread.interrupted();
+            // the manager closes a connection whose initialize() failed; here before the opener finishes
+            connection.close(CloseReason.INTERNAL_ERROR, true, null);
             releaseFactory.countDown();
             assertThat(openingThread.get().join(Duration.ofSeconds(5))).isTrue();
         }
 
         assertThat(interruptRestored).isTrue();
-        assertThat(connection.currentState()).isEqualTo(ConnectionState.UNINITIALIZED);
+        assertThat(connection.currentState()).isEqualTo(ConnectionState.CLOSED);
         verify(future).cancel(true);
         verify(publishBytesClient).close();
         verify(publishBytesClient, times(0)).publishBlockStream(connection);

@@ -33,6 +33,12 @@ public class BlockNodeStats {
     private final Queue<Instant> endOfStreamTimestamps = new ConcurrentLinkedQueue<>();
 
     /**
+     * Queue for tracking timestamps of EndOfStream responses received on observing connections, counted apart from
+     * the streaming connection's so that observers never use up its limit.
+     */
+    private final Queue<Instant> observerEndOfStreamTimestamps = new ConcurrentLinkedQueue<>();
+
+    /**
      * Queue for tracking BehindPublisher response timestamps for rate limiting.
      */
     private final Queue<Instant> behindPublisherTimestamps = new ConcurrentLinkedQueue<>();
@@ -63,6 +69,15 @@ public class BlockNodeStats {
     }
 
     /**
+     * Returns the current count of EndOfStream events tracked for observing connections.
+     *
+     * @return the number of EndOfStream events received on observing connections currently tracked
+     */
+    public int getObserverEndOfStreamCount() {
+        return observerEndOfStreamTimestamps.size();
+    }
+
+    /**
      * Returns the current count of BehindPublisher events tracked.
      *
      * @return the number of BehindPublisher events currently tracked
@@ -82,26 +97,22 @@ public class BlockNodeStats {
      */
     public boolean addEndOfStreamAndCheckLimit(
             @NonNull final Instant timestamp, final int maxAllowed, @NonNull final Duration timeFrame) {
-        requireNonNull(timestamp, "timestamp must not be null");
-        requireNonNull(timeFrame, "timeFrame must not be null");
+        return addAndCheckLimit(endOfStreamTimestamps, timestamp, maxAllowed, timeFrame);
+    }
 
-        // Add the current timestamp to the queue
-        endOfStreamTimestamps.add(timestamp);
-
-        final Instant now = Instant.now();
-        final Instant cutoff = now.minus(timeFrame);
-
-        // Remove expired timestamps
-        final Iterator<Instant> it = endOfStreamTimestamps.iterator();
-        while (it.hasNext()) {
-            final Instant endOfStreamTimestamp = it.next();
-            if (endOfStreamTimestamp.isBefore(cutoff)) {
-                it.remove();
-            } else {
-                break;
-            }
-        }
-        return endOfStreamTimestamps.size() > maxAllowed;
+    /**
+     * Adds a new timestamp of an EndOfStream response received on an observing connection, prunes any old timestamps
+     * that are outside the time window, and then checks if the number of these events exceeds the configured maximum.
+     * These events are counted apart from {@link #addEndOfStreamAndCheckLimit(Instant, int, Duration)}.
+     *
+     * @param timestamp the timestamp of the last EndOfStream response received on an observing connection
+     * @param maxAllowed the maximum number of EndOfStream responses allowed in the time window
+     * @param timeFrame the time window for counting EndOfStream responses
+     * @return true if the number of EndOfStream responses exceeds the maximum, otherwise false
+     */
+    public boolean addObserverEndOfStreamAndCheckLimit(
+            @NonNull final Instant timestamp, final int maxAllowed, @NonNull final Duration timeFrame) {
+        return addAndCheckLimit(observerEndOfStreamTimestamps, timestamp, maxAllowed, timeFrame);
     }
 
     /**
@@ -115,26 +126,44 @@ public class BlockNodeStats {
      */
     public boolean addBehindPublisherAndCheckLimit(
             @NonNull final Instant timestamp, final int maxAllowed, @NonNull final Duration timeFrame) {
+        return addAndCheckLimit(behindPublisherTimestamps, timestamp, maxAllowed, timeFrame);
+    }
+
+    /**
+     * Adds the timestamp to the specified sliding window, prunes the timestamps that are outside the time window, and
+     * then checks if the number of events in the window exceeds the maximum.
+     *
+     * @param timestamps the sliding window to add the timestamp to
+     * @param timestamp the timestamp of the event
+     * @param maxAllowed the maximum number of events allowed in the time window
+     * @param timeFrame the time window for counting events
+     * @return true if the number of events exceeds the maximum, otherwise false
+     */
+    private static boolean addAndCheckLimit(
+            @NonNull final Queue<Instant> timestamps,
+            @NonNull final Instant timestamp,
+            final int maxAllowed,
+            @NonNull final Duration timeFrame) {
         requireNonNull(timestamp, "timestamp must not be null");
         requireNonNull(timeFrame, "timeFrame must not be null");
 
         // Add the current timestamp to the queue
-        behindPublisherTimestamps.add(timestamp);
+        timestamps.add(timestamp);
 
         final Instant now = Instant.now();
         final Instant cutoff = now.minus(timeFrame);
 
         // Remove expired timestamps
-        final Iterator<Instant> it = behindPublisherTimestamps.iterator();
+        final Iterator<Instant> it = timestamps.iterator();
         while (it.hasNext()) {
-            final Instant behindPublisherTimestamp = it.next();
-            if (behindPublisherTimestamp.isBefore(cutoff)) {
+            final Instant eventTimestamp = it.next();
+            if (eventTimestamp.isBefore(cutoff)) {
                 it.remove();
             } else {
                 break;
             }
         }
-        return behindPublisherTimestamps.size() > maxAllowed;
+        return timestamps.size() > maxAllowed;
     }
 
     /**

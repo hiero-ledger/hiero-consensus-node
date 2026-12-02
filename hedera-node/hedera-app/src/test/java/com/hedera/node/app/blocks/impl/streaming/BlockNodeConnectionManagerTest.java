@@ -73,7 +73,6 @@ import java.util.concurrent.Future.State;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import org.apache.logging.log4j.LogManager;
@@ -100,7 +99,6 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
     private static final VarHandle connectionMonitorThreadRefHandle;
     private static final VarHandle activeObservingConnectionsHandle;
     private static final VarHandle idealObserversLastAttemptTimestampRefHandle;
-    private static final VarHandle lifecycleGenerationHandle;
     private static final VarHandle activatingStreamersHandle;
 
     private static final VarHandle retrieveBlockNodeStatusTask_svcConnectionHandle;
@@ -146,7 +144,6 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
                     lookup.findVarHandle(cls, "activeObservingConnections", ConcurrentMap.class);
             idealObserversLastAttemptTimestampRefHandle =
                     lookup.findVarHandle(cls, "idealObserversLastAttemptTimestampRef", AtomicReference.class);
-            lifecycleGenerationHandle = lookup.findVarHandle(cls, "lifecycleGeneration", AtomicLong.class);
             activatingStreamersHandle = lookup.findVarHandle(cls, "activatingStreamers", Set.class);
 
             retrieveBlockNodeStatusTask_svcConnectionHandle = lookup.findVarHandle(
@@ -189,8 +186,7 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
                     boolean.class,
                     NodeSelectionCriteria.class,
                     CloseReason.class,
-                    BlockNodeStreamingConnection.class,
-                    long.class);
+                    BlockNodeStreamingConnection.class);
             selectNewStreamingBlockNode.setAccessible(true);
             selectNewStreamingBlockNodeHandle = lookup.unreflect(selectNewStreamingBlockNode);
 
@@ -198,7 +194,7 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
             pruneNodes.setAccessible(true);
             pruneNodesHandle = lookup.unreflect(pruneNodes);
 
-            final Method updateConnectionIfNeeded = cls.getDeclaredMethod("updateConnectionIfNeeded", long.class);
+            final Method updateConnectionIfNeeded = cls.getDeclaredMethod("updateConnectionIfNeeded");
             updateConnectionIfNeeded.setAccessible(true);
             updateConnectionIfNeededHandle = lookup.unreflect(updateConnectionIfNeeded);
 
@@ -216,7 +212,7 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
             sortBlockNodesHandle = lookup.unreflect(sortBlockNodes);
 
             final Method tryNewObservingConnection =
-                    cls.getDeclaredMethod("tryNewObservingConnection", BlockNode.class, long.class);
+                    cls.getDeclaredMethod("tryNewObservingConnection", BlockNode.class);
             tryNewObservingConnection.setAccessible(true);
             tryNewObservingConnectionHandle = lookup.unreflect(tryNewObservingConnection);
 
@@ -224,17 +220,16 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
                     "tryUpdateNewStreamingConnection",
                     BlockNode.class,
                     CloseReason.class,
-                    BlockNodeStreamingConnection.class,
-                    long.class);
+                    BlockNodeStreamingConnection.class);
             tryUpdateNewStreamingConnection.setAccessible(true);
             tryUpdateNewStreamingConnectionHandle = lookup.unreflect(tryUpdateNewStreamingConnection);
 
             final Method maybeUpdateObservingConnection =
-                    cls.getDeclaredMethod("maybeUpdateObservingConnections", List.class, int.class, long.class);
+                    cls.getDeclaredMethod("maybeUpdateObservingConnections", List.class, int.class);
             maybeUpdateObservingConnection.setAccessible(true);
             maybeUpdateObservingConnectionsHandle = lookup.unreflect(maybeUpdateObservingConnection);
 
-            final Method refreshObservingConnections = cls.getDeclaredMethod("refreshObservingConnections", long.class);
+            final Method refreshObservingConnections = cls.getDeclaredMethod("refreshObservingConnections");
             refreshObservingConnections.setAccessible(true);
             refreshObservingConnectionsHandle = lookup.unreflect(refreshObservingConnections);
 
@@ -2297,8 +2292,6 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
 
     @Test
     void testShutdown() {
-        final BlockNodeStreamingConnection connection = mock(BlockNodeStreamingConnection.class);
-        activeStreamingConnectionRef().set(connection);
         isConnectionManagerActive().set(true);
         final Thread monitorThread = mock(Thread.class);
         connectionMonitorThreadRef().set(monitorThread);
@@ -2307,13 +2300,12 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
 
         connectionManager.shutdown();
 
-        assertThat(activeStreamingConnectionRef()).hasNullValue();
         assertThat(isConnectionManagerActive()).isFalse();
+        assertThat(connectionManager.hasActiveStreamingConnection()).isFalse();
         assertThat(connectionMonitorThreadRef()).hasNullValue();
 
-        // the buffer is cleared last, after the publishers were asked to close
-        final InOrder inOrder = inOrder(connection, node, blockNodeConfigService, bufferService);
-        inOrder.verify(connection).closeAtBlockBoundary(CloseReason.SHUTDOWN);
+        // the buffer is cleared last, after the block nodes closed their connections
+        final InOrder inOrder = inOrder(node, blockNodeConfigService, bufferService);
         inOrder.verify(node).onTerminate(CloseReason.SHUTDOWN);
         inOrder.verify(blockNodeConfigService).shutdown();
         inOrder.verify(bufferService).shutdown();
@@ -3965,25 +3957,6 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
     }
 
     @Test
-    void closingObserverDoesNotExpireAcknowledgementsOfItsReplacementStreamer() {
-        final BlockNode node = mockBlockNode("localhost", 8080, 1);
-        final BlockNodeConfiguration config = node.configuration();
-        final BlockNodeStreamingConnection streamer = mock(BlockNodeStreamingConnection.class);
-        when(streamer.configuration()).thenReturn(config);
-        when(streamer.isActive()).thenReturn(true);
-        activeStreamingConnectionRef().set(streamer);
-        final BlockNodeObservingConnection observer = mock(BlockNodeObservingConnection.class);
-        when(observer.blockNode()).thenReturn(node);
-        when(observer.configuration()).thenReturn(config);
-        activeObservingConnections().put(node, observer);
-
-        connectionManager.notifyConnectionClosed(observer);
-
-        assertThat(activeObservingConnections()).isEmpty();
-        verify(bufferService, never()).notifyBlockNodeDisconnected(config.streamingEndpoint());
-    }
-
-    @Test
     void revivesTerminatedNodeReAddedWithSameConfiguration() throws Throwable {
         final BlockNodeConfiguration configA = newBlockNodeConfig("localhost", 8080, 1);
         final BlockNodeConfiguration configB = newBlockNodeConfig("localhost", 8081, 1);
@@ -4057,58 +4030,54 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
             verify(candidate).close(eq(CloseReason.SHUTDOWN), anyBoolean(), any());
         }
 
-        assertThat(activeStreamingConnectionRef()).hasNullValue();
-        verify(existing).closeAtBlockBoundary(CloseReason.SHUTDOWN);
-        verifyNoMoreInteractions(existing);
+        // the candidate is not published; the existing streamer is closed by its block node, not retired here
+        assertThat(activeStreamingConnectionRef()).hasValue(existing);
+        assertThat(connectionManager.hasActiveStreamingConnection()).isFalse();
+        verifyNoInteractions(existing);
     }
 
     @Test
     void shutdownAsksStreamerToCloseBeforeStoppingBuffer() {
         isConnectionManagerActive().set(true);
+        final BlockNodeConfiguration config = newBlockNodeConfig("localhost", 8081, 1);
+        final BlockNode node =
+                new BlockNode(configProvider, config, new AtomicInteger(), new AtomicInteger(), new BlockNodeStats());
+        blockNodes().put(config.streamingEndpoint(), node);
         final BlockNodeStreamingConnection streamer = mock(BlockNodeStreamingConnection.class);
-        activeStreamingConnectionRef().set(streamer);
-        final BlockNode node = mockBlockNode("localhost", 8081, 1);
+        when(streamer.configuration()).thenReturn(config);
+        when(streamer.connectionId()).thenReturn(new ConnectionId(NODE_ID, ConnectionType.BLOCK_STREAMING, 1));
+        node.onActive(streamer);
         final BlockNodeObservingConnection observer = mock(BlockNodeObservingConnection.class);
-        activeObservingConnections().put(node, observer);
+        when(observer.configuration()).thenReturn(config);
+        when(observer.connectionId()).thenReturn(new ConnectionId(NODE_ID, ConnectionType.ACK_OBSERVING, 2));
+        node.onActive(observer);
 
         connectionManager.shutdown();
 
+        // each block node closes its own connections, before the buffer is cleared
         final InOrder inOrder = inOrder(streamer, observer, bufferService);
         inOrder.verify(streamer).closeAtBlockBoundary(CloseReason.SHUTDOWN);
         inOrder.verify(observer).close(CloseReason.SHUTDOWN, true, EndStream.Code.RESET);
         inOrder.verify(bufferService).shutdown();
-        assertThat(activeStreamingConnectionRef()).hasNullValue();
-        assertThat(activeObservingConnections()).isEmpty();
     }
 
     @Test
-    void failedCandidateOnObservedNodeDoesNotExpireAcks() throws Throwable {
+    void observerActivatedDuringShutdownIsClosed() throws Throwable {
         final BlockNode node = mockBlockNode("localhost", 8080, 1);
-        final BlockNodeConfiguration config = node.configuration();
-        final BlockNodeObservingConnection observer = mock(BlockNodeObservingConnection.class);
-        when(observer.isActive()).thenReturn(true);
-        when(observer.configuration()).thenReturn(config);
-        activeObservingConnections().put(node, observer);
 
-        try (final MockedConstruction<BlockNodeStreamingConnection> ignored =
-                mockConstruction(BlockNodeStreamingConnection.class, (candidate, _) -> {
-                    when(candidate.configuration()).thenReturn(config);
-                    doThrow(new RuntimeException("connect failed"))
-                            .when(candidate)
-                            .initialize();
-                    doAnswer(_ -> {
-                                connectionManager.notifyConnectionClosed(candidate);
-                                return null;
-                            })
-                            .when(candidate)
-                            .close(any(), anyBoolean(), any());
-                })) {
-            assertThat(invoke_tryUpdateNewStreamingConnection(node, CloseReason.UNKNOWN, null))
-                    .isFalse();
+        try (final MockedConstruction<BlockNodeObservingConnection> observers = mockConstruction(
+                BlockNodeObservingConnection.class,
+                (observer, _) -> doAnswer(_ -> {
+                            // shutdown terminates the block nodes before this observer is registered with its node
+                            connectionManager.shutdown();
+                            return null;
+                        })
+                        .when(observer)
+                        .updateConnectionState(ConnectionState.ACTIVE))) {
+            assertThat(invoke_tryNewObservingConnection(node)).isFalse();
+
+            verify(observers.constructed().getFirst()).close(CloseReason.SHUTDOWN, true, EndStream.Code.RESET);
         }
-
-        assertThat(activeObservingConnections()).containsEntry(node, observer);
-        verify(bufferService, never()).notifyBlockNodeDisconnected(config.streamingEndpoint());
     }
 
     @Test
@@ -4116,10 +4085,7 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
         final BlockNode node = mockBlockNode("localhost", 8080, 1);
         final BlockNodeStreamingConnection existing = mock(BlockNodeStreamingConnection.class);
         activeStreamingConnectionRef().set(existing);
-        final IllegalConnectionStateTransition failure = new IllegalConnectionStateTransition(
-                new ConnectionId(NODE_ID, ConnectionType.BLOCK_STREAMING, 1),
-                ConnectionState.CLOSED,
-                ConnectionState.ACTIVE);
+        final RuntimeException failure = new RuntimeException("activation failed");
 
         try (final MockedConstruction<BlockNodeStreamingConnection> candidates =
                 mockConstruction(BlockNodeStreamingConnection.class, (candidate, _) -> {
@@ -4138,23 +4104,27 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
     }
 
     @Test
-    void pruneRemovesObserversByIdentity() throws Throwable {
+    void streamerClosedBeforeActivationIsNotACreateFailure() throws Throwable {
         final BlockNode node = mockBlockNode("localhost", 8080, 1);
-        final BlockNodeObservingConnection pruned = mock(BlockNodeObservingConnection.class);
-        final BlockNodeObservingConnection replacement = mock(BlockNodeObservingConnection.class);
-        doAnswer(_ -> {
-                    activeObservingConnections().put(node, replacement);
-                    return null;
-                })
-                .when(pruned)
-                .close(CloseReason.OBSOLETE, true, EndStream.Code.RESET);
-        activeObservingConnections().put(node, pruned);
+        final BlockNodeStreamingConnection existing = mock(BlockNodeStreamingConnection.class);
+        activeStreamingConnectionRef().set(existing);
+        final IllegalConnectionStateTransition closed = new IllegalConnectionStateTransition(
+                new ConnectionId(NODE_ID, ConnectionType.BLOCK_STREAMING, 1),
+                ConnectionState.CLOSED,
+                ConnectionState.ACTIVE);
 
-        final ObservingConnectionsUpdateResult result = invoke_pruneExcessObservers(1);
+        try (final MockedConstruction<BlockNodeStreamingConnection> candidates = mockConstruction(
+                BlockNodeStreamingConnection.class,
+                (candidate, _) -> doThrow(closed).when(candidate).updateConnectionState(ConnectionState.ACTIVE))) {
+            assertThat(invoke_tryUpdateNewStreamingConnection(node, CloseReason.HIGHER_PRIORITY_FOUND, existing))
+                    .isFalse();
+            verify(candidates.constructed().getFirst(), never()).close(any(), anyBoolean(), any());
+        }
 
-        assertThat(result.prunedObservers()).containsExactly(node);
-        assertThat(activeObservingConnections()).containsEntry(node, replacement);
-        verifyNoInteractions(replacement);
+        assertThat(activeStreamingConnectionRef()).hasValue(existing);
+        verify(existing, never()).closeAtBlockBoundary(any());
+        verify(metrics, never()).recordConnectionCreateFailure(any());
+        assertThat(activatingStreamers()).isEmpty();
     }
 
     @Test
@@ -4192,74 +4162,6 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
     }
 
     @Test
-    void closingStreamerExpiresAcksWhenOnlyAnotherEndpointIsObserved() {
-        final BlockNodeConfiguration streamerConfig = newBlockNodeConfig("localhost", 8080, 1);
-        final BlockNodeStreamingConnection streamer = mock(BlockNodeStreamingConnection.class);
-        when(streamer.configuration()).thenReturn(streamerConfig);
-        activeStreamingConnectionRef().set(streamer);
-        final BlockNode observedNode = mockBlockNode("localhost", 8081, 1);
-        final BlockNodeConfiguration observedConfig = observedNode.configuration();
-        final BlockNodeObservingConnection observer = mock(BlockNodeObservingConnection.class);
-        when(observer.isActive()).thenReturn(true);
-        when(observer.configuration()).thenReturn(observedConfig);
-        activeObservingConnections().put(observedNode, observer);
-
-        connectionManager.notifyConnectionClosed(streamer);
-
-        assertThat(activeStreamingConnectionRef()).hasNullValue();
-        verify(bufferService).notifyBlockNodeDisconnected(streamerConfig.streamingEndpoint());
-    }
-
-    @Test
-    void closingObserverExpiresAcksWhenStreamerOnSameEndpointIsNotActive() {
-        final BlockNode node = mockBlockNode("localhost", 8080, 1);
-        final BlockNodeConfiguration config = node.configuration();
-        final BlockNodeStreamingConnection streamer = mock(BlockNodeStreamingConnection.class);
-        when(streamer.isActive()).thenReturn(false);
-        lenient().when(streamer.configuration()).thenReturn(config);
-        activeStreamingConnectionRef().set(streamer);
-        final BlockNodeObservingConnection observer = mock(BlockNodeObservingConnection.class);
-        when(observer.blockNode()).thenReturn(node);
-        when(observer.configuration()).thenReturn(config);
-        activeObservingConnections().put(node, observer);
-
-        connectionManager.notifyConnectionClosed(observer);
-
-        assertThat(activeObservingConnections()).isEmpty();
-        verify(bufferService).notifyBlockNodeDisconnected(config.streamingEndpoint());
-    }
-
-    @Test
-    void closingObserverDoesNotExpireAcksOfStreamerBeingActivated() throws Throwable {
-        final BlockNode node = mockBlockNode("localhost", 8080, 1);
-        final BlockNodeConfiguration config = node.configuration();
-        final BlockNodeObservingConnection observer = mock(BlockNodeObservingConnection.class);
-        when(observer.blockNode()).thenReturn(node);
-        when(observer.configuration()).thenReturn(config);
-        activeObservingConnections().put(node, observer);
-
-        try (final MockedConstruction<BlockNodeStreamingConnection> candidates =
-                mockConstruction(BlockNodeStreamingConnection.class, (candidate, _) -> {
-                    when(candidate.configuration()).thenReturn(config);
-                    when(candidate.isActive()).thenReturn(true);
-                    doAnswer(_ -> {
-                                connectionManager.notifyConnectionClosed(observer);
-                                return null;
-                            })
-                            .when(candidate)
-                            .updateConnectionState(ConnectionState.ACTIVE);
-                })) {
-            assertThat(invoke_tryUpdateNewStreamingConnection(node, CloseReason.UNKNOWN, null))
-                    .isTrue();
-            assertThat(activeStreamingConnectionRef())
-                    .hasValue(candidates.constructed().getFirst());
-        }
-
-        assertThat(activeObservingConnections()).isEmpty();
-        verify(bufferService, never()).notifyBlockNodeDisconnected(config.streamingEndpoint());
-    }
-
-    @Test
     void failedRetirementStillClosesPromotedObserver() throws Throwable {
         final BlockNode node = mockBlockNode("localhost", 8080, 1);
         final BlockNodeStreamingConnection existing = mock(BlockNodeStreamingConnection.class);
@@ -4281,26 +4183,6 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
         verify(observer).close(CloseReason.NEW_CONNECTION, true, EndStream.Code.RESET);
         assertThat(activeObservingConnections()).isEmpty();
         assertThat(globalCoolDownTimestampRef()).doesNotHaveNullValue();
-    }
-
-    @Test
-    void obsoleteObserverCleanUpRemovesByIdentity() throws Throwable {
-        final BlockNode node = mockBlockNode("localhost", 8080, 1);
-        final BlockNodeObservingConnection obsolete = mock(BlockNodeObservingConnection.class);
-        final BlockNodeObservingConnection replacement = mock(BlockNodeObservingConnection.class);
-        doAnswer(_ -> {
-                    activeObservingConnections().put(node, replacement);
-                    return null;
-                })
-                .when(obsolete)
-                .close(CloseReason.NEW_CONNECTION, true, EndStream.Code.RESET);
-        activeObservingConnections().put(node, obsolete);
-
-        final ObservingConnectionsUpdateResult result = invoke_maybeUpdateObservingConnection(List.of(), 1);
-
-        assertThat(result.prunedObservers()).containsExactly(node);
-        assertThat(activeObservingConnections()).containsEntry(node, replacement);
-        verifyNoInteractions(replacement);
     }
 
     @Test
@@ -4349,7 +4231,8 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
     }
 
     boolean invoke_refreshObservingConnections() throws Throwable {
-        return (boolean) refreshObservingConnectionsHandle.invoke(connectionManager, currentGeneration());
+        monitorRunning();
+        return (boolean) refreshObservingConnectionsHandle.invoke(connectionManager);
     }
 
     @SuppressWarnings("unchecked")
@@ -4367,8 +4250,9 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
 
     ObservingConnectionsUpdateResult invoke_maybeUpdateObservingConnection(
             final List<BlockNode> rankedNodes, final int numObserversWanted) throws Throwable {
-        return (ObservingConnectionsUpdateResult) maybeUpdateObservingConnectionsHandle.invoke(
-                connectionManager, rankedNodes, numObserversWanted, currentGeneration());
+        monitorRunning();
+        return (ObservingConnectionsUpdateResult)
+                maybeUpdateObservingConnectionsHandle.invoke(connectionManager, rankedNodes, numObserversWanted);
     }
 
     boolean invoke_tryUpdateNewStreamingConnection(
@@ -4376,12 +4260,14 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
             final CloseReason closeReason,
             final BlockNodeStreamingConnection activeConnection)
             throws Throwable {
+        monitorRunning();
         return (boolean) tryUpdateNewStreamingConnectionHandle.invoke(
-                connectionManager, streamingNode, closeReason, activeConnection, currentGeneration());
+                connectionManager, streamingNode, closeReason, activeConnection);
     }
 
     boolean invoke_tryNewObservingConnection(final BlockNode node) throws Throwable {
-        return (boolean) tryNewObservingConnectionHandle.invoke(connectionManager, node, currentGeneration());
+        monitorRunning();
+        return (boolean) tryNewObservingConnectionHandle.invoke(connectionManager, node);
     }
 
     SortedBlockNodes invoke_sortBlockNodes(final Map<BlockNode, BlockNodeStatus> results) throws Throwable {
@@ -4414,7 +4300,8 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
     }
 
     void invoke_updateConnectionIfNeeded() throws Throwable {
-        updateConnectionIfNeededHandle.invoke(connectionManager, currentGeneration());
+        monitorRunning();
+        updateConnectionIfNeededHandle.invoke(connectionManager);
     }
 
     void invoke_selectNewStreamingBlockNode(
@@ -4423,8 +4310,8 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
             final CloseReason closeReason,
             final BlockNodeStreamingConnection activeConnection)
             throws Throwable {
-        selectNewStreamingBlockNodeHandle.invoke(
-                connectionManager, force, criteria, closeReason, activeConnection, currentGeneration());
+        monitorRunning();
+        selectNewStreamingBlockNodeHandle.invoke(connectionManager, force, criteria, closeReason, activeConnection);
     }
 
     void invoke_pruneNodes() throws Throwable {
@@ -4495,12 +4382,15 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
         return (AtomicInteger) globalActiveStreamingConnectionCountHandle.get(connectionManager);
     }
 
-    AtomicBoolean isConnectionManagerActive() {
-        return (AtomicBoolean) isConnectionManagerActiveHandle.get(connectionManager);
+    /**
+     * The monitor's passes only run while the manager is active, and a pass closes what it opens after a shutdown.
+     */
+    void monitorRunning() {
+        isConnectionManagerActive().set(true);
     }
 
-    long currentGeneration() {
-        return ((AtomicLong) lifecycleGenerationHandle.get(connectionManager)).get();
+    AtomicBoolean isConnectionManagerActive() {
+        return (AtomicBoolean) isConnectionManagerActiveHandle.get(connectionManager);
     }
 
     @SuppressWarnings("unchecked")

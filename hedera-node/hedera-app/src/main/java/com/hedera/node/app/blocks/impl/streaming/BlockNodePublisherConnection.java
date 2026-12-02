@@ -57,19 +57,14 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
             @NonNull BlockStreamPublishBytesClient client,
             @NonNull GrpcCall<PublishStreamRequestBytes, PublishStreamResponse> call) {}
     /**
-     * Guards the transport hand-off and detach. Not {@code this}: initialize() holds that monitor while close() may run
-     * on the opener thread.
+     * Stored by {@link #close} in place of the transport, so that an opener finishing after the close cannot hand off
+     * its transport. Its client and call are never used.
      */
-    private final Object transportLock = new Object();
+    private static final Transport CLOSED_TRANSPORT = new Transport(null, null);
     /**
-     * The open transport, or null if none is open. Written only under {@link #transportLock}.
+     * The open transport, null if none was opened yet, or {@link #CLOSED_TRANSPORT} once the connection was closed.
      */
     private final AtomicReference<Transport> transportRef = new AtomicReference<>();
-    /**
-     * Number of the current open attempt; an opener may hand off its transport only while its attempt is current.
-     * Guarded by {@link #transportLock}.
-     */
-    private long currentOpenAttempt;
     /**
      * Executor service used to perform asynchronous, blocking I/O operations.
      */
@@ -165,7 +160,8 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
      * @return true if the request client is initialized, else false
      */
     final boolean isRequestClientActive() {
-        return transportRef.get() != null;
+        final Transport transport = transportRef.get();
+        return transport != null && transport != CLOSED_TRANSPORT;
     }
 
     @Override
@@ -176,14 +172,10 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
         }
 
         final Duration timeoutDuration = bncConfig().grpcOverallTimeout();
-        final long attempt;
-        synchronized (transportLock) {
-            attempt = ++currentOpenAttempt;
-        }
 
         // Execute entire pipeline creation (including gRPC client creation) with timeout
         // to prevent blocking on network operations
-        final Runnable openTask = () -> openTransport(attempt, timeoutDuration);
+        final Runnable openTask = () -> openTransport(timeoutDuration);
         final Future<?> future = blockingIoExecutor.submit(openTask);
 
         final long timeoutMillis = connectionManagementTimeoutMillis();
@@ -191,13 +183,12 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
         try {
             future.get(timeoutMillis, TimeUnit.MILLISECONDS);
         } catch (final TimeoutException e) {
-            abandonOpenAttempt();
+            // the manager closes a connection whose initialize() failed, which stops a late hand-off
             future.cancel(true);
             logger.warn("{} Pipeline creation timed out after {}ms", this, timeoutMillis);
             metrics.recordOperationTimeout(connectionType());
             throw new RuntimeException("Pipeline creation timed out", e);
         } catch (final InterruptedException e) {
-            abandonOpenAttempt();
             future.cancel(true);
             Thread.currentThread().interrupt();
             logger.warn("{} Interrupted while creating pipeline", this, e);
@@ -218,20 +209,20 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
     }
 
     /**
-     * Creates a client and opens the stream for the specified open attempt. The new transport is handed off to this
-     * connection only if the attempt is still current and the connection is not closing; otherwise the client is closed
-     * here, since nothing else references it.
+     * Creates a client and opens the stream. The new transport is handed off to this connection only if the connection
+     * has not been closed; otherwise the client is closed here, since nothing else references it.
      *
-     * @param attempt the open attempt this task belongs to
      * @param timeout the gRPC timeout to use for the client
      */
-    private void openTransport(final long attempt, @NonNull final Duration timeout) {
+    private void openTransport(@NonNull final Duration timeout) {
         final BlockStreamPublishBytesClient newClient = clientFactory.createStreamingClient(
                 configuration(), timeout, connectionId().toString(), bncConfig().grpcCompressionType());
         boolean handedOff = false;
         try {
-            if (canHandOff(attempt)) {
-                handedOff = handOff(attempt, new Transport(newClient, newClient.publishBlockStream(this)));
+            if (transportRef.get() == null) {
+                // fails if close() stored the sentinel while the stream was being opened
+                handedOff =
+                        transportRef.compareAndSet(null, new Transport(newClient, newClient.publishBlockStream(this)));
             }
         } finally {
             if (!handedOff) {
@@ -241,50 +232,14 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
     }
 
     /**
-     * @param attempt the open attempt to check
-     * @return true if the attempt is current and the connection is not closing, else false
-     */
-    private boolean canHandOff(final long attempt) {
-        synchronized (transportLock) {
-            return currentOpenAttempt == attempt && !currentState().isTerminal();
-        }
-    }
-
-    /**
-     * Publishes the transport if the attempt may still hand off.
-     *
-     * @param attempt the open attempt the transport belongs to
-     * @param transport the transport to publish
-     * @return true if the transport was published, else false (the caller still owns it)
-     */
-    private boolean handOff(final long attempt, @NonNull final Transport transport) {
-        synchronized (transportLock) {
-            if (!canHandOff(attempt)) {
-                return false;
-            }
-            transportRef.set(transport);
-            return true;
-        }
-    }
-
-    /**
-     * Marks the current open attempt as abandoned so that its opener closes whatever it creates.
-     */
-    private void abandonOpenAttempt() {
-        synchronized (transportLock) {
-            ++currentOpenAttempt;
-        }
-    }
-
-    /**
-     * Detaches the transport; called only by the closer that won the transition to CLOSING.
+     * Detaches the transport and stores the sentinel in its place; called only by the closer that won the transition
+     * to CLOSING.
      *
      * @return the detached transport, or null if none was open
      */
     private @Nullable Transport detachTransport() {
-        synchronized (transportLock) {
-            return transportRef.getAndSet(null);
-        }
+        final Transport transport = transportRef.getAndSet(CLOSED_TRANSPORT);
+        return transport == CLOSED_TRANSPORT ? null : transport;
     }
 
     @Override
@@ -297,9 +252,10 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
             return;
         }
 
-        startWorkerThread();
-
+        // registered first, so that its own worker cannot close the connection while it is being registered
         connectionManager.notifyConnectionActive(this);
+
+        startWorkerThread();
     }
 
     /**
@@ -608,7 +564,8 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
                     request.streamRequestType());
         }
 
-        final Transport transport = transportRef.get();
+        final Transport current = transportRef.get();
+        final Transport transport = current == CLOSED_TRANSPORT ? null : current;
         final ConnectionState state = currentState();
         // the close winner's final EndStream is the only request permitted once the connection is CLOSING
         final boolean canSend = state == ConnectionState.ACTIVE

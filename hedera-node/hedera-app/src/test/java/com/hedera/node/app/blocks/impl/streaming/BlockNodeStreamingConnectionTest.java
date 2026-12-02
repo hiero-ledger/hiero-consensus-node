@@ -237,6 +237,26 @@ class BlockNodeStreamingConnectionTest extends BlockNodeCommunicationTestBase {
     }
 
     @Test
+    void workerStartsOnlyAfterTheConnectionIsRegistered() {
+        // remove the fake worker thread so a real one is created when the connection becomes active
+        workerThreadRef().set(null);
+        final AtomicReference<Thread> workerAtRegistration = new AtomicReference<>(FAKE_WORKER_THREAD);
+        doAnswer(_ -> {
+                    workerAtRegistration.set(workerThreadRef().get());
+                    return null;
+                })
+                .when(connectionManager)
+                .notifyConnectionActive(connection);
+
+        connection.initialize();
+        connection.updateConnectionState(ConnectionState.ACTIVE);
+
+        // so its own worker cannot close the connection while its block node is registering it
+        assertThat(workerAtRegistration).hasNullValue();
+        assertThat(workerThreadRef().get()).isNotNull();
+    }
+
+    @Test
     void testConstructorWithInitialBlock() {
         // Create connection with initial block number
         connection = new BlockNodeStreamingConnection(
