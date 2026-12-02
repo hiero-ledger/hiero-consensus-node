@@ -122,6 +122,7 @@ class EvmClprVerifierTest {
                 .isInstanceOf(HandleException.class);
     }
 
+    /** Verifies that a config return must consume the entire encoded response. */
     @Test
     void verifyConfigRejectsTrailingReturnData() {
         givenConfig();
@@ -281,6 +282,7 @@ class EvmClprVerifierTest {
         verifyNoInteractions(context, dispatchResult);
     }
 
+    /** Verifies that message payloads must appear in ABI array order. */
     @Test
     void verifyBundleRejectsOutOfOrderMessageOffsets() {
         final var manifest = Tuple.of(BigInteger.ZERO, SERVICE_ADDR, new Tuple[0]);
