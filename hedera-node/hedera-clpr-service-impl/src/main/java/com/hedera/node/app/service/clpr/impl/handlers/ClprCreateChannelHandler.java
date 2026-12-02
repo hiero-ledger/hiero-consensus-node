@@ -338,7 +338,7 @@ public final class ClprCreateChannelHandler extends AbstractClprHandler {
                 CLPR_VERIFIER_CONFIG_FAILED);
         ClprFeeCalculator.settleCreateChannelFee(
                 context, 0L, Math.toIntExact(ClprChannel.PROTOBUF.measureRecord(channel)));
-        channelStore.put(channel);
+        channelStore.putAndIncrementCount(channel);
         log.debug(
                 "[ClprCreateChannel] channel ACTIVE channelId={} peerChainId={} endpointsStored={} "
                         + " trustAnchorBytes={} trustAnchorId={} endpointManifestVersion={} "

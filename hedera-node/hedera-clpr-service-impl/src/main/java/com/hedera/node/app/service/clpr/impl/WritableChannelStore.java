@@ -39,18 +39,25 @@ public class WritableChannelStore extends ReadableChannelStoreImpl {
 
     /**
      * Persists a {@link ClprChannel} into state. If a channel with the same
-     * channel_id already exists, it will be overwritten; otherwise the channel count is incremented.
+     * channel_id already exists, it will be overwritten.
      *
      * @param channel the channel to persist
      */
     public void put(@NonNull final ClprChannel channel) {
         requireNonNull(channel);
         requireNonNull(channel.channelId());
-        final var key = new ProtoBytes(channel.channelId());
-        if (channelState().get(key) == null) {
-            entityCounters.incrementEntityTypeCount(EntityType.CLPR_CHANNEL);
-        }
-        channelState().put(key, channel);
+        channelState().put(new ProtoBytes(channel.channelId()), channel);
+    }
+
+    /**
+     * Persists a new {@link ClprChannel} into state and increments the entity count for
+     * {@link EntityType#CLPR_CHANNEL}.
+     *
+     * @param channel the new channel to persist
+     */
+    public void putAndIncrementCount(@NonNull final ClprChannel channel) {
+        put(channel);
+        entityCounters.incrementEntityTypeCount(EntityType.CLPR_CHANNEL);
     }
 
     /**

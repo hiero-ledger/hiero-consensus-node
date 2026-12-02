@@ -38,17 +38,24 @@ public class WritableConnectorStore extends ReadableConnectorStoreImpl {
 
     /**
      * Persists a {@link ClprConnector} into state. If a connector with the same
-     * key already exists, it will be overwritten; otherwise the connector count is incremented.
+     * key already exists, it will be overwritten.
      *
      * @param connector the connector to persist
      */
     public void put(@NonNull final ClprConnector connector) {
         requireNonNull(connector);
-        final var key = new ClprConnectorKey(connector.channelId(), connector.connectorId());
-        if (connectorState().get(key) == null) {
-            entityCounters.incrementEntityTypeCount(EntityType.CLPR_CONNECTOR);
-        }
-        connectorState().put(key, connector);
+        connectorState().put(new ClprConnectorKey(connector.channelId(), connector.connectorId()), connector);
+    }
+
+    /**
+     * Persists a new {@link ClprConnector} into state and increments the entity count for
+     * {@link EntityType#CLPR_CONNECTOR}.
+     *
+     * @param connector the new connector to persist
+     */
+    public void putAndIncrementCount(@NonNull final ClprConnector connector) {
+        put(connector);
+        entityCounters.incrementEntityTypeCount(EntityType.CLPR_CONNECTOR);
     }
 
     /**
