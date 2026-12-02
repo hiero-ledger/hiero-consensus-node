@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mock.Strictness.LENIENT;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.spy;
 
 import com.hedera.hapi.node.addressbook.AssociatedRegisteredNodeList;
@@ -459,6 +460,70 @@ class NodeUpdateHandlerTest extends AddressBookTestBase {
         assertArrayEquals("hash".getBytes(), updatedNode.grpcCertificateHash().toByteArray());
         assertTrue(updatedNode.declineReward());
         assertEquals(key, updatedNode.adminKey());
+    }
+
+    @Test
+    void handleFailsWhenGossipCaCertificateSubjectIsUsedByAnotherNode() throws CertificateEncodingException {
+        givenNodesInState(node, otherNodeWithGossipCaCertificate(certList.get(1), false));
+        givenUpdateWithGossipCaCertificate(certificateWithSameSubjectAs(certList.get(1)));
+
+        final var msg = assertThrows(HandleException.class, () -> subject.handle(handleContext));
+        assertEquals(INVALID_GOSSIP_CA_CERTIFICATE, msg.getStatus());
+    }
+
+    @Test
+    void handleWorksWhenNodeKeepsItsOwnGossipCaCertificateSubject() throws CertificateEncodingException {
+        givenNodesInState(
+                node.copyBuilder()
+                        .gossipCaCertificate(Bytes.wrap(certList.get(1).getEncoded()))
+                        .build(),
+                otherNodeWithGossipCaCertificate(certList.get(0), false));
+        final var rotatedCert = certificateWithSameSubjectAs(certList.get(1));
+        givenUpdateWithGossipCaCertificate(rotatedCert);
+
+        assertDoesNotThrow(() -> subject.handle(handleContext));
+        assertArrayEquals(
+                rotatedCert.getEncoded(),
+                writableStore.get(WELL_KNOWN_NODE_ID).gossipCaCertificate().toByteArray());
+    }
+
+    @Test
+    void handleWorksWhenDeletedNodeHasSameGossipCaCertificateSubject() throws CertificateEncodingException {
+        givenNodesInState(node, otherNodeWithGossipCaCertificate(certList.get(1), true));
+        givenUpdateWithGossipCaCertificate(certList.get(1));
+
+        assertDoesNotThrow(() -> subject.handle(handleContext));
+    }
+
+    @Test
+    void handleDoesNotCheckGossipCaCertificateSubjectForSystemTxn() throws CertificateEncodingException {
+        givenNodesInState(node, otherNodeWithGossipCaCertificate(certList.get(1), false));
+        givenUpdateWithGossipCaCertificate(certificateWithSameSubjectAs(certList.get(1)));
+        final var systemMetadata = new HandleContext.DispatchMetadata(
+                HandleContext.DispatchMetadata.Type.INTERNAL_SYSTEM_TRANSACTION, true);
+        given(handleContext.dispatchMetadata()).willReturn(systemMetadata);
+
+        assertDoesNotThrow(() -> subject.handle(handleContext));
+    }
+
+    private Node otherNodeWithGossipCaCertificate(final X509Certificate cert, final boolean deleted)
+            throws CertificateEncodingException {
+        return Node.newBuilder()
+                .nodeId(WELL_KNOWN_NODE_ID + 1)
+                .accountId(AccountID.newBuilder()
+                        .accountNum(WELL_KNOWN_ACCOUNT_ID + 1)
+                        .build())
+                .gossipCaCertificate(Bytes.wrap(cert.getEncoded()))
+                .deleted(deleted)
+                .build();
+    }
+
+    private void givenUpdateWithGossipCaCertificate(final X509Certificate cert) throws CertificateEncodingException {
+        txn = new NodeUpdateBuilder()
+                .withNodeId(WELL_KNOWN_NODE_ID)
+                .withGossipCaCertificate(Bytes.wrap(cert.getEncoded()))
+                .build();
+        setupMinimalHandle();
     }
 
     @Test
@@ -1115,6 +1180,7 @@ class NodeUpdateHandlerTest extends AddressBookTestBase {
         given(storeFactory.writableStore(WritableNodeStore.class)).willReturn(writableStore);
         given(storeFactory.readableStore(ReadableAccountStore.class)).willReturn(accountStore);
         given(storeFactory.readableStore(ReadableRegisteredNodeStore.class)).willReturn(registeredNodeStore);
+        lenient().when(handleContext.dispatchMetadata()).thenReturn(HandleContext.DispatchMetadata.EMPTY_METADATA);
     }
 
     private void setupHandle() {

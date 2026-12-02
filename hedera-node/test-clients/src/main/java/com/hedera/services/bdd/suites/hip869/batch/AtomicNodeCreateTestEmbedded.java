@@ -30,6 +30,7 @@ import static com.hedera.services.bdd.suites.HapiSuite.SYSTEM_ADMIN;
 import static com.hedera.services.bdd.suites.hip1261.utils.FeesChargingUtils.expectedFeeFromBytesFor;
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.NODE_CREATE_BASE_FEE_USD;
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.SIGNATURE_FEE_AFTER_MULTIPLIER;
+import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.uniqueGossipCertificate;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INNER_TRANSACTION_FAILED;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INSUFFICIENT_TX_FEE;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.KEY_REQUIRED;
@@ -46,11 +47,9 @@ import com.hedera.services.bdd.junit.support.TestLifecycle;
 import com.hedera.services.bdd.spec.keys.KeyShape;
 import com.hedera.services.bdd.spec.transactions.node.HapiNodeCreate;
 import com.hedera.services.bdd.spec.utilops.embedded.ViewNodeOp;
-import com.hedera.services.bdd.suites.hip869.NodeCreateTest;
 import com.hederahashgraph.api.proto.java.ServiceEndpoint;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.security.cert.CertificateEncodingException;
-import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Stream;
@@ -69,14 +68,11 @@ class AtomicNodeCreateTestEmbedded {
     private static final List<ServiceEndpoint> GOSSIP_ENDPOINTS_IPS =
             Arrays.asList(endpointFor("192.168.1.200", 123), endpointFor("192.168.1.201", 123));
     private static final List<ServiceEndpoint> SERVICES_ENDPOINTS_IPS = List.of(endpointFor("192.168.1.205", 234));
-    private static List<X509Certificate> gossipCertificates;
     private static final String BATCH_OPERATOR = "batchOperator";
 
     @BeforeAll
     static void beforeAll(@NonNull final TestLifecycle testLifecycle) {
         testLifecycle.doAdhoc(cryptoCreate(BATCH_OPERATOR).balance(ONE_MILLION_HBARS));
-
-        gossipCertificates = NodeCreateTest.generateX509Certificates(2);
     }
 
     /**
@@ -91,8 +87,7 @@ class AtomicNodeCreateTestEmbedded {
                 cryptoCreate(nodeAccount),
                 atomicBatch(nodeCreate("nodeCreate", nodeAccount)
                                 .adminKey(NONSENSE_KEY)
-                                .gossipCaCertificate(
-                                        gossipCertificates.getFirst().getEncoded())
+                                .gossipCaCertificate(uniqueGossipCertificate())
                                 .hasKnownStatus(KEY_REQUIRED)
                                 .batchKey(BATCH_OPERATOR))
                         .payingWith(BATCH_OPERATOR)
@@ -106,8 +101,7 @@ class AtomicNodeCreateTestEmbedded {
     @EmbeddedHapiTest(NEEDS_STATE_ACCESS)
     final Stream<DynamicTest> allFieldsSetHappyCaseForIps() throws CertificateEncodingException {
         final var nodeAccount = "nodeAccount";
-        final var nodeCreate = AtomicNodeCreateTest.canonicalNodeCreate(
-                        nodeAccount, gossipCertificates.getFirst().getEncoded())
+        final var nodeCreate = AtomicNodeCreateTest.canonicalNodeCreate(nodeAccount, uniqueGossipCertificate())
                 .gossipEndpoint(GOSSIP_ENDPOINTS_IPS)
                 .serviceEndpoint(SERVICES_ENDPOINTS_IPS)
                 // The web proxy endpoint can never be an IP address
@@ -134,8 +128,7 @@ class AtomicNodeCreateTestEmbedded {
             overrides = {"nodes.gossipFqdnRestricted"})
     final Stream<DynamicTest> allFieldsSetHappyCaseForDomains() throws CertificateEncodingException {
         final var nodeAccount = "nodeAccount";
-        final var nodeCreate = AtomicNodeCreateTest.canonicalNodeCreate(
-                nodeAccount, gossipCertificates.getFirst().getEncoded());
+        final var nodeCreate = AtomicNodeCreateTest.canonicalNodeCreate(nodeAccount, uniqueGossipCertificate());
 
         return hapiTest(
                 overriding("nodes.gossipFqdnRestricted", "false"),
@@ -153,14 +146,10 @@ class AtomicNodeCreateTestEmbedded {
     private static ViewNodeOp verifyCanonicalCreate(final HapiNodeCreate nodeCreate) {
         return viewNode("nodeCreate", node -> {
             assertEquals("hello", node.description(), "Description invalid");
-            try {
-                assertEquals(
-                        ByteString.copyFrom(gossipCertificates.getFirst().getEncoded()),
-                        ByteString.copyFrom(node.gossipCaCertificate().toByteArray()),
-                        "Gossip CA invalid");
-            } catch (CertificateEncodingException e) {
-                throw new RuntimeException(e);
-            }
+            assertEquals(
+                    ByteString.copyFrom(nodeCreate.getGossipCaCertificate().orElseThrow()),
+                    ByteString.copyFrom(node.gossipCaCertificate().toByteArray()),
+                    "Gossip CA invalid");
             assertEquals(
                     ByteString.copyFrom("hash".getBytes()),
                     ByteString.copyFrom(node.grpcCertificateHash().toByteArray()),
@@ -183,8 +172,7 @@ class AtomicNodeCreateTestEmbedded {
                 cryptoCreate(nodeAccount),
                 atomicBatch(nodeCreate("ntb", nodeAccount)
                                 .description(description)
-                                .gossipCaCertificate(
-                                        gossipCertificates.getFirst().getEncoded())
+                                .gossipCaCertificate(uniqueGossipCertificate())
                                 .batchKey(BATCH_OPERATOR))
                         .payingWith(BATCH_OPERATOR),
                 viewNode(
@@ -209,8 +197,7 @@ class AtomicNodeCreateTestEmbedded {
                                 .payingWith("payer")
                                 .signedBy("payer")
                                 .sigMapPrefixes(uniqueWithFullPrefixesFor("payer"))
-                                .gossipCaCertificate(
-                                        gossipCertificates.getFirst().getEncoded())
+                                .gossipCaCertificate(uniqueGossipCertificate())
                                 .hasKnownStatus(UNAUTHORIZED)
                                 .via("nodeCreationFailed")
                                 .batchKey(BATCH_OPERATOR))
@@ -228,8 +215,7 @@ class AtomicNodeCreateTestEmbedded {
                 atomicBatch(nodeCreate("ntb", nodeAccount)
                                 .adminKey(AtomicNodeCreateTest.ED_25519_KEY)
                                 .fee(ONE_HBAR)
-                                .gossipCaCertificate(
-                                        gossipCertificates.getFirst().getEncoded())
+                                .gossipCaCertificate(uniqueGossipCertificate())
                                 .via("nodeCreation")
                                 .batchKey(BATCH_OPERATOR))
                         .via("atomic")
@@ -244,8 +230,7 @@ class AtomicNodeCreateTestEmbedded {
                                 .payingWith("payer")
                                 .signedBy("payer", "randomAccount", "testKey")
                                 .sigMapPrefixes(uniqueWithFullPrefixesFor("payer", "randomAccount", "testKey"))
-                                .gossipCaCertificate(
-                                        gossipCertificates.getLast().getEncoded())
+                                .gossipCaCertificate(uniqueGossipCertificate())
                                 .hasKnownStatus(UNAUTHORIZED)
                                 .via("multipleSigsCreation")
                                 .batchKey(BATCH_OPERATOR))
@@ -283,8 +268,7 @@ class AtomicNodeCreateTestEmbedded {
                                 .payingWith("payer")
                                 .signedBy("payer")
                                 .description(description)
-                                .gossipCaCertificate(
-                                        gossipCertificates.getFirst().getEncoded())
+                                .gossipCaCertificate(uniqueGossipCertificate())
                                 .fee(1)
                                 .hasKnownStatus(INSUFFICIENT_TX_FEE)
                                 .batchKey(BATCH_OPERATOR))
@@ -294,7 +278,7 @@ class AtomicNodeCreateTestEmbedded {
                 nodeCreate("ntb", nodeAccount)
                         .adminKey(AtomicNodeCreateTest.ED_25519_KEY)
                         .description(description)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .via("nodeCreation"),
                 getTxnRecord("nodeCreation").logged(),
                 // But, note that the fee will not be charged for privileged payer
@@ -307,8 +291,7 @@ class AtomicNodeCreateTestEmbedded {
                                 .payingWith("payer")
                                 .signedBy("payer", "randomAccount", "testKey")
                                 .description(description)
-                                .gossipCaCertificate(
-                                        gossipCertificates.getLast().getEncoded())
+                                .gossipCaCertificate(uniqueGossipCertificate())
                                 .fee(1)
                                 .hasKnownStatus(INSUFFICIENT_TX_FEE)
                                 .via("multipleSigsCreation")
@@ -326,8 +309,7 @@ class AtomicNodeCreateTestEmbedded {
                 atomicBatch(nodeCreate("testNode", nodeAccount)
                                 .adminKey("adminKey")
                                 .payingWith(DEFAULT_PAYER)
-                                .gossipCaCertificate(
-                                        gossipCertificates.getFirst().getEncoded())
+                                .gossipCaCertificate(uniqueGossipCertificate())
                                 .description("newNode")
                                 .batchKey(BATCH_OPERATOR))
                         .payingWith(BATCH_OPERATOR),
@@ -343,8 +325,7 @@ class AtomicNodeCreateTestEmbedded {
                 atomicBatch(nodeCreate("testNode", nodeAccount)
                                 .adminKey("adminKey")
                                 .payingWith(ADDRESS_BOOK_CONTROL)
-                                .gossipCaCertificate(
-                                        gossipCertificates.getFirst().getEncoded())
+                                .gossipCaCertificate(uniqueGossipCertificate())
                                 .description("newNode")
                                 .batchKey(BATCH_OPERATOR))
                         .payingWith(BATCH_OPERATOR),
@@ -360,8 +341,7 @@ class AtomicNodeCreateTestEmbedded {
                 atomicBatch(nodeCreate("testNode", nodeAccount)
                                 .adminKey("adminKey")
                                 .payingWith(SYSTEM_ADMIN)
-                                .gossipCaCertificate(
-                                        gossipCertificates.getFirst().getEncoded())
+                                .gossipCaCertificate(uniqueGossipCertificate())
                                 .description("newNode")
                                 .batchKey(BATCH_OPERATOR))
                         .payingWith(BATCH_OPERATOR),

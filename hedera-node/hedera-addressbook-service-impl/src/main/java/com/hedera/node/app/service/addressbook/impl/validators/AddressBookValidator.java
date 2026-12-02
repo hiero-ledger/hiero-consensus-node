@@ -29,6 +29,7 @@ import static com.hedera.node.app.hapi.utils.keys.KeyUtils.isValid;
 import static com.hedera.node.app.service.addressbook.AddressBookHelper.writeCertificatePemFile;
 import static com.hedera.node.app.spi.validation.AttributeValidator.isWithinNestedKeyLimit;
 import static com.hedera.node.app.spi.validation.Validations.validateAccountID;
+import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.INTERNAL_SYSTEM_TRANSACTION;
 import static com.hedera.node.app.spi.workflows.HandleException.validateFalse;
 import static com.hedera.node.app.spi.workflows.HandleException.validateTrue;
 import static com.hedera.node.app.spi.workflows.PreCheckException.validateFalsePreCheck;
@@ -43,9 +44,11 @@ import com.hedera.hapi.node.state.token.Account;
 import com.hedera.node.app.hapi.utils.EntityType;
 import com.hedera.node.app.service.addressbook.AddressBookHelper;
 import com.hedera.node.app.service.addressbook.ReadableAccountNodeRelStore;
+import com.hedera.node.app.service.addressbook.ReadableNodeStore;
 import com.hedera.node.app.service.addressbook.ReadableRegisteredNodeStore;
 import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.spi.validation.ExpiryValidator;
+import com.hedera.node.app.spi.workflows.HandleContext;
 import com.hedera.node.app.spi.workflows.HandleException;
 import com.hedera.node.app.spi.workflows.PreCheckException;
 import com.hedera.node.config.data.NodesConfig;
@@ -61,6 +64,7 @@ import java.util.Date;
 import java.util.List;
 import javax.inject.Inject;
 import javax.inject.Singleton;
+import javax.security.auth.x500.X500Principal;
 
 @Singleton
 public class AddressBookValidator {
@@ -269,6 +273,56 @@ public class AddressBookValidator {
             parseX509CertificateOrThrow(x509CertBytes).checkValidity(Date.from(validAt));
         } catch (Exception ignore) {
             throw new HandleException(INVALID_GOSSIP_CA_CERTIFICATE);
+        }
+    }
+
+    /**
+     * Validates that no other node in state that is not deleted has a gossip CA certificate with the same subject
+     * as the given certificate. The platform identifies gossip peers by certificate subject, so a repeated subject
+     * stops the gossip network from being built on every node that sees both entries once a roster holding them is
+     * adopted.
+     * @param x509CertBytes the certificate to check, already validated as an X509 certificate
+     * @param nodeStore the node store
+     * @param nodeId the id of the node the certificate is for, or {@code -1} for a node not yet in state
+     * @throws HandleException with {@code INVALID_GOSSIP_CA_CERTIFICATE} if another node uses the same subject
+     */
+    public void validateGossipCaCertificateSubjectIsUnique(
+            @NonNull final Bytes x509CertBytes, @NonNull final ReadableNodeStore nodeStore, final long nodeId) {
+        requireNonNull(x509CertBytes);
+        requireNonNull(nodeStore);
+        final var subject = subjectOf(x509CertBytes);
+        if (subject == null) {
+            return;
+        }
+        for (final var key : nodeStore.keys()) {
+            if (key.number() == nodeId) {
+                continue;
+            }
+            final var otherNode = nodeStore.get(key.number());
+            if (otherNode == null || otherNode.deleted() || otherNode.gossipCaCertificate() == null) {
+                continue;
+            }
+            validateFalse(subject.equals(subjectOf(otherNode.gossipCaCertificate())), INVALID_GOSSIP_CA_CERTIFICATE);
+        }
+    }
+
+    /**
+     * Returns whether the transaction in the given context was dispatched by the node itself, for example to apply
+     * a genesis or override network definition, rather than submitted by a user.
+     * @param handleContext the handle context
+     * @return true if the transaction is an internal system transaction
+     */
+    public static boolean isInternalSystemTransaction(@NonNull final HandleContext handleContext) {
+        return Boolean.TRUE.equals(
+                handleContext.dispatchMetadata().getMetadataIfPresent(INTERNAL_SYSTEM_TRANSACTION, Boolean.class));
+    }
+
+    @Nullable
+    private static X500Principal subjectOf(@NonNull final Bytes x509CertBytes) {
+        try {
+            return parseX509CertificateOrThrow(x509CertBytes).getSubjectX500Principal();
+        } catch (Exception ignore) {
+            return null;
         }
     }
 

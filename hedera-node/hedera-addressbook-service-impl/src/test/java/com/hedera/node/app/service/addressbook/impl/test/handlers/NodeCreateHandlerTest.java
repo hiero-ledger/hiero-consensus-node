@@ -596,6 +596,78 @@ class NodeCreateHandlerTest extends AddressBookTestBase {
     }
 
     @Test
+    void handleFailsWhenGossipCaCertificateSubjectIsUsedByAnotherNode() throws CertificateEncodingException {
+        givenNodesInState(node.copyBuilder()
+                .gossipCaCertificate(Bytes.wrap(certList.get(1).getEncoded()))
+                .build());
+        givenCreateWithGossipCaCertificate(certificateWithSameSubjectAs(certList.get(1)));
+
+        final var msg = assertThrows(HandleException.class, () -> subject.handle(handleContext));
+        assertEquals(INVALID_GOSSIP_CA_CERTIFICATE, msg.getStatus());
+    }
+
+    @Test
+    void handleWorksWhenOtherNodeHasDistinctGossipCaCertificateSubject() throws CertificateEncodingException {
+        givenNodesInState(node.copyBuilder()
+                .gossipCaCertificate(Bytes.wrap(certList.get(1).getEncoded()))
+                .build());
+        givenCreateWithGossipCaCertificate(certList.get(0));
+        givenCreateCanComplete();
+
+        assertDoesNotThrow(() -> subject.handle(handleContext));
+    }
+
+    @Test
+    void handleWorksWhenDeletedNodeHasSameGossipCaCertificateSubject() throws CertificateEncodingException {
+        givenNodesInState(node.copyBuilder()
+                .gossipCaCertificate(Bytes.wrap(certList.get(1).getEncoded()))
+                .deleted(true)
+                .build());
+        givenCreateWithGossipCaCertificate(certList.get(1));
+        givenCreateCanComplete();
+
+        assertDoesNotThrow(() -> subject.handle(handleContext));
+    }
+
+    @Test
+    void handleDoesNotCheckGossipCaCertificateSubjectForSystemTxn() throws CertificateEncodingException {
+        givenNodesInState(node.copyBuilder()
+                .gossipCaCertificate(Bytes.wrap(certList.get(1).getEncoded()))
+                .build());
+        givenCreateWithGossipCaCertificate(certificateWithSameSubjectAs(certList.get(1)));
+        final var systemMetadata = new HandleContext.DispatchMetadata(
+                HandleContext.DispatchMetadata.Type.SYSTEM_TXN_CREATION_ENTITY_NUM, WELL_KNOWN_NODE_ID + 1);
+        systemMetadata.putMetadata(HandleContext.DispatchMetadata.Type.INTERNAL_SYSTEM_TRANSACTION, true);
+        given(handleContext.dispatchMetadata()).willReturn(systemMetadata);
+        givenCreateCanComplete();
+
+        assertDoesNotThrow(() -> subject.handle(handleContext));
+        assertNotNull(writableStore.get(WELL_KNOWN_NODE_ID + 1));
+    }
+
+    private void givenCreateWithGossipCaCertificate(final X509Certificate cert) throws CertificateEncodingException {
+        txn = new NodeCreateBuilder()
+                .withAccountId(accountId)
+                .withGossipEndpoint(List.of(endpoint1, endpoint2))
+                .withServiceEndpoint(List.of(endpoint1, endpoint3))
+                .withGossipCaCertificate(Bytes.wrap(cert.getEncoded()))
+                .withAdminKey(key)
+                .build(payerId);
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("nodes.maxGossipEndpoint", 4)
+                .withValue("nodes.maxServiceEndpoint", 3)
+                .getOrCreateConfig();
+        setupHandle(config);
+    }
+
+    private void givenCreateCanComplete() {
+        given(handleContext.attributeValidator()).willReturn(validator);
+        final var stack = mock(HandleContext.SavepointStack.class);
+        given(handleContext.savepointStack()).willReturn(stack);
+        given(stack.getBaseBuilder(any())).willReturn(recordBuilder);
+    }
+
+    @Test
     void handleFailsWhenAssociatedRegisteredNodeMissing() throws CertificateEncodingException {
         txn = new NodeCreateBuilder()
                 .withAccountId(accountId)

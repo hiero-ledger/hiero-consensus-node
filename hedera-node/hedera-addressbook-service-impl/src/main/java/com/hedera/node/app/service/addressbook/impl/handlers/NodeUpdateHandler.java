@@ -11,6 +11,7 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_SIGNATURE;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.NODE_ACCOUNT_HAS_ZERO_BALANCE;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.UPDATE_NODE_ACCOUNT_NOT_ALLOWED;
 import static com.hedera.node.app.hapi.utils.keys.KeyUtils.isValid;
+import static com.hedera.node.app.service.addressbook.impl.validators.AddressBookValidator.isInternalSystemTransaction;
 import static com.hedera.node.app.service.addressbook.impl.validators.AddressBookValidator.parseX509Certificate;
 import static com.hedera.node.app.service.addressbook.impl.validators.AddressBookValidator.validateX509Certificate;
 import static com.hedera.node.app.spi.workflows.HandleException.validateFalse;
@@ -128,6 +129,11 @@ public class NodeUpdateHandler implements TransactionHandler {
         validateFalse(existingNode == null, INVALID_NODE_ID);
         if (op.hasGossipCaCertificate()) {
             validateX509Certificate(op.gossipCaCertificateOrThrow(), handleContext.consensusNow());
+            // System-dispatched updates apply a trusted network definition and are not checked here
+            if (!isInternalSystemTransaction(handleContext)) {
+                addressBookValidator.validateGossipCaCertificateSubjectIsUnique(
+                        op.gossipCaCertificateOrThrow(), nodeStore, op.nodeId());
+            }
         }
         if (op.hasAccountId()) {
             final var accountId = op.accountIdOrThrow();
