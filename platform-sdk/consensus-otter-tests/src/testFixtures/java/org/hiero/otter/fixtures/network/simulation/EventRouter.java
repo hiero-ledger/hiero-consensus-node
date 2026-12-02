@@ -104,7 +104,7 @@ final class EventRouter {
     /**
      * Whether a node is sent copies of its own events that other nodes forward.
      */
-    private final boolean echoes;
+    private final Echoes echoes;
 
     /**
      * The event windows the nodes have reported. An event that is ancient for a node by its latest window is not sent
@@ -132,7 +132,7 @@ final class EventRouter {
             @NonNull final InFlightEvents inFlightEvents,
             @NonNull final TrackedEvents trackedEvents,
             @NonNull final NodeEventWindows eventWindows,
-            final boolean echoes) {
+            @NonNull final Echoes echoes) {
         this.start = requireNonNull(start);
         this.roster = requireNonNull(roster);
         this.links = requireNonNull(links);
@@ -140,7 +140,7 @@ final class EventRouter {
         this.inFlightEvents = requireNonNull(inFlightEvents);
         this.trackedEvents = requireNonNull(trackedEvents);
         this.eventWindows = requireNonNull(eventWindows);
-        this.echoes = echoes;
+        this.echoes = requireNonNull(echoes);
     }
 
     /**
@@ -534,7 +534,7 @@ final class EventRouter {
      * @return {@code true} if the event may be sent to the node
      */
     private boolean isWantedBy(@NonNull final TrackedEvent tracked, final int receiver) {
-        if (receiver == tracked.creator() && !echoes) {
+        if (receiver == tracked.creator() && echoes == Echoes.NOT_SENT) {
             return false;
         }
         return !eventWindows.latest(receiver).isAncient(tracked.event());

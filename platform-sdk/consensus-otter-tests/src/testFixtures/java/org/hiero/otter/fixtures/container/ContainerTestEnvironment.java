@@ -21,6 +21,7 @@ import org.hiero.otter.fixtures.TransactionGenerator;
 import org.hiero.otter.fixtures.chaosbot.ChaosBot;
 import org.hiero.otter.fixtures.chaosbot.ChaosBotConfiguration;
 import org.hiero.otter.fixtures.chaosbot.internal.ChaosBotImpl;
+import org.hiero.otter.fixtures.internal.NodeIdAssignment;
 import org.hiero.otter.fixtures.internal.RegularTimeManager;
 
 /**
@@ -82,7 +83,7 @@ public class ContainerTestEnvironment implements TestEnvironment {
                 timeManager,
                 transactionGenerator,
                 rootOutputDirectory,
-                useRandomNodeIds,
+                useRandomNodeIds ? NodeIdAssignment.WITH_RANDOM_GAPS : NodeIdAssignment.SEQUENTIAL,
                 proxyEnabled,
                 gcLoggingEnabled,
                 jvmArgs);

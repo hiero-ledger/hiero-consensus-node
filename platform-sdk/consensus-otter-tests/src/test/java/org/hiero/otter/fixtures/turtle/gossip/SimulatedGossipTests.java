@@ -55,6 +55,7 @@ import org.hiero.consensus.wiring.framework.wires.input.BindableInputWire;
 import org.hiero.consensus.wiring.framework.wires.output.StandardOutputWire;
 import org.hiero.otter.fixtures.internal.network.ConnectionKey;
 import org.hiero.otter.fixtures.network.Topology.ConnectionState;
+import org.hiero.otter.fixtures.network.simulation.Echoes;
 import org.hiero.otter.fixtures.network.simulation.GossipNetwork;
 import org.hiero.otter.fixtures.network.simulation.SimulatedNetworkConnectivity;
 import org.junit.jupiter.api.Test;
@@ -129,7 +130,7 @@ class SimulatedGossipTests {
             gossips.add(node.gossip());
         }
         final SimulatedNetworkConnectivity network = new SimulatedNetworkConnectivity(
-                randotron, time.now(), rosterOf(gossips), gossips, true, CONFIGURATION);
+                randotron, time.now(), rosterOf(gossips), gossips, Echoes.SENT, CONFIGURATION);
         gossipNetwork.connectivity = network;
         network.setConnections(connections);
 
@@ -201,7 +202,7 @@ class SimulatedGossipTests {
                 time.now(),
                 rosterOf(List.of(self.gossip(), peer.gossip())),
                 List.of(self.gossip(), peer.gossip()),
-                true,
+                Echoes.SENT,
                 CONFIGURATION);
         gossipNetwork.connectivity = network;
 
@@ -385,7 +386,7 @@ class SimulatedGossipTests {
                 Instant.EPOCH,
                 rosterOf(List.of(node.gossip())),
                 List.of(node.gossip()),
-                true,
+                Echoes.SENT,
                 CONFIGURATION);
         return node;
     }

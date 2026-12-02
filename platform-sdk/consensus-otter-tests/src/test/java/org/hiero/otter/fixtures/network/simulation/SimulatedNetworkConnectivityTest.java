@@ -67,10 +67,10 @@ class SimulatedNetworkConnectivityTest {
     }
 
     private void createNetwork(final long seed) {
-        createNetwork(seed, true);
+        createNetwork(seed, Echoes.SENT);
     }
 
-    private void createNetwork(final long seed, final boolean echoes) {
+    private void createNetwork(final long seed, @NonNull final Echoes echoes) {
         node0 = new RecordingReceiver(NODE_0);
         node1 = new RecordingReceiver(NODE_1);
         node2 = new RecordingReceiver(NODE_2);
@@ -100,7 +100,7 @@ class SimulatedNetworkConnectivityTest {
                     START,
                     rosterOf(NODE_0, NODE_1, NODE_2),
                     List.of(node2, node0, node1),
-                    true,
+                    Echoes.SENT,
                     CONFIGURATION);
             network.tick(at(0));
             network.setConnections(connections(true));
@@ -120,7 +120,7 @@ class SimulatedNetworkConnectivityTest {
                             START,
                             rosterOf(NODE_0),
                             List.of(new RecordingReceiver(NODE_0), new RecordingReceiver(NODE_0)),
-                            true,
+                            Echoes.SENT,
                             CONFIGURATION))
                     .isInstanceOf(IllegalArgumentException.class);
         }
@@ -133,7 +133,7 @@ class SimulatedNetworkConnectivityTest {
                             START,
                             rosterOf(NODE_0, NODE_1),
                             List.of(new RecordingReceiver(NODE_0)),
-                            true,
+                            Echoes.SENT,
                             CONFIGURATION))
                     .isInstanceOf(IllegalArgumentException.class);
         }
@@ -146,7 +146,7 @@ class SimulatedNetworkConnectivityTest {
                             START,
                             rosterOf(NODE_0),
                             List.of(new RecordingReceiver(NODE_0), new RecordingReceiver(NODE_1)),
-                            true,
+                            Echoes.SENT,
                             CONFIGURATION))
                     .isInstanceOf(IllegalArgumentException.class);
         }
@@ -810,7 +810,7 @@ class SimulatedNetworkConnectivityTest {
         @Test
         @DisplayName("without echoes a restarted node is sent the events of others again, but not its own")
         void restartedNodeDoesNotGetOwnEventsWithoutEchoes() {
-            createNetwork(0, false);
+            createNetwork(0, Echoes.NOT_SENT);
             network.setConnections(connections(true));
 
             final PlatformEvent own = submit(NODE_0);
@@ -856,7 +856,7 @@ class SimulatedNetworkConnectivityTest {
 
     @Nested
     @DisplayName("echoes")
-    class Echoes {
+    class OwnEventCopies {
 
         @Test
         @DisplayName("with echoes a node is sent forwarded copies of its own event like any other receiver")
@@ -879,7 +879,7 @@ class SimulatedNetworkConnectivityTest {
         @Test
         @DisplayName("without echoes a node is sent no forwarded copy of its own event")
         void noEchoesAreSent() {
-            createNetwork(0, false);
+            createNetwork(0, Echoes.NOT_SENT);
             network.setConnections(connections(true));
 
             final PlatformEvent event = submit(NODE_0);

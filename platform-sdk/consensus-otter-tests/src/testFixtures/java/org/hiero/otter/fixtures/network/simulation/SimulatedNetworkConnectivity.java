@@ -168,10 +168,7 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
      * @param start           the instant the simulation starts at
      * @param roster          the roster of the network
      * @param eventReceivers  the event receiver of every node in the roster, in any order
-     * @param echoes          whether a node receives copies of its own events that other nodes forward. With echoes, a
-     *                        node is sent a forwarded copy of its own event like it is sent any other, which is subject
-     *                        to the rule that only a copy that arrives before every other copy in flight to the node
-     *                        is sent. Without them it is sent none.
+     * @param echoes          whether a node is sent copies of its own events that other nodes forward
      * @param configuration   the configuration whose production broadcast and sync settings the delivery delays are
      *                        derived from
      * @throws IllegalArgumentException if the event receivers do not belong to exactly the nodes of the roster
@@ -181,7 +178,7 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
             @NonNull final Instant start,
             @NonNull final RosterWrapper roster,
             @NonNull final Collection<? extends EventReceiver> eventReceivers,
-            final boolean echoes,
+            @NonNull final Echoes echoes,
             @NonNull final Configuration configuration) {
         this.random = requireNonNull(random);
         this.start = requireNonNull(start);
