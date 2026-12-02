@@ -29,8 +29,8 @@ public final class GenesisSnapshotFactory {
         return ConsensusSnapshot.newBuilder()
                 .round(ConsensusLayerConstants.ROUND_FIRST)
                 .judgeIds(List.of())
-                .minimumJudgeInfoList(
-                        List.of(new MinimumJudgeInfo(ConsensusLayerConstants.ROUND_FIRST, ConsensusLayerConstants.ROUND_FIRST)))
+                .minimumJudgeInfoList(List.of(
+                        new MinimumJudgeInfo(ConsensusLayerConstants.ROUND_FIRST, ConsensusLayerConstants.ROUND_FIRST)))
                 .nextConsensusNumber(ConsensusConstants.FIRST_CONSENSUS_NUMBER)
                 .consensusTimestamp(toPbjTimestamp(Instant.EPOCH))
                 .build();
