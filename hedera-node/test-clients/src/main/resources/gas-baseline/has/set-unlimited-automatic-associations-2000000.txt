@@ -14,7 +14,6 @@ transactionID {
     accountNum: <masked>
   }
 }
-memo: "HasGasBaselineTest.setUnlimitedAutomaticAssociations"
 contractCallResult {
   contractID {
     contractNum: <masked>

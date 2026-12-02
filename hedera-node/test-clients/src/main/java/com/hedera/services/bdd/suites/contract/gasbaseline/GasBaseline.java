@@ -177,11 +177,17 @@ public final class GasBaseline {
     private static TransactionRecord normalized(
             final TransactionRecord record, final boolean isParent, final Set<Mask> masks) {
         final var builder = record.toBuilder()
+                // The consensus time of the call and of its parent is the time of the run
                 .clearConsensusTimestamp()
                 .clearParentConsensusTimestamp()
+                // The hash is of the signed transaction, which holds the time of the run and the signatures
                 .clearTransactionHash()
+                // The fee depends on the exchange rate and on the size of the transaction (its signatures and the
+                // entity numbers in the call data); the gas used is what the baseline pins
                 .clearTransactionFee()
-                .clearReceipt();
+                // The memo is the name of the test class and method, which can be renamed without a change of gas
+                .clearMemo();
+        // The exchange rate is the rate of the moment, and the block number is the position in the stream of the run
         builder.setReceipt(record.getReceipt().toBuilder().clearExchangeRate().clearBlockNumber());
         if (record.hasContractCallResult()) {
             // Keep only the size of the call data, it can contain signatures that differ from run to run
@@ -190,6 +196,8 @@ public final class GasBaseline {
                     .setFunctionParameters(ByteString.copyFrom(
                             new byte[result.getFunctionParameters().size()]));
             if (masks.contains(Mask.CALL_DATA_GAS)) {
+                // The gas of the call and the gas used by the parent include the gas of the call data, which
+                // depends on its zero bytes (the entity numbers); the transfers of the parent hold its fee
                 normalizedResult.clearGas();
                 if (isParent) {
                     normalizedResult.clearGasUsed();
@@ -197,6 +205,7 @@ public final class GasBaseline {
                 }
             }
             if (masks.contains(Mask.LOGS)) {
+                // The bloom filter and the topics are made of the entity numbers in the events
                 normalizedResult.clearBloom();
                 for (int i = 0; i < result.getLogInfoCount(); i++) {
                     final var log = result.getLogInfo(i);

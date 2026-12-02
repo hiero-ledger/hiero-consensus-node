@@ -14,7 +14,6 @@ transactionID {
     accountNum: <masked>
   }
 }
-memo: "HssGasBaselineTest.deleteScheduleThroughProxy"
 contractCallResult {
   contractID {
     contractNum: <masked>

@@ -208,7 +208,7 @@ public class HtsSupplyAndApprovalGasBaselineTest {
     }
 
     @HapiTest
-    final Stream<DynamicTest> dispatchingFunctions() {
+    final Stream<DynamicTest> supplyAndApprovalFunctions() {
         return hapiTest(withOps(List.of(), sweeps(CALLS)));
     }
 }

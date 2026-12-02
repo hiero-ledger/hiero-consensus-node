@@ -14,7 +14,6 @@ transactionID {
     accountNum: <masked>
   }
 }
-memo: "HasGasBaselineTest.isValidAlias"
 contractCallResult {
   contractID {
     contractNum: <masked>

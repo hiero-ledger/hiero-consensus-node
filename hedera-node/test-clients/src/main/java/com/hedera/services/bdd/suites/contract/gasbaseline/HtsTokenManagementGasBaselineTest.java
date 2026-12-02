@@ -148,7 +148,7 @@ public class HtsTokenManagementGasBaselineTest {
             new DispatchCall("delete-token", "deleteTokenCall", () -> new Object[] {ftToDelete}, 40000));
 
     @HapiTest
-    final Stream<DynamicTest> tokenAdminFunctions() {
+    final Stream<DynamicTest> tokenManagementFunctions() {
         return hapiTest(withOps(List.of(), HtsSupplyAndApprovalGasBaselineTest.sweeps(CALLS)));
     }
 }

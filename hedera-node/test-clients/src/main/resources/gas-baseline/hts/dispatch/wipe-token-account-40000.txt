@@ -14,7 +14,6 @@ transactionID {
     accountNum: <masked>
   }
 }
-memo: "HtsTokenAdminGasBaselineTest.tokenAdminFunctions"
 contractCallResult {
   contractID {
     contractNum: <masked>
