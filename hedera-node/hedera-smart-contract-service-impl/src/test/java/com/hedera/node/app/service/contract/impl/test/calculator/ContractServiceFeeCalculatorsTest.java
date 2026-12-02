@@ -45,6 +45,7 @@ import com.hedera.node.app.service.contract.impl.state.ContractStateStore;
 import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.spi.fees.FeeContext;
 import com.hedera.node.app.spi.workflows.QueryContext;
+import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.util.List;
 import java.util.Set;
@@ -353,6 +354,49 @@ public class ContractServiceFeeCalculatorsTest {
         final var result = feeCalculator.calculateQueryFee(query, new SimpleFeeContextImpl(null, queryContext));
 
         // Same fee as the numeric id form of the query: 20_005 bytes against 20_000 included.
+        assertThat(result.totalTinycents()).isEqualTo(691);
+    }
+
+    @Test
+    void testContractGetBytecodeByLongZeroAddressInNonZeroShardAndRealmChargesProcessingBytesExtra() {
+        final var numericId = ContractID.newBuilder()
+                .shardNum(11)
+                .realmNum(12)
+                .contractNum(12333)
+                .build();
+        // A long-zero address for contract 12333, sent without a shard and realm
+        final var longZeroAddressId = ContractID.newBuilder()
+                .evmAddress(Bytes.fromHex("000000000000000000000000000000000000302d"))
+                .build();
+        final var accountId = AccountID.newBuilder()
+                .shardNum(11)
+                .realmNum(12)
+                .accountNum(12333)
+                .build();
+        final var contractStoreMock = mock(ContractStateStore.class);
+        final var accountStoreMock = mock(ReadableAccountStore.class);
+        when(queryContext.configuration())
+                .thenReturn(HederaTestConfigBuilder.create()
+                        .withValue("hedera.shard", 11)
+                        .withValue("hedera.realm", 12)
+                        .getOrCreateConfig());
+        when(queryContext.createStore(ContractStateStore.class)).thenReturn(contractStoreMock);
+        when(queryContext.createStore(ReadableAccountStore.class)).thenReturn(accountStoreMock);
+        // The query handler finds the contract by the address's number in this network's shard and realm
+        when(accountStoreMock.getAccountById(accountId))
+                .thenReturn(Account.newBuilder()
+                        .accountId(accountId)
+                        .smartContract(true)
+                        .build());
+        when(contractStoreMock.getBytecode(numericId))
+                .thenReturn(
+                        Bytecode.newBuilder().code(Bytes.wrap(new byte[20_005])).build());
+
+        final var query = Query.newBuilder()
+                .contractGetBytecode(ContractGetBytecodeQuery.newBuilder().contractID(longZeroAddressId))
+                .build();
+        final var result = feeCalculator.calculateQueryFee(query, new SimpleFeeContextImpl(null, queryContext));
+
         assertThat(result.totalTinycents()).isEqualTo(691);
     }
 

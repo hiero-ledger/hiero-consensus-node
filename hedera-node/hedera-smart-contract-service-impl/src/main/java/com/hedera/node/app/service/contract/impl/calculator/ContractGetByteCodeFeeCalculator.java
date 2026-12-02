@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.service.contract.impl.calculator;
 
+import static com.hedera.node.app.service.contract.impl.utils.ConversionUtils.contractIDToNum;
 import static java.util.Objects.requireNonNull;
 import static org.hiero.hapi.fees.FeeScheduleUtils.lookupServiceFee;
 
+import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.HederaFunctionality;
 import com.hedera.hapi.node.transaction.Query;
@@ -12,6 +14,7 @@ import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.spi.fees.QueryFeeCalculator;
 import com.hedera.node.app.spi.fees.SimpleFeeContext;
 import com.hedera.node.app.spi.workflows.QueryContext;
+import com.hedera.node.config.data.HederaConfig;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import org.hiero.hapi.fees.FeeResult;
 import org.hiero.hapi.support.fees.Extra;
@@ -52,8 +55,18 @@ public class ContractGetByteCodeFeeCalculator implements QueryFeeCalculator {
      */
     private static ContractID numericIdOf(
             @NonNull final QueryContext queryContext, @NonNull final ContractID contractId) {
-        final var contract =
-                queryContext.createStore(ReadableAccountStore.class).getContractById(contractId);
+        final var accountStore = queryContext.createStore(ReadableAccountStore.class);
+        var contract = accountStore.getContractById(contractId);
+        if (contract == null && contractId.hasEvmAddress()) {
+            // Like the query handler, also look up the number of a long-zero address in this network's shard and
+            // realm, since such an address does not carry them
+            final var hederaConfig = queryContext.configuration().getConfigData(HederaConfig.class);
+            contract = accountStore.getAccountById(AccountID.newBuilder()
+                    .shardNum(hederaConfig.shard())
+                    .realmNum(hederaConfig.realm())
+                    .accountNum(contractIDToNum(contractId))
+                    .build());
+        }
         if (contract == null) {
             return contractId;
         }
