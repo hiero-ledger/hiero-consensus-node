@@ -16,6 +16,8 @@ import static org.mockito.Mockito.when;
 import com.hedera.hapi.node.state.roster.Roster;
 import com.swirlds.base.test.fixtures.time.FakeTime;
 import com.swirlds.base.time.Time;
+import com.swirlds.config.api.Configuration;
+import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.time.Instant;
@@ -62,6 +64,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 class SimulatedGossipTests {
+
+    /** The default configuration, whose production broadcast and sync settings the delivery delays follow. */
+    private static final Configuration CONFIGURATION = new TestConfigBuilder().getOrCreateConfig();
 
     /**
      * Given a list of events that may contain duplicates, create a set of unique event descriptors.
@@ -123,8 +128,8 @@ class SimulatedGossipTests {
             eventSubmitters.put(nodeId, node.eventSubmitter());
             gossips.add(node.gossip());
         }
-        final SimulatedNetworkConnectivity network =
-                new SimulatedNetworkConnectivity(randotron, time.now(), rosterOf(gossips), gossips);
+        final SimulatedNetworkConnectivity network = new SimulatedNetworkConnectivity(
+                randotron, time.now(), rosterOf(gossips), gossips, true, CONFIGURATION);
         gossipNetwork.connectivity = network;
         network.setConnections(connections);
 
@@ -195,7 +200,9 @@ class SimulatedGossipTests {
                 randotron,
                 time.now(),
                 rosterOf(List.of(self.gossip(), peer.gossip())),
-                List.of(self.gossip(), peer.gossip()));
+                List.of(self.gossip(), peer.gossip()),
+                true,
+                CONFIGURATION);
         gossipNetwork.connectivity = network;
 
         final ConnectionState connectionState =
@@ -374,7 +381,12 @@ class SimulatedGossipTests {
         final TestGossipNetwork gossipNetwork = new TestGossipNetwork();
         final TestNode node = createNode(gossipNetwork, nodeId, PlatformStatus.ACTIVE, new ArrayList<>(), syncProgress);
         gossipNetwork.connectivity = new SimulatedNetworkConnectivity(
-                Randotron.create(), Instant.EPOCH, rosterOf(List.of(node.gossip())), List.of(node.gossip()));
+                Randotron.create(),
+                Instant.EPOCH,
+                rosterOf(List.of(node.gossip())),
+                List.of(node.gossip()),
+                true,
+                CONFIGURATION);
         return node;
     }
 

@@ -3,7 +3,7 @@ package org.hiero.otter.fixtures.network.simulation;
 
 import static java.util.Objects.requireNonNull;
 
-import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
+import com.swirlds.config.api.Configuration;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Instant;
 import java.util.BitSet;
@@ -68,16 +68,6 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
      * The instant the simulation starts at. Times are kept internally as nanoseconds since this instant.
      */
     private final Instant start;
-
-    /**
-     * The production broadcast settings the delivery delays are derived from.
-     */
-    private final BroadcastConfig broadcastConfig;
-
-    /**
-     * The production sync settings the delivery delays are derived from.
-     */
-    private final SyncConfig syncConfig;
 
     /**
      * The roster of the network. A node's rank is its index in the roster. Fixed by the constructor.
@@ -166,59 +156,6 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
     };
 
     /**
-     * Constructor using the default production broadcast and sync settings, in which a node receives copies of its own
-     * events, see {@link #SimulatedNetworkConnectivity(Random, Instant, RosterWrapper, Collection, boolean)}.
-     *
-     * @param random         the random number generator to use for simulating network delays
-     * @param start          the instant the simulation starts at
-     * @param roster         the roster of the network
-     * @param eventReceivers the event receiver of every node in the roster, in any order
-     * @throws IllegalArgumentException if the event receivers do not belong to exactly the nodes of the roster
-     */
-    public SimulatedNetworkConnectivity(
-            @NonNull final Random random,
-            @NonNull final Instant start,
-            @NonNull final RosterWrapper roster,
-            @NonNull final Collection<? extends EventReceiver> eventReceivers) {
-        this(random, start, roster, eventReceivers, true);
-    }
-
-    /**
-     * Constructor using the default production broadcast and sync settings.
-     *
-     * @param random         the random number generator to use for simulating network delays
-     * @param start          the instant the simulation starts at
-     * @param roster         the roster of the network
-     * @param eventReceivers the event receiver of every node in the roster, in any order
-     * @param echoes         whether a node receives copies of its own events that other nodes forward. With echoes, a
-     *                       node is sent a forwarded copy of its own event like it is sent any other, which is subject
-     *                       to the rule that only a copy that arrives before every other copy in flight to the node is
-     *                       sent. Without them it is sent none.
-     * @throws IllegalArgumentException if the event receivers do not belong to exactly the nodes of the roster
-     */
-    public SimulatedNetworkConnectivity(
-            @NonNull final Random random,
-            @NonNull final Instant start,
-            @NonNull final RosterWrapper roster,
-            @NonNull final Collection<? extends EventReceiver> eventReceivers,
-            final boolean echoes) {
-        this(
-                random,
-                start,
-                roster,
-                eventReceivers,
-                echoes,
-                new TestConfigBuilder()
-                        .withConfigDataType(BroadcastConfig.class)
-                        .getOrCreateConfig()
-                        .getConfigData(BroadcastConfig.class),
-                new TestConfigBuilder()
-                        .withConfigDataType(SyncConfig.class)
-                        .getOrCreateConfig()
-                        .getConfigData(SyncConfig.class));
-    }
-
-    /**
      * Constructor. Sets up the whole network at once, with one node for every entry of the roster. The nodes cannot be
      * changed afterwards.
      *
@@ -231,9 +168,12 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
      * @param start           the instant the simulation starts at
      * @param roster          the roster of the network
      * @param eventReceivers  the event receiver of every node in the roster, in any order
-     * @param echoes          whether a node receives copies of its own events that other nodes forward
-     * @param broadcastConfig the production broadcast settings the delivery delays are derived from
-     * @param syncConfig      the production sync settings the delivery delays are derived from
+     * @param echoes          whether a node receives copies of its own events that other nodes forward. With echoes, a
+     *                        node is sent a forwarded copy of its own event like it is sent any other, which is subject
+     *                        to the rule that only a copy that arrives before every other copy in flight to the node
+     *                        is sent. Without them it is sent none.
+     * @param configuration   the configuration whose production broadcast and sync settings the delivery delays are
+     *                        derived from
      * @throws IllegalArgumentException if the event receivers do not belong to exactly the nodes of the roster
      */
     public SimulatedNetworkConnectivity(
@@ -242,12 +182,11 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
             @NonNull final RosterWrapper roster,
             @NonNull final Collection<? extends EventReceiver> eventReceivers,
             final boolean echoes,
-            @NonNull final BroadcastConfig broadcastConfig,
-            @NonNull final SyncConfig syncConfig) {
+            @NonNull final Configuration configuration) {
         this.random = requireNonNull(random);
         this.start = requireNonNull(start);
-        this.broadcastConfig = requireNonNull(broadcastConfig);
-        this.syncConfig = requireNonNull(syncConfig);
+        final BroadcastConfig broadcastConfig = configuration.getConfigData(BroadcastConfig.class);
+        final SyncConfig syncConfig = configuration.getConfigData(SyncConfig.class);
         this.roster = requireNonNull(roster);
 
         final Map<NodeId, EventReceiver> receiversById = new HashMap<>();

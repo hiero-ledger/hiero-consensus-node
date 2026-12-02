@@ -2,6 +2,7 @@
 package org.hiero.otter.fixtures.internal.simulator;
 
 import static java.util.Objects.requireNonNull;
+import static org.hiero.otter.fixtures.internal.helpers.Utils.createConfiguration;
 
 import com.hedera.hapi.node.state.roster.Roster;
 import edu.umd.cs.findbugs.annotations.NonNull;
@@ -126,12 +127,17 @@ public abstract class SimulatedNetwork extends AbstractNetwork implements TimeTi
      * {@inheritDoc}
      *
      * <p>Creates the simulated network with every node of the roster. Its connections are set right after
-     * this hook, before any node starts.
+     * this hook, before any node starts. Its delivery delays follow the configuration set on the network.
      */
     @Override
     protected void preStartHook(@NonNull final Roster roster) {
         simulatedNetworkConnectivity = new SimulatedNetworkConnectivity(
-                random, timeManager.now(), RosterWrapper.of(roster), eventReceivers, echoes);
+                random,
+                timeManager.now(),
+                RosterWrapper.of(roster),
+                eventReceivers,
+                echoes,
+                createConfiguration(networkConfiguration.overrideProperties().properties()));
     }
 
     /**

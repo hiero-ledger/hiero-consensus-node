@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hiero.otter.fixtures.network.BandwidthLimit.UNLIMITED_BANDWIDTH;
 import static org.hiero.otter.fixtures.network.simulation.TestRosters.rosterOf;
 
+import com.swirlds.config.api.Configuration;
+import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.time.Instant;
@@ -46,6 +48,9 @@ class SimulatedNetworkConnectivityTest {
 
     private static final long MAX_RECONNECT_DELAY_MILLIS = 1200;
 
+    /** The default configuration, whose production broadcast and sync settings the delivery delays follow. */
+    private static final Configuration CONFIGURATION = new TestConfigBuilder().getOrCreateConfig();
+
     private static final EventWindow WINDOW = new EventWindow(5, 6, 1, 1);
 
     private SimulatedNetworkConnectivity network;
@@ -70,7 +75,12 @@ class SimulatedNetworkConnectivityTest {
         node1 = new RecordingReceiver(NODE_1);
         node2 = new RecordingReceiver(NODE_2);
         network = new SimulatedNetworkConnectivity(
-                new Random(seed), START, rosterOf(NODE_0, NODE_1, NODE_2), List.of(node0, node1, node2), echoes);
+                new Random(seed),
+                START,
+                rosterOf(NODE_0, NODE_1, NODE_2),
+                List.of(node0, node1, node2),
+                echoes,
+                CONFIGURATION);
         now = 0;
         network.tick(at(0));
     }
@@ -86,7 +96,12 @@ class SimulatedNetworkConnectivityTest {
             node1 = new RecordingReceiver(NODE_1);
             node2 = new RecordingReceiver(NODE_2);
             network = new SimulatedNetworkConnectivity(
-                    new Random(0), START, rosterOf(NODE_0, NODE_1, NODE_2), List.of(node2, node0, node1));
+                    new Random(0),
+                    START,
+                    rosterOf(NODE_0, NODE_1, NODE_2),
+                    List.of(node2, node0, node1),
+                    true,
+                    CONFIGURATION);
             network.tick(at(0));
             network.setConnections(connections(true));
 
@@ -104,7 +119,9 @@ class SimulatedNetworkConnectivityTest {
                             new Random(0),
                             START,
                             rosterOf(NODE_0),
-                            List.of(new RecordingReceiver(NODE_0), new RecordingReceiver(NODE_0))))
+                            List.of(new RecordingReceiver(NODE_0), new RecordingReceiver(NODE_0)),
+                            true,
+                            CONFIGURATION))
                     .isInstanceOf(IllegalArgumentException.class);
         }
 
@@ -112,7 +129,12 @@ class SimulatedNetworkConnectivityTest {
         @DisplayName("every node in the roster must have an event receiver")
         void missingEventReceiversAreRejected() {
             assertThatThrownBy(() -> new SimulatedNetworkConnectivity(
-                            new Random(0), START, rosterOf(NODE_0, NODE_1), List.of(new RecordingReceiver(NODE_0))))
+                            new Random(0),
+                            START,
+                            rosterOf(NODE_0, NODE_1),
+                            List.of(new RecordingReceiver(NODE_0)),
+                            true,
+                            CONFIGURATION))
                     .isInstanceOf(IllegalArgumentException.class);
         }
 
@@ -123,7 +145,9 @@ class SimulatedNetworkConnectivityTest {
                             new Random(0),
                             START,
                             rosterOf(NODE_0),
-                            List.of(new RecordingReceiver(NODE_0), new RecordingReceiver(NODE_1))))
+                            List.of(new RecordingReceiver(NODE_0), new RecordingReceiver(NODE_1)),
+                            true,
+                            CONFIGURATION))
                     .isInstanceOf(IllegalArgumentException.class);
         }
 
