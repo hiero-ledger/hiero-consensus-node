@@ -22,7 +22,7 @@ import org.hiero.otter.fixtures.util.CursoredLog.Cursor;
  *
  * <p>Terms used throughout:
  * <ul>
- *     <li><b>Rank</b>: a node's index in the roster, which identifies it here.</li>
+ *     <li><b>Node index</b>: a node's index in the roster, which identifies it here.</li>
  *     <li><b>Connection</b>: one direction between two nodes. <b>Link</b>: both directions together. A link is up only
  *     if both of its connections are.</li>
  *     <li><b>Copy</b>: one transmission of an event from one node to another. The <b>own</b> copy is sent by the
@@ -148,7 +148,7 @@ final class EventRouter {
      * {@link #sendCopyIfUseful(TrackedEvent, int, int, long)}.
      *
      * @param tracked the event, as tracked by the network
-     * @param sender  the rank of the node that submitted the event
+     * @param sender  the roster index of the node that submitted the event
      * @param now     the current time
      */
     void scheduleSubmission(@NonNull final TrackedEvent tracked, final int sender, final long now) {
@@ -166,7 +166,7 @@ final class EventRouter {
      * them.
      *
      * @param tracked  the event, as tracked by the network
-     * @param receiver the rank of the node that has restarted
+     * @param receiver the roster index of the node that has restarted
      * @param now      the current time
      */
     void resendToRestartedNode(@NonNull final TrackedEvent tracked, final int receiver, final long now) {
@@ -191,13 +191,13 @@ final class EventRouter {
      *     travels over another link, or no longer needs it because the event is no longer tracked.</li>
      * </ul>
      *
-     * @param lowerRank  the lower of the ranks of the two nodes of the link
-     * @param higherRank the higher of the ranks of the two nodes of the link
+     * @param lowerIndex  the lower of the roster indices of the two nodes of the link
+     * @param higherIndex the higher of the roster indices of the two nodes of the link
      * @param now        the current time
      */
-    void rerouteFromLinkDown(final int lowerRank, final int higherRank, final long now) {
-        rerouteInFlight(lowerRank, higherRank, now);
-        rerouteInFlight(higherRank, lowerRank, now);
+    void rerouteFromLinkDown(final int lowerIndex, final int higherIndex, final long now) {
+        rerouteInFlight(lowerIndex, higherIndex, now);
+        rerouteInFlight(higherIndex, lowerIndex, now);
     }
 
     /**
@@ -210,8 +210,8 @@ final class EventRouter {
      * <p>Must run once the reconnect delays of all the links of the restarted node have been started, so that the
      * delivery times compared are the ones after the restart.
      *
-     * @param restarted the rank of the node that has restarted
-     * @param peer      the rank of the peer the copies are in flight to
+     * @param restarted the roster index of the node that has restarted
+     * @param peer      the roster index of the peer the copies are in flight to
      * @param now       the current time
      */
     void rerouteFromRestartedNode(final int restarted, final int peer, final long now) {
@@ -226,12 +226,12 @@ final class EventRouter {
      * <p>Must run for every link that came up at the same time before {@link #catchUp(BitSet, long)} runs for
      * any of them, so that an event that is held on one of them is not sent again over another.
      *
-     * @param lowerRank  the lower of the ranks of the two nodes of the link
-     * @param higherRank the higher of the ranks of the two nodes of the link
+     * @param lowerIndex  the lower of the roster indices of the two nodes of the link
+     * @param higherIndex the higher of the roster indices of the two nodes of the link
      */
-    void recordHeldCopiesOnLink(final int lowerRank, final int higherRank) {
-        recordHeldCopies(lowerRank, higherRank);
-        recordHeldCopies(higherRank, lowerRank);
+    void recordHeldCopiesOnLink(final int lowerIndex, final int higherIndex) {
+        recordHeldCopies(lowerIndex, higherIndex);
+        recordHeldCopies(higherIndex, lowerIndex);
     }
 
     /**
@@ -246,10 +246,10 @@ final class EventRouter {
      * <p>Must run only once {@link #recordHeldCopiesOnLink(int, int)} has run for every link that came up at the same
      * time, so that held copies count as in flight and the reconnect delays of all those links are known.
      *
-     * <p>This walks every tracked event once, and for each of them the given nodes in rank order. Links come up rarely,
-     * so the walk is acceptable.
+     * <p>This walks every tracked event once, and for each of them the given nodes in roster order. Links come up
+     * rarely, so the walk is acceptable.
      *
-     * @param nodes the ranks of the nodes to catch up
+     * @param nodes the roster indices of the nodes to catch up
      * @param now   the current time
      */
     void catchUp(@NonNull final BitSet nodes, final long now) {
@@ -267,8 +267,8 @@ final class EventRouter {
      * delivered earlier. The copy arrives once the link has waited out its reconnect delay. Links that come up together
      * have different reconnect delays, so a copy held on a link dealt with later can still be the first to arrive.
      *
-     * @param sender   the rank of the node at the sending end of the connection
-     * @param receiver the rank of the node at the receiving end of the connection
+     * @param sender   the roster index of the node at the sending end of the connection
+     * @param receiver the roster index of the node at the receiving end of the connection
      */
     private void recordHeldCopies(final int sender, final int receiver) {
         for (final EventInTransit inTransit : inFlightEvents.getInFlight(sender, receiver)) {
@@ -282,8 +282,8 @@ final class EventRouter {
      *
      * @param tracked   the event of the copy, as tracked by the network, or {@code null} if it is no longer tracked
      * @param inTransit the copy
-     * @param sender    the rank of the node the copy is sent from
-     * @param receiver  the rank of the node the copy is sent to
+     * @param sender    the roster index of the node the copy is sent from
+     * @param receiver  the roster index of the node the copy is sent to
      */
     private void recordIfFirst(
             final TrackedEvent tracked, final EventInTransit inTransit, final int sender, final int receiver) {
@@ -302,7 +302,7 @@ final class EventRouter {
      * over a link that is up.
      *
      * @param tracked  the event, as tracked by the network
-     * @param receiver the rank of the node
+     * @param receiver the roster index of the node
      * @param now      the current time
      */
     private void sendIfMissing(final TrackedEvent tracked, final int receiver, final long now) {
@@ -316,8 +316,8 @@ final class EventRouter {
      * link has gone down or its sender has restarted, see {@link #rerouteFromLinkDown(int, int, long)}. Every copy whose
      * event does not reach the receiver by another route is put back on the connection.
      *
-     * @param sender   the rank of the node at the sending end of the connection
-     * @param receiver the rank of the node at the receiving end of the connection
+     * @param sender   the roster index of the node at the sending end of the connection
+     * @param receiver the roster index of the node at the receiving end of the connection
      * @param now      the current time
      */
     private void rerouteInFlight(final int sender, final int receiver, final long now) {
@@ -368,8 +368,8 @@ final class EventRouter {
      * than the given connection, as the first arrival at the node. Each queue in flight to the node is walked once.
      *
      * @param events   the events to look for, none of which has a first arrival recorded at the node
-     * @param sender   the rank of the node at the sending end of the connection whose copies are not looked at
-     * @param receiver the rank of the node the copies are in flight to
+     * @param sender   the roster index of the node at the sending end of the connection whose copies are not looked at
+     * @param receiver the roster index of the node the copies are in flight to
      */
     private void recordOtherCopiesInFlight(
             @NonNull final Set<TrackedEvent> events, final int sender, final int receiver) {
@@ -414,8 +414,8 @@ final class EventRouter {
      * use them anyway.
      *
      * @param tracked  the event, as tracked by the network
-     * @param sender   the rank of the node the copy is sent from
-     * @param receiver the rank of the node the copy is sent to
+     * @param sender   the roster index of the node the copy is sent from
+     * @param receiver the roster index of the node the copy is sent to
      * @param now      the current time
      */
     private void sendCopyIfUseful(final TrackedEvent tracked, final int sender, final int receiver, final long now) {
@@ -479,7 +479,7 @@ final class EventRouter {
      * production sends a peer that has just reconnected what it lacks by sync.
      *
      * @param tracked  the event, as tracked by the network
-     * @param receiver the rank of the node the copy is sent to
+     * @param receiver the roster index of the node the copy is sent to
      * @param now      the current time
      * @param holders  which holders may send the copy; with {@link Holders#LINK_UP_ONLY}, nothing is sent if no holder
      *                 has a link to the receiver that is up
@@ -530,7 +530,7 @@ final class EventRouter {
      * events. An event that is ancient for the node is not sent, because the node would discard it.
      *
      * @param tracked  the event, as tracked by the network
-     * @param receiver the rank of the node
+     * @param receiver the roster index of the node
      * @return {@code true} if the event may be sent to the node
      */
     private boolean isWantedBy(@NonNull final TrackedEvent tracked, final int receiver) {
@@ -543,13 +543,13 @@ final class EventRouter {
     /**
      * Finds the holder of an event that can deliver it to a node soonest, by sync, among the holders whose link to the
      * node is in the given state: the one whose copy would be delivered earliest on average, jitter aside. Between
-     * equally fast holders, the one with the lower rank is chosen.
+     * equally fast holders, the one with the lower roster index is chosen.
      *
      * @param tracked  the event, as tracked by the network
-     * @param receiver the rank of the node the copy would be sent to
+     * @param receiver the roster index of the node the copy would be sent to
      * @param now      the current time
      * @param linkUp   whether to search the holders whose link to the node is up, or those whose link is down
-     * @return the rank of the fastest holder, or {@code -1} if no holder's link is in the given state
+     * @return the roster index of the fastest holder, or {@code -1} if no holder's link is in the given state
      */
     private int fastestHolder(final TrackedEvent tracked, final int receiver, final long now, final boolean linkUp) {
         int best = -1;
@@ -576,8 +576,8 @@ final class EventRouter {
      * broadcast mode, sync otherwise.
      *
      * @param own      whether the sender created the event
-     * @param sender   the rank of the node the event is sent from
-     * @param receiver the rank of the node the event is traveling to
+     * @param sender   the roster index of the node the event is sent from
+     * @param receiver the roster index of the node the event is traveling to
      * @param now      the current time
      * @return the route
      */
@@ -589,8 +589,8 @@ final class EventRouter {
      * Puts a copy of an event in flight.
      *
      * @param event       the event to send, of which a copy is made so that nodes don't modify each other's events
-     * @param sender      the rank of the node the event is sent from
-     * @param receiver    the rank of the node the event is traveling to
+     * @param sender      the roster index of the node the event is sent from
+     * @param receiver    the roster index of the node the event is traveling to
      * @param arrivalTime the time the event arrives
      */
     private void putInFlight(

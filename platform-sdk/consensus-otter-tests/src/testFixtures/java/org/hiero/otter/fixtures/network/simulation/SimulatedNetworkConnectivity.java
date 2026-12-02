@@ -48,9 +48,9 @@ import org.hiero.otter.fixtures.util.CursoredLog.Cursor;
  *     <li>{@link InFlightEvents} and {@link InFlightEventWindows} hold what is in flight until it is delivered.</li>
  * </ul>
  *
- * <p>All of them identify nodes by their rank, which is the index of the node in the roster. This class and
- * {@link LinkStates} turn node ids into ranks where they come in from outside: in the constructor, in the connection
- * data, and when a node submits an event, reports an event window or restarts. Times are kept internally as
+ * <p>All of them identify nodes by their index in the roster. This class and
+ * {@link LinkStates} turn node ids into roster indices where they come in from outside: in the constructor, in the
+ * connection data, and when a node submits an event, reports an event window or restarts. Times are kept internally as
  * nanoseconds since the start of the simulation.
  *
  * <p>The nodes of the network are fixed when an instance is created and never change. An instance only runs the
@@ -70,12 +70,12 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
     private final Instant start;
 
     /**
-     * The roster of the network. A node's rank is its index in the roster. Fixed by the constructor.
+     * The roster of the network, which gives each node its index. Fixed by the constructor.
      */
     private final RosterWrapper roster;
 
     /**
-     * The gossip "component" for each node in the network, indexed by rank.
+     * The gossip "component" for each node in the network, indexed by roster index.
      */
     private final List<EventReceiver> eventReceivers;
 
@@ -97,8 +97,8 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
     private final NodeEventWindows eventWindows;
 
     /**
-     * The ranks of the nodes that have restarted since the previous tick, to which every tracked event is sent again by
-     * {@link #resendToRestartedNodes(long)}. Nodes restart while they are running concurrently.
+     * The roster indices of the nodes that have restarted since the previous tick, to which every tracked event is sent
+     * again by {@link #resendToRestartedNodes(long)}. Nodes restart while they are running concurrently.
      */
     private final Set<Integer> restartedNodes = ConcurrentHashMap.newKeySet();
 
@@ -254,22 +254,22 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
      * Rerouting picks the holder that can deliver soonest, so it must see the links that came up, with their held
      * copies.
      *
-     * @param cameUp   the links that have come up, in rank order
-     * @param wentDown the links that have gone down, in rank order
+     * @param cameUp   the links that have come up, in roster order
+     * @param wentDown the links that have gone down, in roster order
      */
     private void onLinksChanged(@NonNull final List<Link> cameUp, @NonNull final List<Link> wentDown) {
         for (final Link link : cameUp) {
-            resendEventWindow(link.lowerRank(), link.higherRank());
-            resendEventWindow(link.higherRank(), link.lowerRank());
-            router.recordHeldCopiesOnLink(link.lowerRank(), link.higherRank());
+            resendEventWindow(link.lowerIndex(), link.higherIndex());
+            resendEventWindow(link.higherIndex(), link.lowerIndex());
+            router.recordHeldCopiesOnLink(link.lowerIndex(), link.higherIndex());
         }
         for (final Link link : wentDown) {
-            router.rerouteFromLinkDown(link.lowerRank(), link.higherRank(), currentTime);
+            router.rerouteFromLinkDown(link.lowerIndex(), link.higherIndex(), currentTime);
         }
         final BitSet regained = new BitSet();
         for (final Link link : cameUp) {
-            regained.set(link.lowerRank());
-            regained.set(link.higherRank());
+            regained.set(link.lowerIndex());
+            regained.set(link.higherIndex());
         }
         if (!regained.isEmpty()) {
             router.catchUp(regained, currentTime);
@@ -284,13 +284,13 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
      * again on the next tick, see {@link #resendToRestartedNodes(long)}, and what it had in flight to the peer is dealt
      * with by {@link #nodeRestarted(NodeId)}.
      *
-     * @param restarted the links of the restarted node that are up, in rank order of the peer
+     * @param restarted the links of the restarted node that are up, ordered by the roster index of the peer
      */
     private void onLinksRestarted(@NonNull final List<Link> restarted) {
         for (final Link link : restarted) {
-            links.startReconnectDelay(link.lowerRank(), link.higherRank(), currentTime);
-            resendEventWindow(link.lowerRank(), link.higherRank());
-            resendEventWindow(link.higherRank(), link.lowerRank());
+            links.startReconnectDelay(link.lowerIndex(), link.higherIndex(), currentTime);
+            resendEventWindow(link.lowerIndex(), link.higherIndex());
+            resendEventWindow(link.higherIndex(), link.lowerIndex());
         }
     }
 
@@ -298,8 +298,8 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
      * Puts the latest event window of a node in flight to a peer. Event windows are otherwise only sent when they
      * change, so a peer that has only just become reachable would not hear the window until the next change.
      *
-     * @param sender   the rank of the node whose latest event window is sent
-     * @param receiver the rank of the node it is sent to
+     * @param sender   the roster index of the node whose latest event window is sent
+     * @param receiver the roster index of the node it is sent to
      */
     private void resendEventWindow(final int sender, final int receiver) {
         final NodeId senderId = roster.nodeIdAtIndex(sender);
@@ -321,7 +321,7 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
     @Override
     public void submitEvent(@NonNull final PlatformEvent event) {
         final NodeId submitter = requireNonNull(event.getSenderId(), "a submitted event must have its sender set");
-        pendingSubmissions.submit(rankOf(submitter), event);
+        pendingSubmissions.submit(indexOf(submitter), event);
     }
 
     /**
@@ -378,7 +378,7 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
      */
     @Override
     public void updateEventWindow(@NonNull final NodeId nodeId, @NonNull final EventWindow eventWindow) {
-        eventWindows.report(rankOf(nodeId), eventWindow);
+        eventWindows.report(indexOf(nodeId), eventWindow);
     }
 
     /**
@@ -433,8 +433,8 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
      * Reports whether things can currently be delivered from a sender to a receiver, see
      * {@link LinkStates#isConnected(int, int, long)}.
      *
-     * @param sender   the rank of the node at the sending end of the connection
-     * @param receiver the rank of the node at the receiving end of the connection
+     * @param sender   the roster index of the node at the sending end of the connection
+     * @param receiver the roster index of the node at the receiving end of the connection
      * @return {@code true} if things can travel from the sender to the receiver
      */
     private boolean isConnected(final int sender, final int receiver) {
@@ -512,7 +512,7 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
      */
     @Override
     public void nodeRestarted(@NonNull final NodeId nodeId) {
-        final int node = rankOf(nodeId);
+        final int node = indexOf(nodeId);
         restartedNodes.add(node);
         for (final InFlightConnections<?> inFlight : inFlightInDeliveryOrder) {
             inFlight.clearIncoming(node);
@@ -528,17 +528,17 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
     }
 
     /**
-     * Gets the rank of a node, which is its index in the roster.
+     * Gets the roster index of a node.
      *
      * @param nodeId the id of the node
-     * @return the rank of the node
+     * @return the roster index of the node
      * @throws IllegalArgumentException if the node is not part of the network
      */
-    private int rankOf(@NonNull final NodeId nodeId) {
-        final int rank = roster.index(nodeId);
-        if (rank < 0) {
+    private int indexOf(@NonNull final NodeId nodeId) {
+        final int index = roster.index(nodeId);
+        if (index < 0) {
             throw new IllegalArgumentException("Node " + nodeId + " is not part of the network");
         }
-        return rank;
+        return index;
     }
 }

@@ -34,7 +34,7 @@ import org.hiero.consensus.model.sequence.map.StandardSequenceMap;
  * than a duplicate.
  *
  * <p>One {@link TrackedEvent} is kept per descriptor and signature, with the nodes that have submitted it recorded as
- * its holders, in a bit set indexed by rank, which is the index of the node in the roster.
+ * its holders, in a bit set indexed by roster index.
  *
  * <p>This is the lookup half of {@link TrackedEvents}, which owns it: it finds the tracked event of a submission or of
  * a copy in flight by descriptor and signature. The other half, the tracked events in the order they were first
@@ -102,7 +102,7 @@ final class EventDeduplicator {
      * recorded, it is not found again, nor sent again to a node that restarts later.
      *
      * @param event     the submitted event
-     * @param submitter the rank of the node submitting the event
+     * @param submitter the roster index of the node submitting the event
      * @return the tracked event if the submission was recorded, or is too old to be checked, and {@code null} if the
      *     node has submitted the event before
      */
