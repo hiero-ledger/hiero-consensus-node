@@ -36,6 +36,7 @@ import org.hiero.base.utility.Threshold;
 import org.hiero.consensus.hashgraph.config.ConsensusConfig;
 import org.hiero.consensus.hashgraph.impl.EventImpl;
 import org.hiero.consensus.hashgraph.impl.metrics.ConsensusMetrics;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.model.event.NonDeterministicGeneration;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.ConsensusConstants;
@@ -162,7 +163,7 @@ public class ConsensusImpl implements Consensus {
      * The last consensus timestamp. This is equal to the consensus time of the last transaction in
      * the last event that reached consensus. This is null if no event has reached consensus yet.
      * As each event reaches its consensus, its timestamp is moved forward (if necessary) to be
-     * after this time by n {@link ConsensusConstants#MIN_TRANS_TIMESTAMP_INCR_NANOS} nanoseconds,
+     * after this time by n {@link ConsensusLayerConstants#MIN_TRANS_TIMESTAMP_INCR_NANOS} nanoseconds,
      * if the event had n transactions (or n=1 if no transactions).
      */
     private Instant lastConsensusTime = null;
@@ -286,7 +287,7 @@ public class ConsensusImpl implements Consensus {
         try {
             recentEvents.add(event);
             // set its round to undefined so that it gets calculated
-            event.setRoundCreated(ConsensusConstants.ROUND_UNDEFINED);
+            event.setRoundCreated(ConsensusLayerConstants.ROUND_UNDEFINED);
             ConsensusRound consensusRound;
 
             final boolean lastJudgeFound = checkInitJudges(event);
@@ -364,7 +365,7 @@ public class ConsensusImpl implements Consensus {
 
             // for all other events, we need to recalculate its round and metadata
             insertedEvent.clearMetadata();
-            insertedEvent.setRoundCreated(ConsensusConstants.ROUND_UNDEFINED);
+            insertedEvent.setRoundCreated(ConsensusLayerConstants.ROUND_UNDEFINED);
 
             final ConsensusRound consensusRound = calculateAndVote(insertedEvent);
             if (consensusRound != null) {
@@ -1179,8 +1180,8 @@ public class ConsensusImpl implements Consensus {
         //
         final List<EventImpl> allParents = x.getAllParents();
         if (allParents.isEmpty()) {
-            if (getFameDecidedBelow() == ConsensusConstants.ROUND_FIRST) {
-                x.setRoundCreated(ConsensusConstants.ROUND_FIRST);
+            if (getFameDecidedBelow() == ConsensusLayerConstants.ROUND_FIRST) {
+                x.setRoundCreated(ConsensusLayerConstants.ROUND_FIRST);
                 return x.getRoundCreated();
             } else {
                 x.setRoundCreated(ConsensusConstants.ROUND_NEGATIVE_INFINITY);

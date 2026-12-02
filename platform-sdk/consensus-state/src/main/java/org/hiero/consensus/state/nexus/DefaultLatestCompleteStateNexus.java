@@ -7,9 +7,9 @@ import com.swirlds.config.api.Configuration;
 import com.swirlds.metrics.api.Metrics;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.main.model.ConsensusLayerStatus;
 import org.hiero.consensus.metrics.RunningAverageMetric;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.state.config.StateConfig;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 
@@ -118,7 +118,7 @@ public class DefaultLatestCompleteStateNexus implements LatestCompleteStateNexus
     @Override
     public synchronized long getRound() {
         if (currentState == null) {
-            return ConsensusConstants.ROUND_UNDEFINED;
+            return ConsensusLayerConstants.ROUND_UNDEFINED;
         }
         return currentState.get().getRound();
     }

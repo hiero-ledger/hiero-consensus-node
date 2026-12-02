@@ -3,8 +3,8 @@ package org.hiero.otter.fixtures.network.simulation;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.otter.fixtures.util.CursoredLog;
@@ -46,7 +46,7 @@ final class TrackedEvents {
      * walked when a node restarts.
      */
     private final CursoredLog<TrackedEvent> eventLog = new CursoredLog<>(
-            ConsensusConstants.ROUND_FIRST,
+            ConsensusLayerConstants.ROUND_FIRST,
             INITIAL_SEQUENCE_NUMBER_CAPACITY,
             INITIAL_EVENT_LOG_CAPACITY,
             trackedEvent -> trackedEvent.event().getBirthRound());
@@ -55,7 +55,7 @@ final class TrackedEvents {
      * The highest birth round that has been pruned from {@link #eventLog}. Birth rounds must be pruned in strictly
      * increasing order, so this records how far the pruning has already progressed.
      */
-    private long lastPrunedBirthRound = ConsensusConstants.ROUND_FIRST - 1;
+    private long lastPrunedBirthRound = ConsensusLayerConstants.ROUND_FIRST - 1;
 
     /**
      * Constructor.

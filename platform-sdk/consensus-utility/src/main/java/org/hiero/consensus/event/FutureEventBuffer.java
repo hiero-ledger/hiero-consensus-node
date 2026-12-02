@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.event;
 
-import static org.hiero.consensus.model.hashgraph.ConsensusConstants.ROUND_FIRST;
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.ROUND_FIRST;
 
 import com.swirlds.metrics.api.LongGauge;
 import com.swirlds.metrics.api.LongGauge.Config;

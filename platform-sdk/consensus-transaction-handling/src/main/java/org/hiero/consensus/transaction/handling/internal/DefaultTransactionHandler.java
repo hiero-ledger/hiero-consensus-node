@@ -45,12 +45,12 @@ import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.event.stream.config.EventConfig;
 import org.hiero.consensus.event.stream.config.EventStreamWiringConfig;
 import org.hiero.consensus.hashgraph.config.ConsensusConfig;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.main.model.RunningEventHashOverride;
 import org.hiero.consensus.model.event.CesEvent;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.platformstate.PlatformStateModifier;
 import org.hiero.consensus.state.signed.ReservedSignedState;
@@ -334,7 +334,7 @@ public class DefaultTransactionHandler implements TransactionHandler {
             v.setSnapshot(round.getSnapshot());
             if (recordGenesisEventCutover) {
                 // the same value the EventHashFactory is initialized with at genesis: every event is post cutover
-                v.setEventCutoverMinBirthRound(ConsensusConstants.ROUND_FIRST);
+                v.setEventCutoverMinBirthRound(ConsensusLayerConstants.ROUND_FIRST);
             }
         });
     }

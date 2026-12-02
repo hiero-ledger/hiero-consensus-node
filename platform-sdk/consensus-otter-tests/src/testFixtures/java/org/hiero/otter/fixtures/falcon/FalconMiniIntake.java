@@ -10,9 +10,9 @@ import java.util.Map;
 import java.util.function.Function;
 import org.hiero.base.sequence.map.SequenceMap;
 import org.hiero.base.sequence.map.StandardSequenceMap;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 
 /**
@@ -60,7 +60,7 @@ final class FalconMiniIntake {
     private final List<List<EventDescriptorWrapper>> knownEventsByBirthRound = new ArrayList<>();
 
     /** The birth round of the first list in {@link #knownEventsByBirthRound}. */
-    private long lowestKnownBirthRound = ConsensusConstants.ROUND_FIRST;
+    private long lowestKnownBirthRound = ConsensusLayerConstants.ROUND_FIRST;
 
     /** The orphans waiting for each missing parent, in the order they arrived. */
     private final SequenceMap<EventDescriptorWrapper, List<Orphan>> missingParents =

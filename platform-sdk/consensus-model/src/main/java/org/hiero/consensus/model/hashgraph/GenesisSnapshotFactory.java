@@ -8,6 +8,7 @@ import com.hedera.hapi.platform.state.MinimumJudgeInfo;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Instant;
 import java.util.List;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 
 /**
  * Utility class for generating snapshots
@@ -26,10 +27,10 @@ public final class GenesisSnapshotFactory {
      */
     public static @NonNull ConsensusSnapshot newGenesisSnapshot() {
         return ConsensusSnapshot.newBuilder()
-                .round(ConsensusConstants.ROUND_FIRST)
+                .round(ConsensusLayerConstants.ROUND_FIRST)
                 .judgeIds(List.of())
                 .minimumJudgeInfoList(
-                        List.of(new MinimumJudgeInfo(ConsensusConstants.ROUND_FIRST, ConsensusConstants.ROUND_FIRST)))
+                        List.of(new MinimumJudgeInfo(ConsensusLayerConstants.ROUND_FIRST, ConsensusLayerConstants.ROUND_FIRST)))
                 .nextConsensusNumber(ConsensusConstants.FIRST_CONSENSUS_NUMBER)
                 .consensusTimestamp(toPbjTimestamp(Instant.EPOCH))
                 .build();
