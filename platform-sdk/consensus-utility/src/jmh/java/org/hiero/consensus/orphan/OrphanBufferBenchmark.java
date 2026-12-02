@@ -35,6 +35,7 @@ import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
 import org.openjdk.jmh.annotations.Level;
+import org.openjdk.jmh.annotations.Measurement;
 import org.openjdk.jmh.annotations.Mode;
 import org.openjdk.jmh.annotations.OutputTimeUnit;
 import org.openjdk.jmh.annotations.Param;
@@ -42,10 +43,11 @@ import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
+import org.openjdk.jmh.annotations.Warmup;
 
 /**
- * Measures the latency of the {@link DefaultOrphanBuffer}, which holds back an event until its parents have been
- * released, and so hands on the events in topological order: handling an event and moving the event window.
+ * Measures the latency of handing an event to the {@link DefaultOrphanBuffer}, which holds back an event until its
+ * parents have been released, and so hands on the events in topological order.
  *
  * <p>In production, a thread of the wiring framework hands the orphan buffer every event that passed the intake's
  * hashing, validation, deduplication, and signature check, and moves its event window after every consensus round. The
@@ -66,20 +68,17 @@ import org.openjdk.jmh.annotations.TearDown;
  * code computed by deduplication, and with the hash codes of its parents' descriptors not yet computed.
  *
  * <p>Until the first event window that moves the ancient threshold, nothing leaves the orphan buffer's maps, so each
- * invocation makes the calls up to then outside the measured region. Each benchmark method replays all the rest and
- * times one kind of call:
- * <ul>
- *   <li>{@link #handleEvent()} times every call of {@link DefaultOrphanBuffer#handleEvent(PlatformEvent)};</li>
- *   <li>{@link #setEventWindow()} times every call of {@link DefaultOrphanBuffer#setEventWindow(EventWindow)}, which
- *   would also release the orphans whose missing parents became ancient; in this recording, it releases none.</li>
- * </ul>
- * Each method runs the other calls of the replay paused ({@link LatencyRecorder#pause()}), so they count neither in
- * its latencies nor in its allocation.
+ * invocation makes the calls up to then outside the measured region. {@link #handleEvent()} replays all the rest and
+ * times every call of {@link DefaultOrphanBuffer#handleEvent(PlatformEvent)}. It sets the event windows between them
+ * with the recorder paused ({@link LatencyRecorder#pause()}), so they count neither in its latencies nor in its
+ * allocation. A new event window would also release the orphans whose missing parents became ancient; in this
+ * recording, it releases none, and only moves the orphan buffer's sequence maps, which {@code SequenceMapBenchmark}
+ * measures. On the benchmark machine, the time of the window calls varied by 5% to 10% between iterations and between
+ * forks, too much to track them here.
  *
  * <p>Each latency includes one clock read ({@link LatencyRecorder#lap()}). In a profile on an Apple M4 laptop, it took
- * about 6% of the measured time of {@link #handleEvent()}, whose calls take about 300 ns, and 1% to 3% of
- * {@link #setEventWindow()}. It is nearly the same for every call, so it does not hide a regression, but it makes one
- * look slightly smaller.
+ * about 6% of the measured time; a call takes about 300 ns there. It is nearly the same for every call, so it does not
+ * hide a regression, but it makes one look slightly smaller.
  *
  * <p>The orphan buffer updates the production metrics implementation, {@link DefaultPlatformMetrics}, and the
  * production {@link DefaultIntakeEventCounter}, which counts the events from each peer by the sender they had in the
@@ -90,19 +89,36 @@ import org.openjdk.jmh.annotations.TearDown;
  * it released in all. The recording runs the event creator, the consensus code, and the simulated network, so a change to them can
  * change the events and these numbers; the expected numbers then change in the same pull request.
  *
- * <p>A pass hands over more than 108,000 events after the fill, so p99.9 of {@link #handleEvent()} rests on more than
- * 100 different calls. A pass sets far fewer event windows, about 2,150 with 10 nodes and 660 with 28. The percentiles
- * of {@link #setEventWindow()} above p90 for 10 nodes and above p50 for 28 rest on fewer than 100 different windows,
- * which every pass repeats.
+ * <p>A pass hands over more than 108,000 events after the fill, so p99.9 rests on more than 100 different calls.
  *
  * <p>{@link LatencyProfiler} reports the mean, the percentiles, and the allocation per timed call. JMH's primary score
  * is the time of a whole pass, the paused calls included. Each invocation's setup ends with {@code System.gc()}; a pass
  * during which a garbage collection runs is discarded and replaced by the next invocation.
  *
+ * <p>On the benchmark machine, the forks allocate either about 212 or 243 B per call with 10 nodes, and about 232 or
+ * 259 B with 28, and these modes differ by up to 1% in latency. The noise between forks in the block includes it.
+ *
  * <p>Run with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}.
+ *
+ * <h2>Calibration</h2>
+ * <ul>
+ *   <li>Date / commit: 2026-12-02, daccc596c7</li>
+ *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms3g -Xmx3g -XX:+AlwaysPreTouch</li>
+ *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
+ *   <li>Steady state after: 5 s / 5 s</li>
+ *   <li>Noise (latency.mean, CV): 0.28% / 0.20% per 5 s iteration, 2.36% / 2.40% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+ *   <li>Expected detectable regression: 2.07% / 2.11% (95 % CI half-width of one run)</li>
+ *   <li>Samples per iteration: 1.5 M / 1.4 M; expected stable: mean, p50, p90, p99, p99.9, p99.99 / mean, p50, p90, p99, p99.9, p99.99</li>
+ *   <li>Runtime: 2.8 / 8.6 min per parameter set</li>
+ *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46876896618, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46912113376</li>
+ * </ul>
  */
 @State(Scope.Thread)
-@Fork(jvmArgsAppend = {"-Xms3g", "-Xmx3g", "-XX:+AlwaysPreTouch"})
+@Fork(
+        value = 5,
+        jvmArgsAppend = {"-Xms3g", "-Xmx3g", "-XX:+AlwaysPreTouch"})
+@Warmup(iterations = 1, time = 10)
+@Measurement(iterations = 2, time = 5)
 public class OrphanBufferBenchmark {
 
     /** The seed of the recording. The same seed gives the same recording. */
@@ -295,37 +311,17 @@ public class OrphanBufferBenchmark {
     }
 
     /**
-     * Replays the calls after the fill and records the latency of each call of
-     * {@link DefaultOrphanBuffer#handleEvent(PlatformEvent)}.
+     * Replays the calls after the fill, records the latency of each call of
+     * {@link DefaultOrphanBuffer#handleEvent(PlatformEvent)}, and pauses the recorder for the event windows.
      */
     @Benchmark
     @BenchmarkMode(Mode.AverageTime)
     @OutputTimeUnit(TimeUnit.MICROSECONDS)
     public void handleEvent() {
-        replay(Kind.HANDLE_EVENT);
-    }
-
-    /**
-     * Replays the calls after the fill and records the latency of each call of
-     * {@link DefaultOrphanBuffer#setEventWindow(EventWindow)}.
-     */
-    @Benchmark
-    @BenchmarkMode(Mode.AverageTime)
-    @OutputTimeUnit(TimeUnit.MICROSECONDS)
-    public void setEventWindow() {
-        replay(Kind.SET_EVENT_WINDOW);
-    }
-
-    /**
-     * Replays the calls after the fill, times the calls of the measured kind, and pauses the recorder for the others.
-     *
-     * @param measured the kind of call to time
-     */
-    private void replay(final Kind measured) {
         recorder.startMeasurement();
         recorder.pause();
         for (int i = numCallsBeforeFirstMove; i < calls.length; i++) {
-            if (calls[i].kind() == measured) {
+            if (calls[i].kind() == Kind.HANDLE_EVENT) {
                 if (recorder.isPaused()) {
                     recorder.resume();
                 }
