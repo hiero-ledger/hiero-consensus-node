@@ -8,12 +8,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import org.hiero.base.sequence.map.SequenceMap;
+import org.hiero.base.sequence.map.StandardSequenceMap;
 import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.sequence.map.SequenceMap;
-import org.hiero.consensus.model.sequence.map.StandardSequenceMap;
 
 /**
  * The intake of a mini node, in place of a {@code StandardEventDeduplicator} followed by a {@code DefaultOrphanBuffer}.

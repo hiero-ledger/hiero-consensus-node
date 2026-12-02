@@ -13,14 +13,14 @@ import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import org.hiero.base.sequence.map.SequenceMap;
+import org.hiero.base.sequence.map.StandardSequenceMap;
 import org.hiero.consensus.event.IntakeEventCounter;
 import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.metrics.RunningAverageMetric;
 import org.hiero.consensus.metrics.extensions.CountPerSecond;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.sequence.map.SequenceMap;
-import org.hiero.consensus.model.sequence.map.StandardSequenceMap;
 
 /**
  * A standard implementation of an {@link EventDeduplicator}.

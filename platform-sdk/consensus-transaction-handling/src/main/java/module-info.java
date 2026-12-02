@@ -13,7 +13,6 @@ module org.hiero.consensus.transaction.handling {
     requires transitive com.swirlds.state.api;
     requires transitive com.swirlds.state.impl;
     requires transitive com.swirlds.virtualmap;
-    requires transitive org.hiero.consensus.adapter;
     requires transitive org.hiero.consensus.main.model;
     requires transitive org.hiero.consensus.model;
     requires transitive org.hiero.consensus.state;
@@ -27,6 +26,7 @@ module org.hiero.consensus.transaction.handling {
     requires org.hiero.consensus.metrics;
     requires org.hiero.consensus.platformstate;
     requires org.apache.logging.log4j;
+    requires static transitive org.hiero.consensus.adapter;
     requires static transitive com.github.spotbugs.annotations;
 
     provides ConfigurationExtension with

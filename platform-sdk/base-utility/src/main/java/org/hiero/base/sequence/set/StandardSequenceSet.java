@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.consensus.model.sequence.set;
+package org.hiero.base.sequence.set;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Objects;
 import java.util.function.ToLongFunction;
-import org.hiero.consensus.model.sequence.map.ConcurrentSequenceMap;
-import org.hiero.consensus.model.sequence.map.SequenceMap;
+import org.hiero.base.sequence.map.SequenceMap;
+import org.hiero.base.sequence.map.StandardSequenceMap;
 
 /**
- * A thread safe {@link SequenceSet}.
+ * A lock free {@link SequenceSet}.
  *
  * @param <T> the type of the element contained within this set
  */
-public class ConcurrentSequenceSet<T> extends AbstractSequenceSet<T> {
+public class StandardSequenceSet<T> extends AbstractSequenceSet<T> {
 
     /**
-     * Create a new thread safe {@link SequenceSet} that does not permit expansion.
+     * Create a new lock free {@link SequenceSet} that does not permit expansion.
      *
      * @param lowestAllowedSequenceNumber the initial lowest permitted sequence in the set
      * @param sequenceNumberCapacity      the number of sequence numbers permitted to exist in this data structure. E.g.
@@ -24,16 +24,16 @@ public class ConcurrentSequenceSet<T> extends AbstractSequenceSet<T> {
      *                                    and any value with a sequence number outside that range will be rejected.
      * @param getSequenceNumberFromEntry  given an entry, extract the sequence number
      */
-    public ConcurrentSequenceSet(
+    public StandardSequenceSet(
             final long lowestAllowedSequenceNumber,
             final int sequenceNumberCapacity,
             @NonNull final ToLongFunction<T> getSequenceNumberFromEntry) {
 
-        this(lowestAllowedSequenceNumber, sequenceNumberCapacity, false, getSequenceNumberFromEntry);
+        super(lowestAllowedSequenceNumber, sequenceNumberCapacity, false, getSequenceNumberFromEntry);
     }
 
     /**
-     * Create a new thread safe {@link SequenceSet}.
+     * Create a new lock free {@link SequenceSet}.
      *
      * @param lowestAllowedSequenceNumber the initial lowest permitted sequence in the set
      * @param sequenceNumberCapacity      the number of sequence numbers permitted to exist in this data structure. E.g.
@@ -46,7 +46,7 @@ public class ConcurrentSequenceSet<T> extends AbstractSequenceSet<T> {
      *                                    current capacity.
      * @param getSequenceNumberFromEntry  given an entry, extract the sequence number
      */
-    public ConcurrentSequenceSet(
+    public StandardSequenceSet(
             final long lowestAllowedSequenceNumber,
             final int sequenceNumberCapacity,
             final boolean allowExpansion,
@@ -68,7 +68,7 @@ public class ConcurrentSequenceSet<T> extends AbstractSequenceSet<T> {
 
         Objects.requireNonNull(getSequenceNumberFromEntry);
 
-        return new ConcurrentSequenceMap<>(
+        return new StandardSequenceMap<>(
                 lowestAllowedSequenceNumber, sequenceNumberCapacity, allowExpansion, getSequenceNumberFromEntry);
     }
 }

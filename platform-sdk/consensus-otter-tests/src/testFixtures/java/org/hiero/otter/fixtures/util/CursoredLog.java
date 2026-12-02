@@ -11,8 +11,8 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.function.ToLongFunction;
-import org.hiero.consensus.model.sequence.set.SequenceSet;
-import org.hiero.consensus.model.sequence.set.StandardSequenceSet;
+import org.hiero.base.sequence.set.SequenceSet;
+import org.hiero.base.sequence.set.StandardSequenceSet;
 
 /**
  * An ordered log of items, each with an associated sequence number, that supports any number of independent cursors

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.consensus.model.sequence.set;
+package org.hiero.base.sequence.set;
 
 import java.util.List;
 import java.util.function.Consumer;
 import org.hiero.base.Clearable;
-import org.hiero.consensus.model.sequence.Shiftable;
+import org.hiero.base.sequence.Shiftable;
 
 /**
  * <p>

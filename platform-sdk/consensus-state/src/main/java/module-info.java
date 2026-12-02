@@ -25,7 +25,6 @@ module org.hiero.consensus.state {
     requires transitive com.swirlds.virtualmap;
     requires transitive org.hiero.base.crypto;
     requires transitive org.hiero.base.utility;
-    requires transitive org.hiero.consensus.adapter;
     requires transitive org.hiero.consensus.main.model;
     requires transitive org.hiero.consensus.metrics;
     requires transitive org.hiero.consensus.wiring.framework;
@@ -38,6 +37,7 @@ module org.hiero.consensus.state {
     requires org.hiero.consensus.roster;
     requires org.hiero.consensus.utility;
     requires org.apache.logging.log4j;
+    requires static transitive org.hiero.consensus.adapter;
     requires static transitive com.github.spotbugs.annotations;
 
     provides ConfigurationExtension with
