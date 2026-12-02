@@ -3,8 +3,8 @@ package org.hiero.otter.fixtures.network.simulation;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory.createEqualWeightRosterWrapper;
 import static org.hiero.otter.fixtures.network.BandwidthLimit.UNLIMITED_BANDWIDTH;
-import static org.hiero.otter.fixtures.network.simulation.TestRosters.rosterOf;
 
 import com.swirlds.config.api.Configuration;
 import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
@@ -77,7 +77,7 @@ class SimulatedNetworkConnectivityTest {
         network = new SimulatedNetworkConnectivity(
                 new Random(seed),
                 START,
-                rosterOf(NODE_0, NODE_1, NODE_2),
+                createEqualWeightRosterWrapper(NODE_0, NODE_1, NODE_2),
                 List.of(node0, node1, node2),
                 echoes,
                 CONFIGURATION);
@@ -98,7 +98,7 @@ class SimulatedNetworkConnectivityTest {
             network = new SimulatedNetworkConnectivity(
                     new Random(0),
                     START,
-                    rosterOf(NODE_0, NODE_1, NODE_2),
+                    createEqualWeightRosterWrapper(NODE_0, NODE_1, NODE_2),
                     List.of(node2, node0, node1),
                     Echoes.SENT,
                     CONFIGURATION);
@@ -118,7 +118,7 @@ class SimulatedNetworkConnectivityTest {
             assertThatThrownBy(() -> new SimulatedNetworkConnectivity(
                             new Random(0),
                             START,
-                            rosterOf(NODE_0),
+                            createEqualWeightRosterWrapper(NODE_0),
                             List.of(new RecordingReceiver(NODE_0), new RecordingReceiver(NODE_0)),
                             Echoes.SENT,
                             CONFIGURATION))
@@ -131,7 +131,7 @@ class SimulatedNetworkConnectivityTest {
             assertThatThrownBy(() -> new SimulatedNetworkConnectivity(
                             new Random(0),
                             START,
-                            rosterOf(NODE_0, NODE_1),
+                            createEqualWeightRosterWrapper(NODE_0, NODE_1),
                             List.of(new RecordingReceiver(NODE_0)),
                             Echoes.SENT,
                             CONFIGURATION))
@@ -144,7 +144,7 @@ class SimulatedNetworkConnectivityTest {
             assertThatThrownBy(() -> new SimulatedNetworkConnectivity(
                             new Random(0),
                             START,
-                            rosterOf(NODE_0),
+                            createEqualWeightRosterWrapper(NODE_0),
                             List.of(new RecordingReceiver(NODE_0), new RecordingReceiver(NODE_1)),
                             Echoes.SENT,
                             CONFIGURATION))

@@ -12,6 +12,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -168,6 +169,23 @@ public class RosterWrapperFactory {
                         .build())
                 .toList();
         return createRosterWrapper(rosterEntries);
+    }
+
+    /**
+     * Create a RosterWrapper with one entry of weight 1 per node, in the order given.
+     * <p>
+     * Like {@link #createRosterWrapper(SequencedMap)}, the entries have no certificate or gossip endpoint, so this
+     * suits tests that never verify a signature or connect to a peer, and where every node counts the same.
+     *
+     * @param nodeIds the ids of the nodes, in roster order
+     * @return a {@link RosterWrapper} instance
+     */
+    @NonNull
+    public static RosterWrapper createEqualWeightRosterWrapper(@NonNull final NodeId... nodeIds) {
+        return createRosterWrapper(Arrays.stream(nodeIds)
+                .map(nodeId ->
+                        RosterEntry.newBuilder().nodeId(nodeId.id()).weight(1).build())
+                .toList());
     }
 
     /**

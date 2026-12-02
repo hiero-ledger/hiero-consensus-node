@@ -13,6 +13,7 @@ import org.hiero.base.crypto.CryptoUtils;
 import org.hiero.base.crypto.Signature;
 import org.hiero.consensus.crypto.PlatformSigner;
 import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.test.fixtures.roster.RosterWithKeys;
 import org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory;
 import org.hiero.consensus.test.fixtures.Randotron;
@@ -102,5 +103,16 @@ class RosterWrapperFactoryTests {
             modifiedSignature[0] = (byte) ~modifiedSignature[0];
             assertFalse(CryptoUtils.verifySignature(dataBytes, Bytes.wrap(modifiedSignature), signaturePublicKey));
         }
+    }
+
+    @Test
+    void equalWeightRosterKeepsNodeOrderAndGivesEveryNodeWeightOne() {
+        final RosterWrapper roster =
+                RosterWrapperFactory.createEqualWeightRosterWrapper(NodeId.of(3), NodeId.of(0), NodeId.of(7));
+
+        assertThat(roster.nodeIds()).containsExactly(NodeId.of(3), NodeId.of(0), NodeId.of(7));
+        assertThat(roster.rosterEntries())
+                .extracting(RosterEntryWrapper::weight)
+                .containsOnly(1L);
     }
 }

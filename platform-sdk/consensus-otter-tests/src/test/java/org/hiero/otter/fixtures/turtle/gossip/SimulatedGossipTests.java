@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.otter.fixtures.turtle.gossip;
 
+import static org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory.createEqualWeightRosterWrapper;
 import static org.hiero.consensus.wiring.framework.schedulers.builders.TaskSchedulerConfiguration.DIRECT_THREADSAFE_CONFIGURATION;
 import static org.hiero.otter.fixtures.network.BandwidthLimit.UNLIMITED_BANDWIDTH;
-import static org.hiero.otter.fixtures.network.simulation.TestRosters.rosterOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -130,7 +130,12 @@ class SimulatedGossipTests {
             gossips.add(node.gossip());
         }
         final SimulatedNetworkConnectivity network = new SimulatedNetworkConnectivity(
-                randotron, time.now(), rosterOf(gossips), gossips, Echoes.SENT, CONFIGURATION);
+                randotron,
+                time.now(),
+                createEqualWeightRosterWrapper(nodeIds.toArray(NodeId[]::new)),
+                gossips,
+                Echoes.SENT,
+                CONFIGURATION);
         gossipNetwork.connectivity = network;
         network.setConnections(connections);
 
@@ -200,7 +205,7 @@ class SimulatedGossipTests {
         final SimulatedNetworkConnectivity network = new SimulatedNetworkConnectivity(
                 randotron,
                 time.now(),
-                rosterOf(List.of(self.gossip(), peer.gossip())),
+                createEqualWeightRosterWrapper(selfId, peerId),
                 List.of(self.gossip(), peer.gossip()),
                 Echoes.SENT,
                 CONFIGURATION);
@@ -384,7 +389,7 @@ class SimulatedGossipTests {
         gossipNetwork.connectivity = new SimulatedNetworkConnectivity(
                 Randotron.create(),
                 Instant.EPOCH,
-                rosterOf(List.of(node.gossip())),
+                createEqualWeightRosterWrapper(nodeId),
                 List.of(node.gossip()),
                 Echoes.SENT,
                 CONFIGURATION);
