@@ -18,7 +18,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -95,8 +94,7 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
      * The streaming connections currently being activated; each is removed by its own close notification. Guarded by
      * {@link #registrationLock}.
      */
-    private final Set<BlockNodeStreamingConnection> activatingStreamers =
-            Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<BlockNodeStreamingConnection> activatingStreamers = ConcurrentHashMap.newKeySet();
     /**
      * Factory for creating new block node clients.
      */
