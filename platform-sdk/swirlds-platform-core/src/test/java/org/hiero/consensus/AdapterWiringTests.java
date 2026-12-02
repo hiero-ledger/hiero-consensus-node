@@ -21,6 +21,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.hedera.hapi.node.base.SemanticVersion;
 import com.swirlds.base.time.Time;
@@ -55,6 +56,7 @@ import org.hiero.consensus.fakes.noop.NoOpRecycleBin;
 import org.hiero.consensus.gossip.GossipModule;
 import org.hiero.consensus.hashgraph.HashgraphModule;
 import org.hiero.consensus.iss.detection.IssDetectionModule;
+import org.hiero.consensus.main.ConsensusLayer;
 import org.hiero.consensus.main.model.ConsensusLayerRosterInputs;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.hashgraph.EventWindow;
@@ -157,6 +159,8 @@ class AdapterWiringTests {
                 model, configuration, metrics, time, stateLifecycleManager, statusMonitorModule);
         final StateModule stateModule = createNoOpStateManagementModule(
                 model, configuration, fileSystemManager, metrics, time, stateLifecycleManager);
+        final ConsensusLayer consensusLayer = mock(ConsensusLayer.class);
+        when(consensusLayer.getStatusMonitorModule()).thenReturn(statusMonitorModule);
 
         final AdapterBuildingBlocks buildingBlocks = new AdapterBuildingBlocks(
                 model,
@@ -174,7 +178,7 @@ class AdapterWiringTests {
                 runningEventHashOverrideWiring,
                 initialEventWindowDispatcher,
                 notifierWiring,
-                null,
+                consensusLayer,
                 NotificationEngine.buildEngine(getStaticThreadManager()),
                 null,
                 null,
