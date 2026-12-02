@@ -799,9 +799,31 @@ class ClprCreateChannelHandlerTest {
         assertThat(channelStore.getChannel(CHANNEL_ID)).isNull();
     }
 
+    @Test
+    void storesOutboundOnlyPeerEndpointsAlongsideDialableOnes() {
+        final var dialable = manifestWithEndpointCount(1).endpoints().getFirst();
+        final var noServiceEndpoint = dialable.copyBuilder()
+                .serviceEndpoint((ClprServiceEndpoint) null)
+                .build();
+        final var emptyHost = dialable.copyBuilder()
+                .serviceEndpoint(dialable.serviceEndpointOrThrow().copyBuilder().ipAddress(""))
+                .build();
+        final var manifest = ClprEndpointManifest.newBuilder()
+                .version(1L)
+                .serviceAddress(PEER_CONFIG.serviceAddress())
+                .endpoints(noServiceEndpoint, emptyHost, dialable)
+                .build();
+        setupHandleContext(validOpenTxnWithManifest(manifest));
+        setupVerifierAccount(true);
+
+        subject.handle(handleContext);
+
+        assertThat(channelStore.getChannel(CHANNEL_ID).endpointManifestOrThrow())
+                .isEqualTo(manifest);
+    }
+
     @ParameterizedTest
-    @ValueSource(
-            strings = {"", "\u0000", "10.0.0.1\u0000", "peer\u0000.example.com", "fe80::1%eth0", "peer_1.example.com"})
+    @ValueSource(strings = {"\u0000", "10.0.0.1\u0000", "peer\u0000.example.com", "fe80::1%eth0", "peer_1.example.com"})
     void rejectsPeerManifestWithMalformedEndpointHost(final String host) {
         final var manifest = ClprEndpointManifest.newBuilder()
                 .version(1L)

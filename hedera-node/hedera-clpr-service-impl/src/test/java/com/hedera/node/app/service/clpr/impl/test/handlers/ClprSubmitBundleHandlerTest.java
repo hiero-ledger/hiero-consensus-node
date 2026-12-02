@@ -3122,8 +3122,36 @@ class ClprSubmitBundleHandlerTest {
         assertThat(updated.endpointManifestOrThrow()).isEqualTo(newManifest);
     }
 
+    @Test
+    @DisplayName("manifest with outbound-only endpoints alongside dialable ones is stored as a whole")
+    void manifestWithOutboundOnlyEndpointsIsStored() {
+        putChannelWithManifestVersion(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH, 1L);
+        final var dialable = buildManifest(3L, "10.0.0.5").endpoints().getFirst();
+        final var newManifest = buildManifest(3L, "10.0.0.5")
+                .copyBuilder()
+                .endpoints(
+                        dialable.copyBuilder()
+                                .serviceEndpoint((ClprServiceEndpoint) null)
+                                .build(),
+                        dialable.copyBuilder()
+                                .serviceEndpoint(dialable.serviceEndpointOrThrow()
+                                        .copyBuilder()
+                                        .ipAddress(""))
+                                .build(),
+                        dialable)
+                .build();
+        final var bundleContent = buildBundleWithManifest(newManifest, List.of(dataPayload()));
+        setupHandleContextWithFlags(bundleTxn(bundleContent), true);
+
+        subject.handle(handleContext);
+
+        final var updated = channelStore.getChannel(CHANNEL_ID);
+        assertThat(updated.endpointManifestVersion()).isEqualTo(3L);
+        assertThat(updated.endpointManifestOrThrow()).isEqualTo(newManifest);
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"", "\u0000", "10.0.0.5\u0000", "peer\u0000.example.com"})
+    @ValueSource(strings = {"\u0000", "10.0.0.5\u0000", "peer\u0000.example.com"})
     @DisplayName("manifest with a malformed endpoint host is rejected and nothing is stored")
     void manifestWithMalformedEndpointHostIsRejected(final String host) {
         putChannelWithManifestVersion(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH, 1L);

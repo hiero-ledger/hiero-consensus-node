@@ -138,6 +138,7 @@ class ClprPeerManifestPolicyTest {
     @ParameterizedTest
     @ValueSource(
             strings = {
+                "",
                 "10.0.0.1",
                 "2001:db8::1",
                 "::ffff:10.0.0.1",
@@ -153,7 +154,6 @@ class ClprPeerManifestPolicyTest {
     @ParameterizedTest
     @ValueSource(
             strings = {
-                "",
                 "\u0000",
                 "10.0.0.1\u0000",
                 "peer\u0000.example.com",
@@ -192,10 +192,10 @@ class ClprPeerManifestPolicyTest {
     }
 
     @Test
-    void retainedEndpointWithoutServiceEndpointRejectsTheManifest() {
-        assertThatThrownBy(() -> boundedManifest(manifest(List.of(ENDPOINT, ClprEndpoint.DEFAULT)), 0))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("Peer manifest endpoint 1 has no service endpoint");
+    void outboundOnlyEndpointsAreRetainedAlongsideDialableOnes() {
+        // An absent service endpoint or an empty host marks an endpoint that only initiates syncs.
+        final var manifest = manifest(List.of(ClprEndpoint.DEFAULT, endpointWithHost(""), ENDPOINT));
+        assertThat(boundedManifest(manifest, 0)).isSameAs(manifest);
     }
 
     @Test

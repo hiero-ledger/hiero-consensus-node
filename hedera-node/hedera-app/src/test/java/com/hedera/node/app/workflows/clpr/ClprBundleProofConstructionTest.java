@@ -36,7 +36,6 @@ import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprMessageReply;
 import com.hedera.hapi.node.state.clpr.ClprMessageReplyStatus;
 import com.hedera.hapi.node.state.clpr.ClprMessageValue;
-import com.hedera.hapi.node.state.clpr.ClprServiceEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprThrottles;
 import com.hedera.hapi.node.state.history.HintsKeyProvenance;
 import com.hedera.hapi.node.state.history.HintsKeyWitness;
@@ -248,12 +247,7 @@ class ClprBundleProofConstructionTest {
     }
 
     private static ClprEndpointManifest fullCachedManifest() {
-        // Stored endpoints must carry a dialable host.
-        final var endpoint = ClprEndpoint.newBuilder()
-                .serviceEndpoint(ClprServiceEndpoint.newBuilder()
-                        .ipAddress("10.0.0.1")
-                        .port(50211)
-                        .build());
+        final var endpoint = ClprEndpoint.newBuilder();
         final var manifest = ClprEndpointManifest.newBuilder().version(1).serviceAddress(Bytes.wrap(new byte[20]));
         // Measure with a two-byte certificate length prefix, which also applies at the storage cap.
         final int sampleLength = MAX_STORED_MANIFEST_BYTES / 2;
