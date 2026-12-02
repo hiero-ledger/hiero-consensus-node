@@ -71,8 +71,8 @@ public class UptimeTracker {
     /**
      * Look at the events in a round to determine which nodes are up and which nodes are down.
      *
-     * <p>Self events that were not created in the current runtime are ignored, see
-     * {@link #getLatestEventByCreator(ConsensusRound)}.
+     * <p>Events that did not enter this node in the current runtime are ignored, see
+     * {@link #countsTowardUptime(PlatformEvent)}.
      *
      * @param round the round to analyze
      * @return true if a new self event that was created in the current runtime was found in this round
@@ -143,11 +143,8 @@ public class UptimeTracker {
     }
 
     /**
-     * Find the latest event of each creator in the round.
-     *
-     * <p>For this node, only events with origin {@link EventOrigin#RUNTIME} are considered. A self event that was
-     * replayed from local storage or received via gossip was created before this runtime started, so it says nothing
-     * about whether this node is currently able to create events that reach consensus.
+     * Find the latest event of each creator in the round. Only events that count towards the uptime of their creator
+     * are considered, see {@link #countsTowardUptime(PlatformEvent)}.
      *
      * @param round the round
      * @return the latest event in the round by creator
@@ -156,13 +153,34 @@ public class UptimeTracker {
     private Map<NodeId, ConsensusEvent> getLatestEventByCreator(@NonNull final ConsensusRound round) {
         final Map<NodeId, ConsensusEvent> latestEventByCreator = new HashMap<>();
         for (final PlatformEvent event : round.getConsensusEvents()) {
-            final NodeId creatorId = event.getCreatorId();
-            if (creatorId.equals(selfId) && event.getOrigin() != EventOrigin.RUNTIME) {
-                continue;
+            if (countsTowardUptime(event)) {
+                latestEventByCreator.put(event.getCreatorId(), event);
             }
-            latestEventByCreator.put(creatorId, event);
         }
         return latestEventByCreator;
+    }
+
+    /**
+     * Check if an event counts towards the uptime of its creator. Only events that entered this node in the current
+     * runtime count:
+     * <ul>
+     *     <li>{@link EventOrigin#STORAGE}: never counts. An event that was replayed from local storage was already
+     *     known before this runtime started, so it says nothing about the current state of the network.</li>
+     *     <li>{@link EventOrigin#GOSSIP}: counts for all nodes except this one. A self event that was received via
+     *     gossip was created before this runtime started, so it says nothing about whether this node is currently
+     *     able to create events that reach consensus.</li>
+     *     <li>{@link EventOrigin#RUNTIME}: always counts. Only this node creates events with this origin.</li>
+     * </ul>
+     *
+     * @param event the event to check
+     * @return true if the event counts towards the uptime of its creator
+     */
+    private boolean countsTowardUptime(@NonNull final PlatformEvent event) {
+        return switch (event.getOrigin()) {
+            case STORAGE -> false;
+            case GOSSIP -> !event.getCreatorId().equals(selfId);
+            case RUNTIME -> true;
+        };
     }
 
     /**

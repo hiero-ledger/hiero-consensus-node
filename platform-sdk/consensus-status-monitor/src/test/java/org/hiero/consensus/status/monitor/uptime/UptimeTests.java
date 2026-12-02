@@ -340,7 +340,7 @@ class UptimeTests {
         final UptimeData uptimeData = uptimeTracker.uptimeData;
 
         // First, simulate a round starting at genesis. Only self events that were created in the current runtime count
-        // towards the degraded status, the origin of the other nodes' events is irrelevant.
+        // towards the degraded status.
         final int eventCount = 100;
         final List<PlatformEvent> firstRoundEvents = generateEvents(
                 random, time, Duration.ofSeconds(1), roster, eventCount, Set.of(), Set.of(), EventOrigin.RUNTIME);
@@ -409,10 +409,10 @@ class UptimeTests {
         final UptimeTracker tracker = new UptimeTracker(configuration, new NoOpMetrics(), time, selfId);
         final UptimeData uptimeData = tracker.uptimeData;
 
-        // Events of the other nodes plus one explicitly added self event, so the round is guaranteed to contain a
-        // self event (no reliance on random). All of them have the same origin.
-        final List<PlatformEvent> events = new ArrayList<>(
-                generateEvents(random, time, Duration.ofSeconds(1), roster, 20, Set.of(selfId), Set.of(), origin));
+        // Events of the other nodes, received via gossip, plus one explicitly added self event, so the round is
+        // guaranteed to contain a self event (no reliance on random).
+        final List<PlatformEvent> events = new ArrayList<>(generateEvents(
+                random, time, Duration.ofSeconds(1), roster, 20, Set.of(selfId), Set.of(), EventOrigin.GOSSIP));
         events.add(new TestingEventBuilder(random)
                 .setCreatorId(selfId)
                 .setConsensusTimestamp(time.now())
@@ -426,9 +426,56 @@ class UptimeTests {
         assertEquals(NO_ROUND, uptimeData.getLastEventRound(selfId));
         assertTrue(tracker.isSelfDegraded());
 
-        // the origin only matters for self events, the events of other nodes are tracked
+        // the gossiped events of the other nodes are tracked
         final NodeId otherId = events.getFirst().getCreatorId();
         assertEquals(1, uptimeData.getLastEventRound(otherId));
+    }
+
+    @Test
+    @DisplayName("trackRound ignores the events of all nodes that were replayed from local storage")
+    void replayedEventsAreIgnored() {
+        final Random random = getRandomPrintSeed();
+        final FakeTime time = new FakeTime();
+        final Configuration configuration = new TestConfigBuilder().getOrCreateConfig();
+        final RosterWrapper roster = RosterWrapperFactory.randomRoster(random, 4);
+        final NodeId selfId = roster.nodeIdAtIndex(0);
+        final NodeId otherId = roster.nodeIdAtIndex(1);
+        final UptimeTracker tracker = new UptimeTracker(configuration, new NoOpMetrics(), time, selfId);
+        final UptimeData uptimeData = tracker.uptimeData;
+
+        // A round that reached consensus with replayed events only
+        final List<PlatformEvent> replayedEvents = generateEvents(
+                random, time, Duration.ofSeconds(1), roster, 20, Set.of(), Set.of(), EventOrigin.STORAGE);
+
+        assertFalse(tracker.trackRound(mockRound(replayedEvents, roster, 1)));
+
+        roster.nodeIds().forEach(nodeId -> {
+            assertNull(uptimeData.getLastEventTime(nodeId));
+            assertEquals(NO_ROUND, uptimeData.getLastEventRound(nodeId));
+        });
+
+        // A node is tracked once one of its events that was received via gossip reaches consensus. A replayed event
+        // of the same node later in the round does not replace it.
+        final PlatformEvent gossipedEvent = new TestingEventBuilder(random)
+                .setCreatorId(otherId)
+                .setConsensusTimestamp(time.now())
+                .setOrigin(EventOrigin.GOSSIP)
+                .build();
+        time.tick(Duration.ofMillis(10));
+        final PlatformEvent replayedEvent = new TestingEventBuilder(random)
+                .setCreatorId(otherId)
+                .setConsensusTimestamp(time.now())
+                .setOrigin(EventOrigin.STORAGE)
+                .build();
+
+        assertFalse(tracker.trackRound(mockRound(List.of(gossipedEvent, replayedEvent), roster, 2)));
+
+        assertEquals(gossipedEvent.getConsensusTimestamp(), uptimeData.getLastEventTime(otherId));
+        assertEquals(2, uptimeData.getLastEventRound(otherId));
+        roster.nodeIds().stream().filter(nodeId -> !nodeId.equals(otherId)).forEach(nodeId -> {
+            assertNull(uptimeData.getLastEventTime(nodeId));
+            assertEquals(NO_ROUND, uptimeData.getLastEventRound(nodeId));
+        });
     }
 
     @Test
