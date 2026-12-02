@@ -95,11 +95,11 @@ for a contract created by an Ethereum transaction.
 
 Three spellings reach the same state and produce the same child record:
 
-|             Call             |                                        Effect                                        |
-|------------------------------|--------------------------------------------------------------------------------------|
-| `unstake()`                  | The canonical form. Dispatches `staked_node_id = -1`.                                |
-| `stakeToNode(-1)`            | `-1` is the HAPI `staked_node_id` sentinel.                                          |
-| `stakeToAccount(address(0))` | Dispatches exactly the `unstake()` body, `staked_node_id = -1`.                      |
+|             Call             |                             Effect                              |
+|------------------------------|-----------------------------------------------------------------|
+| `unstake()`                  | The canonical form. Dispatches `staked_node_id = -1`.           |
+| `stakeToNode(-1)`            | `-1` is the HAPI `staked_node_id` sentinel.                     |
+| `stakeToAccount(address(0))` | Dispatches exactly the `unstake()` body, `staked_node_id = -1`. |
 
 The HIP requires all three to produce the same account state and the same child record. The zero
 address would naturally convert to account `0.0.0`, the HAPI `staked_account_id` sentinel, but the
