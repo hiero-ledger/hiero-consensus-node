@@ -21,9 +21,9 @@ class PipelineRecorderTest {
     void keptMeasurementsCount() {
         final PipelineRecorder recorder = new PipelineRecorder();
         measure(recorder, 1_000, 3_000);
-        recorder.keepMeasurement();
+        recorder.processUnsaturatedMeasurement();
         measure(recorder, 5_000);
-        recorder.keepMeasurement();
+        recorder.processUnsaturatedMeasurement();
 
         assertThat(recorder.histogram().totalCount()).isEqualTo(3);
         assertThat(recorder.histogram().mean()).isEqualTo(3_000);
@@ -37,7 +37,7 @@ class PipelineRecorderTest {
         measure(recorder, 9_000);
         recorder.discardSaturatedMeasurement();
         measure(recorder, 3_000);
-        recorder.keepMeasurement();
+        recorder.processUnsaturatedMeasurement();
 
         assertThat(recorder.histogram().totalCount()).isEqualTo(1);
         assertThat(recorder.histogram().max()).isEqualTo(3_000);
@@ -51,7 +51,7 @@ class PipelineRecorderTest {
         recorder.record(1_000);
         System.gc();
         recorder.stopMeasurement();
-        recorder.keepMeasurement();
+        recorder.processUnsaturatedMeasurement();
 
         assertThat(recorder.histogram().totalCount()).isZero();
         assertThat(recorder.gcDiscardedInvocations()).isEqualTo(1);
@@ -83,7 +83,7 @@ class PipelineRecorderTest {
             pipelineThread.submit(() -> SmallArrays.allocate(ALLOCATION)).get();
             recorder.record(1_000);
             recorder.stopMeasurement();
-            recorder.keepMeasurement();
+            recorder.processUnsaturatedMeasurement();
 
             assertThat(recorder.gcDiscardedInvocations()).isZero();
             assertThat(recorder.allocatedBytes()).isGreaterThanOrEqualTo(ALLOCATION);
@@ -120,19 +120,19 @@ class PipelineRecorderTest {
         final PipelineRecorder recorder = new PipelineRecorder();
         assertThatThrownBy(() -> recorder.record(1_000)).hasMessageContaining("No measurement is running");
         assertThatThrownBy(recorder::stopMeasurement).hasMessageContaining("No measurement is running");
-        assertThatThrownBy(recorder::keepMeasurement).hasMessageContaining("No stopped measurement");
+        assertThatThrownBy(recorder::processUnsaturatedMeasurement).hasMessageContaining("No stopped measurement");
         assertThatThrownBy(recorder::discardSaturatedMeasurement).hasMessageContaining("No stopped measurement");
 
         recorder.startMeasurement();
         assertThatThrownBy(recorder::startMeasurement).hasMessageContaining("A measurement is running");
-        assertThatThrownBy(recorder::keepMeasurement).hasMessageContaining("No stopped measurement");
+        assertThatThrownBy(recorder::processUnsaturatedMeasurement).hasMessageContaining("No stopped measurement");
 
         recorder.stopMeasurement();
         assertThatThrownBy(() -> recorder.record(1_000)).hasMessageContaining("No measurement is running");
         assertThatThrownBy(recorder::startMeasurement).hasMessageContaining("neither kept nor discarded");
 
-        recorder.keepMeasurement();
-        assertThatThrownBy(recorder::keepMeasurement).hasMessageContaining("No stopped measurement");
+        recorder.processUnsaturatedMeasurement();
+        assertThatThrownBy(recorder::processUnsaturatedMeasurement).hasMessageContaining("No stopped measurement");
         assertThatThrownBy(recorder::discardSaturatedMeasurement).hasMessageContaining("No stopped measurement");
     }
 

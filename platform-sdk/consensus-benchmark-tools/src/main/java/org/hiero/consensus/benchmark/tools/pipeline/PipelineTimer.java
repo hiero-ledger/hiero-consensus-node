@@ -330,7 +330,7 @@ public final class PipelineTimer {
         if (saturated) {
             iterationRecorder.discardSaturatedMeasurement();
         } else {
-            iterationRecorder.keepMeasurement();
+            iterationRecorder.processUnsaturatedMeasurement();
         }
     }
 

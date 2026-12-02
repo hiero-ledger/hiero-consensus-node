@@ -25,7 +25,7 @@ import java.lang.management.ManagementFactory;
  * startMeasurement()              reads the allocated bytes of all threads and the number of garbage collections
  * replay the measured inputs and drain the pipeline
  * record(latency)                 once for every value that arrived
- * stopMeasurement()               reads both again
+ * stopMeasurement()               reads the allocated bytes of all threads and the number of garbage collections again
  * keepMeasurement()               if the pipeline kept up
  * discardSaturatedMeasurement()   if it did not
  * </pre>
@@ -40,7 +40,7 @@ import java.lang.management.ManagementFactory;
  * takes the discarded one's place.
  *
  * <ul>
- *   <li>{@link #keepMeasurement()} discards a measurement during which a garbage collection ran, as
+ *   <li>{@link #processUnsaturatedMeasurement()} discards a measurement during which a garbage collection ran, as
  *       {@link LatencyRecorder} does: the collection pauses every thread of the pipeline, and the pause would
  *       disturb the latencies of one invocation at random. The allocation per value stands in for the cost of garbage
  *       collection.</li>
@@ -141,7 +141,7 @@ public final class PipelineRecorder {
 
     /**
      * Stops the running measurement: stops counting the allocation and watching for garbage collections. Call it right
-     * after the drain and the latencies, before work that allocates, and then {@link #keepMeasurement()} or
+     * after the drain and the latencies, before work that allocates, and then {@link #processUnsaturatedMeasurement()} or
      * {@link #discardSaturatedMeasurement()}.
      *
      * @throws IllegalStateException if no measurement is running
@@ -161,7 +161,7 @@ public final class PipelineRecorder {
      *
      * @throws IllegalStateException if no stopped measurement waits to be kept or discarded
      */
-    public void keepMeasurement() {
+    public void processUnsaturatedMeasurement() {
         if (state != State.STOPPED) {
             throw new IllegalStateException("No stopped measurement to keep; stop one with stopMeasurement()");
         }

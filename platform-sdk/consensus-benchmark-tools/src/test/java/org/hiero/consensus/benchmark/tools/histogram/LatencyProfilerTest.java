@@ -37,7 +37,7 @@ class LatencyProfilerTest {
         recorder.record(1_000);
         recorder.record(3_000);
         recorder.stopMeasurement();
-        recorder.keepMeasurement();
+        recorder.processUnsaturatedMeasurement();
         recorder.startMeasurement();
         recorder.record(9_000);
         recorder.stopMeasurement();
