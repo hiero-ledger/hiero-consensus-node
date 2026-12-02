@@ -2,6 +2,7 @@
 package com.hedera.node.app.service.contract.impl.exec.systemcontracts.hts.update;
 
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_ACCOUNT_ID;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_KEY_ENCODING;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_SIGNATURE;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TREASURY_ACCOUNT_FOR_TOKEN;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.TOKEN_IS_IMMUTABLE;
@@ -10,6 +11,7 @@ import static com.hedera.node.app.service.contract.impl.utils.ConstantUtils.ZERO
 
 import com.esaulpaugh.headlong.abi.Tuple;
 import com.hedera.hapi.node.base.Duration;
+import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.base.TokenID;
 import com.hedera.hapi.node.state.token.Token;
@@ -119,8 +121,8 @@ public abstract class UpdateCommonDecoder {
         }
 
         try {
-            final var preemptingStatus =
-                    TokenKeyUtils.addTokenKeys(tokenKeys, withMetadata, TokenKeyBuilder.of(txnBodyBuilder));
+            final var preemptingStatus = preemptingStatusFor(
+                    tokenKeys, TokenKeyUtils.addTokenKeys(tokenKeys, withMetadata, TokenKeyBuilder.of(txnBodyBuilder)));
             if (withMetadata) {
                 final Bytes tokenMetadata = hederaToken.size() > 9 ? Bytes.wrap((byte[]) hederaToken.get(9)) : null;
                 if (tokenMetadata != null && tokenMetadata.length() > 0) {
@@ -150,13 +152,30 @@ public abstract class UpdateCommonDecoder {
         try {
             final var txnBodyBuilder = TokenUpdateTransactionBody.newBuilder();
             txnBodyBuilder.token(tokenId);
-            final var preemptingStatus =
-                    TokenKeyUtils.addTokenKeys(tokenKeys, withMetadata, TokenKeyBuilder.of(txnBodyBuilder));
+            final var preemptingStatus = preemptingStatusFor(
+                    tokenKeys, TokenKeyUtils.addTokenKeys(tokenKeys, withMetadata, TokenKeyBuilder.of(txnBodyBuilder)));
             return new TokenTransactionBodyWrapper(
                     TransactionBody.newBuilder().tokenUpdate(txnBodyBuilder).build(), preemptingStatus);
         } catch (final IllegalArgumentException ignore) {
             return TokenTransactionBodyWrapper.EMPTY;
         }
+    }
+
+    /**
+     * Returns the status that pre-empts dispatching a token update. The caller's account key is only inherited when
+     * creating a token, so an update that asks to inherit it would silently drop that key; such an update is
+     * reported as {@code INVALID_KEY_ENCODING} instead, as is a key that selects no key type.
+     *
+     * @param tokenKeys the decoded key entries of the update
+     * @param keysStatus the status from adding the keys to the update body, or null if they were all valid
+     * @return the pre-empting status, or null if the update may be dispatched
+     */
+    @Nullable
+    private static ResponseCodeEnum preemptingStatusFor(
+            @NonNull final List<TokenKeyWrapper> tokenKeys, @Nullable final ResponseCodeEnum keysStatus) {
+        final var inheritsAccountKey =
+                tokenKeys.stream().anyMatch(tokenKey -> tokenKey.key().isShouldInheritAccountKeySet());
+        return inheritsAccountKey ? INVALID_KEY_ENCODING : keysStatus;
     }
 
     protected abstract Tuple decodeCall(@NonNull final HtsCallAttempt attempt);
