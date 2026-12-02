@@ -448,7 +448,7 @@ public class EvmClprVerifier implements ClprVerifier {
     private static VerifiedConfig decodeVerifyConfigWithManifestReturn(
             @NonNull final Bytes rawEvmBytes, @NonNull final ResponseCodeEnum failureCode) throws HandleException {
         try {
-            final var decoded = ClprVerifierAbi.VERIFY_CONFIG_RETURN.decode(ByteBuffer.wrap(rawEvmBytes.toByteArray()));
+            final var decoded = ClprAbiReturnDecoder.decode(ClprVerifierAbi.VERIFY_CONFIG_RETURN, rawEvmBytes);
             // index 0: channelContext bytes → IGNORED; Java builds its own from known channelId
             final String chainId = decoded.get(1);
             final byte[] serviceAddressBytes = decoded.get(2);
@@ -533,7 +533,7 @@ public class EvmClprVerifier implements ClprVerifier {
     private static ClprBundleContent decodeVerifyBundleWithManifestReturn(
             @NonNull final Bytes rawEvmBytes, @NonNull final ResponseCodeEnum failureCode) throws HandleException {
         try {
-            final var decoded = ClprVerifierAbi.VERIFY_BUNDLE_RETURN.decode(ByteBuffer.wrap(rawEvmBytes.toByteArray()));
+            final var decoded = ClprAbiReturnDecoder.decode(ClprVerifierAbi.VERIFY_BUNDLE_RETURN, rawEvmBytes);
             final Tuple metaTuple = decoded.get(0);
             final byte[][] messagePayloadArrays = decoded.get(1);
             final byte[] newTrustAnchorBytes = decoded.get(2);

@@ -57,6 +57,7 @@ import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.config.api.Configuration;
 import java.math.BigInteger;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.stream.Stream;
 import org.hiero.base.crypto.DigestType;
@@ -119,6 +120,17 @@ class EvmClprVerifierTest {
 
         assertThatThrownBy(() -> subject.verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context))
                 .isInstanceOf(HandleException.class);
+    }
+
+    @Test
+    void verifyConfigRejectsTrailingReturnData() {
+        givenConfig();
+        final var canonical = configWithManifestReturn("295", SERVICE_ADDR, 3L).toByteArray();
+        givenDispatchReturns(Bytes.wrap(Arrays.copyOf(canonical, canonical.length + 32)));
+
+        assertThatThrownBy(() -> subject.verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_VERIFIER_CONFIG_FAILED));
     }
 
     @Test
@@ -267,6 +279,32 @@ class EvmClprVerifierTest {
         assertThat(decodedEndpoint.tlsCertificate()).isEqualTo(Bytes.fromHex("0102"));
         assertThat(decodedEndpoint.accountId()).isEqualTo(Bytes.fromHex("0304"));
         verifyNoInteractions(context, dispatchResult);
+    }
+
+    @Test
+    void verifyBundleRejectsOutOfOrderMessageOffsets() {
+        final var manifest = Tuple.of(BigInteger.ZERO, SERVICE_ADDR, new Tuple[0]);
+        final var encoded = BUNDLE_RETURN.encode(Tuple.of(
+                ClprVerifierAbi.absentMetadataTuple(),
+                new byte[][] {new byte[0], new byte[0]},
+                new byte[0],
+                new byte[0],
+                manifest));
+        final int wordSize = 32;
+        // The six-word metadata tuple precedes the message array offset.
+        final int messageArray = encoded.getInt(7 * wordSize - Integer.BYTES);
+        final int firstOffset = messageArray + 2 * wordSize - Integer.BYTES;
+        final int secondOffset = firstOffset + wordSize;
+        final int first = encoded.getInt(firstOffset);
+        encoded.putInt(firstOffset, encoded.getInt(secondOffset));
+        encoded.putInt(secondOffset, first);
+
+        givenConfig();
+        givenDispatchReturns(Bytes.wrap(encoded.array()));
+
+        assertThatThrownBy(() -> subject.verifyBundle(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
     }
 
     @ParameterizedTest
