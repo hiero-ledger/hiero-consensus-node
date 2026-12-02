@@ -6,12 +6,12 @@ import static java.util.Objects.requireNonNull;
 import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -263,16 +263,13 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
                         "Node " + nodeId + " has an event receiver but is not in the roster");
             }
         }
+        this.eventReceivers = roster.nodeIds().stream()
+                .map(nodeId -> Optional.ofNullable(receiversById.get(nodeId))
+                        .orElseThrow(() -> new IllegalArgumentException(
+                                "Node " + nodeId + " is in the roster but has no event receiver")))
+                .toList();
+
         final int nodeCount = roster.size();
-        final List<EventReceiver> receiversByRank = new ArrayList<>(nodeCount);
-        for (final NodeId nodeId : roster.nodeIds()) {
-            final EventReceiver eventReceiver = receiversById.get(nodeId);
-            if (eventReceiver == null) {
-                throw new IllegalArgumentException("Node " + nodeId + " is in the roster but has no event receiver");
-            }
-            receiversByRank.add(eventReceiver);
-        }
-        this.eventReceivers = List.copyOf(receiversByRank);
 
         eventWindows = new NodeEventWindows(nodeCount);
         pendingSubmissions = new PendingSubmissions(nodeCount);
