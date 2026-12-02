@@ -36,6 +36,7 @@ import com.hedera.services.bdd.junit.LeakyEmbeddedHapiTest;
 import com.hedera.services.bdd.junit.LeakyHapiTest;
 import com.hedera.services.bdd.spec.HapiSpec;
 import com.hedera.services.bdd.spec.SpecOperation;
+import com.hedera.services.bdd.suites.clpr.ethereum.PeerMessageQueue;
 import com.hedera.services.bdd.suites.clpr.ethereum.SyncCommitteeProofs;
 import com.hedera.services.bdd.suites.clpr.ethereum.SyncCommitteeProofs.Preset;
 import com.hederahashgraph.api.proto.java.ClprLedgerConfiguration;
@@ -77,6 +78,7 @@ public class ClprEthSyncCommitteeVerifierSuite {
     private static final byte[] SENDER = {60, 70};
     private static final byte[] MESSAGE_DATA = {1, 2, 3};
     private static final byte[] MESSAGE_DATA_2 = {4, 5, 6};
+    private static final byte[] MESSAGE_DATA_3 = {7, 8, 9};
 
     /**
      * Members of the 512-member mainnet committee that do not sign: 480/512 participation (~94%). This is the minimum
@@ -308,6 +310,59 @@ public class ClprEthSyncCommitteeVerifierSuite {
                                 2L,
                                 conn.receivedMessageId(),
                                 "receivedMessageId should advance to 2 after post-rotation bundle");
+                    })));
+        }));
+    }
+
+    /**
+     * A peer with three queued messages sends them in two bundles, as a relay capped at two messages per bundle does.
+     * <ol>
+     *   <li>Messages #1 and #2: the proof carries the running-hash slot of message #2, not of the last queued message,
+     *       so the verifier scopes the metadata to message #2 and the channel receives both.</li>
+     *   <li>Message #3: it starts above the peer's acked id + 1 (the peer has not seen our receipt of #1 and #2) and runs
+     *       to the end of the queue, so the backlog drains.</li>
+     * </ol>
+     */
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
+    @DisplayName("Eth verifier: a backlog larger than one bundle drains through a truncated bundle")
+    final Stream<DynamicTest> drainsBacklogThroughTruncatedBundle() {
+        return hapiTest(sourcingContextual(networkSpec -> {
+            final var localChain = "eip155:" + networkSpec.startupProperties().getLong("contracts.chainId");
+            final var crypto = new ClprChannelCrypto(
+                    localChain,
+                    asSolidityAddress(ETH_VERIFIER),
+                    SyncCommitteeProofs.CHAIN_ID,
+                    SyncCommitteeProofs.serviceAddress());
+            final var queue = new PeerMessageQueue(
+                    crypto.channelId(), List.of(firstMessage(crypto), secondMessage(crypto), thirdMessage(crypto)));
+
+            return blockingOrder(flattened(
+                    setupChannelWithEthereumVerifier(crypto, SyncCommitteeProofs.configPayload()),
+                    clprSubmitBundle()
+                            .channelId(crypto.channelId())
+                            .bundlePayload(queue.bundleForMessageRange(1, 2))
+                            .endpointNodeId(0L)
+                            .payingWith(GENESIS),
+                    withOpContext((spec, opLog) -> {
+                        final var conn = readChannelFromState(spec, crypto);
+                        assertEquals(2L, conn.receivedMessageId(), "receivedMessageId should advance to 2");
+                        assertEquals(
+                                Bytes.wrap(queue.runningHashAfter(2)),
+                                conn.receivedRunningHash(),
+                                "receivedRunningHash should be the running hash after message #2");
+                    }),
+                    clprSubmitBundle()
+                            .channelId(crypto.channelId())
+                            .bundlePayload(queue.bundleForMessageRange(3))
+                            .endpointNodeId(0L)
+                            .payingWith(GENESIS),
+                    withOpContext((spec, opLog) -> {
+                        final var conn = readChannelFromState(spec, crypto);
+                        assertEquals(3L, conn.receivedMessageId(), "receivedMessageId should advance to 3");
+                        assertEquals(
+                                Bytes.wrap(queue.runningHashAfter(3)),
+                                conn.receivedRunningHash(),
+                                "receivedRunningHash should be the running hash after message #3");
                     })));
         }));
     }
@@ -573,23 +628,24 @@ public class ClprEthSyncCommitteeVerifierSuite {
     }
 
     private static ClprMessagePayload firstMessage(final ClprChannelCrypto crypto) {
-        return ClprMessagePayload.newBuilder()
-                .setMessage(ClprMessage.newBuilder()
-                        .setConnectorId(ByteString.copyFrom(crypto.connectorId()))
-                        .setTargetApplication(ByteString.copyFrom(TARGET_APPLICATION))
-                        .setSender(ByteString.copyFrom(SENDER))
-                        .setMessageData(ByteString.copyFrom(MESSAGE_DATA))
-                        .build())
-                .build();
+        return message(crypto, MESSAGE_DATA);
     }
 
     private static ClprMessagePayload secondMessage(final ClprChannelCrypto crypto) {
+        return message(crypto, MESSAGE_DATA_2);
+    }
+
+    private static ClprMessagePayload thirdMessage(final ClprChannelCrypto crypto) {
+        return message(crypto, MESSAGE_DATA_3);
+    }
+
+    private static ClprMessagePayload message(final ClprChannelCrypto crypto, final byte[] messageData) {
         return ClprMessagePayload.newBuilder()
                 .setMessage(ClprMessage.newBuilder()
                         .setConnectorId(ByteString.copyFrom(crypto.connectorId()))
                         .setTargetApplication(ByteString.copyFrom(TARGET_APPLICATION))
                         .setSender(ByteString.copyFrom(SENDER))
-                        .setMessageData(ByteString.copyFrom(MESSAGE_DATA_2))
+                        .setMessageData(ByteString.copyFrom(messageData))
                         .build())
                 .build();
     }

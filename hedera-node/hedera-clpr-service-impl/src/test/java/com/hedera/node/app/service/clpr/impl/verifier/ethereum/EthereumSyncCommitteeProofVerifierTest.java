@@ -16,6 +16,7 @@ import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBu
 import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.channelSlotsAnd;
 import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.firstSlotOf;
 import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.manifestCommitmentSlot;
+import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.messageRunningHash;
 import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.nonSignerEntries;
 import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.signingRoot;
 import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.slotKey;
@@ -36,6 +37,7 @@ import com.hedera.hapi.node.state.clpr.EthereumPosSyncCommittee;
 import com.hedera.hapi.node.state.clpr.EthereumPosTrustAnchor;
 import com.hedera.node.app.hapi.utils.MiscCryptoUtils;
 import com.hedera.node.app.service.clpr.impl.verifier.ProofException;
+import com.hedera.node.app.service.clpr.impl.verifier.ProvenQueueMetadata;
 import com.hedera.node.app.service.clpr.impl.verifier.Rlp;
 import com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.Committee;
 import com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.ConfigBuilder;
@@ -165,7 +167,7 @@ class EthereumSyncCommitteeProofVerifierTest {
         otherContext[0] ^= 1;
         assertThatThrownBy(() -> verifier.verifyBundle(payload, TRUST_ANCHOR, otherContext))
                 .isInstanceOf(ProofException.class)
-                .hasMessageContaining("storage slot");
+                .hasMessageContaining("incoming bundle does not belong to channel");
     }
 
     @Nested
@@ -653,6 +655,12 @@ class EthereumSyncCommitteeProofVerifierTest {
     @DisplayName("verifyBundle: account and Channel slots")
     class AccountAndStorage {
 
+        /** The peer's next outgoing message id: it has queued messages up to 41. */
+        private static final long NEXT_MESSAGE_ID = 42L;
+
+        /** The highest message the peer has seen acknowledged. */
+        private static final long ACKED_MESSAGE_ID = 16L;
+
         @Test
         @DisplayName("given an account proof for another address, then verifyBundle rejects it")
         void givenAccountOfAnotherAddress_thenThrowsProofException() {
@@ -677,7 +685,7 @@ class EthereumSyncCommitteeProofVerifierTest {
         void givenSlotsOfAnotherChannel_thenThrowsProofException() {
             final DeliveryBuilder builder =
                     delivery().withStorage(EMPTY_TRIE_ROOT, new byte[0][], channelSlots(deterministicBytes(32, 0x01)));
-            assertRejected(bundle(builder.build()), "queue proof contains an unexpected storage slot for this channel");
+            assertRejected(bundle(builder.build()), "incoming bundle does not belong to channel");
         }
 
         @Test
@@ -692,22 +700,50 @@ class EthereumSyncCommitteeProofVerifierTest {
         @Test
         @DisplayName("given an unrelated sixth slot, then verifyBundle rejects the storage proof")
         void givenUnrelatedSixthSlot_thenThrowsProofException() {
-            // nextMessageId 42 gets past the counter check, so the failure is the slot-key mismatch: slot
-            // 0x50 is not message 41's running-hash slot.
-            final byte[][] slots = channelSlots(CHANNEL_ID);
-            final byte[] statusSlot = new byte[32];
-            ByteBuffer.wrap(statusSlot, 3, 8).putLong(42L);
-            final DeliveryBuilder builder =
-                    delivery().withSingleSlotStorage(slots[0], statusSlot, channelSlotsAnd(CHANNEL_ID, slotKey(0x50)));
+            // Slot 0x50 holds a value, so the failure is the binding: it is no message's running-hash slot.
+            final DeliveryBuilder builder = delivery()
+                    .withSingleSlotStorage(
+                            slotKey(0x50), deterministicBytes(32, 0xC2), channelSlotsAnd(CHANNEL_ID, slotKey(0x50)));
 
-            assertRejected(bundle(builder.build()), "last-message running-hash slot does not belong to this channel");
+            assertRejected(bundle(builder.build()), "matches neither last queued message");
+        }
+
+        @Test
+        @DisplayName("given the emptied slot of an acknowledged last message, then verifyBundle returns a zero hash")
+        void givenEmptiedSlotOfAcknowledgedLastMessage_thenReturnsItWithZeroRunningHash() {
+            // The sender deletes acknowledged messages, so the slot of message 41 is proven absent once 41 is acked.
+            final long lastMessageId = NEXT_MESSAGE_ID - 1;
+            final DeliveryBuilder builder =
+                    delivery().withQueue(NEXT_MESSAGE_ID, lastMessageId, lastMessageId, new byte[32]);
+
+            final ProvenQueueMetadata metadata = verify(bundle(builder.build())).queueMetadata();
+
+            assertThat(metadata.lastBundleMessageId()).isEqualTo(lastMessageId);
+            assertThat(metadata.lastMessageRunningHash()).isEqualTo(new byte[32]);
         }
 
         @Test
         @DisplayName("given five slots, then the last message running hash is zero")
         void givenFiveSlots_thenLastMessageRunningHashIsZero() {
-            assertThat(verify(bundle(delivery().build())).queueMetadata().lastMessageRunningHash())
-                    .isEqualTo(new byte[32]);
+            final VerifiedBundle verified = verify(bundle(delivery().build()));
+
+            assertThat(verified.queueMetadata().lastBundleMessageId()).isZero();
+            assertThat(verified.queueMetadata().lastMessageRunningHash()).isEqualTo(new byte[32]);
+        }
+
+        @ParameterizedTest(name = "bundle ending at message {0}")
+        @ValueSource(longs = {NEXT_MESSAGE_ID - 1, 20L})
+        @DisplayName("given a bundle ending at a queued message, then verifyBundle returns it and the queue tail")
+        void givenBundleEndingAtQueuedMessage_thenReturnsItAndTheQueueTail(final long lastMessageId) {
+            final DeliveryBuilder builder = delivery().withQueue(NEXT_MESSAGE_ID, ACKED_MESSAGE_ID, lastMessageId);
+
+            final VerifiedBundle verified = verify(bundle(builder.build()));
+
+            assertThat(verified.queueMetadata().lastBundleMessageId()).isEqualTo(lastMessageId);
+            assertThat(verified.queueMetadata().lastMessageRunningHash()).isEqualTo(messageRunningHash(lastMessageId));
+            // The verifier returns the peer's queue tail; the bundle call scopes it to the bundle's last message.
+            assertThat(verified.queueMetadata().nextMessageId()).isEqualTo(NEXT_MESSAGE_ID);
+            assertThat(verified.queueMetadata().sentRunningHash()).isEqualTo(messageRunningHash(NEXT_MESSAGE_ID - 1));
         }
 
         @Test

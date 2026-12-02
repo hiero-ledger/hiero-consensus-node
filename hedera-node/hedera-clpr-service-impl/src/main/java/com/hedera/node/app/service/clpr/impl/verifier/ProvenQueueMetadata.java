@@ -5,16 +5,19 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Objects;
 
 /**
- * The {@code ClprQueueMetadata} fields of a channel, as proven from the peer ledger's state. The data only: each
- * verifier decodes it from its platform's proven state (for EVM chains, see {@code ClprContractStorage}).
+ * The {@code ClprQueueMetadata} fields of a channel, and the bundle's last message, as proven from the peer ledger's
+ * state. The data only: each verifier decodes it from its platform's proven state (for EVM chains, see
+ * {@code ClprContractStorage}).
  *
  * @param nextMessageId outgoing-message counter
  * @param sentRunningHash the cumulative outbound running hash (32 bytes)
  * @param receivedMessageId the highest inbound message id seen
  * @param receivedRunningHash the cumulative inbound running hash (32 bytes)
  * @param status the {@code ClprChannelStatus} enum ordinal (0=PENDING,…,5=CLOSED)
- * @param lastMessageRunningHash the {@code runningHashAfterProcessing} of the last queued
- *     outbound message
+ * @param lastBundleMessageId the id of the bundle's last message, bound to its proven running-hash slot; 0 when the bundle
+ *     proved no running-hash slot
+ * @param lastMessageRunningHash the proven {@code runningHashAfterProcessing} of message {@code lastBundleMessageId}
+ *     (32 bytes); 32 zero bytes when {@code lastBundleMessageId} is 0 or the slot was proven empty
  * @param endpointManifestVersion the peer Channel's {@code endpoint_manifest_version} — the sender's cached view of
  *     our endpoint-manifest version (ClprQueueMetadata proto field 7).
  *     Proven (never taken from relayed content), so a relay cannot inflate it to make the peer look
@@ -26,6 +29,7 @@ public record ProvenQueueMetadata(
         long receivedMessageId,
         @NonNull byte[] receivedRunningHash,
         int status,
+        long lastBundleMessageId,
         @NonNull byte[] lastMessageRunningHash,
         long endpointManifestVersion) {
 
@@ -55,12 +59,12 @@ public record ProvenQueueMetadata(
      * The all-zero "absent" sentinel for a bundle that carries no queue storage proof — a bundle that advances
      * only the endpoint manifest (spec §8.1.4). {@code nextMessageId == 0} is the metadata-absent sentinel (a
      * real queue's {@code nextMessageId} is always {@code >= 1}); the three running hashes are 32 zero-bytes, and the
-     * manifest version is 0.
+     * last bundle message id and the manifest version are 0.
      */
     @NonNull
     public static ProvenQueueMetadata absent() {
         return new ProvenQueueMetadata(
-                0L, new byte[HASH_LENGTH], 0L, new byte[HASH_LENGTH], 0, new byte[HASH_LENGTH], 0L);
+                0L, new byte[HASH_LENGTH], 0L, new byte[HASH_LENGTH], 0, 0L, new byte[HASH_LENGTH], 0L);
     }
 
     @Override

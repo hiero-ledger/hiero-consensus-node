@@ -22,10 +22,11 @@ import com.hedera.node.app.hapi.utils.MiscCryptoUtils;
 import com.hedera.node.app.service.clpr.impl.verifier.Ed25519Verify;
 import com.hedera.node.app.service.clpr.impl.verifier.EvmChannelContext;
 import com.hedera.node.app.service.clpr.impl.verifier.ProofException;
+import com.hedera.node.app.service.clpr.impl.verifier.ProvenQueueMetadata;
+import com.hedera.node.app.service.clpr.impl.verifier.evm.ClprContractStorage;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
-import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -83,34 +84,8 @@ public final class SeiCometBftProofVerifier {
     /** EVM zero word used when a storage slot is proven absent from Sei's sparse store. */
     private static final byte[] EVM_ZERO_WORD = new byte[32];
 
-    // ── Storage-proof layout shared with the QBFT/Ethereum bundle constructors ──
-    // Every bundle proves the five Channel fields (offsets {1,2,4,5,15}, including the proven
-    // endpointManifestVersion). Message-bearing bundles add the last message's running-hash slot as a
-    // sixth entry. Matches the relay's ClprServiceStorageLayout / the on-chain ClprEvmBundleVerifier.
-    private static final int STORAGE_PROOF_CHANNEL_ENTRIES = 5;
-    private static final int STORAGE_PROOF_WITH_MESSAGE_ENTRIES = 6;
-    // Positions inside the reordered (canonical) slot-value array produced by EvmChannelContext.orderQueueSlots
-    // (channel-bound) or orderQueueSlotValuesByProofKey (unbound).
-    private static final int SP_INDEX_STATUS_AND_NEXT_MSG_ID = 0;
-    private static final int SP_INDEX_RECEIVED_MSG_ID = 1;
-    private static final int SP_INDEX_SENT_RUNNING_HASH = 2;
-    private static final int SP_INDEX_RECEIVED_RUNNING_HASH = 3;
-    private static final int SP_INDEX_ENDPOINT_MANIFEST_VERSION = 4;
-    private static final int SP_INDEX_LAST_MSG_RUNNING_HASH = 5; // optional
-
     /** Protocol ceiling matching the endpoint's default per-bundle rotation limit. */
     static final int MAX_PRIOR_VALIDATOR_SET_UPDATES = 10;
-
-    /** Modulus for EVM uint256 storage slot arithmetic. */
-    private static final BigInteger UINT256_MODULUS = BigInteger.ONE.shiftLeft(256);
-
-    /** Field offsets inside the Solidity CLPR Channel struct. */
-    private static final BigInteger CHANNEL_OFFSET_STATUS_AND_NEXT_MSG_ID = BigInteger.ONE;
-
-    private static final BigInteger CHANNEL_OFFSET_RECEIVED_MSG_ID = BigInteger.TWO;
-    private static final BigInteger CHANNEL_OFFSET_SENT_RUNNING_HASH = BigInteger.valueOf(4);
-    private static final BigInteger CHANNEL_OFFSET_RECEIVED_RUNNING_HASH = BigInteger.valueOf(5);
-    private static final BigInteger CHANNEL_OFFSET_ENDPOINT_MANIFEST_VERSION = BigInteger.valueOf(15);
 
     private SeiCometBftProofVerifier() {}
 
@@ -210,9 +185,10 @@ public final class SeiCometBftProofVerifier {
      * advanced trust anchor with no queue metadata or bundle content.
      *
      * <p>The proven queue slots are bound to the local Channel record. The service address in
-     * {@code channelContext} must equal the trust anchor's service address, and every proven queue storage key must
-     * be a canonical key of the context's channel ID (see {@link EvmChannelContext#orderQueueSlots}). A valid state
-     * proof for another channel is therefore rejected, even when its counters and running hashes match.
+     * {@code channelContext} must equal the trust anchor's service address, and the proven queue storage keys must be
+     * the Channel slots of the context's channel ID, plus, for a bundle that carries messages, the running-hash slot
+     * of its last message in that channel's queue (see {@link ClprContractStorage}). A valid state proof for another
+     * channel is therefore rejected, even when its counters and running hashes match.
      *
      * @param bundlePayload protobuf-serialized {@code ClprSeiBundlePayload}
      * @param trustAnchor protobuf-serialized {@code SeiTrustAnchor} from the channel
@@ -335,10 +311,10 @@ public final class SeiCometBftProofVerifier {
         // ── Stage 2: verify bundle content (if present) against the post-update validator set ──
         byte[] headerHash32 = null;
         byte[] bundleContentBytes = null;
-        QueueMetadata queueMetadata = null;
+        ProvenQueueMetadata queueMetadata = null;
         byte[] newEndpointManifestBytes = new byte[0];
         if (stateProof != null) {
-            final ProvenState proven = verifyStateProof(stateProof, currentSet, serviceAddress20, channelId);
+            final ProvenState proven = verifyStateProof(stateProof, currentSet, serviceAddress20);
             final SeiHeader contentHeader = proven.header();
             if (!chainId.equals(contentHeader.chainId())) {
                 throw ProofException.sei("header chain_id '" + contentHeader.chainId()
@@ -360,6 +336,10 @@ public final class SeiCometBftProofVerifier {
             // follow-up); today it is exercised only by the synthetic fixtures in the unit tests.
             final boolean manifestOnly = payload.bundleContent().length() == 0 && hasManifestProof;
             if (manifestOnly) {
+                if (proven.slotKeys().length != 0) {
+                    throw ProofException.sei(
+                            "manifest-only bundle must prove no queue storage slots, got " + proven.slotKeys().length);
+                }
                 newEndpointManifestBytes = verifyEndpointManifestProof(
                         payload.manifestStorageProof(),
                         payload.endpointManifest().toByteArray(),
@@ -367,7 +347,7 @@ public final class SeiCometBftProofVerifier {
                         serviceAddress20);
             } else {
                 bundleContentBytes = payload.bundleContent().toByteArray();
-                queueMetadata = decodeQueueMetadata(proven.slotValues());
+                queueMetadata = contractStorage(proven).decodeQueueMetadata(channelId);
 
                 // Endpoint-manifest advance (spec §4.2 Step 1b): a separate top-level ICS-23 proof of the
                 // slot-14 commitment against the same proven store root as the queue slots.
@@ -476,9 +456,20 @@ public final class SeiCometBftProofVerifier {
     // Shared verification core
     // -----------------------------------------------------------------------------------
 
+    /**
+     * A verified state proof.
+     *
+     * @param header the authenticated signed header
+     * @param headerHash32 the recomputed header hash the commit signs
+     * @param slotKeys the 32-byte EVM storage slot of each proven storage entry, in proof order
+     * @param slotValues the proven 32-byte value of each slot, aligned with {@code slotKeys}; the zero word for a slot
+     *     proven absent
+     * @param storeRoot the {@code evm} store root the storage entries were proven against
+     */
     record ProvenState(
             @NonNull SeiHeader header,
             @NonNull byte[] headerHash32,
+            @NonNull byte[][] slotKeys,
             @NonNull byte[][] slotValues,
             @NonNull byte[] storeRoot) {}
 
@@ -545,32 +536,15 @@ public final class SeiCometBftProofVerifier {
      * commit signatures with quorum, multistore proof to {@code app_hash}, and one IAVL proof
      * per storage slot, with every slot key required to target the given service contract.
      *
-     * <p>The proven slots are <b>not</b> bound to a channel. {@link #verifyBundle} always uses the four-argument
-     * overload; this one is a test seam for checking the CometBFT and ICS-23 chain against fixtures whose slots do
-     * not belong to a CLPR channel, such as captured Sei testnet proofs.
+     * <p>The proven slots are <b>not</b> bound to a channel here: {@link #verifyBundle} binds them when it decodes the
+     * queue metadata ({@link ClprContractStorage#decodeQueueMetadata}). That also lets tests check the CometBFT and
+     * ICS-23 chain against fixtures whose slots do not belong to a CLPR channel, such as captured Sei testnet proofs.
      */
     @NonNull
     static ProvenState verifyStateProof(
             @NonNull final SeiStateProof stateProof,
             @NonNull final SeiValidatorSet trustedSet,
             @NonNull final byte[] serviceAddress20) {
-        return verifyStateProof(stateProof, trustedSet, serviceAddress20, null);
-    }
-
-    /**
-     * Same as {@link #verifyStateProof(SeiStateProof, SeiValidatorSet, byte[])}, but when {@code channelId} is set,
-     * the proven queue slots are ordered by {@link EvmChannelContext#orderQueueSlots}, which accepts only the
-     * canonical storage keys of that channel.
-     *
-     * @param channelId the 32-byte channel ID to bind the queue slots to, or {@code null} (tests only) to order them
-     *     by the legacy key-pattern search ({@link #orderQueueSlotValuesByProofKey})
-     */
-    @NonNull
-    private static ProvenState verifyStateProof(
-            @NonNull final SeiStateProof stateProof,
-            @NonNull final SeiValidatorSet trustedSet,
-            @NonNull final byte[] serviceAddress20,
-            @Nullable final byte[] channelId) {
         final SeiSignedHeader signedHeader = required(stateProof.signedHeader(), "signed_header");
         final ProvenHeader provenHeader = verifySignedHeader(signedHeader, trustedSet);
         final SeiHeader header = provenHeader.header();
@@ -612,7 +586,8 @@ public final class SeiCometBftProofVerifier {
 
         // 5. One IAVL proof per storage slot, all scoped to the CLPR service contract.
         final List<SeiStorageProofEntry> entries = stateProof.storageProofs();
-        final byte[][] slotValuesInProofOrder = new byte[entries.size()][];
+        final byte[][] slotKeys = new byte[entries.size()][];
+        final byte[][] slotValues = new byte[entries.size()][];
         for (int i = 0; i < entries.size(); i++) {
             final SeiStorageProofEntry entry = entries.get(i);
             final byte[] key = entry.key().toByteArray();
@@ -653,7 +628,9 @@ public final class SeiCometBftProofVerifier {
                 SeiIcs23.verifyNonMembership(proof.nonExistence(), SeiIcs23.IAVL_SPEC, storeRoot, key);
                 slotValue = EVM_ZERO_WORD.clone();
             }
-            slotValuesInProofOrder[i] = slotValue;
+            // The key was checked above to be 0x03 || serviceAddress(20) || slot(32).
+            slotKeys[i] = Arrays.copyOfRange(key, 1 + ADDRESS_LENGTH, EVM_STORAGE_KEY_LENGTH);
+            slotValues[i] = slotValue;
             log.debug(
                     "SeiCometBftProofVerifier.verifyStateProof storageProof[{}] verified: slot=0x{}, value=0x{}, iavlProof={} bytes",
                     i,
@@ -661,24 +638,11 @@ public final class SeiCometBftProofVerifier {
                     HEX.formatHex(slotValue),
                     entry.iavlProof().length());
         }
-        final byte[][] slotValues;
-        // A manifest-only recovery bundle proves no queue slots, so there is nothing to bind; it takes the legacy
-        // path, which passes the empty array through unchanged.
-        if (channelId != null && !entries.isEmpty()) {
-            // Each key was checked above to be 0x03 || serviceAddress(20) || slot(32); bytes 21..52 are the
-            // 32-byte EVM storage slot.
-            final byte[][] slotKeys = entries.stream()
-                    .map(entry -> Arrays.copyOfRange(entry.key().toByteArray(), 21, 53))
-                    .toArray(byte[][]::new);
-            slotValues = EvmChannelContext.orderQueueSlots(slotKeys, slotValuesInProofOrder, channelId);
-        } else {
-            slotValues = orderQueueSlotValuesByProofKey(entries, slotValuesInProofOrder);
-        }
         log.debug(
                 "SeiCometBftProofVerifier.verifyStateProof EXIT: SUCCESS blockHash=0x{}, provenSlots={}",
                 HEX.formatHex(headerHash32),
                 slotValues.length);
-        return new ProvenState(header, headerHash32, slotValues, storeRoot);
+        return new ProvenState(header, headerHash32, slotKeys, slotValues, storeRoot);
     }
 
     /**
@@ -743,105 +707,6 @@ public final class SeiCometBftProofVerifier {
                 manifest.version(),
                 manifest.endpoints().size());
         return manifestPreimage.clone();
-    }
-
-    @NonNull
-    private static byte[][] orderQueueSlotValuesByProofKey(
-            @NonNull final List<SeiStorageProofEntry> entries, @NonNull final byte[][] valuesInProofOrder) {
-        if (entries.size() != STORAGE_PROOF_CHANNEL_ENTRIES && entries.size() != STORAGE_PROOF_WITH_MESSAGE_ENTRIES) {
-            return valuesInProofOrder;
-        }
-
-        final BigInteger[] slots = new BigInteger[entries.size()];
-        for (int i = 0; i < entries.size(); i++) {
-            slots[i] = storageSlotFromKey(entries.get(i).key().toByteArray());
-            for (int j = 0; j < i; j++) {
-                if (slots[i].equals(slots[j])) {
-                    throw ProofException.sei("duplicate storage proof for slot 0x" + storageSlotHex(slots[i]));
-                }
-            }
-        }
-
-        int[] selected = null;
-        BigInteger selectedBase = null;
-        for (final BigInteger candidateStatusSlot : slots) {
-            final BigInteger base = subtractUint256(candidateStatusSlot, CHANNEL_OFFSET_STATUS_AND_NEXT_MSG_ID);
-            final int statusIndex = findSlot(slots, addUint256(base, CHANNEL_OFFSET_STATUS_AND_NEXT_MSG_ID));
-            final int receivedIdIndex = findSlot(slots, addUint256(base, CHANNEL_OFFSET_RECEIVED_MSG_ID));
-            final int sentRunningHashIndex = findSlot(slots, addUint256(base, CHANNEL_OFFSET_SENT_RUNNING_HASH));
-            final int receivedRunningHashIndex =
-                    findSlot(slots, addUint256(base, CHANNEL_OFFSET_RECEIVED_RUNNING_HASH));
-            // offset 15: endpointManifestVersion — proven on every bundle (the sender's cached view of our
-            // manifest version). Required, so a relay cannot omit it and fall back to the relayed value.
-            final int manifestVersionIndex =
-                    findSlot(slots, addUint256(base, CHANNEL_OFFSET_ENDPOINT_MANIFEST_VERSION));
-            if (statusIndex < 0
-                    || receivedIdIndex < 0
-                    || sentRunningHashIndex < 0
-                    || receivedRunningHashIndex < 0
-                    || manifestVersionIndex < 0) {
-                continue;
-            }
-            if (!distinct(
-                    statusIndex,
-                    receivedIdIndex,
-                    sentRunningHashIndex,
-                    receivedRunningHashIndex,
-                    manifestVersionIndex)) {
-                continue;
-            }
-            final int[] candidate;
-            if (entries.size() == STORAGE_PROOF_WITH_MESSAGE_ENTRIES) {
-                int lastMessageRunningHashIndex = -1;
-                for (int i = 0; i < slots.length; i++) {
-                    if (i != statusIndex
-                            && i != receivedIdIndex
-                            && i != sentRunningHashIndex
-                            && i != receivedRunningHashIndex
-                            && i != manifestVersionIndex) {
-                        if (lastMessageRunningHashIndex >= 0) {
-                            throw ProofException.sei("storage proofs contain more than one non-channel slot");
-                        }
-                        lastMessageRunningHashIndex = i;
-                    }
-                }
-                if (lastMessageRunningHashIndex < 0) {
-                    continue;
-                }
-                // Canonical order: the four queue fields, endpointManifestVersion, then the message hash.
-                candidate = new int[] {
-                    statusIndex,
-                    receivedIdIndex,
-                    sentRunningHashIndex,
-                    receivedRunningHashIndex,
-                    manifestVersionIndex,
-                    lastMessageRunningHashIndex
-                };
-            } else {
-                candidate = new int[] {
-                    statusIndex, receivedIdIndex, sentRunningHashIndex, receivedRunningHashIndex, manifestVersionIndex
-                };
-            }
-            if (selected != null && !Arrays.equals(selected, candidate)) {
-                throw ProofException.sei("storage proofs contain ambiguous channel slot layout");
-            }
-            selected = candidate;
-            selectedBase = base;
-        }
-
-        if (selected == null) {
-            throw ProofException.sei("storage proofs do not contain the expected CLPR channel slot layout");
-        }
-
-        final byte[][] ordered = new byte[selected.length][];
-        for (int i = 0; i < selected.length; i++) {
-            ordered[i] = valuesInProofOrder[selected[i]];
-        }
-        log.debug(
-                "SeiCometBftProofVerifier.verifyStateProof storage proofs mapped by key: channelBase=0x{}, proofOrder={}",
-                storageSlotHex(selectedBase),
-                Arrays.toString(selected));
-        return ordered;
     }
 
     /**
@@ -958,51 +823,18 @@ public final class SeiCometBftProofVerifier {
     }
 
     /**
-     * Decodes queue metadata from the canonical slot-value array produced by
-     * {@link EvmChannelContext#orderQueueSlots} or {@link #orderQueueSlotValuesByProofKey}:
-     * {@code [status|nextMsgId, acked|received, sentRunningHash, receivedRunningHash, endpointManifestVersion]}
-     * and, for message-bearing bundles, the last-message running hash appended. The Channel packing is identical
-     * to QBFT/Ethereum because all EVM ledgers use the same CLPR service contract.
+     * Returns the proven storage slots as a {@link ClprContractStorage}, which decodes the queue metadata and the
+     * bundle's last message as it does for the Ethereum verifier: the slots must be the channel's Channel slots, plus,
+     * for a bundle that carries messages, the running-hash slot of its last message. The Channel packing is the same
+     * on every EVM ledger, because they all run the same CLPR service contract.
      */
     @NonNull
-    static QueueMetadata decodeQueueMetadata(@NonNull final byte[][] provenSlotValues) {
-        final boolean hasLastMessageProof;
-        final byte[] lastMsgRunningHash;
-        if (provenSlotValues.length == STORAGE_PROOF_WITH_MESSAGE_ENTRIES) {
-            hasLastMessageProof = true;
-            lastMsgRunningHash = provenSlotValues[SP_INDEX_LAST_MSG_RUNNING_HASH];
-        } else if (provenSlotValues.length == STORAGE_PROOF_CHANNEL_ENTRIES) {
-            hasLastMessageProof = false;
-            lastMsgRunningHash = EVM_ZERO_WORD.clone();
-        } else {
-            throw ProofException.sei("expected " + STORAGE_PROOF_CHANNEL_ENTRIES + " or "
-                    + STORAGE_PROOF_WITH_MESSAGE_ENTRIES + " proven slot values, got " + provenSlotValues.length);
+    private static ClprContractStorage contractStorage(@NonNull final ProvenState proven) {
+        final ClprContractStorage storage = new ClprContractStorage();
+        for (int i = 0; i < proven.slotKeys().length; i++) {
+            storage.addProvenSlot(proven.slotKeys()[i], proven.slotValues()[i]);
         }
-
-        // Slot +1: verifier(20) | status(1) | nextMessageId(8) — first declared field at LSB.
-        // Byte layout (MSB→LSB): 3B padding | 8B nextMessageId | 1B status | 20B verifier.
-        final byte[] statusSlot = provenSlotValues[SP_INDEX_STATUS_AND_NEXT_MSG_ID];
-        final long nextMessageId = readUint64BigEndian(statusSlot, 3);
-        final int status = statusSlot[11] & 0xFF;
-
-        // Slot +2: ackedMessageId(8) | receivedMessageId(8) | nextExpectedReplyId(8) — first at LSB.
-        // Byte layout (MSB→LSB): 8B padding | 8B nextExpectedReplyId | 8B receivedMessageId | 8B ackedMessageId.
-        final byte[] receivedIdSlot = provenSlotValues[SP_INDEX_RECEIVED_MSG_ID];
-        final long receivedMessageId = readUint64BigEndian(receivedIdSlot, 16);
-
-        // Slot +15: endpointManifestVersion (uint64) — a lone field in its own slot, LSB-packed (last 8 bytes).
-        final byte[] manifestVersionSlot = provenSlotValues[SP_INDEX_ENDPOINT_MANIFEST_VERSION];
-        final long endpointManifestVersion = readUint64BigEndian(manifestVersionSlot, 24);
-
-        return new QueueMetadata(
-                nextMessageId,
-                provenSlotValues[SP_INDEX_SENT_RUNNING_HASH],
-                receivedMessageId,
-                provenSlotValues[SP_INDEX_RECEIVED_RUNNING_HASH],
-                status,
-                lastMsgRunningHash,
-                endpointManifestVersion,
-                hasLastMessageProof);
+        return storage;
     }
 
     // -----------------------------------------------------------------------------------
@@ -1074,55 +906,6 @@ public final class SeiCometBftProofVerifier {
         }
     }
 
-    @NonNull
-    private static BigInteger storageSlotFromKey(@NonNull final byte[] key) {
-        return new BigInteger(1, Arrays.copyOfRange(key, 1 + ADDRESS_LENGTH, EVM_STORAGE_KEY_LENGTH));
-    }
-
-    @NonNull
-    private static BigInteger addUint256(@NonNull final BigInteger value, @NonNull final BigInteger increment) {
-        return value.add(increment).mod(UINT256_MODULUS);
-    }
-
-    @NonNull
-    private static BigInteger subtractUint256(@NonNull final BigInteger value, @NonNull final BigInteger decrement) {
-        return value.subtract(decrement).mod(UINT256_MODULUS);
-    }
-
-    private static int findSlot(@NonNull final BigInteger[] slots, @NonNull final BigInteger expected) {
-        for (int i = 0; i < slots.length; i++) {
-            if (slots[i].equals(expected)) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static boolean distinct(@NonNull final int... values) {
-        for (int i = 0; i < values.length; i++) {
-            for (int j = i + 1; j < values.length; j++) {
-                if (values[i] == values[j]) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
-
-    @NonNull
-    private static String storageSlotHex(@NonNull final BigInteger slot) {
-        final byte[] bytes = slot.toByteArray();
-        final byte[] out = new byte[32];
-        final int copyLen = Math.min(bytes.length, out.length);
-        System.arraycopy(bytes, bytes.length - copyLen, out, out.length - copyLen, copyLen);
-        return HEX.formatHex(out);
-    }
-
-    /** Reads 8 bytes from {@code buf} starting at {@code offset} as a big-endian unsigned long. */
-    private static long readUint64BigEndian(final byte[] buf, final int offset) {
-        return ByteBuffer.wrap(buf, offset, 8).getLong();
-    }
-
     // -----------------------------------------------------------------------------------
     // Public types
     // -----------------------------------------------------------------------------------
@@ -1141,8 +924,8 @@ public final class SeiCometBftProofVerifier {
      *     {@code null} for a trust-update-only bundle
      * @param bundleContentBytes the verbatim protobuf-serialized {@code ClprBundleContent} bytes, or
      *     {@code null} for a trust-update-only or manifest-only bundle
-     * @param queueMetadata the queue-metadata fields decoded from the four Channel storage slots
-     *     and optional last-message slot, or {@code null} for a trust-update-only or manifest-only bundle
+     * @param queueMetadata the queue-metadata fields decoded from the proven Channel storage slots, and the bundle's
+     *     last message, or {@code null} for a trust-update-only or manifest-only bundle
      * @param newTrustAnchor protobuf-serialized successor {@code SeiTrustAnchor} when any rotation
      *     was verified (prior updates and/or the current rotation); {@code null} otherwise
      * @param newTrustAnchorId {@code validator_set_hash || height} of {@code newTrustAnchor};
@@ -1154,49 +937,10 @@ public final class SeiCometBftProofVerifier {
     public record VerifiedBundle(
             @Nullable byte[] blockHash32,
             @Nullable byte[] bundleContentBytes,
-            @Nullable QueueMetadata queueMetadata,
+            @Nullable ProvenQueueMetadata queueMetadata,
             @Nullable byte[] newTrustAnchor,
             @Nullable byte[] newTrustAnchorId,
             @NonNull byte[] newEndpointManifestBytes) {}
-
-    /**
-     * The queue-metadata fields proven by the bundle's storage proofs; identical shape to the
-     * QBFT verifier's record so downstream handling is verifier-agnostic.
-     */
-    public record QueueMetadata(
-            long nextMessageId,
-            @NonNull byte[] sentRunningHash,
-            long receivedMessageId,
-            @NonNull byte[] receivedRunningHash,
-            int status,
-            @NonNull byte[] lastMessageRunningHash,
-            long endpointManifestVersion,
-            boolean hasLastMessageProof) {
-        public QueueMetadata(
-                final long nextMessageId,
-                @NonNull final byte[] sentRunningHash,
-                final long receivedMessageId,
-                @NonNull final byte[] receivedRunningHash,
-                final int status,
-                @NonNull final byte[] lastMessageRunningHash,
-                final long endpointManifestVersion) {
-            this(
-                    nextMessageId,
-                    sentRunningHash,
-                    receivedMessageId,
-                    receivedRunningHash,
-                    status,
-                    lastMessageRunningHash,
-                    endpointManifestVersion,
-                    true);
-        }
-
-        public QueueMetadata {
-            requireNonNull(sentRunningHash, "sentRunningHash");
-            requireNonNull(receivedRunningHash, "receivedRunningHash");
-            requireNonNull(lastMessageRunningHash, "lastMessageRunningHash");
-        }
-    }
 
     /**
      * Result of a successful {@link #verifyConfigPayload} call.

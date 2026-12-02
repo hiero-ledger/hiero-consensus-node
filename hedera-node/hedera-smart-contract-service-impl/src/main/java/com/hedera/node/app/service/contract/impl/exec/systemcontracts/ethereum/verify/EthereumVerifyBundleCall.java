@@ -46,7 +46,8 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
  * The Ethereum verifier proves the queue metadata via execution-layer storage proofs and computes any trust-anchor
  * rotation itself, so this call enforces two service-level invariants before returning:
  * <ul>
- *   <li>the relayed {@code metadata} must equal the Merkle-proven queue metadata; and</li>
+ *   <li>the relayed {@code metadata} must equal the Merkle-proven queue metadata, and is then scoped to the bundle's
+ *       last message when the bundle stops before the peer's last queued message; and</li>
  *   <li>{@code new_trust_anchor} is set iff the payload carried a verified sync-committee rotation,
  *       and is always the verifier-computed successor anchor (never the relay's claim).</li>
  * </ul>
@@ -107,7 +108,9 @@ public class EthereumVerifyBundleCall extends AbstractCall {
             return fail();
         }
 
-        final ClprBundleContent outContent = reconcileTrustAnchorRotation(content, verified);
+        final ClprBundleContent scopedContent = scopeToLastMessage(content, verified.queueMetadata());
+
+        final ClprBundleContent outContent = reconcileTrustAnchorRotation(scopedContent, verified);
         if (outContent == null) {
             return fail();
         }
@@ -231,6 +234,56 @@ public class EthereumVerifyBundleCall extends AbstractCall {
                 metadataSummary(metadata),
                 content.newTrustAnchor().length());
         return true;
+    }
+
+    /**
+     * Scopes the queue metadata of a bundle that stops before the peer's last queued message to the bundle's last
+     * message.
+     *
+     * <p>The relayed metadata describes the peer's whole queue: {@code nextMessageId} and {@code sentRunningHash} are
+     * the values after its last queued message. A bundle capped by {@code max_messages_per_bundle} or
+     * {@code max_sync_bytes} ends at an earlier message {@code L}, and its proof carries the running-hash slot of
+     * {@code L}. The CLPR Service places the bundle's messages before {@code nextMessageId} and checks them against
+     * {@code sentRunningHash}, so both are replaced with their values as of {@code L}: {@code nextMessageId = L + 1}
+     * and {@code sentRunningHash} = the proven running hash of {@code L}. The verifier has already bound the proven
+     * slot to {@code L}. A bundle without messages, without that slot, or that ends at the peer's last queued message
+     * keeps the peer's queue metadata.
+     *
+     * @return the content with its metadata as of the bundle's last message, or unchanged when there is nothing to
+     * scope
+     */
+    @NonNull
+    private static ClprBundleContent scopeToLastMessage(
+            @NonNull final ClprBundleContent content, @NonNull final ProvenQueueMetadata proven) {
+        final int messageCount = content.messages().size();
+        if (messageCount == 0) {
+            return content;
+        }
+        final long lastBundleMessageId = proven.lastBundleMessageId();
+        if (lastBundleMessageId == 0) {
+            log.info(
+                    "[EthereumVerifier] verifyBundle: bundle of {} messages proves no last-message slot; keeping the"
+                            + " peer's queue metadata",
+                    messageCount);
+            return content;
+        }
+        final long lastQueuedMessageId = proven.nextMessageId() - 1;
+        if (lastBundleMessageId == lastQueuedMessageId) {
+            return content;
+        }
+        log.info(
+                "[EthereumVerifier] verifyBundle: bundle of {} messages stops at message {}, before the peer's last"
+                        + " queued message {}",
+                messageCount,
+                lastBundleMessageId,
+                lastQueuedMessageId);
+        final ClprQueueMetadata metadata = requireNonNull(content.metadata());
+        return content.copyBuilder()
+                .metadata(metadata.copyBuilder()
+                        .nextMessageId(lastBundleMessageId + 1)
+                        .sentRunningHash(Bytes.wrap(proven.lastMessageRunningHash()))
+                        .build())
+                .build();
     }
 
     /**
@@ -377,6 +430,7 @@ public class EthereumVerifyBundleCall extends AbstractCall {
                 + ", status=" + metadata.status()
                 + ", sentRunningHash=" + Bytes.wrap(metadata.sentRunningHash())
                 + ", receivedRunningHash=" + Bytes.wrap(metadata.receivedRunningHash())
+                + ", lastBundleMessageId=" + metadata.lastBundleMessageId()
                 + ", lastMessageRunningHash=" + Bytes.wrap(metadata.lastMessageRunningHash());
     }
 }
