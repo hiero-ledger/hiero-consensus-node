@@ -27,6 +27,7 @@ import com.hedera.node.app.hapi.utils.ClprChannelId;
 import com.hedera.node.app.hapi.utils.MiscCryptoUtils;
 import com.hedera.node.app.service.clpr.ClprChannelLifecycle;
 import com.hedera.node.app.service.clpr.ReadableLedgerConfigurationStore;
+import com.hedera.node.app.service.clpr.impl.ClprChainIdValidator;
 import com.hedera.node.app.service.clpr.impl.ClprGasAccounting;
 import com.hedera.node.app.service.clpr.impl.ClprPeerManifestPolicy;
 import com.hedera.node.app.service.clpr.impl.WritableChannelStore;
@@ -216,7 +217,7 @@ public final class ClprCreateChannelHandler extends AbstractClprHandler {
                 .getConfiguration();
         validateTrue(!localConfig.chainId().isEmpty(), CLPR_VERIFIER_CONFIG_FAILED);
         // The peer chain id is verifier-supplied and stored in state, so it must be well formed.
-        if (!ClprPeerManifestPolicy.isValidChainId(peerConfig.chainId())) {
+        if (!ClprChainIdValidator.isValidChainId(peerConfig.chainId())) {
             // Log the length and a hash only; the raw value may contain control characters.
             log.warn(
                     "[ClprCreateChannel] verified config rejected: malformed peer chain id channelId={} "

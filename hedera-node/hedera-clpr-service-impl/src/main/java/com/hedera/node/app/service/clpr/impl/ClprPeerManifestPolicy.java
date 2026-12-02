@@ -15,10 +15,8 @@ import java.util.List;
 public final class ClprPeerManifestPolicy {
     /** Maximum serialized bytes retained per channel, including certificates and manifest framing. */
     public static final int MAX_STORED_MANIFEST_BYTES = 16_384;
-    /** Maximum characters in a peer chain id. */
-    public static final int MAX_CHAIN_ID_LENGTH = 128;
 
-    /** Characters allowed in peer hosts and chain ids: basic Latin letters, digits and punctuation. */
+    /** Characters allowed in peer hosts: basic Latin letters, digits and punctuation. */
     private static final CharMatcher VALID_CHARACTERS = CharMatcher.inRange('!', '~');
 
     private ClprPeerManifestPolicy() {}
@@ -97,18 +95,6 @@ public final class ClprPeerManifestPolicy {
         requireNonNull(endpoint);
         final var serviceEndpoint = endpoint.serviceEndpoint();
         return serviceEndpoint == null || isValidHost(serviceEndpoint.ipAddress());
-    }
-
-    /**
-     * Whether a peer chain id may be stored: non-empty, at most {@value #MAX_CHAIN_ID_LENGTH} characters, and
-     * basic Latin letters, digits and punctuation only.
-     *
-     * @param chainId the peer-supplied chain id
-     * @return whether the chain id is well formed
-     */
-    public static boolean isValidChainId(@NonNull final String chainId) {
-        requireNonNull(chainId);
-        return !chainId.isEmpty() && chainId.length() <= MAX_CHAIN_ID_LENGTH && VALID_CHARACTERS.matchesAllOf(chainId);
     }
 
     /**

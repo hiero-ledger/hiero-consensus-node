@@ -787,7 +787,16 @@ class ClprCreateChannelHandlerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", "hedera:\u0000testnet", "hedera:testnet\n", "hedera testnet", "hedera:tëstnet"})
+    @ValueSource(
+            strings = {
+                "",
+                "hedera:\u0000testnet",
+                "hedera:testnet\n",
+                "hedera testnet",
+                "hedera:tëstnet",
+                "hedera",
+                "besu:qbft:testnet"
+            })
     void rejectsPeerConfigWithMalformedChainId(final String chainId) {
         final var peerConfig = PEER_CONFIG.copyBuilder().chainId(chainId).build();
         setupHandleContext(validOpenTxnWithPeerConfig(peerConfig));

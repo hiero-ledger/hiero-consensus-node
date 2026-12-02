@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.service.clpr.impl.test;
 
-import static com.hedera.node.app.service.clpr.impl.ClprPeerManifestPolicy.MAX_CHAIN_ID_LENGTH;
 import static com.hedera.node.app.service.clpr.impl.ClprPeerManifestPolicy.MAX_STORED_MANIFEST_BYTES;
 import static com.hedera.node.app.service.clpr.impl.ClprPeerManifestPolicy.boundedManifest;
-import static com.hedera.node.app.service.clpr.impl.ClprPeerManifestPolicy.isValidChainId;
 import static com.hedera.node.app.service.clpr.impl.ClprPeerManifestPolicy.isValidHost;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -207,24 +205,6 @@ class ClprPeerManifestPolicyTest {
         final var second = endpointWithHost("10.0.0.2");
         final var bounded = boundedManifest(manifest(List.of(endpointWithHost("\u0000"), ENDPOINT, second)), 2);
         assertThat(bounded.endpoints()).containsExactly(ENDPOINT, second);
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"hedera:testnet", "eip155:295", "sei:atlantic-2", "besu:qbft:testnet"})
-    void wellFormedChainIdsAreValid(final String chainId) {
-        assertThat(isValidChainId(chainId)).isTrue();
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"", "hedera:\u0000testnet", "hedera:testnet\n", "hedera testnet", "hedera:tëstnet"})
-    void malformedChainIdsAreInvalid(final String chainId) {
-        assertThat(isValidChainId(chainId)).isFalse();
-    }
-
-    @Test
-    void chainIdLengthIsBounded() {
-        assertThat(isValidChainId("a".repeat(MAX_CHAIN_ID_LENGTH))).isTrue();
-        assertThat(isValidChainId("a".repeat(MAX_CHAIN_ID_LENGTH + 1))).isFalse();
     }
 
     private static ClprEndpoint endpointWithHost(final String host) {
