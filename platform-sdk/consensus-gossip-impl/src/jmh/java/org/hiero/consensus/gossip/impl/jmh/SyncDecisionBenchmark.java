@@ -405,7 +405,7 @@ public class SyncDecisionBenchmark {
      */
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
-        // disabled for now (2026-11-10), as it requires re-pinning after major network changes are done
+        // Disabled until the work on the simulated network is done, then pin the expected values again
         //        final Result actual = new Result(decisions, knownAncestors, eventsSent, checksum);
         //        if (!actual.equals(expected())) {
         //            throw new IllegalStateException("Expected %s, but got %s".formatted(expected(), actual));
