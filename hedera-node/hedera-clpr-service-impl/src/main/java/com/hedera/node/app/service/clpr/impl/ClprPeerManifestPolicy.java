@@ -83,6 +83,20 @@ public final class ClprPeerManifestPolicy {
     }
 
     /**
+     * Whether an endpoint's host may be stored. An endpoint without a service endpoint only initiates syncs and has no
+     * host to check. Local publications use the same rule, so this ledger never publishes a manifest that its peers
+     * reject.
+     *
+     * @param endpoint the endpoint
+     * @return whether the endpoint has no service endpoint or its host passes {@link #isValidHost}
+     */
+    public static boolean hasValidHost(@NonNull final ClprEndpoint endpoint) {
+        requireNonNull(endpoint);
+        final var serviceEndpoint = endpoint.serviceEndpoint();
+        return serviceEndpoint == null || isValidHost(serviceEndpoint.ipAddress());
+    }
+
+    /**
      * Whether a peer chain id may be stored: non-empty, at most {@value #MAX_CHAIN_ID_LENGTH} characters, and
      * basic Latin letters, digits and punctuation only.
      *
@@ -95,13 +109,12 @@ public final class ClprPeerManifestPolicy {
     }
 
     /**
-     * Checks the first {@code count} endpoints. An endpoint without a service endpoint only initiates syncs and has no
-     * host to check. The message names the endpoint index, never the peer-supplied host.
+     * Checks the first {@code count} endpoints with {@link #hasValidHost}. The message names the endpoint index, never
+     * the peer-supplied host.
      */
     private static void validateEndpoints(@NonNull final List<ClprEndpoint> endpoints, final int count) {
         for (int i = 0; i < count; i++) {
-            final var serviceEndpoint = endpoints.get(i).serviceEndpoint();
-            if (serviceEndpoint != null && !isValidHost(serviceEndpoint.ipAddress())) {
+            if (!hasValidHost(endpoints.get(i))) {
                 throw new IllegalArgumentException(
                         "Peer manifest endpoint " + i + " host is not an IP address or DNS hostname");
             }
