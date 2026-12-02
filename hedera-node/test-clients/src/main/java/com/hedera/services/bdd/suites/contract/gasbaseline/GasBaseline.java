@@ -67,14 +67,26 @@ public final class GasBaseline {
          * and the gas used and the transfers of the parent record (the fee depends on the gas used). The gas used of
          * the child records is kept.
          */
-        CALL_DATA_GAS
+        CALL_DATA_GAS,
+        /**
+         * The logs of the call (only their number and the sizes of their topics and data are kept), and the bloom
+         * filter of the call: they hold the numbers of entities, for example the token and the spender of an approval
+         * event.
+         */
+        LOGS
     }
 
     private GasBaseline() {}
 
     /**
-     * Same as {@link #snapshotOf(String, String)}, with the given values masked. Use it for functions where those
-     * values differ from run to run.
+     * Returns the operation that queries the parent record of the transaction {@code txnName} and all its child
+     * records, and compares their snapshot with the baseline {@code baselineName} (or writes it, see
+     * {@link #RECORD_ENV}). The empty placeholder record and the staking period records are left out.
+     *
+     * @param txnName the name given to the transaction with {@code via()}
+     * @param baselineName the name of the baseline, relative to {@code src/main/resources/gas-baseline}
+     * @param masks the values that differ from run to run for the function and are masked in the snapshot, see
+     * {@link Mask}; none by default
      */
     public static HapiSpecOperation snapshotOf(final String txnName, final String baselineName, final Mask... masks) {
         final Set<Mask> masked = masks.length == 0 ? EnumSet.noneOf(Mask.class) : EnumSet.copyOf(List.of(masks));
@@ -182,6 +194,20 @@ public final class GasBaseline {
                 if (isParent) {
                     normalizedResult.clearGasUsed();
                     builder.clearTransferList();
+                }
+            }
+            if (masks.contains(Mask.LOGS)) {
+                normalizedResult.clearBloom();
+                for (int i = 0; i < result.getLogInfoCount(); i++) {
+                    final var log = result.getLogInfo(i);
+                    final var maskedLog = log.toBuilder()
+                            .clearBloom()
+                            .clearTopic()
+                            .setData(ByteString.copyFrom(new byte[log.getData().size()]));
+                    for (final var topic : log.getTopicList()) {
+                        maskedLog.addTopic(ByteString.copyFrom(new byte[topic.size()]));
+                    }
+                    normalizedResult.setLogInfo(i, maskedLog);
                 }
             }
             if (masks.contains(Mask.OUTPUT)) {

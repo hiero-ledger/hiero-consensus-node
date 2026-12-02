@@ -43,8 +43,8 @@ import org.junit.jupiter.api.Tag;
 
 /**
  * Baseline of the gas used and of the records of the Hedera Token Service (HTS) view functions, which are fixed price
- * and do not dispatch a transaction: the classic queries (called through the existing token test contracts) and the ERC-20,
- * ERC-721 and HRC-719 views (called through a contract that redirects to the token). See {@link GasBaseline}.
+ * and do not dispatch a transaction: the classic queries (called at {@code 0x167}) and the ERC-20, ERC-721 and HRC-719
+ * views (called at the address of the token), all through the HTS wrapper contract. See {@link GasBaseline}.
  */
 @Tag(SMART_CONTRACT)
 @HapiTestLifecycle

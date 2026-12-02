@@ -26,6 +26,20 @@ interface IHrc719 {
     function isAssociated() external returns (bool);
 }
 
+// The HTS system contract implements approveNFT with a uint256 serial number, unlike IHederaTokenService
+interface IHtsApproveNft {
+    function approveNFT(address token, address approved, uint256 serialNumber) external returns (int64 responseCode);
+}
+
+interface IErc20Approvals {
+    function approve(address spender, uint256 amount) external returns (bool);
+}
+
+interface IErc721Approvals {
+    function approve(address to, uint256 tokenId) external;
+    function setApprovalForAll(address operator, bool approved) external;
+}
+
 /**
  * Wrapper of the HTS system contract functions, used by the gas baseline tests (see GasBaseline in test-clients).
  * Every function is a plain pass-through of the call and of its result, with no logic around it, so that the gas used
@@ -165,5 +179,100 @@ contract HtsGasBaselineContract {
 
     function hrc719IsAssociatedCall(address token) external returns (bool) {
         return IHrc719(token).isAssociated();
+    }
+
+    // Classic functions that dispatch a transaction, called at the address of the HTS system contract (0x167)
+
+    function mintTokenCall(address token, uint64 amount, bytes[] memory metadata)
+        external
+        returns (int64 responseCode, uint64 newTotalSupply, int64[] memory serialNumbers)
+    {
+        return HTS.mintToken(token, amount, metadata);
+    }
+
+    function burnTokenCall(address token, uint64 amount, int64[] memory serialNumbers)
+        external
+        returns (int64 responseCode, uint64 newTotalSupply)
+    {
+        return HTS.burnToken(token, amount, serialNumbers);
+    }
+
+    function associateTokenCall(address account, address token) external returns (int64 responseCode) {
+        return HTS.associateToken(account, token);
+    }
+
+    function dissociateTokenCall(address account, address token) external returns (int64 responseCode) {
+        return HTS.dissociateToken(account, token);
+    }
+
+    function approveCall(address token, address spender, uint256 amount) external returns (int64 responseCode) {
+        return HTS.approve(token, spender, amount);
+    }
+
+    function approveNFTCall(address token, address approved, uint256 serialNumber)
+        external
+        returns (int64 responseCode)
+    {
+        return IHtsApproveNft(address(HTS)).approveNFT(token, approved, serialNumber);
+    }
+
+    function setApprovalForAllCall(address token, address operator, bool approved)
+        external
+        returns (int64 responseCode)
+    {
+        return HTS.setApprovalForAll(token, operator, approved);
+    }
+
+    // ERC-20 and ERC-721 functions that dispatch a transaction, called at the address of the token
+
+    function erc20ApproveCall(address token, address spender, uint256 amount) external returns (bool) {
+        return IErc20Approvals(token).approve(spender, amount);
+    }
+
+    function erc721ApproveCall(address token, address to, uint256 tokenId) external {
+        IErc721Approvals(token).approve(to, tokenId);
+    }
+
+    function erc721SetApprovalForAllCall(address token, address operator, bool approved) external {
+        IErc721Approvals(token).setApprovalForAll(operator, approved);
+    }
+
+    function freezeTokenCall(address token, address account) external returns (int64 responseCode) {
+        return HTS.freezeToken(token, account);
+    }
+
+    function unfreezeTokenCall(address token, address account) external returns (int64 responseCode) {
+        return HTS.unfreezeToken(token, account);
+    }
+
+    function grantTokenKycCall(address token, address account) external returns (int64 responseCode) {
+        return HTS.grantTokenKyc(token, account);
+    }
+
+    function revokeTokenKycCall(address token, address account) external returns (int64 responseCode) {
+        return HTS.revokeTokenKyc(token, account);
+    }
+
+    function pauseTokenCall(address token) external returns (int64 responseCode) {
+        return HTS.pauseToken(token);
+    }
+
+    function unpauseTokenCall(address token) external returns (int64 responseCode) {
+        return HTS.unpauseToken(token);
+    }
+
+    function wipeTokenAccountCall(address token, address account, uint32 amount) external returns (int64 responseCode) {
+        return HTS.wipeTokenAccount(token, account, amount);
+    }
+
+    function wipeTokenAccountNFTCall(address token, address account, int64[] memory serialNumbers)
+        external
+        returns (int64 responseCode)
+    {
+        return HTS.wipeTokenAccountNFT(token, account, serialNumbers);
+    }
+
+    function deleteTokenCall(address token) external returns (int64 responseCode) {
+        return HTS.deleteToken(token);
     }
 }
