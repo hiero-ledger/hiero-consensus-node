@@ -222,7 +222,7 @@ public class SequenceMapBenchmark {
      */
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
-        // Disabled until changes in network simulation are done
+        // Disabled until the work on the simulated network is done, then pin the expected values again
         //        final Result actual = new Result(foundParents, map.getSize(), map.getFirstSequenceNumberInWindow());
         //        final Result expected = expectedResult();
         //        if (!actual.equals(expected)) {

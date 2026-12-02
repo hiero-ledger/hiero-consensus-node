@@ -14,10 +14,11 @@ import org.hiero.otter.fixtures.util.CursoredLog.Cursor;
  * The events that have been submitted to the simulated network and are not expired for every node yet, each as a
  * {@link TrackedEvent}.
  *
- * <p>This is the one place the rest of the network keeps tracked events. They are kept twice: by descriptor and
- * signature in an {@link EventDeduplicator}, which recognizes repeated submissions, and in the order they were first
- * submitted in a log, which is walked to send a node everything again when it restarts. Both are pruned by the event
- * window of the node that is furthest behind.
+ * <p>This is the one place the rest of the network keeps and finds tracked events. They are kept twice: by descriptor
+ * and signature in an {@link EventDeduplicator}, which recognizes repeated submissions and finds the event of a copy in
+ * flight, and in the order they were first submitted in a log, which is walked to send a node everything again when it
+ * restarts, and to send the nodes of a link that comes up what they lack. Both are pruned by the event window of the
+ * node that is furthest behind.
  *
  * <p>This class is not safe to use from more than one thread.
  */
@@ -43,7 +44,7 @@ final class TrackedEvents {
 
     /**
      * The tracked events, one entry for each event and signature, in the order they were first submitted. It is only
-     * walked when a node restarts.
+     * walked when a node restarts or a link comes up.
      */
     private final CursoredLog<TrackedEvent> eventLog = new CursoredLog<>(
             ConsensusLayerConstants.ROUND_FIRST,
@@ -84,6 +85,17 @@ final class TrackedEvents {
             eventLog.add(tracked);
         }
         return tracked;
+    }
+
+    /**
+     * Finds the tracked event of an instance of an event.
+     *
+     * @param event an instance of the event
+     * @return the tracked event, or {@code null} if it is not tracked
+     */
+    @Nullable
+    TrackedEvent find(@NonNull final PlatformEvent event) {
+        return deduplicator.find(event);
     }
 
     /**

@@ -7,6 +7,9 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Iterator;
+import java.util.List;
+import java.util.NoSuchElementException;
 
 /**
  * What is in flight on one directed connection, handed out in order of arrival time whatever order it was added in.
@@ -21,11 +24,14 @@ import java.util.Arrays;
  * <p>Internal counters are using nanoseconds since start of the simulation as a single long, so this class does not
  * support simulated time spanning more than 200 years.
  *
+ * <p>Iterating over the queue hands out what is in it in no particular order, and leaves it in the queue. The queue
+ * must not be changed while it is iterated over.
+ *
  * <p>This class is not safe to use from more than one thread.
  *
  * @param <T> what is held in flight
  */
-final class InFlightQueue<T extends InTransit> {
+final class InFlightQueue<T extends InTransit> implements Iterable<T> {
 
     private static final int INITIAL_CAPACITY = 8;
 
@@ -143,6 +149,47 @@ final class InFlightQueue<T extends InTransit> {
         set(hole, lastArrival, lastSequence, lastItem);
         headArrival = arrivals[0];
         return head;
+    }
+
+    /**
+     * Removes everything from the queue and hands it out, in no particular order.
+     *
+     * @return what was in the queue
+     */
+    @NonNull
+    @SuppressWarnings("unchecked")
+    List<T> drain() {
+        // a copy of the used slots, because clear() empties the array itself
+        final List<T> drained = (List<T>) (List<?>) Arrays.asList(Arrays.copyOf(items, size));
+        clear();
+        return drained;
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Hands out what is in the queue in no particular order, and leaves it in the queue.
+     */
+    @Override
+    @NonNull
+    public Iterator<T> iterator() {
+        return new Iterator<>() {
+            private int next = 0;
+
+            @Override
+            public boolean hasNext() {
+                return next < size;
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public T next() {
+                if (next >= size) {
+                    throw new NoSuchElementException();
+                }
+                return (T) items[next++];
+            }
+        };
     }
 
     /**
