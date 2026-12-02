@@ -30,7 +30,7 @@ import com.hedera.services.bdd.junit.HapiTest;
 import com.hedera.services.bdd.junit.HapiTestLifecycle;
 import com.hedera.services.bdd.junit.support.TestLifecycle;
 import com.hedera.services.bdd.spec.SpecOperation;
-import com.hedera.services.bdd.suites.contract.gasbaseline.HtsDispatchGasBaselineTest.DispatchCall;
+import com.hedera.services.bdd.suites.contract.gasbaseline.HtsSupplyAndApprovalGasBaselineTest.DispatchCall;
 import com.hederahashgraph.api.proto.java.TokenType;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.ArrayList;
@@ -51,7 +51,7 @@ import org.junit.jupiter.api.Tag;
  */
 @Tag(SMART_CONTRACT)
 @HapiTestLifecycle
-public class HtsTokenAdminGasBaselineTest {
+public class HtsTokenManagementGasBaselineTest {
     private static final String HTS_CONTRACT = HtsViewGasBaselineTest.HTS_CONTRACT;
 
     private static final String TREASURY = "htsAdminTreasury";
@@ -149,6 +149,6 @@ public class HtsTokenAdminGasBaselineTest {
 
     @HapiTest
     final Stream<DynamicTest> tokenAdminFunctions() {
-        return hapiTest(withOps(List.of(), HtsDispatchGasBaselineTest.sweeps(CALLS)));
+        return hapiTest(withOps(List.of(), HtsSupplyAndApprovalGasBaselineTest.sweeps(CALLS)));
     }
 }

@@ -49,7 +49,7 @@ import org.junit.jupiter.api.Tag;
  */
 @Tag(SMART_CONTRACT)
 @HapiTestLifecycle
-public class HtsDispatchGasBaselineTest {
+public class HtsSupplyAndApprovalGasBaselineTest {
     private static final String HTS_CONTRACT = HtsViewGasBaselineTest.HTS_CONTRACT;
 
     private static final String TREASURY = "htsDispatchTreasury";
