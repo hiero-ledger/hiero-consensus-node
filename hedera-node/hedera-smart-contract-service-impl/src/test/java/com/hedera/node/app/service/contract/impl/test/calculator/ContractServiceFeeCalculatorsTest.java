@@ -351,6 +351,17 @@ public class ContractServiceFeeCalculatorsTest {
     }
 
     @Test
+    void testContractGetBytecodeWithoutQueryContextChargesOnlyTheBaseFee() {
+        final var query = Query.newBuilder()
+                .contractGetBytecode(ContractGetBytecodeQuery.newBuilder()
+                        .contractID(ContractID.newBuilder().contractNum(1001L).build()))
+                .build();
+        final var result = feeCalculator.calculateQueryFee(query, new SimpleFeeContextImpl(null, null));
+
+        assertThat(result.totalTinycents()).isEqualTo(666);
+    }
+
+    @Test
     void testContractGetInfo() {
         final var query = Query.newBuilder()
                 .contractGetInfo(ContractGetInfoQuery.newBuilder())

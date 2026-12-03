@@ -60,6 +60,8 @@ public class QueryWithoutEntityIdTest {
                         .payingWith(PAYER)
                         .nodePayment(ONE_HBAR)
                         .hasAnswerOnlyPrecheck(OK),
+                // The controls' payments reach consensus before this transfer does, so they land before the snapshot
+                cryptoTransfer(movingHbar(1).between(GENESIS, FUNDING)),
                 // The same queries with the id cleared; none of them may be charged
                 balanceSnapshot(PAYER_BEFORE, PAYER),
                 getFileContents(FILE)

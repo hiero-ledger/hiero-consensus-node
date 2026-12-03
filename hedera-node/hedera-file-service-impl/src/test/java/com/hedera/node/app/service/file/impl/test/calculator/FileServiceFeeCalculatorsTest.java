@@ -359,6 +359,22 @@ class FileServiceFeeCalculatorsTest {
         verify(mockQueryContext, never()).createStore(ReadableFileStore.class);
     }
 
+    @Test
+    void testGetContentQueryCalculatorWithoutQueryContextChargesOnlyTheBaseFee() {
+        final var query = Query.newBuilder()
+                .fileGetContents(FileGetContentsQuery.newBuilder()
+                        .fileID(FileID.newBuilder().fileNum(1001L).build())
+                        .build())
+                .build();
+        final var fileGetContentsFeeCalculator = new FileGetContentsFeeCalculator();
+        final var feeResult = new FeeResult();
+
+        fileGetContentsFeeCalculator.accumulateNodePayment(
+                query, new SimpleFeeContextImpl(null, null), feeResult, createTestFeeSchedule());
+
+        assertThat(feeResult.getServiceTotalTinycents()).isEqualTo(7L);
+    }
+
     private static FeeSchedule createTestFeeSchedule() {
         return FeeSchedule.DEFAULT
                 .copyBuilder()
