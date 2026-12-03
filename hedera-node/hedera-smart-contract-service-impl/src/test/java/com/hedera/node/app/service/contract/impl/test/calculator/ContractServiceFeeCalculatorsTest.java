@@ -12,6 +12,8 @@ import static org.hiero.hapi.fees.FeeScheduleUtils.makeExtraIncluded;
 import static org.hiero.hapi.fees.FeeScheduleUtils.makeService;
 import static org.hiero.hapi.fees.FeeScheduleUtils.makeServiceFee;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.hedera.hapi.node.base.ContractID;
@@ -335,6 +337,17 @@ public class ContractServiceFeeCalculatorsTest {
         final var result = feeCalculator.calculateQueryFee(query, new SimpleFeeContextImpl(null, queryContext));
 
         assertThat(result.totalTinycents()).isEqualTo(666);
+    }
+
+    @Test
+    void testContractGetBytecodeWithoutContractIdChargesOnlyTheBaseFee() {
+        final var query = Query.newBuilder()
+                .contractGetBytecode(ContractGetBytecodeQuery.newBuilder())
+                .build();
+        final var result = feeCalculator.calculateQueryFee(query, new SimpleFeeContextImpl(null, queryContext));
+
+        assertThat(result.totalTinycents()).isEqualTo(666);
+        verify(queryContext, never()).createStore(ContractStateStore.class);
     }
 
     @Test
