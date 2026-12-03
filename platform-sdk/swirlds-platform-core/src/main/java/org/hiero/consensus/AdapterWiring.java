@@ -223,7 +223,7 @@ public class AdapterWiring {
                         "oldestRestartableConsensusSnapshot",
                         "stateSavingResult",
                         AdapterWiring::extractAncientThreshold)
-                .solderTo(buildingBlocks.pcesModule().minimumBirthRoundInputWire());
+                .solderTo(buildingBlocks.pcesModule().minimumBirthRoundInputWire(), INJECT);
 
         final OutputWire<StateSavingResult> stateSavingResultOutputWire = state.stateSavingResultOutputWire();
         stateSavingResultOutputWire
