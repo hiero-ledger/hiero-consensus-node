@@ -86,8 +86,6 @@ public class StateModule {
 
     private final InputWire<Long> initialRoundNumInputWire;
 
-    private final OutputWire<Long> oldestMinimumBirthRoundOnDiskOutputWire;
-
     private final InputWire<NoInput> clearInputWire;
 
     private final OutputWire<NoInput> freezeCompleteOutputWire;
@@ -163,9 +161,6 @@ public class StateModule {
         initialRoundNumInputWire =
                 latestCompleteStateNexusWiring.getInputWire(LatestCompleteStateNexus::updateLatestRoundNum);
         clearInputWire = stateSignatureCollectorWiring.getInputWire(StateSignatureCollector::clear);
-
-        oldestMinimumBirthRoundOnDiskOutputWire = stateSnapshotManagerWiring.getTransformedOutput(
-                StateSnapshotManager::extractOldestMinimumBirthRoundOnDisk);
 
         // Wire components
         roundExtractor
@@ -363,16 +358,6 @@ public class StateModule {
     @NonNull
     public OutputWire<StateSignatureTransaction> stateSignaturesOutputWire() {
         return stateSignerWiring.getOutputWire();
-    }
-
-    /**
-     * Get the output wire for the oldest minimum birth round on disk.
-     *
-     * @return the output wire for the oldest minimum birth round on disk.
-     */
-    @NonNull
-    public OutputWire<Long> oldestMinimumBirthRoundOnDiskOutputWire() {
-        return oldestMinimumBirthRoundOnDiskOutputWire;
     }
 
     /**
