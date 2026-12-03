@@ -385,6 +385,32 @@ final class LinkStates {
     }
 
     /**
+     * Reports whether the link between two nodes is up, which it is if both of its connections are connected. A link
+     * that is up may still be waiting out a reconnect delay, see {@link #deliveryTime(int, int, long)}.
+     *
+     * @param a the rank of one node of the link
+     * @param b the rank of the other node of the link
+     * @return {@code true} if the link is up
+     */
+    boolean isLinkUp(final int a, final int b) {
+        return linkUp[a][b];
+    }
+
+    /**
+     * Gets the time something that arrives at the given time over a link that is up is delivered: the arrival time, or
+     * the end of the link's reconnect delay if that is later. Nothing is delivered over a link before its reconnect
+     * delay has passed, whatever its latency.
+     *
+     * @param sender   the rank of the node at the sending end of the connection
+     * @param receiver the rank of the node at the receiving end of the connection
+     * @param arrival  the time it arrives, as drawn or expected
+     * @return the time it is delivered
+     */
+    long deliveryTime(final int sender, final int receiver, final long arrival) {
+        return Math.max(arrival, reconnectReadyAt[sender][receiver]);
+    }
+
+    /**
      * Reports whether the link between two nodes is in broadcast mode.
      *
      * @param a   the rank of one node of the link
