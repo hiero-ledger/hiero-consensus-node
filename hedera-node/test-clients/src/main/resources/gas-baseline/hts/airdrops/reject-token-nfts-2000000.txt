@@ -59,7 +59,7 @@ tokenTransferLists {
     receiverAccountID {
       accountNum: <masked>
     }
-    serialNumber: 1
+    serialNumber: 5
   }
 }
 

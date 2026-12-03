@@ -212,114 +212,6 @@ public class HtsTransferGasBaselineTest {
         return Tuple.of(account, amount, false);
     }
 
-    static final List<TransferCall> CALLS = List.of(
-            new TransferCall(
-                    "crypto-transfer",
-                    "cryptoTransferCall",
-                    () -> new Object[] {
-                        new Tuple[] {
-                            Tuple.of(
-                                    ft,
-                                    new Tuple[] {accountAmount(contract, -5), accountAmount(receiver, 5)},
-                                    new Tuple[0])
-                        }
-                    },
-                    new long[] {44000, ENOUGH_GAS}),
-            new TransferCall(
-                    "crypto-transfer-v2",
-                    "cryptoTransferV2Call",
-                    () -> new Object[] {
-                        Tuple.singleton(new Tuple[] {accountAmountV2(contract, -1), accountAmountV2(receiver, 1)}),
-                        new Tuple[] {
-                            Tuple.of(
-                                    ft,
-                                    new Tuple[] {accountAmountV2(contract, -5), accountAmountV2(receiver, 5)},
-                                    new Tuple[0])
-                        }
-                    },
-                    new long[] {49000, ENOUGH_GAS}),
-            new TransferCall(
-                    "transfer-tokens",
-                    "transferTokensCall",
-                    () -> new Object[] {ft, new Address[] {contract, receiver}, new long[] {-5, 5}},
-                    new long[] {43000, ENOUGH_GAS}),
-            new TransferCall(
-                    "transfer-token", "transferTokenCall", () -> new Object[] {ft, contract, receiver, 5L}, new long[] {
-                        40500, ENOUGH_GAS
-                    }),
-            new TransferCall(
-                    "transfer-nfts",
-                    "transferNFTsCall",
-                    () -> new Object[] {nft, new Address[] {contract}, new Address[] {receiver}, new long[] {2L}},
-                    new long[] {43000, ENOUGH_GAS}),
-            new TransferCall(
-                    "transfer-nft", "transferNFTCall", () -> new Object[] {nft, contract, receiver, 1L}, new long[] {
-                        40000, ENOUGH_GAS
-                    }),
-            new TransferCall(
-                    "transfer-from",
-                    "transferFromCall",
-                    () -> new Object[] {ft, owner, receiver, BigInteger.valueOf(5)},
-                    new long[] {40000, ENOUGH_GAS}),
-            new TransferCall(
-                    "transfer-from-nft",
-                    "transferFromNFTCall",
-                    () -> new Object[] {nft, owner, receiver, BigInteger.valueOf(3)},
-                    new long[] {40000, ENOUGH_GAS}),
-            new TransferCall(
-                    "erc20-transfer",
-                    "erc20TransferCall",
-                    () -> new Object[] {ft, receiver, BigInteger.valueOf(5)},
-                    new long[] {43000, ENOUGH_GAS}),
-            new TransferCall(
-                    "erc20-transfer-from",
-                    "erc20TransferFromCall",
-                    () -> new Object[] {ft, owner, receiver, BigInteger.valueOf(5)},
-                    new long[] {43000, ENOUGH_GAS}),
-            new TransferCall(
-                    "erc721-transfer-from",
-                    "erc721TransferFromCall",
-                    () -> new Object[] {nft, contract, receiver, BigInteger.valueOf(4)},
-                    new long[] {43000, ENOUGH_GAS}),
-            new TransferCall(
-                    "transfer-token-auto-association",
-                    "transferTokenCall",
-                    () -> new Object[] {ftAuto1, contract, autoReceiver1, 5L},
-                    new long[] {27000, 755000, ENOUGH_GAS}),
-            new TransferCall(
-                    "erc20-transfer-auto-association",
-                    "erc20TransferCall",
-                    () -> new Object[] {ftAuto2, autoReceiver2, BigInteger.valueOf(5)},
-                    new long[] {28500, 755000, ENOUGH_GAS}),
-            new TransferCall(
-                    "erc721-transfer-from-auto-association",
-                    "erc721TransferFromCall",
-                    () -> new Object[] {nftAuto, contract, autoReceiver3, BigInteger.ONE},
-                    new long[] {28500, 755000, ENOUGH_GAS}),
-            new TransferCall(
-                    "transfer-token-custom-fees",
-                    "transferTokenCall",
-                    () -> new Object[] {ftFee, contract, receiver, 5L},
-                    new long[] {55500, ENOUGH_GAS}),
-            new TransferCall(
-                    "transfer-nft-custom-fees",
-                    "transferNFTCall",
-                    () -> new Object[] {nftFee, contract, receiver, 1L},
-                    new long[] {54000, ENOUGH_GAS}),
-            new TransferCall(
-                    "crypto-transfer-v2-lazy-creation",
-                    "cryptoTransferV2Call",
-                    () -> new Object[] {
-                        Tuple.singleton(new Tuple[] {accountAmountV2(contract, -1), accountAmountV2(NEW_ACCOUNT_1, 1)}),
-                        new Tuple[0]
-                    },
-                    new long[] {746000, ENOUGH_GAS}),
-            new TransferCall(
-                    "transfer-token-lazy-creation",
-                    "transferTokenCall",
-                    () -> new Object[] {ft, contract, NEW_ACCOUNT_2, 5L},
-                    new long[] {1450000, ENOUGH_GAS}));
-
     static SpecOperation call(final TransferCall call, final String txn, final long gas) {
         return doingContextual(spec -> allRunFor(
                 spec,
@@ -332,17 +224,225 @@ public class HtsTransferGasBaselineTest {
     // The token and account addresses in the call data differ from run to run, and so do the numbers in the events
     private static final Mask[] MASKS = {Mask.CALL_DATA_GAS, Mask.LOGS};
 
-    private static List<SpecOperation> sweeps(final List<TransferCall> calls) {
-        final var ops = new ArrayList<SpecOperation>();
-        for (final var call : calls) {
-            ops.addAll(GasBaseline.sweep(
-                    "hts/transfers/" + call.baseline(), call.gasLimits(), MASKS, (txn, gas) -> call(call, txn, gas)));
-        }
-        return ops;
+    private static List<SpecOperation> sweeps(final TransferCall call) {
+        return GasBaseline.sweep(
+                "hts/transfers/" + call.baseline(), call.gasLimits(), MASKS, (txn, gas) -> call(call, txn, gas));
     }
 
     @HapiTest
-    final Stream<DynamicTest> transfers() {
-        return hapiTest(withOps(List.of(), sweeps(CALLS)));
+    final Stream<DynamicTest> cryptoTransferFunction() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "crypto-transfer",
+                        "cryptoTransferCall",
+                        () -> new Object[] {
+                            new Tuple[] {
+                                Tuple.of(
+                                        ft,
+                                        new Tuple[] {accountAmount(contract, -5), accountAmount(receiver, 5)},
+                                        new Tuple[0])
+                            }
+                        },
+                        new long[] {44000, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> cryptoTransferV2() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "crypto-transfer-v2",
+                        "cryptoTransferV2Call",
+                        () -> new Object[] {
+                            Tuple.singleton(new Tuple[] {accountAmountV2(contract, -1), accountAmountV2(receiver, 1)}),
+                            new Tuple[] {
+                                Tuple.of(
+                                        ft,
+                                        new Tuple[] {accountAmountV2(contract, -5), accountAmountV2(receiver, 5)},
+                                        new Tuple[0])
+                            }
+                        },
+                        new long[] {49000, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> transferTokens() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "transfer-tokens",
+                        "transferTokensCall",
+                        () -> new Object[] {ft, new Address[] {contract, receiver}, new long[] {-5, 5}},
+                        new long[] {43000, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> transferToken() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "transfer-token",
+                        "transferTokenCall",
+                        () -> new Object[] {ft, contract, receiver, 5L},
+                        new long[] {40500, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> transferNfts() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "transfer-nfts",
+                        "transferNFTsCall",
+                        () -> new Object[] {nft, new Address[] {contract}, new Address[] {receiver}, new long[] {2L}},
+                        new long[] {43000, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> transferNft() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "transfer-nft",
+                        "transferNFTCall",
+                        () -> new Object[] {nft, contract, receiver, 1L},
+                        new long[] {40000, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> transferFrom() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "transfer-from",
+                        "transferFromCall",
+                        () -> new Object[] {ft, owner, receiver, BigInteger.valueOf(5)},
+                        new long[] {40000, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> transferFromNft() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "transfer-from-nft",
+                        "transferFromNFTCall",
+                        () -> new Object[] {nft, owner, receiver, BigInteger.valueOf(3)},
+                        new long[] {40000, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc20Transfer() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "erc20-transfer",
+                        "erc20TransferCall",
+                        () -> new Object[] {ft, receiver, BigInteger.valueOf(5)},
+                        new long[] {43000, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc20TransferFrom() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "erc20-transfer-from",
+                        "erc20TransferFromCall",
+                        () -> new Object[] {ft, owner, receiver, BigInteger.valueOf(5)},
+                        new long[] {43000, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc721TransferFrom() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "erc721-transfer-from",
+                        "erc721TransferFromCall",
+                        () -> new Object[] {nft, contract, receiver, BigInteger.valueOf(4)},
+                        new long[] {43000, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> transferTokenAutoAssociation() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "transfer-token-auto-association",
+                        "transferTokenCall",
+                        () -> new Object[] {ftAuto1, contract, autoReceiver1, 5L},
+                        new long[] {27000, 755000, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc20TransferAutoAssociation() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "erc20-transfer-auto-association",
+                        "erc20TransferCall",
+                        () -> new Object[] {ftAuto2, autoReceiver2, BigInteger.valueOf(5)},
+                        new long[] {28500, 755000, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc721TransferFromAutoAssociation() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "erc721-transfer-from-auto-association",
+                        "erc721TransferFromCall",
+                        () -> new Object[] {nftAuto, contract, autoReceiver3, BigInteger.ONE},
+                        new long[] {28500, 755000, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> transferTokenCustomFees() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "transfer-token-custom-fees",
+                        "transferTokenCall",
+                        () -> new Object[] {ftFee, contract, receiver, 5L},
+                        new long[] {55500, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> transferNftCustomFees() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "transfer-nft-custom-fees",
+                        "transferNFTCall",
+                        () -> new Object[] {nftFee, contract, receiver, 1L},
+                        new long[] {54000, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> cryptoTransferV2LazyCreation() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "crypto-transfer-v2-lazy-creation",
+                        "cryptoTransferV2Call",
+                        () -> new Object[] {
+                            Tuple.singleton(
+                                    new Tuple[] {accountAmountV2(contract, -1), accountAmountV2(NEW_ACCOUNT_1, 1)}),
+                            new Tuple[0]
+                        },
+                        new long[] {746000, ENOUGH_GAS}))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> transferTokenLazyCreation() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new TransferCall(
+                        "transfer-token-lazy-creation",
+                        "transferTokenCall",
+                        () -> new Object[] {ft, contract, NEW_ACCOUNT_2, 5L},
+                        new long[] {1450000, ENOUGH_GAS}))));
     }
 }

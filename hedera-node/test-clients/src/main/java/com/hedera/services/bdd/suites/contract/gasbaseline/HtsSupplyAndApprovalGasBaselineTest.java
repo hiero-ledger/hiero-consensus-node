@@ -59,6 +59,9 @@ public class HtsSupplyAndApprovalGasBaselineTest {
     private static final String ADMIN_KEY = "htsDispatchAdminKey";
     private static final String FT = "htsDispatchFt";
     private static final String NFT = "htsDispatchNft";
+    // Minting and burning change the total supply that their records show, so the burns have tokens of their own
+    private static final String FT_TO_BURN = "htsDispatchFtToBurn";
+    private static final String NFT_TO_BURN = "htsDispatchNftToBurn";
     private static final String FT_TO_ASSOCIATE = "htsDispatchFtToAssociate";
     private static final String FT_TO_DISSOCIATE = "htsDispatchFtToDissociate";
 
@@ -66,6 +69,8 @@ public class HtsSupplyAndApprovalGasBaselineTest {
     private static volatile Address spender;
     private static volatile Address ft;
     private static volatile Address nft;
+    private static volatile Address ftToBurn;
+    private static volatile Address nftToBurn;
     private static volatile Address ftToAssociate;
     private static volatile Address ftToDissociate;
 
@@ -100,6 +105,19 @@ public class HtsSupplyAndApprovalGasBaselineTest {
                 .adminKey(ADMIN_KEY)
                 .supplyKey(SUPPLY_KEY)
                 .exposingAddressTo(address -> nft = address));
+        ops.add(tokenCreate(FT_TO_BURN)
+                .treasury(TREASURY)
+                .initialSupply(1_000)
+                .adminKey(ADMIN_KEY)
+                .supplyKey(SUPPLY_KEY)
+                .exposingAddressTo(address -> ftToBurn = address));
+        ops.add(tokenCreate(NFT_TO_BURN)
+                .tokenType(TokenType.NON_FUNGIBLE_UNIQUE)
+                .treasury(TREASURY)
+                .initialSupply(0)
+                .adminKey(ADMIN_KEY)
+                .supplyKey(SUPPLY_KEY)
+                .exposingAddressTo(address -> nftToBurn = address));
         ops.add(tokenCreate(FT_TO_ASSOCIATE).treasury(TREASURY).exposingAddressTo(address -> ftToAssociate = address));
         ops.add(tokenCreate(FT_TO_DISSOCIATE)
                 .treasury(TREASURY)
@@ -110,6 +128,14 @@ public class HtsSupplyAndApprovalGasBaselineTest {
                         ByteString.copyFromUtf8("serial-1"),
                         ByteString.copyFromUtf8("serial-2"),
                         ByteString.copyFromUtf8("serial-3"))));
+        ops.add(mintToken(
+                NFT_TO_BURN,
+                List.of(
+                        ByteString.copyFromUtf8("serial-1"),
+                        ByteString.copyFromUtf8("serial-2"),
+                        ByteString.copyFromUtf8("serial-3"))));
+        ops.add(tokenUpdate(FT_TO_BURN).supplyKey(CONTRACT_KEY).signedByPayerAnd(ADMIN_KEY));
+        ops.add(tokenUpdate(NFT_TO_BURN).supplyKey(CONTRACT_KEY).signedByPayerAnd(ADMIN_KEY));
         ops.add(tokenUpdate(FT).supplyKey(CONTRACT_KEY).signedByPayerAnd(ADMIN_KEY));
         ops.add(tokenUpdate(NFT).supplyKey(CONTRACT_KEY).signedByPayerAnd(ADMIN_KEY));
         // The contract associates itself with the tokens it owns or approves, and receives serial 3 of the NFT
@@ -126,59 +152,6 @@ public class HtsSupplyAndApprovalGasBaselineTest {
         return contractCall(HTS_CONTRACT, "associateTokenCall", account, token).gas(ENOUGH_GAS);
     }
 
-    static final List<DispatchCall> CALLS = List.of(
-            new DispatchCall(
-                    "mint-token", "mintTokenCall", () -> new Object[] {ft, BigInteger.TEN, new byte[0][]}, 41000),
-            new DispatchCall(
-                    "mint-nft",
-                    "mintTokenCall",
-                    () -> new Object[] {nft, BigInteger.ZERO, new byte[][] {"minted".getBytes()}},
-                    313500),
-            new DispatchCall(
-                    "burn-token", "burnTokenCall", () -> new Object[] {ft, BigInteger.TEN, new long[0]}, 41000),
-            new DispatchCall(
-                    "burn-nft", "burnTokenCall", () -> new Object[] {nft, BigInteger.ZERO, new long[] {1L}}, 41000),
-            new DispatchCall(
-                    "associate-token", "associateTokenCall", () -> new Object[] {contract, ftToAssociate}, 740000),
-            new DispatchCall(
-                    "dissociate-token", "dissociateTokenCall", () -> new Object[] {contract, ftToDissociate}, 740000),
-            new DispatchCall(
-                    "approve",
-                    "approveCall",
-                    () -> new Object[] {ft, spender, BigInteger.valueOf(5)},
-                    740000,
-                    Mask.LOGS),
-            new DispatchCall(
-                    "approve-nft",
-                    "approveNFTCall",
-                    () -> new Object[] {nft, spender, BigInteger.valueOf(3)},
-                    740000,
-                    Mask.LOGS),
-            new DispatchCall(
-                    "set-approval-for-all",
-                    "setApprovalForAllCall",
-                    () -> new Object[] {nft, spender, true},
-                    740000,
-                    Mask.LOGS),
-            new DispatchCall(
-                    "erc20-approve",
-                    "erc20ApproveCall",
-                    () -> new Object[] {ft, spender, BigInteger.valueOf(6)},
-                    743000,
-                    Mask.LOGS),
-            new DispatchCall(
-                    "erc721-approve",
-                    "erc721ApproveCall",
-                    () -> new Object[] {nft, spender, BigInteger.valueOf(3)},
-                    742000,
-                    Mask.LOGS),
-            new DispatchCall(
-                    "erc721-set-approval-for-all",
-                    "erc721SetApprovalForAllCall",
-                    () -> new Object[] {nft, spender, false},
-                    743000,
-                    Mask.LOGS));
-
     static SpecOperation call(final DispatchCall call, final String txn, final long gas) {
         return doingContextual(spec -> allRunFor(
                 spec,
@@ -194,21 +167,149 @@ public class HtsSupplyAndApprovalGasBaselineTest {
         return all.toArray(Mask[]::new);
     }
 
-    static List<SpecOperation> sweeps(final List<DispatchCall> calls) {
-        final var ops = new ArrayList<SpecOperation>();
-        for (final var call : calls) {
-            ops.addAll(GasBaseline.sweep(
-                    "hts/dispatch/" + call.baseline(),
-                    new long[] {call.insufficientGas(), ENOUGH_GAS},
-                    // the token and account addresses in the call data differ from run to run
-                    withCallDataGasMasked(call.masks()),
-                    (txn, gas) -> call(call, txn, gas)));
-        }
-        return ops;
+    static List<SpecOperation> sweeps(final DispatchCall call) {
+        return GasBaseline.sweep(
+                "hts/dispatch/" + call.baseline(),
+                new long[] {call.insufficientGas(), ENOUGH_GAS},
+                withCallDataGasMasked(call.masks()),
+                (txn, gas) -> call(call, txn, gas));
     }
 
     @HapiTest
-    final Stream<DynamicTest> supplyAndApprovalFunctions() {
-        return hapiTest(withOps(List.of(), sweeps(CALLS)));
+    final Stream<DynamicTest> mintTokenFunction() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "mint-token",
+                        "mintTokenCall",
+                        () -> new Object[] {ft, BigInteger.TEN, new byte[0][]},
+                        41000))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> mintNft() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "mint-nft",
+                        "mintTokenCall",
+                        () -> new Object[] {nft, BigInteger.ZERO, new byte[][] {"minted".getBytes()}},
+                        313500))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> burnToken() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "burn-token",
+                        "burnTokenCall",
+                        () -> new Object[] {ftToBurn, BigInteger.TEN, new long[0]},
+                        41000))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> burnNft() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "burn-nft",
+                        "burnTokenCall",
+                        () -> new Object[] {nftToBurn, BigInteger.ZERO, new long[] {1L}},
+                        41000))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> associateToken() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "associate-token",
+                        "associateTokenCall",
+                        () -> new Object[] {contract, ftToAssociate},
+                        740000))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> dissociateToken() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "dissociate-token",
+                        "dissociateTokenCall",
+                        () -> new Object[] {contract, ftToDissociate},
+                        740000))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> approve() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "approve",
+                        "approveCall",
+                        () -> new Object[] {ft, spender, BigInteger.valueOf(5)},
+                        740000,
+                        Mask.LOGS))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> approveNft() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "approve-nft",
+                        "approveNFTCall",
+                        () -> new Object[] {nft, spender, BigInteger.valueOf(3)},
+                        740000,
+                        Mask.LOGS))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> setApprovalForAll() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "set-approval-for-all",
+                        "setApprovalForAllCall",
+                        () -> new Object[] {nft, spender, true},
+                        740000,
+                        Mask.LOGS))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc20Approve() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "erc20-approve",
+                        "erc20ApproveCall",
+                        () -> new Object[] {ft, spender, BigInteger.valueOf(6)},
+                        743000,
+                        Mask.LOGS))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc721Approve() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "erc721-approve",
+                        "erc721ApproveCall",
+                        () -> new Object[] {nft, spender, BigInteger.valueOf(3)},
+                        742000,
+                        Mask.LOGS))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc721SetApprovalForAll() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "erc721-set-approval-for-all",
+                        "erc721SetApprovalForAllCall",
+                        () -> new Object[] {nft, spender, false},
+                        743000,
+                        Mask.LOGS))));
     }
 }

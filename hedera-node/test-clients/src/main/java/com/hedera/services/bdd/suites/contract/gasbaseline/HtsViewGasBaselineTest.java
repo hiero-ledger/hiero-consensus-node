@@ -127,102 +127,6 @@ public class HtsViewGasBaselineTest {
         lifecycle.doAdhoc(ops.toArray(SpecOperation[]::new));
     }
 
-    static final List<ViewCall> CLASSIC_VIEWS = List.of(
-            new ViewCall("is-frozen", HTS_CONTRACT, "isFrozenCall", () -> new Object[] {ft, owner}, 25750),
-            new ViewCall("is-kyc", HTS_CONTRACT, "isKycCall", () -> new Object[] {ft, owner}, 26000),
-            new ViewCall(
-                    "get-token-custom-fees",
-                    HTS_CONTRACT,
-                    "getTokenCustomFeesCall",
-                    () -> new Object[] {ft},
-                    25250,
-                    Mask.OUTPUT),
-            new ViewCall(
-                    "get-token-default-freeze-status",
-                    HTS_CONTRACT,
-                    "getTokenDefaultFreezeStatusCall",
-                    () -> new Object[] {ft},
-                    25250),
-            new ViewCall(
-                    "get-token-default-kyc-status",
-                    HTS_CONTRACT,
-                    "getTokenDefaultKycStatusCall",
-                    () -> new Object[] {ft},
-                    25750),
-            new ViewCall(
-                    "get-token-expiry-info",
-                    HTS_CONTRACT,
-                    "getTokenExpiryInfoCall",
-                    () -> new Object[] {ft},
-                    25500,
-                    Mask.OUTPUT),
-            new ViewCall(
-                    "get-fungible-token-info",
-                    HTS_CONTRACT,
-                    "getFungibleTokenInfoCall",
-                    () -> new Object[] {ft},
-                    26250,
-                    Mask.OUTPUT),
-            new ViewCall(
-                    "get-token-info", HTS_CONTRACT, "getTokenInfoCall", () -> new Object[] {ft}, 26000, Mask.OUTPUT),
-            new ViewCall(
-                    "get-token-key",
-                    HTS_CONTRACT,
-                    "getTokenKeyCall",
-                    () -> new Object[] {ft, BigInteger.ONE},
-                    25750,
-                    Mask.OUTPUT),
-            new ViewCall(
-                    "get-non-fungible-token-info",
-                    HTS_CONTRACT,
-                    "getNonFungibleTokenInfoCall",
-                    () -> new Object[] {nft, 1L},
-                    26500,
-                    Mask.OUTPUT),
-            new ViewCall("is-token", HTS_CONTRACT, "isTokenCall", () -> new Object[] {ft}, 25500),
-            new ViewCall("get-token-type", HTS_CONTRACT, "getTokenTypeCall", () -> new Object[] {ft}, 25500));
-
-    static final List<ViewCall> ERC_VIEWS = List.of(
-            new ViewCall("erc20-name", HTS_CONTRACT, "erc20NameCall", () -> new Object[] {ft}, 28000),
-            new ViewCall("erc20-symbol", HTS_CONTRACT, "erc20SymbolCall", () -> new Object[] {ft}, 27750),
-            new ViewCall("erc20-decimals", HTS_CONTRACT, "erc20DecimalsCall", () -> new Object[] {ft}, 28000),
-            new ViewCall("erc20-total-supply", HTS_CONTRACT, "erc20TotalSupplyCall", () -> new Object[] {ft}, 28250),
-            new ViewCall("erc20-balance-of", HTS_CONTRACT, "erc20BalanceOfCall", () -> new Object[] {ft, owner}, 28000),
-            new ViewCall(
-                    "erc20-allowance",
-                    HTS_CONTRACT,
-                    "erc20AllowanceCall",
-                    () -> new Object[] {ft, owner, spender},
-                    28500),
-            new ViewCall(
-                    "erc721-token-uri",
-                    HTS_CONTRACT,
-                    "erc721TokenUriCall",
-                    () -> new Object[] {nft, BigInteger.ONE},
-                    28000),
-            new ViewCall(
-                    "erc721-owner-of",
-                    HTS_CONTRACT,
-                    "erc721OwnerOfCall",
-                    () -> new Object[] {nft, BigInteger.ONE},
-                    28000,
-                    Mask.OUTPUT),
-            new ViewCall(
-                    "erc721-get-approved",
-                    HTS_CONTRACT,
-                    "erc721GetApprovedCall",
-                    () -> new Object[] {nft, BigInteger.ONE},
-                    28250,
-                    Mask.OUTPUT),
-            new ViewCall(
-                    "erc721-is-approved-for-all",
-                    HTS_CONTRACT,
-                    "erc721IsApprovedForAllCall",
-                    () -> new Object[] {nft, owner, operator},
-                    28500),
-            new ViewCall(
-                    "hrc719-is-associated", HTS_CONTRACT, "hrc719IsAssociatedCall", () -> new Object[] {ft}, 28250));
-
     static SpecOperation call(final ViewCall view, final String txn, final long gas) {
         return doingContextual(spec -> allRunFor(
                 spec,
@@ -238,26 +142,260 @@ public class HtsViewGasBaselineTest {
         return all.toArray(Mask[]::new);
     }
 
-    private static List<SpecOperation> sweeps(final List<ViewCall> views) {
-        final var ops = new ArrayList<SpecOperation>();
-        for (final var view : views) {
-            ops.addAll(GasBaseline.sweep(
-                    "hts/views/" + view.baseline(),
-                    new long[] {view.insufficientGas(), ENOUGH_GAS},
-                    // the token and account addresses in the call data differ from run to run
-                    withCallDataGasMasked(view.masks()),
-                    (txn, gas) -> call(view, txn, gas)));
-        }
-        return ops;
+    private static List<SpecOperation> sweeps(final ViewCall view) {
+        return GasBaseline.sweep(
+                "hts/views/" + view.baseline(),
+                new long[] {view.insufficientGas(), ENOUGH_GAS},
+                // the token and account addresses in the call data differ from run to run
+                withCallDataGasMasked(view.masks()),
+                (txn, gas) -> call(view, txn, gas));
     }
 
     @HapiTest
-    final Stream<DynamicTest> classicViews() {
-        return hapiTest(withOps(List.of(), sweeps(CLASSIC_VIEWS)));
+    final Stream<DynamicTest> isFrozen() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "is-frozen", HTS_CONTRACT, "isFrozenCall", () -> new Object[] {ft, owner}, 25750))));
     }
 
     @HapiTest
-    final Stream<DynamicTest> ercAndHrcViews() {
-        return hapiTest(withOps(List.of(), sweeps(ERC_VIEWS)));
+    final Stream<DynamicTest> isKyc() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall("is-kyc", HTS_CONTRACT, "isKycCall", () -> new Object[] {ft, owner}, 26000))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> getTokenCustomFees() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "get-token-custom-fees",
+                        HTS_CONTRACT,
+                        "getTokenCustomFeesCall",
+                        () -> new Object[] {ft},
+                        25250,
+                        Mask.OUTPUT))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> getTokenDefaultFreezeStatus() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "get-token-default-freeze-status",
+                        HTS_CONTRACT,
+                        "getTokenDefaultFreezeStatusCall",
+                        () -> new Object[] {ft},
+                        25250))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> getTokenDefaultKycStatus() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "get-token-default-kyc-status",
+                        HTS_CONTRACT,
+                        "getTokenDefaultKycStatusCall",
+                        () -> new Object[] {ft},
+                        25750))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> getTokenExpiryInfo() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "get-token-expiry-info",
+                        HTS_CONTRACT,
+                        "getTokenExpiryInfoCall",
+                        () -> new Object[] {ft},
+                        25500,
+                        Mask.OUTPUT))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> getFungibleTokenInfo() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "get-fungible-token-info",
+                        HTS_CONTRACT,
+                        "getFungibleTokenInfoCall",
+                        () -> new Object[] {ft},
+                        26250,
+                        Mask.OUTPUT))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> getTokenInfo() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "get-token-info",
+                        HTS_CONTRACT,
+                        "getTokenInfoCall",
+                        () -> new Object[] {ft},
+                        26000,
+                        Mask.OUTPUT))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> getTokenKey() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "get-token-key",
+                        HTS_CONTRACT,
+                        "getTokenKeyCall",
+                        () -> new Object[] {ft, BigInteger.ONE},
+                        25750,
+                        Mask.OUTPUT))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> getNonFungibleTokenInfo() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "get-non-fungible-token-info",
+                        HTS_CONTRACT,
+                        "getNonFungibleTokenInfoCall",
+                        () -> new Object[] {nft, 1L},
+                        26500,
+                        Mask.OUTPUT))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> isToken() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall("is-token", HTS_CONTRACT, "isTokenCall", () -> new Object[] {ft}, 25500))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> getTokenType() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "get-token-type", HTS_CONTRACT, "getTokenTypeCall", () -> new Object[] {ft}, 25500))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc20Name() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall("erc20-name", HTS_CONTRACT, "erc20NameCall", () -> new Object[] {ft}, 28000))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc20Symbol() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall("erc20-symbol", HTS_CONTRACT, "erc20SymbolCall", () -> new Object[] {ft}, 27750))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc20Decimals() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "erc20-decimals", HTS_CONTRACT, "erc20DecimalsCall", () -> new Object[] {ft}, 28000))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc20TotalSupply() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "erc20-total-supply", HTS_CONTRACT, "erc20TotalSupplyCall", () -> new Object[] {ft}, 28250))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc20BalanceOf() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "erc20-balance-of",
+                        HTS_CONTRACT,
+                        "erc20BalanceOfCall",
+                        () -> new Object[] {ft, owner},
+                        28000))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc20Allowance() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "erc20-allowance",
+                        HTS_CONTRACT,
+                        "erc20AllowanceCall",
+                        () -> new Object[] {ft, owner, spender},
+                        28500))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc721TokenUri() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "erc721-token-uri",
+                        HTS_CONTRACT,
+                        "erc721TokenUriCall",
+                        () -> new Object[] {nft, BigInteger.ONE},
+                        28000))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc721OwnerOf() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "erc721-owner-of",
+                        HTS_CONTRACT,
+                        "erc721OwnerOfCall",
+                        () -> new Object[] {nft, BigInteger.ONE},
+                        28000,
+                        Mask.OUTPUT))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc721GetApproved() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "erc721-get-approved",
+                        HTS_CONTRACT,
+                        "erc721GetApprovedCall",
+                        () -> new Object[] {nft, BigInteger.ONE},
+                        28250,
+                        Mask.OUTPUT))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> erc721IsApprovedForAll() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "erc721-is-approved-for-all",
+                        HTS_CONTRACT,
+                        "erc721IsApprovedForAllCall",
+                        () -> new Object[] {nft, owner, operator},
+                        28500))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> hrc719IsAssociated() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "hrc719-is-associated",
+                        HTS_CONTRACT,
+                        "hrc719IsAssociatedCall",
+                        () -> new Object[] {ft},
+                        28250))));
     }
 }

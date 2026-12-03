@@ -22,7 +22,6 @@ import com.hedera.services.bdd.spec.SpecOperation;
 import com.hedera.services.bdd.suites.contract.gasbaseline.GasBaseline.Mask;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.math.BigInteger;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -95,63 +94,6 @@ public class HtsCreateGasBaselineTest {
         return Tuple.from(1L, 10L, 0L, ZERO_ADDRESS, false, contract);
     }
 
-    static final List<CreateCall> CALLS = List.of(
-            new CreateCall(
-                    "create-fungible-token",
-                    "createFungibleTokenCall",
-                    () -> new Object[] {token("FungibleOne", "FUN1"), BigInteger.valueOf(1_000), BigInteger.TWO},
-                    new long[] {164000, ENOUGH_GAS},
-                    ENOUGH_VALUE),
-            new CreateCall(
-                    "create-fungible-token-with-custom-fees",
-                    "createFungibleTokenWithCustomFeesCall",
-                    () -> new Object[] {
-                        token("FungibleFees", "FUN2"),
-                        BigInteger.valueOf(1_000),
-                        BigInteger.TWO,
-                        new Tuple[] {fixedFee()},
-                        new Tuple[] {fractionalFee()}
-                    },
-                    new long[] {170000, ENOUGH_GAS},
-                    ENOUGH_VALUE),
-            new CreateCall(
-                    "create-non-fungible-token",
-                    "createNonFungibleTokenCall",
-                    () -> new Object[] {token("NonFungibleOne", "NFT1", supplyKey())},
-                    new long[] {168000, ENOUGH_GAS},
-                    ENOUGH_VALUE),
-            new CreateCall(
-                    "create-non-fungible-token-with-custom-fees",
-                    "createNonFungibleTokenWithCustomFeesCall",
-                    () -> new Object[] {
-                        token("NonFungibleFees", "NFT2", supplyKey()),
-                        new Tuple[] {fixedFee()},
-                        new Tuple[] {royaltyFee()}
-                    },
-                    new long[] {172000, ENOUGH_GAS},
-                    ENOUGH_VALUE),
-            // The preempted dispatches: the creation is not dispatched, and its record is made without the dispatch
-            new CreateCall(
-                    "create-fungible-token-insufficient-value",
-                    "createFungibleTokenCall",
-                    () -> new Object[] {token("FungibleNoValue", "FUN3"), BigInteger.valueOf(1_000), BigInteger.TWO},
-                    new long[] {132000, ENOUGH_GAS},
-                    0),
-            new CreateCall(
-                    "create-fungible-token-key-selects-no-key",
-                    "createFungibleTokenCall",
-                    () -> new Object[] {
-                        // a key entry that selects no key
-                        token(
-                                "FungibleNoKey",
-                                "FUN4",
-                                Tuple.of(BigInteger.ZERO, supplyKey().get(1))),
-                        BigInteger.valueOf(1_000),
-                        BigInteger.TWO
-                    },
-                    new long[] {168000, ENOUGH_GAS},
-                    ENOUGH_VALUE));
-
     static SpecOperation call(final CreateCall call, final String txn, final long gas) {
         return doingContextual(spec -> allRunFor(
                 spec,
@@ -165,17 +107,100 @@ public class HtsCreateGasBaselineTest {
     // The address of the contract in the call data differs from run to run, and so does the address of the new token
     private static final Mask[] MASKS = {Mask.CALL_DATA_GAS, Mask.OUTPUT, Mask.LOGS};
 
-    private static List<SpecOperation> sweeps(final List<CreateCall> calls) {
-        final var ops = new ArrayList<SpecOperation>();
-        for (final var call : calls) {
-            ops.addAll(GasBaseline.sweep(
-                    "hts/create/" + call.baseline(), call.gasLimits(), MASKS, (txn, gas) -> call(call, txn, gas)));
-        }
-        return ops;
+    private static List<SpecOperation> sweeps(final CreateCall call) {
+        return GasBaseline.sweep(
+                "hts/create/" + call.baseline(), call.gasLimits(), MASKS, (txn, gas) -> call(call, txn, gas));
     }
 
     @HapiTest
-    final Stream<DynamicTest> creations() {
-        return hapiTest(withOps(List.of(), sweeps(CALLS)));
+    final Stream<DynamicTest> createFungibleToken() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new CreateCall(
+                        "create-fungible-token",
+                        "createFungibleTokenCall",
+                        () -> new Object[] {token("FungibleOne", "FUN1"), BigInteger.valueOf(1_000), BigInteger.TWO},
+                        new long[] {164000, ENOUGH_GAS},
+                        ENOUGH_VALUE))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> createFungibleTokenWithCustomFees() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new CreateCall(
+                        "create-fungible-token-with-custom-fees",
+                        "createFungibleTokenWithCustomFeesCall",
+                        () -> new Object[] {
+                            token("FungibleFees", "FUN2"),
+                            BigInteger.valueOf(1_000),
+                            BigInteger.TWO,
+                            new Tuple[] {fixedFee()},
+                            new Tuple[] {fractionalFee()}
+                        },
+                        new long[] {170000, ENOUGH_GAS},
+                        ENOUGH_VALUE))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> createNonFungibleToken() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new CreateCall(
+                        "create-non-fungible-token",
+                        "createNonFungibleTokenCall",
+                        () -> new Object[] {token("NonFungibleOne", "NFT1", supplyKey())},
+                        new long[] {168000, ENOUGH_GAS},
+                        ENOUGH_VALUE))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> createNonFungibleTokenWithCustomFees() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new CreateCall(
+                        "create-non-fungible-token-with-custom-fees",
+                        "createNonFungibleTokenWithCustomFeesCall",
+                        () -> new Object[] {
+                            token("NonFungibleFees", "NFT2", supplyKey()),
+                            new Tuple[] {fixedFee()},
+                            new Tuple[] {royaltyFee()}
+                        },
+                        new long[] {172000, ENOUGH_GAS},
+                        ENOUGH_VALUE))));
+    }
+
+    /** A preempted dispatch: the creation is not dispatched, and its record is made without the dispatch. */
+    @HapiTest
+    final Stream<DynamicTest> createFungibleTokenInsufficientValue() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new CreateCall(
+                        "create-fungible-token-insufficient-value",
+                        "createFungibleTokenCall",
+                        () -> new Object[] {token("FungibleNoValue", "FUN3"), BigInteger.valueOf(1_000), BigInteger.TWO
+                        },
+                        new long[] {132000, ENOUGH_GAS},
+                        0))));
+    }
+
+    /** A preempted dispatch: the creation is not dispatched, and its record is made without the dispatch. */
+    @HapiTest
+    final Stream<DynamicTest> createFungibleTokenKeySelectsNoKey() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new CreateCall(
+                        "create-fungible-token-key-selects-no-key",
+                        "createFungibleTokenCall",
+                        () -> new Object[] {
+                            token(
+                                    "FungibleNoKey",
+                                    "FUN4",
+                                    Tuple.of(BigInteger.ZERO, supplyKey().get(1))),
+                            BigInteger.valueOf(1_000),
+                            BigInteger.TWO
+                        },
+                        new long[] {168000, ENOUGH_GAS},
+                        ENOUGH_VALUE))));
     }
 }

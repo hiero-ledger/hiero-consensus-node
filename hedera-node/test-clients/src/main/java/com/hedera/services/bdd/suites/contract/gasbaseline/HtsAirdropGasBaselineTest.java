@@ -9,6 +9,7 @@ import static com.hedera.services.bdd.spec.transactions.TxnVerbs.cryptoCreate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.cryptoTransfer;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.mintToken;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.tokenAirdrop;
+import static com.hedera.services.bdd.spec.transactions.TxnVerbs.tokenAssociate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.tokenCreate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.uploadInitCode;
 import static com.hedera.services.bdd.spec.transactions.token.TokenMovement.moving;
@@ -51,7 +52,7 @@ import org.junit.jupiter.api.Tag;
  * the address of the token. See {@link GasBaseline}.
  *
  * <p>The wrapper contract is the sender of the airdrops it cancels, the receiver of the airdrops it claims, and the
- * owner of the tokens it rejects. Each function uses tokens of its own, so that the calls do not depend on each other.
+ * owner of the tokens it rejects. All calls use one fungible token and one NFT collection (a serial for each function); each function has a receiver of its own, so that the pending airdrops do not depend on each other.
  */
 @Tag(SMART_CONTRACT)
 @HapiTestLifecycle
@@ -59,21 +60,36 @@ public class HtsAirdropGasBaselineTest {
     private static final String HTS_CONTRACT = HtsViewGasBaselineTest.HTS_CONTRACT;
 
     private static final String TREASURY = "htsAirdropTreasury";
-    private static final String RECEIVER = "htsAirdropReceiver";
     private static final String AUTO_RECEIVER = "htsAirdropAutoReceiver";
     private static final String SUPPLY_KEY = "htsAirdropSupplyKey";
+    private static final String FT_NAME = "htsAirdropFt";
+    private static final String NFT_NAME = "htsAirdropNft";
+    // Rejecting a fungible token rejects the whole balance, and an account cannot reject the same token again (a
+    // second rejection fails with INSUFFICIENT_TOKEN_BALANCE), so each function that rejects one has a token of its own
+    private static final String REJECT_BATCH_FT_NAME = "htsAirdropRejectBatchFt";
+    private static final String REJECT_HRC_FT_NAME = "htsAirdropRejectHrcFt";
 
-    // The tokens of each function, the contract holds them (it is associated with them), except the ones it claims
-    private static final List<String> FUNGIBLE = List.of(
-            "airdrop", "airdropAuto", "cancelBatch", "cancelHrc", "claimBatch", "claimHrc", "rejectBatch", "rejectHrc");
-    private static final List<String> NON_FUNGIBLE = List.of("airdrop", "cancel", "claim", "rejectBatch", "rejectHrc");
-    private static final List<String> CLAIMED = List.of("claimBatch", "claimHrc");
+    // Each function has a receiver of its own (it has no free auto-associations, so an airdrop to it stays pending),
+    // so that the pending airdrops of the functions do not share a sender, receiver and token
+    private static final List<String> RECEIVERS =
+            List.of("airdrop", "airdropNft", "cancelBatch", "cancelHrc", "cancelNft");
+    // The senders of the airdrops that the contract claims, one for each fungible claim
+    private static final List<String> SENDERS = List.of("claimBatch", "claimHrc");
 
-    private static final Map<String, Address> FT = new ConcurrentHashMap<>();
-    private static final Map<String, Address> NFT = new ConcurrentHashMap<>();
+    // The serials of the NFT collection, one for each function
+    private static final long AIRDROP_SERIAL = 1L;
+    private static final long CANCEL_SERIAL = 2L;
+    private static final long CLAIM_SERIAL = 3L;
+    private static final long REJECT_BATCH_SERIAL = 4L;
+    private static final long REJECT_HRC_SERIAL = 5L;
+
+    private static final Map<String, Address> ACCOUNTS = new ConcurrentHashMap<>();
+    private static volatile Address ft;
+    private static volatile Address nft;
+    private static volatile Address rejectBatchFt;
+    private static volatile Address rejectHrcFt;
     private static volatile Address contract;
     private static volatile Address treasury;
-    private static volatile Address receiver;
     private static volatile Address autoReceiver;
 
     /**
@@ -82,12 +98,20 @@ public class HtsAirdropGasBaselineTest {
      */
     record AirdropCall(String baseline, String function, Supplier<Object[]> args, long[] gasLimits) {}
 
-    private static String ftName(final String key) {
-        return "htsAirdropFt-" + key;
+    private static String receiverName(final String key) {
+        return "htsAirdropReceiver-" + key;
     }
 
-    private static String nftName(final String key) {
-        return "htsAirdropNft-" + key;
+    private static String senderName(final String key) {
+        return "htsAirdropSender-" + key;
+    }
+
+    private static Address receiver(final String key) {
+        return ACCOUNTS.get(receiverName(key));
+    }
+
+    private static Address sender(final String key) {
+        return ACCOUNTS.get(senderName(key));
     }
 
     @BeforeAll
@@ -98,69 +122,73 @@ public class HtsAirdropGasBaselineTest {
         ops.add(cryptoCreate(TREASURY)
                 .balance(ONE_HUNDRED_HBARS)
                 .exposingCreatedIdTo(id -> treasury = idAsHeadlongAddress(id)));
-        // No free auto-associations: an airdrop to this account stays pending
-        ops.add(cryptoCreate(RECEIVER).exposingCreatedIdTo(id -> receiver = idAsHeadlongAddress(id)));
         ops.add(cryptoCreate(AUTO_RECEIVER)
                 .maxAutomaticTokenAssociations(-1)
                 .exposingCreatedIdTo(id -> autoReceiver = idAsHeadlongAddress(id)));
+        for (final var key : RECEIVERS) {
+            ops.add(cryptoCreate(receiverName(key))
+                    .exposingCreatedIdTo(id -> ACCOUNTS.put(receiverName(key), idAsHeadlongAddress(id))));
+        }
         ops.add(newKeyNamed(SUPPLY_KEY));
-        for (final var key : FUNGIBLE) {
-            ops.add(tokenCreate(ftName(key))
-                    .treasury(TREASURY)
-                    .initialSupply(10_000)
-                    .exposingAddressTo(address -> FT.put(key, address)));
+        ops.add(tokenCreate(FT_NAME)
+                .treasury(TREASURY)
+                .initialSupply(100_000)
+                .exposingAddressTo(address -> ft = address));
+        ops.add(tokenCreate(REJECT_BATCH_FT_NAME)
+                .treasury(TREASURY)
+                .initialSupply(10_000)
+                .exposingAddressTo(address -> rejectBatchFt = address));
+        ops.add(tokenCreate(REJECT_HRC_FT_NAME)
+                .treasury(TREASURY)
+                .initialSupply(10_000)
+                .exposingAddressTo(address -> rejectHrcFt = address));
+        ops.add(tokenCreate(NFT_NAME)
+                .tokenType(TokenType.NON_FUNGIBLE_UNIQUE)
+                .treasury(TREASURY)
+                .initialSupply(0)
+                .supplyKey(SUPPLY_KEY)
+                .exposingAddressTo(address -> nft = address));
+        ops.add(mintToken(
+                NFT_NAME,
+                List.of(
+                        ByteString.copyFromUtf8("serial-1"),
+                        ByteString.copyFromUtf8("serial-2"),
+                        ByteString.copyFromUtf8("serial-3"),
+                        ByteString.copyFromUtf8("serial-4"),
+                        ByteString.copyFromUtf8("serial-5"))));
+        // The senders of the airdrops that the contract claims hold the fungible token, and pay the fee of the airdrop
+        for (final var key : SENDERS) {
+            ops.add(cryptoCreate(senderName(key))
+                    .balance(ONE_HUNDRED_HBARS)
+                    .exposingCreatedIdTo(id -> ACCOUNTS.put(senderName(key), idAsHeadlongAddress(id))));
+            ops.add(tokenAssociate(senderName(key), FT_NAME));
+            ops.add(cryptoTransfer(moving(100, FT_NAME).between(TREASURY, senderName(key))));
         }
-        for (final var key : NON_FUNGIBLE) {
-            ops.add(tokenCreate(nftName(key))
-                    .tokenType(TokenType.NON_FUNGIBLE_UNIQUE)
-                    .treasury(TREASURY)
-                    .initialSupply(0)
-                    .supplyKey(SUPPLY_KEY)
-                    .exposingAddressTo(address -> NFT.put(key, address)));
-            ops.add(mintToken(nftName(key), List.of(ByteString.copyFromUtf8("serial-1"))));
+        // The pending airdrops that the contract claims: the fungible ones from their senders, the NFT from the
+        // treasury (the airdrop fee is paid by the sender). They are sent before the contract is associated with the
+        // tokens, otherwise they would not be pending
+        for (final var key : SENDERS) {
+            ops.add(tokenAirdrop(moving(10, FT_NAME).between(senderName(key), HTS_CONTRACT))
+                    .payingWith(senderName(key)));
         }
-        // The contract is associated with the tokens it holds, and receives them
-        ops.add(doingContextual(spec -> {
-            final var associations = new ArrayList<SpecOperation>();
-            for (final var key : FUNGIBLE) {
-                if (!CLAIMED.contains(key)) {
-                    associations.add(associate(ftName(key)));
-                }
-            }
-            for (final var key : NON_FUNGIBLE) {
-                if (!key.equals("claim")) {
-                    associations.add(associate(nftName(key)));
-                }
-            }
-            allRunFor(spec, associations.toArray(SpecOperation[]::new));
-        }));
-        final var funds = new ArrayList<com.hedera.services.bdd.spec.transactions.token.TokenMovement>();
-        for (final var key : FUNGIBLE) {
-            if (!CLAIMED.contains(key)) {
-                funds.add(moving(1_000, ftName(key)).between(TREASURY, HTS_CONTRACT));
-            }
-        }
-        for (final var key : NON_FUNGIBLE) {
-            if (!key.equals("claim")) {
-                funds.add(movingUnique(nftName(key), 1L).between(TREASURY, HTS_CONTRACT));
-            }
-        }
-        // A transfer has a limit on the number of token transfers
-        for (int i = 0; i < funds.size(); i += 4) {
-            ops.add(cryptoTransfer(funds.subList(i, Math.min(i + 4, funds.size()))
-                    .toArray(com.hedera.services.bdd.spec.transactions.token.TokenMovement[]::new)));
-        }
+        ops.add(tokenAirdrop(movingUnique(NFT_NAME, CLAIM_SERIAL).between(TREASURY, HTS_CONTRACT))
+                .payingWith(TREASURY));
+        // The contract holds both tokens, and the serials it airdrops, cancels and rejects
+        ops.add(associate(FT_NAME));
+        ops.add(associate(NFT_NAME));
+        ops.add(associate(REJECT_BATCH_FT_NAME));
+        ops.add(associate(REJECT_HRC_FT_NAME));
+        ops.add(cryptoTransfer(
+                moving(10_000, FT_NAME).between(TREASURY, HTS_CONTRACT),
+                moving(1_000, REJECT_BATCH_FT_NAME).between(TREASURY, HTS_CONTRACT),
+                moving(1_000, REJECT_HRC_FT_NAME).between(TREASURY, HTS_CONTRACT),
+                movingUnique(NFT_NAME, AIRDROP_SERIAL, CANCEL_SERIAL, REJECT_BATCH_SERIAL, REJECT_HRC_SERIAL)
+                        .between(TREASURY, HTS_CONTRACT)));
         // The contract pays the fee of the airdrops it sends
         ops.add(cryptoTransfer(movingHbar(50 * ONE_HBAR).between(TREASURY, HTS_CONTRACT)));
         // The pending airdrops that the contract cancels, sent by the contract
         ops.add(doingContextual(spec -> allRunFor(
-                spec, airdropOf("cancelBatch", null), airdropOf("cancelHrc", null), airdropOf(null, "cancel"))));
-        // The pending airdrops that the contract claims, sent by the treasury
-        ops.add(tokenAirdrop(
-                        moving(10, ftName("claimBatch")).between(TREASURY, HTS_CONTRACT),
-                        moving(10, ftName("claimHrc")).between(TREASURY, HTS_CONTRACT),
-                        movingUnique(nftName("claim"), 1L).between(TREASURY, HTS_CONTRACT))
-                .payingWith(TREASURY));
+                spec, airdropOf(true, "cancelBatch"), airdropOf(true, "cancelHrc"), airdropOf(false, "cancelNft"))));
         lifecycle.doAdhoc(ops.toArray(SpecOperation[]::new));
     }
 
@@ -179,19 +207,19 @@ public class HtsAirdropGasBaselineTest {
         return Tuple.of(account, amount, false);
     }
 
-    /** The airdrop from the contract to the receiver of a fungible token (5 units) or of the serial 1 of an NFT. */
-    private static Tuple airdropList(final String fungible, final String nonFungible, final Address to) {
-        return fungible != null
-                ? Tuple.of(
-                        FT.get(fungible), new Tuple[] {accountAmount(contract, -5), accountAmount(to, 5)}, new Tuple[0])
-                : Tuple.of(NFT.get(nonFungible), new Tuple[0], new Tuple[] {Tuple.from(contract, to, 1L, false)});
+    /** The airdrop from the contract of 5 units of the fungible token, or of the serial of the NFT, to the receiver. */
+    private static Tuple airdropList(final boolean fungible, final Address to, final long serial) {
+        return fungible
+                ? Tuple.of(ft, new Tuple[] {accountAmount(contract, -5), accountAmount(to, 5)}, new Tuple[0])
+                : Tuple.of(nft, new Tuple[0], new Tuple[] {Tuple.from(contract, to, serial, false)});
     }
 
-    private static SpecOperation airdropOf(final String fungible, final String nonFungible) {
+    /** The airdrop from the contract to the receiver {@code key}, the serial of an NFT is the one of its function. */
+    private static SpecOperation airdropOf(final boolean fungible, final String key) {
         return doingContextual(spec -> allRunFor(
                 spec,
                 contractCall(HTS_CONTRACT, "airdropTokensCall", (Object)
-                                new Tuple[] {airdropList(fungible, nonFungible, receiver)})
+                                new Tuple[] {airdropList(fungible, receiver(key), CANCEL_SERIAL)})
                         .gas(ENOUGH_GAS)));
     }
 
@@ -199,81 +227,6 @@ public class HtsAirdropGasBaselineTest {
     private static Tuple pending(final Address sender, final Address to, final Address token, final long serial) {
         return Tuple.from(sender, to, token, serial);
     }
-
-    static final List<AirdropCall> CALLS = List.of(
-            new AirdropCall(
-                    "airdrop-token",
-                    "airdropTokensCall",
-                    () -> new Object[] {new Tuple[] {airdropList("airdrop", null, receiver)}},
-                    new long[] {45000, ENOUGH_GAS}),
-            new AirdropCall(
-                    "airdrop-nft",
-                    "airdropTokensCall",
-                    () -> new Object[] {new Tuple[] {airdropList(null, "airdrop", receiver)}},
-                    new long[] {43500, ENOUGH_GAS}),
-            new AirdropCall(
-                    "airdrop-token-auto-association",
-                    "airdropTokensCall",
-                    () -> new Object[] {new Tuple[] {airdropList("airdropAuto", null, autoReceiver)}},
-                    new long[] {45000, ENOUGH_GAS}),
-            new AirdropCall(
-                    "cancel-airdrops",
-                    "cancelAirdropsCall",
-                    () -> new Object[] {new Tuple[] {pending(contract, receiver, FT.get("cancelBatch"), 0L)}},
-                    new long[] {40500, ENOUGH_GAS}),
-            new AirdropCall(
-                    "cancel-airdrop-ft",
-                    "cancelAirdropFTCall",
-                    () -> new Object[] {FT.get("cancelHrc"), receiver},
-                    new long[] {43500, ENOUGH_GAS}),
-            new AirdropCall(
-                    "cancel-airdrop-nft",
-                    "cancelAirdropNFTCall",
-                    () -> new Object[] {NFT.get("cancel"), receiver, 1L},
-                    new long[] {42000, ENOUGH_GAS}),
-            new AirdropCall(
-                    "claim-airdrops",
-                    "claimAirdropsCall",
-                    () -> new Object[] {new Tuple[] {pending(treasury, contract, FT.get("claimBatch"), 0L)}},
-                    new long[] {40500, ENOUGH_GAS}),
-            new AirdropCall(
-                    "claim-airdrop-ft",
-                    "claimAirdropFTCall",
-                    () -> new Object[] {FT.get("claimHrc"), treasury},
-                    new long[] {42000, ENOUGH_GAS}),
-            new AirdropCall(
-                    "claim-airdrop-nft",
-                    "claimAirdropNFTCall",
-                    () -> new Object[] {NFT.get("claim"), treasury, 1L},
-                    new long[] {42000, ENOUGH_GAS}),
-            new AirdropCall(
-                    "reject-tokens",
-                    "rejectTokensCall",
-                    () -> new Object[] {
-                        contract,
-                        new Address[] {FT.get("rejectBatch")},
-                        new Tuple[] {Tuple.of(NFT.get("rejectBatch"), 1L)}
-                    },
-                    new long[] {54000, ENOUGH_GAS}),
-            new AirdropCall(
-                    "reject-token-ft", "rejectTokenFTCall", () -> new Object[] {FT.get("rejectHrc")}, new long[] {
-                        43500, ENOUGH_GAS
-                    }),
-            new AirdropCall(
-                    "reject-token-nfts",
-                    "rejectTokenNFTsCall",
-                    () -> new Object[] {NFT.get("rejectHrc"), new long[] {1L}},
-                    new long[] {43500, ENOUGH_GAS}),
-            new AirdropCall(
-                    "redirect-for-token-name",
-                    "redirectForTokenCall",
-                    () -> new Object[] {FT.get("airdrop"), nameCall()},
-                    new long[] {27000, ENOUGH_GAS}),
-            new AirdropCall(
-                    "redirect-for-token-approve",
-                    "redirectForTokenCall",
-                    () -> new Object[] {FT.get("airdrop"), approveCall()},
-                    new long[] {740000, ENOUGH_GAS}));
 
     /** The call data of the ERC-20 function {@code name()}. */
     private static byte[] nameCall() {
@@ -285,7 +238,7 @@ public class HtsAirdropGasBaselineTest {
     /** The call data of the ERC-20 function {@code approve(address,uint256)}, for the receiver and 5 units. */
     private static byte[] approveCall() {
         return new com.esaulpaugh.headlong.abi.Function("approve(address,uint256)")
-                .encodeCall(Tuple.of(receiver, BigInteger.valueOf(5)))
+                .encodeCall(Tuple.of(receiver("airdrop"), BigInteger.valueOf(5)))
                 .array();
     }
 
@@ -301,17 +254,137 @@ public class HtsAirdropGasBaselineTest {
     // The token and account addresses in the call data differ from run to run, and so do the numbers in the events
     private static final Mask[] MASKS = {Mask.CALL_DATA_GAS, Mask.OUTPUT, Mask.LOGS};
 
-    private static List<SpecOperation> sweeps(final List<AirdropCall> calls) {
-        final var ops = new ArrayList<SpecOperation>();
-        for (final var call : calls) {
-            ops.addAll(GasBaseline.sweep(
-                    "hts/airdrops/" + call.baseline(), call.gasLimits(), MASKS, (txn, gas) -> call(call, txn, gas)));
-        }
-        return ops;
+    /** The test of the function: its two cases, each with its snapshot. */
+    private static Stream<DynamicTest> run(final AirdropCall call) {
+        return hapiTest(withOps(
+                List.of(),
+                GasBaseline.sweep(
+                        "hts/airdrops/" + call.baseline(),
+                        call.gasLimits(),
+                        MASKS,
+                        (txn, gas) -> call(call, txn, gas))));
     }
 
     @HapiTest
-    final Stream<DynamicTest> airdrops() {
-        return hapiTest(withOps(List.of(), sweeps(CALLS)));
+    final Stream<DynamicTest> airdropToken() {
+        return run(new AirdropCall(
+                "airdrop-token",
+                "airdropTokensCall",
+                () -> new Object[] {new Tuple[] {airdropList(true, receiver("airdrop"), 0L)}},
+                new long[] {45000, ENOUGH_GAS}));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> airdropNft() {
+        return run(new AirdropCall(
+                "airdrop-nft",
+                "airdropTokensCall",
+                () -> new Object[] {new Tuple[] {airdropList(false, receiver("airdropNft"), AIRDROP_SERIAL)}},
+                new long[] {43500, ENOUGH_GAS}));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> airdropTokenAutoAssociation() {
+        return run(new AirdropCall(
+                "airdrop-token-auto-association",
+                "airdropTokensCall",
+                () -> new Object[] {new Tuple[] {airdropList(true, autoReceiver, 0L)}},
+                new long[] {45000, ENOUGH_GAS}));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> cancelAirdrops() {
+        return run(new AirdropCall(
+                "cancel-airdrops",
+                "cancelAirdropsCall",
+                () -> new Object[] {new Tuple[] {pending(contract, receiver("cancelBatch"), ft, 0L)}},
+                new long[] {40500, ENOUGH_GAS}));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> cancelAirdropFt() {
+        return run(new AirdropCall(
+                "cancel-airdrop-ft", "cancelAirdropFTCall", () -> new Object[] {ft, receiver("cancelHrc")}, new long[] {
+                    43500, ENOUGH_GAS
+                }));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> cancelAirdropNft() {
+        return run(new AirdropCall(
+                "cancel-airdrop-nft",
+                "cancelAirdropNFTCall",
+                () -> new Object[] {nft, receiver("cancelNft"), CANCEL_SERIAL},
+                new long[] {42000, ENOUGH_GAS}));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> claimAirdrops() {
+        return run(new AirdropCall(
+                "claim-airdrops",
+                "claimAirdropsCall",
+                () -> new Object[] {new Tuple[] {pending(sender("claimBatch"), contract, ft, 0L)}},
+                new long[] {40500, ENOUGH_GAS}));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> claimAirdropFt() {
+        return run(new AirdropCall(
+                "claim-airdrop-ft", "claimAirdropFTCall", () -> new Object[] {ft, sender("claimHrc")}, new long[] {
+                    42000, ENOUGH_GAS
+                }));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> claimAirdropNft() {
+        return run(new AirdropCall(
+                "claim-airdrop-nft",
+                "claimAirdropNFTCall",
+                () -> new Object[] {nft, treasury, CLAIM_SERIAL},
+                new long[] {42000, ENOUGH_GAS}));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> rejectTokens() {
+        return run(new AirdropCall(
+                "reject-tokens",
+                "rejectTokensCall",
+                () -> new Object[] {
+                    contract, new Address[] {rejectBatchFt}, new Tuple[] {Tuple.of(nft, REJECT_BATCH_SERIAL)}
+                },
+                new long[] {54000, ENOUGH_GAS}));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> rejectTokenFt() {
+        return run(new AirdropCall(
+                "reject-token-ft", "rejectTokenFTCall", () -> new Object[] {rejectHrcFt}, new long[] {43500, ENOUGH_GAS
+                }));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> rejectTokenNfts() {
+        return run(new AirdropCall(
+                "reject-token-nfts",
+                "rejectTokenNFTsCall",
+                () -> new Object[] {nft, new long[] {REJECT_HRC_SERIAL}},
+                new long[] {43500, ENOUGH_GAS}));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> redirectForTokenName() {
+        return run(new AirdropCall(
+                "redirect-for-token-name", "redirectForTokenCall", () -> new Object[] {ft, nameCall()}, new long[] {
+                    27000, ENOUGH_GAS
+                }));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> redirectForTokenApprove() {
+        return run(new AirdropCall(
+                "redirect-for-token-approve",
+                "redirectForTokenCall",
+                () -> new Object[] {ft, approveCall()},
+                new long[] {740000, ENOUGH_GAS}));
     }
 }
