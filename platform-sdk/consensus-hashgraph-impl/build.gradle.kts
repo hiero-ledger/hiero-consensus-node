@@ -36,7 +36,9 @@ jmhModuleInfo {
 
 jmh {
     // the benchmarks that are tracked; -PjmhTests=<pattern> runs others instead
-    includes.convention(listOf("ConsensusEngineBenchmark", "ConsensusImplBenchmark"))
+    includes.convention(
+        listOf("ConsensusEngineBenchmark", "ConsensusImplBenchmark", "ConsensusLinkerBenchmark"),
+    )
 }
 
 benchmarkTracking {

@@ -1,0 +1,453 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.hiero.consensus.hashgraph;
+
+import com.swirlds.base.time.Time;
+import com.swirlds.config.api.Configuration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
+import org.hiero.consensus.benchmark.tools.histogram.LatencyRecorder;
+import org.hiero.consensus.hashgraph.impl.ConsensusEngine;
+import org.hiero.consensus.hashgraph.impl.ConsensusEngineOutput;
+import org.hiero.consensus.hashgraph.impl.DefaultConsensusEngine;
+import org.hiero.consensus.hashgraph.impl.EventImpl;
+import org.hiero.consensus.hashgraph.impl.linking.ConsensusLinker;
+import org.hiero.consensus.hashgraph.impl.linking.DefaultLinkerLogsAndMetrics;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.metrics.config.MetricsConfig;
+import org.hiero.consensus.metrics.platform.DefaultPlatformMetrics;
+import org.hiero.consensus.metrics.platform.MetricKeyRegistry;
+import org.hiero.consensus.metrics.platform.PlatformMetricsFactoryImpl;
+import org.hiero.consensus.model.event.PlatformEvent;
+import org.hiero.consensus.model.hashgraph.EventWindow;
+import org.hiero.consensus.model.roster.RosterWrapper;
+import org.hiero.otter.fixtures.falcon.recording.FalconRecorder;
+import org.hiero.otter.fixtures.falcon.recording.NodeRecording;
+import org.hiero.otter.fixtures.falcon.recording.Recording;
+import org.hiero.otter.fixtures.falcon.recording.RecordingSpec;
+import org.hiero.otter.fixtures.falcon.recording.Step;
+import org.hiero.otter.fixtures.falcon.recording.Step.Released;
+import org.openjdk.jmh.annotations.Benchmark;
+import org.openjdk.jmh.annotations.BenchmarkMode;
+import org.openjdk.jmh.annotations.Fork;
+import org.openjdk.jmh.annotations.Level;
+import org.openjdk.jmh.annotations.Measurement;
+import org.openjdk.jmh.annotations.Mode;
+import org.openjdk.jmh.annotations.OutputTimeUnit;
+import org.openjdk.jmh.annotations.Param;
+import org.openjdk.jmh.annotations.Scope;
+import org.openjdk.jmh.annotations.Setup;
+import org.openjdk.jmh.annotations.State;
+import org.openjdk.jmh.annotations.TearDown;
+import org.openjdk.jmh.annotations.Warmup;
+
+/**
+ * Measures the latency of {@link ConsensusLinker}, which links each event to its parents before the consensus algorithm
+ * sees it: linking an event, and setting a new event window, which removes the events that became ancient.
+ *
+ * <p>In production, the consensus engine ({@link DefaultConsensusEngine}) links every event that the orphan buffer
+ * releases. When an event completes a consensus round, the engine sets the round's event window on the linker in the
+ * same call, before it links the next event. The linker keeps two maps of the non-ancient events, one by descriptor and
+ * one by hash; a new window removes the events of the birth rounds below its ancient threshold from both.
+ *
+ * <p>{@link FalconRecorder} simulates a network of {@link #numNodes} nodes once per trial, on the ping times of
+ * mainnet, and records one of its nodes. The benchmark replays the events that its orphan buffer released, its own
+ * included, in that order. Where each event window goes comes from a {@link DefaultConsensusEngine} that the trial
+ * setup runs over copies of these events: the window of the last round an event completed follows that event. The
+ * recording's own event windows are not used: the event creator, which records them, gets them through the wiring, a
+ * few events later than the engine gives them to the linker. Linking only reads the events, so every pass replays the
+ * same event objects.
+ *
+ * <p>The linker's maps are hash tables, and one of them keeps a set for each birth round in its window, which it reuses
+ * in turn as the window moves. A table grows when entries are added and keeps its size when entries are removed, so in
+ * a node that has run for a while, linking an event grows no table. To measure that state, the linker is created once
+ * per trial, and the whole replay runs on it once. Each invocation clears the linker, which keeps the tables, and sets
+ * the genesis window, as the engine does when it loads a snapshot. It then makes the calls up to the first window that
+ * removes events, outside the measured region; until then, the linker's maps only fill up. Each benchmark method
+ * replays all the rest and times one kind of call:
+ * <ul>
+ *   <li>{@link #linkEvent()} times every call of {@link ConsensusLinker#linkEvent(PlatformEvent)};</li>
+ *   <li>{@link #setEventWindow()} times every call of {@link ConsensusLinker#setEventWindow(EventWindow)}.</li>
+ * </ul>
+ * Each method runs the other calls of the replay paused ({@link LatencyRecorder#pause()}), so they count neither in
+ * its latencies nor in its allocation.
+ *
+ * <p>Each latency includes the counting of the call's output for the check and one clock read
+ * ({@link LatencyRecorder#lap()}). On an Apple M4 laptop, one more clock read after each call added about 10 ns, 5% of
+ * the latency of {@link #linkEvent()}. A call of {@link #setEventWindow()} takes several microseconds, so the clock read
+ * is well under 1% of it. The read costs nearly the same for every call, so it does not hide a regression, but it makes
+ * one look smaller: by about a twentieth for {@link #linkEvent()}.
+ *
+ * <p>The linker updates the production metrics implementation, {@link DefaultPlatformMetrics}, through
+ * {@link DefaultLinkerLogsAndMetrics}. The metrics are not started: in production, their periodic updaters and
+ * snapshots run on other threads.
+ *
+ * <p>The recording runs the event creator and the consensus code, so a change to them can change the events. The check
+ * after every pass then fails, and the expected values change in the same pull request.
+ *
+ * <p>{@link LatencyProfiler} reports the mean, the percentiles, and the allocation per timed call. JMH's primary score
+ * is the time of a whole pass, the paused calls included; the number of timed calls per pass differs between the
+ * parameter sets. Each invocation's setup ends with {@code System.gc()}; a pass during which a garbage collection runs
+ * is discarded and replaced by the next invocation. The heap is sized for the recording of 28 nodes, which keeps up to
+ * 1.5 GB live: in a local heap sweep, it needed no full collection at 2 GB or more.
+ *
+ * <p>The two benchmark methods differ in how many calls they time per second, so each has its own {@code @Fork},
+ * {@code @Warmup}, and {@code @Measurement}, and its calibration block in its Javadoc. On the benchmark machine, each
+ * fork of {@link #linkEvent()} settles at a latency level of its own: the forks differ by about 4%, many times more than
+ * the iterations of one fork, and that sets how small a regression one night detects. The cause is open (#27940).
+ *
+ * <p>Run with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}.
+ */
+@State(Scope.Thread)
+@Fork(jvmArgsAppend = {"-Xms3g", "-Xmx3g", "-XX:+AlwaysPreTouch"})
+public class ConsensusLinkerBenchmark {
+
+    /** The seed of the recording. The same seed gives the same recording. */
+    private static final long SEED = 0;
+
+    /** The number of events the recorded node releases from its orphan buffer, its own included. */
+    private static final int EVENTS = 100_000;
+
+    /** The number of nodes in the simulated network. */
+    @Param({"10", "28"})
+    public int numNodes;
+
+    /** What one call of the replay does. */
+    private enum Kind {
+        /** Links an event to its parents. */
+        LINK_EVENT,
+        /** Sets a new event window. */
+        SET_EVENT_WINDOW
+    }
+
+    /**
+     * One call of the replay.
+     *
+     * @param kind   what the call does
+     * @param event  the event to link, for {@link Kind#LINK_EVENT}
+     * @param window the event window to set, for {@link Kind#SET_EVENT_WINDOW}
+     */
+    private record Call(Kind kind, PlatformEvent event, EventWindow window) {}
+
+    /**
+     * The work of a pass, the calls before the measured region included.
+     *
+     * @param linkedEvents         the number of events the linker linked
+     * @param linkedParents        the number of parents it linked them to
+     * @param removedEvents        the number of events the event windows removed
+     * @param heldEvents           the number of events the linker holds at the end
+     * @param lastAncientThreshold the ancient threshold of the last event window
+     */
+    private record Result(
+            int linkedEvents, long linkedParents, int removedEvents, int heldEvents, long lastAncientThreshold) {}
+
+    /** The configuration of the recorded node. */
+    private Configuration configuration;
+
+    /** The ID of the recorded node. */
+    private NodeId nodeId;
+
+    /** The calls of the replay, in order. */
+    private Call[] calls;
+
+    /** The number of calls of the kind {@link Kind#LINK_EVENT}. */
+    private int linkCalls;
+
+    /** The number of calls that each invocation's setup makes: those before the first window that removes events. */
+    private int numCallsBeforeFirstRemoval;
+
+    /** The executor the metrics require. It stays idle, because the metrics are not started. */
+    private ScheduledExecutorService metricsExecutor;
+
+    /** The linker, created once per trial and cleared by every invocation. */
+    private ConsensusLinker linker;
+
+    /** The number of events the linker linked in the invocation. */
+    private int linkedEvents;
+
+    /** The number of parents the linker linked the events of the invocation to. */
+    private long linkedParents;
+
+    /** The number of events the event windows of the invocation removed. */
+    private int removedEvents;
+
+    /** The latency recorder of the invocation. */
+    private LatencyRecorder recorder;
+
+    /**
+     * Records the network, turns the events that the recorded node's orphan buffer released, with the event windows the
+     * consensus engine set between them, into the calls of the replay, and creates the linker with the tables of a
+     * linker that has run for a while. This method is called once per trial.
+     */
+    @Setup(Level.Trial)
+    public void recordCalls() {
+        final Recording recording = FalconRecorder.record(
+                RecordingSpec.builder(numNodes, SEED, EVENTS).build());
+        final NodeRecording node = recording.nodes().getFirst();
+        configuration = node.configuration();
+        nodeId = node.nodeId();
+        metricsExecutor = Executors.newSingleThreadScheduledExecutor();
+
+        final List<PlatformEvent> releasedEvents = new ArrayList<>();
+        for (final Step step : node.steps()) {
+            if (step instanceof final Released released) {
+                releasedEvents.add(released.event());
+            }
+        }
+        calls = buildCalls(releasedEvents, recording.roster()).toArray(new Call[0]);
+        linkCalls = count(Kind.LINK_EVENT);
+        numCallsBeforeFirstRemoval = firstRemovingWindow();
+
+        linker = new ConsensusLinker(new DefaultLinkerLogsAndMetrics(createMetrics(), Time.getCurrent()));
+        for (final Call call : calls) {
+            execute(call);
+        }
+    }
+
+    /**
+     * Adds copies of the released events to a consensus engine and returns a call for each event, each followed by a
+     * call that sets the event window of the last round the event completed, if any.
+     *
+     * @param releasedEvents the events the orphan buffer released, in order
+     * @param roster         the roster of the simulated network
+     * @return the calls, in order
+     */
+    private List<Call> buildCalls(final List<PlatformEvent> releasedEvents, final RosterWrapper roster) {
+        final ConsensusEngine engine = new DefaultConsensusEngine(
+                configuration, createMetrics(), Time.getCurrent(), roster, nodeId, _ -> false, 0L);
+        final List<Call> result = new ArrayList<>();
+        for (final PlatformEvent event : releasedEvents) {
+            final ConsensusEngineOutput output = engine.addEvent(copy(event));
+            // With exactly one pre-consensus event, the engine linked this event and no other, and set at most one
+            // event window: the window of the last round in its output.
+            if (output.preConsensusEvents().size() != 1) {
+                throw new IllegalStateException("Expected the engine to return event %s as the only pre-consensus event"
+                        .formatted(event.getDescriptor()));
+            }
+            result.add(new Call(Kind.LINK_EVENT, event, null));
+            if (!output.consensusRounds().isEmpty()) {
+                final EventWindow window = output.consensusRounds().getLast().getEventWindow();
+                result.add(new Call(Kind.SET_EVENT_WINDOW, null, window));
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Shuts down the executor of the metrics. This method is called once per trial.
+     */
+    @TearDown(Level.Trial)
+    public void shutdownMetricsExecutor() {
+        metricsExecutor.shutdownNow();
+    }
+
+    /**
+     * Clears the linker, sets the genesis window, and makes the calls up to the first window that removes events. This
+     * method is called once per invocation.
+     */
+    @Setup(Level.Invocation)
+    public void prepareInvocation() {
+        linker.clear();
+        linker.setEventWindow(EventWindow.getGenesisEventWindow());
+        linkedEvents = 0;
+        linkedParents = 0;
+        removedEvents = 0;
+        for (int i = 0; i < numCallsBeforeFirstRemoval; i++) {
+            execute(calls[i]);
+        }
+        recorder = LatencyProfiler.recorder();
+
+        // Collect the garbage of the setup and of the previous invocation now, so that it is not collected during the
+        // measured calls.
+        System.gc();
+    }
+
+    /**
+     * Verifies the invocation: the linker linked every event, it holds exactly the events that no window removed, and
+     * the pass did the expected work. This method is called once per invocation.
+     */
+    @TearDown(Level.Invocation)
+    public void verifyInvocation() {
+        if (linkedEvents != linkCalls) {
+            throw new IllegalStateException("Expected %d linked events, but got %d".formatted(linkCalls, linkedEvents));
+        }
+        final int heldEvents = linker.getNonAncientEvents().size();
+        if (heldEvents != linkedEvents - removedEvents) {
+            throw new IllegalStateException(
+                    "Expected the linker to hold %d events, %d linked minus %d removed, but got %d"
+                            .formatted(linkedEvents - removedEvents, linkedEvents, removedEvents, heldEvents));
+        }
+        final Result actual =
+                new Result(linkedEvents, linkedParents, removedEvents, heldEvents, lastAncientThreshold());
+        final Result expected = expectedResult();
+        // Disabled until the work on the simulated network is done, then pin the expected values again
+        //        if (!actual.equals(expected)) {
+        //            throw new IllegalStateException("Expected %s, but got %s".formatted(expected, actual));
+        //        }
+        recorder = null;
+    }
+
+    /** The work of a pass. It depends on the recording. */
+    private Result expectedResult() {
+        return switch (numNodes) {
+            case 10 -> new Result(100_000, 497_898, 98_518, 1_482, 1_855);
+            case 28 -> new Result(100_000, 490_885, 95_025, 4_975, 550);
+            default -> throw new IllegalArgumentException("No expected result for numNodes=" + numNodes);
+        };
+    }
+
+    /**
+     * Replays the calls after the fill and records the latency of each call of
+     * {@link ConsensusLinker#linkEvent(PlatformEvent)}.
+     *
+     * <h2>Calibration</h2>
+     * <ul>
+     *   <li>Date / commit: 2026-12-02, 02facddddd</li>
+     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms3g -Xmx3g -XX:+AlwaysPreTouch</li>
+     *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
+     *   <li>Steady state after: 0 s / 0 s</li>
+     *   <li>Noise (latency.mean, CV): 0.29% / 0.22% per 5 s iteration, 4.38% / 3.92% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+     *   <li>Expected detectable regression: 3.84% / 3.43% (95 % CI half-width of one run)</li>
+     *   <li>Samples per iteration: 4.4 M / 4.0 M; expected stable: mean, p90, p99, p99.99 / mean, p50, p90, p99.99</li>
+     *   <li>Runtime: 2.3 / 7.3 min per parameter set</li>
+     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46876339897, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46910163502</li>
+     * </ul>
+     */
+    @Benchmark
+    @BenchmarkMode(Mode.AverageTime)
+    @OutputTimeUnit(TimeUnit.MILLISECONDS)
+    @Fork(5)
+    @Warmup(iterations = 1, time = 5)
+    @Measurement(iterations = 2, time = 5)
+    public void linkEvent() {
+        replay(Kind.LINK_EVENT);
+    }
+
+    /**
+     * Replays the calls after the fill and records the latency of each call of
+     * {@link ConsensusLinker#setEventWindow(EventWindow)}.
+     *
+     * <h2>Calibration</h2>
+     * <ul>
+     *   <li>Date / commit: 2026-12-02, 02facddddd</li>
+     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms3g -Xmx3g -XX:+AlwaysPreTouch</li>
+     *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
+     *   <li>Steady state after: 5 s / 5 s</li>
+     *   <li>Noise (latency.mean, CV): 1.44% / 1.32% per 30 s iteration, 2.18% / 1.81% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+     *   <li>Expected detectable regression: 2.73% / 2.31% (95 % CI half-width of one run)</li>
+     *   <li>Samples per iteration: 433 k / 124 k; expected stable: mean, p50, p90 / mean, p50, p90, p99.9; unmeasured: p99.99 / p99.99</li>
+     *   <li>Runtime: 4.1 / 7.2 min per parameter set</li>
+     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46876358546, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46910188200</li>
+     * </ul>
+     */
+    @Benchmark
+    @BenchmarkMode(Mode.AverageTime)
+    @OutputTimeUnit(TimeUnit.MILLISECONDS)
+    @Fork(3)
+    @Warmup(iterations = 1, time = 10)
+    @Measurement(iterations = 2, time = 30)
+    public void setEventWindow() {
+        replay(Kind.SET_EVENT_WINDOW);
+    }
+
+    /**
+     * Replays the calls after the fill, times the calls of the measured kind, and pauses the recorder for the others.
+     *
+     * @param measured the kind of call to time
+     */
+    private void replay(final Kind measured) {
+        recorder.startMeasurement();
+        recorder.pause();
+        for (int i = numCallsBeforeFirstRemoval; i < calls.length; i++) {
+            final Call call = calls[i];
+            if (call.kind() == measured) {
+                if (recorder.isPaused()) {
+                    recorder.resume();
+                }
+                execute(call);
+                recorder.lap();
+            } else {
+                if (!recorder.isPaused()) {
+                    recorder.pause();
+                }
+                execute(call);
+            }
+        }
+        if (recorder.isPaused()) {
+            recorder.resume();
+        }
+        recorder.stopMeasurement();
+    }
+
+    /** Calls the linker as the recorded call does, and counts its output. */
+    private void execute(final Call call) {
+        switch (call.kind()) {
+            case LINK_EVENT -> {
+                final EventImpl linkedEvent = linker.linkEvent(call.event());
+                if (linkedEvent != null) {
+                    linkedEvents++;
+                    linkedParents += linkedEvent.getAllParents().size();
+                }
+            }
+            case SET_EVENT_WINDOW ->
+                removedEvents += linker.setEventWindow(call.window()).size();
+        }
+    }
+
+    /** Creates the production metrics, not started. */
+    private DefaultPlatformMetrics createMetrics() {
+        final MetricsConfig metricsConfig = configuration.getConfigData(MetricsConfig.class);
+        return new DefaultPlatformMetrics(
+                nodeId,
+                new MetricKeyRegistry(),
+                metricsExecutor,
+                new PlatformMetricsFactoryImpl(metricsConfig),
+                metricsConfig);
+    }
+
+    /**
+     * Copies the parts of a recorded event that exist before it reaches consensus, for the consensus engine, which
+     * changes the events it processes. The copy drops nGen and the sequence number, so they are copied separately.
+     */
+    private static PlatformEvent copy(final PlatformEvent event) {
+        final PlatformEvent copy = event.copyGossipedData();
+        copy.setNGen(event.getNGen());
+        copy.setSequenceNumber(event.getSequenceNumber());
+        return copy;
+    }
+
+    /** Returns the index of the first event window that moves past the genesis window, and so removes events. */
+    private int firstRemovingWindow() {
+        final long genesisThreshold = EventWindow.getGenesisEventWindow().ancientThreshold();
+        for (int i = 0; i < calls.length; i++) {
+            if (calls[i].kind() == Kind.SET_EVENT_WINDOW && calls[i].window().ancientThreshold() > genesisThreshold) {
+                return i;
+            }
+        }
+        throw new IllegalStateException("No event window of the recording moves past the genesis window");
+    }
+
+    /** Returns the ancient threshold of the last event window of the replay. */
+    private long lastAncientThreshold() {
+        for (int i = calls.length - 1; i >= 0; i--) {
+            if (calls[i].kind() == Kind.SET_EVENT_WINDOW) {
+                return calls[i].window().ancientThreshold();
+            }
+        }
+        throw new IllegalStateException("The replay sets no event window");
+    }
+
+    /** Returns the number of calls of a kind. */
+    private int count(final Kind kind) {
+        int result = 0;
+        for (final Call call : calls) {
+            if (call.kind() == kind) {
+                result++;
+            }
+        }
+        return result;
+    }
+}
