@@ -275,4 +275,25 @@ contract HtsGasBaselineContract {
     function deleteTokenCall(address token) external returns (int64 responseCode) {
         return HTS.deleteToken(token);
     }
+
+    function updateTokenInfoCall(address token, IHederaTokenService.HederaToken memory tokenInfo)
+        external
+        returns (int64 responseCode)
+    {
+        return HTS.updateTokenInfo(token, tokenInfo);
+    }
+
+    function updateTokenExpiryInfoCall(address token, IHederaTokenService.Expiry memory expiryInfo)
+        external
+        returns (int64 responseCode)
+    {
+        return HTS.updateTokenExpiryInfo(token, expiryInfo);
+    }
+
+    function updateTokenKeysCall(address token, IHederaTokenService.TokenKey[] memory keys)
+        external
+        returns (int64 responseCode)
+    {
+        return HTS.updateTokenKeys(token, keys);
+    }
 }

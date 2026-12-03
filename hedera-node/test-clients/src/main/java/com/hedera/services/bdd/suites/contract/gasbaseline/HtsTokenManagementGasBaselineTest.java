@@ -17,14 +17,17 @@ import static com.hedera.services.bdd.spec.transactions.TxnVerbs.tokenAssociate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.tokenCreate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.tokenUpdate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.uploadInitCode;
+import static com.hedera.services.bdd.spec.transactions.contract.HapiParserUtil.asHeadlongAddress;
 import static com.hedera.services.bdd.spec.transactions.token.TokenMovement.moving;
 import static com.hedera.services.bdd.spec.transactions.token.TokenMovement.movingUnique;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.newKeyNamed;
+import static com.hedera.services.bdd.suites.HapiSuite.DEFAULT_PROPS;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HUNDRED_HBARS;
 import static com.hedera.services.bdd.suites.contract.Utils.idAsHeadlongAddress;
 import static com.hedera.services.bdd.suites.contract.gasbaseline.GasBaseline.withOps;
 
 import com.esaulpaugh.headlong.abi.Address;
+import com.esaulpaugh.headlong.abi.Tuple;
 import com.google.protobuf.ByteString;
 import com.hedera.services.bdd.junit.HapiTest;
 import com.hedera.services.bdd.junit.HapiTestLifecycle;
@@ -33,6 +36,8 @@ import com.hedera.services.bdd.spec.SpecOperation;
 import com.hedera.services.bdd.suites.contract.gasbaseline.HtsSupplyAndApprovalGasBaselineTest.DispatchCall;
 import com.hederahashgraph.api.proto.java.TokenType;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.math.BigInteger;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
@@ -67,17 +72,21 @@ public class HtsTokenManagementGasBaselineTest {
     private static final String FT = "htsAdminFt";
     private static final String NFT = "htsAdminNft";
     private static final String FT_TO_DELETE = "htsAdminFtToDelete";
+    private static final String FT_TO_UPDATE = "htsAdminFtToUpdate";
+    private static final Address ZERO_ADDRESS = asHeadlongAddress(new byte[20]);
 
     private static volatile Address account;
     private static volatile Address ft;
     private static volatile Address nft;
     private static volatile Address ftToDelete;
+    private static volatile Address ftToUpdate;
+    private static volatile Address contract;
 
     @BeforeAll
     static void beforeAll(@NonNull final TestLifecycle lifecycle) {
         final var ops = new ArrayList<SpecOperation>();
         ops.add(uploadInitCode(HTS_CONTRACT));
-        ops.add(contractCreate(HTS_CONTRACT).gas(5_000_000L));
+        ops.add(contractCreate(HTS_CONTRACT).gas(5_000_000L).exposingAddressTo(address -> contract = address));
         ops.add(cryptoCreate(TREASURY).balance(ONE_HUNDRED_HBARS));
         ops.add(cryptoCreate(ACCOUNT)
                 .balance(ONE_HUNDRED_HBARS)
@@ -111,6 +120,11 @@ public class HtsTokenManagementGasBaselineTest {
                 .treasury(TREASURY)
                 .adminKey(ADMIN_KEY)
                 .exposingAddressTo(address -> ftToDelete = address));
+        ops.add(tokenCreate(FT_TO_UPDATE)
+                .treasury(TREASURY)
+                .adminKey(ADMIN_KEY)
+                .supplyKey(SUPPLY_KEY)
+                .exposingAddressTo(address -> ftToUpdate = address));
         ops.add(tokenAssociate(ACCOUNT, FT, NFT));
         ops.add(grantTokenKyc(FT, ACCOUNT));
         ops.add(mintToken(NFT, List.of(ByteString.copyFromUtf8("serial-1"))));
@@ -128,7 +142,15 @@ public class HtsTokenManagementGasBaselineTest {
         ops.add(tokenUpdate(FT_TO_DELETE)
                 .adminKey(CONTRACT_OR_ADMIN_KEY)
                 .signedByPayerAnd(ADMIN_KEY, CONTRACT_OR_ADMIN_KEY));
+        ops.add(tokenUpdate(FT_TO_UPDATE)
+                .adminKey(CONTRACT_OR_ADMIN_KEY)
+                .signedByPayerAnd(ADMIN_KEY, CONTRACT_OR_ADMIN_KEY));
         lifecycle.doAdhoc(ops.toArray(SpecOperation[]::new));
+    }
+
+    /** An expiry later than the one of the tokens of the test, and not too far in the future. */
+    private static long laterExpirySecond() {
+        return Instant.now().getEpochSecond() + DEFAULT_PROPS.defaultExpirationSecs() + 200;
     }
 
     static final List<DispatchCall> CALLS = List.of(
@@ -145,7 +167,43 @@ public class HtsTokenManagementGasBaselineTest {
             new DispatchCall("grant-token-kyc", "grantTokenKycCall", () -> new Object[] {ft, account}, 40000),
             new DispatchCall("pause-token", "pauseTokenCall", () -> new Object[] {ft}, 40000),
             new DispatchCall("unpause-token", "unpauseTokenCall", () -> new Object[] {ft}, 39500),
-            new DispatchCall("delete-token", "deleteTokenCall", () -> new Object[] {ftToDelete}, 40000));
+            new DispatchCall("delete-token", "deleteTokenCall", () -> new Object[] {ftToDelete}, 40000),
+            new DispatchCall(
+                    "update-token-info",
+                    "updateTokenInfoCall",
+                    () -> new Object[] {
+                        ftToUpdate,
+                        // A zero treasury and expiry, and no keys, leave them unchanged
+                        Tuple.from(
+                                "UpdatedName",
+                                "UPD",
+                                ZERO_ADDRESS,
+                                "updated memo",
+                                false,
+                                0L,
+                                false,
+                                new Tuple[0],
+                                Tuple.of(0L, ZERO_ADDRESS, 0L))
+                    },
+                    46000),
+            new DispatchCall(
+                    "update-token-expiry-info",
+                    "updateTokenExpiryInfoCall",
+                    () -> new Object[] {ftToUpdate, Tuple.of(laterExpirySecond(), ZERO_ADDRESS, 0L)},
+                    40000),
+            new DispatchCall(
+                    "update-token-keys",
+                    "updateTokenKeysCall",
+                    () -> new Object[] {
+                        ftToUpdate,
+                        // The new supply key is the calling contract, so no other signature is needed
+                        new Tuple[] {
+                            Tuple.of(
+                                    BigInteger.valueOf(0x10),
+                                    Tuple.of(false, contract, new byte[0], new byte[0], ZERO_ADDRESS))
+                        }
+                    },
+                    43500));
 
     @HapiTest
     final Stream<DynamicTest> tokenManagementFunctions() {
