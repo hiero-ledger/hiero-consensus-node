@@ -91,19 +91,4 @@ public class DefaultStateGarbageCollector implements StateGarbageCollector {
 
         undeletableStates.update(states.size());
     }
-
-    /**
-     * {@inheritDoc}
-     */
-    @Override
-    public void destroy() {
-        heartbeat();
-        if (!states.isEmpty()) {
-            logger.error(
-                    EXCEPTION.getMarker(),
-                    "{} signed state(s) still reserved when the state garbage collector was destroyed, "
-                            + "they will not be deleted",
-                    states.size());
-        }
-    }
 }

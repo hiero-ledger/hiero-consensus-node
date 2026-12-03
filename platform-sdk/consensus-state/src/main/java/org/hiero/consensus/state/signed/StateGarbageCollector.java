@@ -21,9 +21,4 @@ public interface StateGarbageCollector {
      * This method is called periodically to give the signed state manager a chance to delete states.
      */
     void heartbeat();
-
-    /**
-     * Destroys the garbage collector, deleting every registered state that is eligible for deletion.
-     */
-    void destroy();
 }

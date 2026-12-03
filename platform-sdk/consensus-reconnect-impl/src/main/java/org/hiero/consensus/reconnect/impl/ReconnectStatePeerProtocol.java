@@ -342,35 +342,27 @@ public class ReconnectStatePeerProtocol implements PeerProtocol {
 
             final ReservedSignedState reservedSignedState = learner.execute();
             lastReceivedFromRound.set(round);
-            boolean handedOver = false;
-            try {
 
-                logger.info(
-                        RECONNECT.getMarker(),
-                        () -> new ReconnectFinishPayload(
-                                        "Finished reconnect in the role of the receiver",
-                                        true,
-                                        connection.getSelfId().id(),
-                                        connection.getOtherId().id(),
-                                        reservedSignedState.get().getRound())
-                                .toString());
-                final var debugHashDepth =
-                        configuration.getConfigData(StateConfig.class).debugHashDepth();
-                logger.info(
-                        RECONNECT.getMarker(),
-                        """
+            logger.info(
+                    RECONNECT.getMarker(),
+                    () -> new ReconnectFinishPayload(
+                                    "Finished reconnect in the role of the receiver",
+                                    true,
+                                    connection.getSelfId().id(),
+                                    connection.getOtherId().id(),
+                                    reservedSignedState.get().getRound())
+                            .toString());
+            final var debugHashDepth =
+                    configuration.getConfigData(StateConfig.class).debugHashDepth();
+            logger.info(
+                    RECONNECT.getMarker(),
+                    """
                             Information for state received during reconnect:
                             {}""",
-                        () -> getInfoString(reservedSignedState.get().getState()));
+                    () -> getInfoString(reservedSignedState.get().getState()));
 
-                handedOver = reservedSignedStateResultProvider.provide(
-                        new ReservedSignedStateResult(reservedSignedState, null));
-            } finally {
-                if (!handedOver) {
-                    // nobody took the state, e.g. because the reconnect controller has been stopped
-                    reservedSignedState.close();
-                }
-            }
+            reservedSignedStateResultProvider.provide(new ReservedSignedStateResult(reservedSignedState, null));
+
         } catch (final RuntimeException e) {
             if (!ThrowableUtilities.isOrCausedBySocketException(e)) {
                 // We are closing the connection as we don't know the state in which is in
@@ -379,7 +371,13 @@ public class ReconnectStatePeerProtocol implements PeerProtocol {
                     connection.disconnect();
                 }
             }
-            reservedSignedStateResultProvider.provide(new ReservedSignedStateResult(null, e));
+            try {
+                reservedSignedStateResultProvider.provide(new ReservedSignedStateResult(null, e));
+            } catch (InterruptedException ie) {
+                reservedSignedStateResultProvider.releaseProvidePermit();
+            }
+        } catch (InterruptedException e) {
+            reservedSignedStateResultProvider.releaseProvidePermit();
         }
     }
 

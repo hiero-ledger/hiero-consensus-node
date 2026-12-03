@@ -56,8 +56,6 @@ public class TransactionHandlingModule {
     private final InputWire<RunningEventHashOverride> hashOverrideInputWire;
     private final InputWire<ReservedSignedState> latestImmutableStateInputWire;
 
-    private final SignedStateNexus latestImmutableStateNexus;
-
     /**
      * Constructor for {@code TransactionHandlingModule}
      *
@@ -126,7 +124,6 @@ public class TransactionHandlingModule {
         this.stateOutputWire.solderTo(latestImmutableStateInputWire);
 
         // Create and bind components
-        this.latestImmutableStateNexus = latestImmutableStateNexus;
         latestImmutableStateNexusWiring.bind(latestImmutableStateNexus);
         final TransactionPrehandler transactionPrehandler =
                 new DefaultTransactionPrehandler(metrics, time, latestImmutableStateNexus, transactionCallbacks);
@@ -247,12 +244,5 @@ public class TransactionHandlingModule {
      */
     public void stopSquelching() {
         handlerWiring.stopSquelching();
-    }
-
-    /**
-     * Destroys the module.
-     */
-    public void destroy() {
-        latestImmutableStateNexus.clear();
     }
 }

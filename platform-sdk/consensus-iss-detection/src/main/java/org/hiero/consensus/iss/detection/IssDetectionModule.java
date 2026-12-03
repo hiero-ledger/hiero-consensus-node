@@ -173,11 +173,4 @@ public class IssDetectionModule {
     public OutputWire<IssNotification> issNotificationOutputWire() {
         return issDetectorWiring.getSplitOutput();
     }
-
-    /**
-     * Destroys the module.
-     */
-    public void destroy() {
-        // Nothing to destroy
-    }
 }

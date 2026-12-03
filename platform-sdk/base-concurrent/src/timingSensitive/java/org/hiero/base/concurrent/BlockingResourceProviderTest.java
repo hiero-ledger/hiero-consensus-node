@@ -13,7 +13,6 @@ import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import org.hiero.base.concurrent.locks.locked.LockedResource;
@@ -96,10 +95,6 @@ class BlockingResourceProviderTest {
         assertFalse(consumerThread.isAlive());
         assertNull(resource.getResource()); // resource was cleaned up
         assertFalse(provider.isWaitingForResource()); // and the provider is no longer waiting for a resource
-        // the consumer discarded the resource, so a provider must not consider it handed over
-        final Field handedOverField = BlockingResourceProvider.class.getDeclaredField("handedOver");
-        handedOverField.setAccessible(true);
-        assertFalse((boolean) handedOverField.get(provider));
 
         // After that, since the provider still holds the permit, it should be allowed to provide another value
         consumerThread = new Thread(() -> {
@@ -110,12 +105,7 @@ class BlockingResourceProviderTest {
             }
         });
         consumerThread.start();
-        final long nextDeadline = System.currentTimeMillis() + TIMEOUT.toMillis();
-        while (!provider.isWaitingForResource()) {
-            assertTrue(System.currentTimeMillis() < nextDeadline, "Consumer never started waiting");
-            Thread.sleep(10);
-        }
-        assertTrue(provider.provide("Hi"), "The resource should have been handed over");
+        provider.provide("Hi");
         consumerThread.join(TIMEOUT);
     }
 
@@ -187,12 +177,16 @@ class BlockingResourceProviderTest {
         assertFalse(provider.isWaitingForResource(), "Consumer should no longer be waiting");
 
         // Provider calls provide() — should return immediately without blocking
-        final AtomicBoolean handedOver = new AtomicBoolean(true);
-        final Thread providerThread = new Thread(() -> handedOver.set(provider.provide("too late")));
+        final Thread providerThread = new Thread(() -> {
+            try {
+                provider.provide("too late");
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
         providerThread.start();
         providerThread.join(TIMEOUT);
         assertFalse(providerThread.isAlive(), "Provider should not be blocked");
-        assertFalse(handedOver.get(), "The resource should not have been handed over");
 
         // Verify the provider is in a usable state: a full provide/consume cycle must succeed
         final Thread nextConsumer = new Thread(() -> {

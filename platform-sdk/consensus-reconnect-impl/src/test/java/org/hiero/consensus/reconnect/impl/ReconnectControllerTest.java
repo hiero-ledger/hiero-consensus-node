@@ -431,7 +431,11 @@ class ReconnectControllerTest {
         final Runnable peer = () -> {
             if (stateProvider.acquireProvidePermit()) {
                 counter.incrementAndGet();
-                stateProvider.provide(new ReservedSignedStateResult(testReservedSignedState, null));
+                try {
+                    stateProvider.provide(new ReservedSignedStateResult(testReservedSignedState, null));
+                } catch (InterruptedException e) {
+                    fail();
+                }
             }
         };
         scenario.start()
@@ -501,15 +505,23 @@ class ReconnectControllerTest {
                 .reportFallenBehind(nodeIds[1], nodeIds[2])
                 .waitForReconnectToRequestState()
                 .syncRun(() -> {
-                    // First attempt - will fail validation
-                    assertTrue(stateProvider.acquireProvidePermit(), "Should acquire permit");
-                    stateProvider.provide(new ReservedSignedStateResult(testSignedState.reserve("first"), null));
+                    try {
+                        // First attempt - will fail validation
+                        assertTrue(stateProvider.acquireProvidePermit(), "Should acquire permit");
+                        stateProvider.provide(new ReservedSignedStateResult(testSignedState.reserve("first"), null));
+                    } catch (InterruptedException e) {
+                        fail();
+                    }
                 })
                 .waitForReconnectToRequestState()
                 .syncRun(() -> {
-                    // Second attempt - will succeed
-                    assertTrue(stateProvider.acquireProvidePermit(), "Should acquire permit");
-                    stateProvider.provide(new ReservedSignedStateResult(testSignedState.reserve("second"), null));
+                    try {
+                        // Second attempt - will succeed
+                        assertTrue(stateProvider.acquireProvidePermit(), "Should acquire permit");
+                        stateProvider.provide(new ReservedSignedStateResult(testSignedState.reserve("second"), null));
+                    } catch (InterruptedException e) {
+                        fail();
+                    }
                 })
                 .waitForReconnectToReceiveState()
                 .stop(LONG_TIMEOUT, "Controller did not finished when expected");
@@ -650,12 +662,16 @@ class ReconnectControllerTest {
                 .reportFallenBehind(nodeIds[1], nodeIds[2])
                 .waitForReconnectToRequestState()
                 .syncRun(() -> {
-                    // Simulate 5 failed reconnect attempts (matching maximumReconnectFailuresBeforeShutdown)
-                    for (int i = 0; i < 5; i++) {
-                        sleep(500);
-                        Assertions.assertTrue(stateProvider.acquireProvidePermit());
-                        stateProvider.provide(
-                                new ReservedSignedStateResult(testSignedState.reserve("retry" + i), null));
+                    try {
+                        // Simulate 5 failed reconnect attempts (matching maximumReconnectFailuresBeforeShutdown)
+                        for (int i = 0; i < 5; i++) {
+                            sleep(500);
+                            Assertions.assertTrue(stateProvider.acquireProvidePermit());
+                            stateProvider.provide(
+                                    new ReservedSignedStateResult(testSignedState.reserve("retry" + i), null));
+                        }
+                    } catch (InterruptedException e) {
+                        Assertions.fail();
                     }
                 })
                 .waitForReconnectToReceiveState()
