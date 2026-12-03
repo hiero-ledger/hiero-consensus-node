@@ -149,13 +149,13 @@ public class MultiNetworkExtension implements BeforeEachCallback, AfterEachCallb
      * <p>Slot width of 100 accommodates any {@code size <= 16} (each node reserves 6 ports);
      * larger sizes must pin {@code firstGrpcPort} explicitly.
      *
-     * <p>Constants must stay inside {@link SubProcessNetwork}'s {@code [30000, 40000)} candidate
-     * range; {@code PORTS_PER_NODE} mirrors the private constant of the same name in that class.
+     * <p>The pool {@code [25000, 32700)} does not overlap the operating system's ephemeral port range
+     * ({@code 32768+} on Linux). {@code PORTS_PER_NODE} mirrors the constant in {@link SubProcessNetwork}.
      */
-    private static final int SHARED_PORT_BASE = 32000;
+    private static final int SHARED_PORT_BASE = 25000;
 
     private static final int SHARED_PORT_SLOT = 100;
-    private static final int SHARED_POOL_SLOTS = 80;
+    private static final int SHARED_POOL_SLOTS = 77;
     private static final int PORTS_PER_NODE = 6;
 
     private record Reservation(String name, int base, int footprint) {
