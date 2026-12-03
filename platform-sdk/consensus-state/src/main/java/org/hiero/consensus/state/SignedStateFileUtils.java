@@ -31,17 +31,18 @@ public final class SignedStateFileUtils {
     private SignedStateFileUtils() {}
 
     /**
-     * Get the consensus snapshot from a given directory. If the consensus snapshot cannot be read, return null.
+     * Get the consensus snapshot from a given directory. If the consensus snapshot cannot be read, throw an exception.
      *
      * @param dir the path to the directory containing the consensus snapshot
-     * @return the consensus snapshot, or null if it cannot be read
+     * @return the consensus snapshot
      * @throws IOException if there is an I/O error reading the consensus snapshot
      * @throws ParseException if there is an error parsing the consensus snapshot
      */
     @NonNull
     public static ConsensusSnapshot getConsensusSnapshot(@NonNull final Path dir) throws IOException, ParseException {
         final Path consensusSnapshotFile = dir.resolve(CONSENSUS_SNAPSHOT_FILE_NAME);
-        return ConsensusSnapshot.JSON.parse(
-                new ReadableStreamingData(new FileInputStream(consensusSnapshotFile.toFile())));
+        try (final FileInputStream fis = new FileInputStream(consensusSnapshotFile.toFile())) {
+            return ConsensusSnapshot.JSON.parse(new ReadableStreamingData(fis));
+        }
     }
 }
