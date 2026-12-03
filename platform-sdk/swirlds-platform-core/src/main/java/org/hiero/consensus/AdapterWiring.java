@@ -11,19 +11,20 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Queue;
+import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.event.stream.ConsensusEventStream;
 import org.hiero.consensus.gossip.GossipModule;
 import org.hiero.consensus.hashgraph.HashgraphModule;
+import org.hiero.consensus.main.ConsensusLayer.StatusUpdate;
 import org.hiero.consensus.main.model.RunningEventHashOverride;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.notification.IssNotification;
-import org.hiero.consensus.model.state.StateSavingResult;
 import org.hiero.consensus.model.status.PlatformStatus;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.pces.PcesModule;
 import org.hiero.consensus.state.StateModule;
+import org.hiero.consensus.state.saved.StateSavingResult;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.transaction.handling.TransactionHandlingModule;
 import org.hiero.consensus.wiring.framework.wires.output.OutputWire;
@@ -31,23 +32,22 @@ import org.hiero.consensus.wiring.framework.wires.output.OutputWire;
 /**
  * Encapsulates wiring for {@link com.swirlds.platform.SwirldsPlatform}.
  *
- * <p>{@link #wire(ConsensusLayerInputs, ConsensusLayerBuildingBlocks)} reads as a table of contents: one
+ * <p>{@link #wire(AdapterInputs, AdapterBuildingBlocks)} reads as a table of contents: one
  * {@code wireXxxOutputs} method per producing component, each soldering that component's output wires to every
  * consumer. To find where a component's output goes, open the method named after it.
  * <p>Methods taking ConsensusLayerInputs are the ones that wire into the execution layer / external consumers.
  */
-public class ConsensusLayerWiring {
+public class AdapterWiring {
 
-    private ConsensusLayerWiring() {}
+    private AdapterWiring() {}
 
     /**
      * Wire the components together.
      *
-     * @param inputs the inputs to the consensus layer
+     * @param inputs         the inputs to the consensus layer
      * @param buildingBlocks the building blocks of the consensus layer
      */
-    public static void wire(
-            @NonNull final ConsensusLayerInputs inputs, @NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+    public static void wire(@NonNull final AdapterInputs inputs, @NonNull final AdapterBuildingBlocks buildingBlocks) {
         Objects.requireNonNull(inputs);
         Objects.requireNonNull(buildingBlocks);
 
@@ -68,7 +68,7 @@ public class ConsensusLayerWiring {
     /**
      * Solder the gossip module's outputs to their consumers.
      */
-    private static void wireGossipOutputs(@NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+    private static void wireGossipOutputs(@NonNull final AdapterBuildingBlocks buildingBlocks) {
         final GossipModule gossip = buildingBlocks.gossipModule();
 
         gossip.receivedEventOutputWire()
@@ -80,7 +80,7 @@ public class ConsensusLayerWiring {
     /**
      * Solder the event intake module's outputs to their consumers.
      */
-    private static void wireEventIntakeOutputs(@NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+    private static void wireEventIntakeOutputs(@NonNull final AdapterBuildingBlocks buildingBlocks) {
         buildingBlocks
                 .eventIntakeModule()
                 .validatedEventsOutputWire()
@@ -90,7 +90,7 @@ public class ConsensusLayerWiring {
     /**
      * Solder the event creator module's outputs to their consumers.
      */
-    private static void wireEventCreatorOutputs(@NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+    private static void wireEventCreatorOutputs(@NonNull final AdapterBuildingBlocks buildingBlocks) {
         buildingBlocks
                 .eventCreatorModule()
                 .createdEventOutputWire()
@@ -100,7 +100,7 @@ public class ConsensusLayerWiring {
     /**
      * Solder the PCES module's outputs to their consumers.
      */
-    private static void wirePcesOutputs(@NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+    private static void wirePcesOutputs(@NonNull final AdapterBuildingBlocks buildingBlocks) {
         final PcesModule pcesModule = buildingBlocks.pcesModule();
 
         final OutputWire<PlatformEvent> writtenEventOutputWire = pcesModule.writtenEventsOutputWire();
@@ -126,7 +126,7 @@ public class ConsensusLayerWiring {
      * Solder the hashgraph (consensus engine) module's outputs to their consumers.
      */
     private static void wireHashgraphOutputs(
-            @NonNull final ConsensusLayerInputs inputs, @NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+            @NonNull final AdapterInputs inputs, @NonNull final AdapterBuildingBlocks buildingBlocks) {
         final HashgraphModule hashgraph = buildingBlocks.hashgraphModule();
 
         final OutputWire<PlatformEvent> staleEvent = hashgraph.staleEventOutputWire();
@@ -145,7 +145,7 @@ public class ConsensusLayerWiring {
         consensusRoundOutputWire.solderTo(buildingBlocks.gossipModule().consensusRoundInputWire(), INJECT);
         consensusRoundOutputWire.solderTo(buildingBlocks.pcesModule().consensusRoundInputWire(), INJECT);
         consensusRoundOutputWire.solderTo(buildingBlocks.eventCreatorModule().consensusRoundInputWire(), INJECT);
-        consensusRoundOutputWire.solderTo(buildingBlocks.stateModule().consensusRoundInputWire(), INJECT);
+        consensusRoundOutputWire.solderTo(buildingBlocks.stateModule().roundInputWire(), INJECT);
 
         consensusRoundOutputWire.solderTo(
                 buildingBlocks.transactionHandlingModule().handleConsensusRoundInputWire());
@@ -154,13 +154,14 @@ public class ConsensusLayerWiring {
                 .buildTransformer("RoundsToCesEvents", "consensus rounds", ConsensusRound::getStreamedEvents)
                 .solderTo(buildingBlocks.consensusEventStreamWiring().getInputWire(ConsensusEventStream::addEvents));
 
-        consensusRoundOutputWire.solderTo(buildingBlocks.statusMonitorModule().consensusRoundInputWire());
+        consensusRoundOutputWire.solderTo(
+                buildingBlocks.consensusLayer().getStatusMonitorModule().consensusRoundInputWire());
     }
 
     /**
      * Solder the EventWindow output to all components that need it.
      */
-    private static void wireInitialEventWindowDispatcher(@NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+    private static void wireInitialEventWindowDispatcher(@NonNull final AdapterBuildingBlocks buildingBlocks) {
         final OutputWire<EventWindow> eventWindowOutputWire =
                 buildingBlocks.initialEventWindowDispatcher().getOutputWire();
 
@@ -168,13 +169,15 @@ public class ConsensusLayerWiring {
         eventWindowOutputWire.solderTo(buildingBlocks.gossipModule().initialEventWindowInputWire(), INJECT);
         eventWindowOutputWire.solderTo(buildingBlocks.pcesModule().initialEventWindowInputWire(), INJECT);
         eventWindowOutputWire.solderTo(buildingBlocks.eventCreatorModule().initialEventWindowInputWire(), INJECT);
-        eventWindowOutputWire.solderTo(buildingBlocks.stateModule().initialEventWindowInputWire());
+        eventWindowOutputWire
+                .buildTransformer("eventWindow_to_roundNum", "eventWindow", EventWindow::latestConsensusRound)
+                .solderTo(buildingBlocks.stateModule().initialRoundNumInputWire());
     }
 
     /**
      * Solder the transaction handling module's outputs to their consumers.
      */
-    private static void wireTransactionHandlingOutputs(@NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+    private static void wireTransactionHandlingOutputs(@NonNull final AdapterBuildingBlocks buildingBlocks) {
         final TransactionHandlingModule txnHandling = buildingBlocks.transactionHandlingModule();
         final StateModule state = buildingBlocks.stateModule();
 
@@ -194,7 +197,7 @@ public class ConsensusLayerWiring {
      * Solder the state module's outputs to their consumers.
      */
     private static void wireStateOutputs(
-            @NonNull final ConsensusLayerInputs inputs, @NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+            @NonNull final AdapterInputs inputs, @NonNull final AdapterBuildingBlocks buildingBlocks) {
         final StateModule state = buildingBlocks.stateModule();
 
         final OutputWire<ReservedSignedState> hashedStateOutputWire = state.hashedStateOutputWire();
@@ -213,8 +216,6 @@ public class ConsensusLayerWiring {
                 .solderTo(buildingBlocks.pcesModule().minimumBirthRoundInputWire(), INJECT);
 
         final OutputWire<StateSavingResult> stateSavingResultOutputWire = state.stateSavingResultOutputWire();
-        stateSavingResultOutputWire.solderTo(
-                buildingBlocks.statusMonitorModule().stateWrittenToDiskInputWire());
         stateSavingResultOutputWire
                 .buildTransformer(
                         "stateSavedNotifier",
@@ -224,23 +225,35 @@ public class ConsensusLayerWiring {
                 .solderTo(
                         buildingBlocks.notifierWiring().getInputWire(AppNotifier::sendStateWrittenToDiskNotification),
                         INJECT);
+
+        state.freezeCompleteOutputWire()
+                .solderTo(
+                        "freezeCompleteStatusUpdate",
+                        "freezeCompleteStatusUpdate",
+                        (_) -> buildingBlocks.consensusLayer().onStatusUpdate(StatusUpdate.FREEZE_COMPLETE));
+
+        stateSavingResultOutputWire.solderTo(
+                "stateWrittenToDiskActionInputWire",
+                "stateWrittenToDiskActionInputWire",
+                ssr -> buildingBlocks.consensusLayer().stateWrittenToDisk(ssr.round(), ssr.freezeState()));
     }
 
     /**
      * Solder the ISS detection module's outputs to their consumers.
      */
-    private static void wireIssDetectionOutputs(@NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+    private static void wireIssDetectionOutputs(@NonNull final AdapterBuildingBlocks buildingBlocks) {
         final OutputWire<IssNotification> issNotification =
                 buildingBlocks.issDetectionModule().issNotificationOutputWire();
 
-        issNotification.solderTo(buildingBlocks.statusMonitorModule().issNotificationInputWire());
+        issNotification.solderTo(
+                buildingBlocks.consensusLayer().getStatusMonitorModule().issNotificationInputWire());
         issNotification.solderTo(buildingBlocks.notifierWiring().getInputWire(AppNotifier::sendIssNotification));
     }
 
     /**
      * Solder the running event hash override outputs to their consumers.
      */
-    private static void wireRunningHashOverrideOutputs(@NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+    private static void wireRunningHashOverrideOutputs(@NonNull final AdapterBuildingBlocks buildingBlocks) {
         final OutputWire<RunningEventHashOverride> runningHashUpdate =
                 buildingBlocks.runningEventHashOverrideWiring().runningHashUpdateOutput();
 
@@ -253,9 +266,9 @@ public class ConsensusLayerWiring {
      * Solder the platform monitor's status output to all components that need it.
      */
     private static void wirePlatformMonitorOutputs(
-            @NonNull final ConsensusLayerInputs inputs, @NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+            @NonNull final AdapterInputs inputs, @NonNull final AdapterBuildingBlocks buildingBlocks) {
         final OutputWire<PlatformStatus> platformStatus =
-                buildingBlocks.statusMonitorModule().platformStatusOutputWire();
+                buildingBlocks.consensusLayer().getStatusMonitorModule().platformStatusOutputWire();
 
         platformStatus.solderTo("StateLifecycleManagerFreezeHandler", "status updates", status -> {
             if (PlatformStatus.FREEZING.equals(status)) {
@@ -266,7 +279,9 @@ public class ConsensusLayerWiring {
         platformStatus.solderTo(buildingBlocks.hashgraphModule().platformStatusInputWire(), INJECT);
         platformStatus.solderTo("ExecutionStatusHandler", "status updates", inputs.executionLayer()::newPlatformStatus);
         platformStatus.solderTo(buildingBlocks.gossipModule().platformStatusInputWire(), INJECT);
-        platformStatus.solderTo(buildingBlocks.stateModule().platformStatusInputWire(), INJECT);
+        platformStatus
+                .buildTransformer("platformStatusConverter", "platformStatus", PlatformStatus::toConsensusLayerStatus)
+                .solderTo(buildingBlocks.stateModule().consensusLayerStatusInputWire(), INJECT);
         platformStatus.solderTo(
                 buildingBlocks.notifierWiring().getInputWire(AppNotifier::sendPlatformStatusChangeNotification));
     }
@@ -275,7 +290,7 @@ public class ConsensusLayerWiring {
      * Solder framework infrastructure wires (the health monitor and the heartbeat) to their consumers.
      */
     private static void wireInfrastructure(
-            @NonNull final ConsensusLayerInputs inputs, @NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+            @NonNull final AdapterInputs inputs, @NonNull final AdapterBuildingBlocks buildingBlocks) {
         final OutputWire<Duration> healthMonitor = buildingBlocks.wiringModel().getHealthMonitorWire();
         healthMonitor.solderTo(buildingBlocks.eventCreatorModule().healthStatusInputWire());
         healthMonitor.solderTo(buildingBlocks.gossipModule().healthStatusInputWire());

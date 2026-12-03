@@ -9,13 +9,13 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
+import org.hiero.base.sequence.map.SequenceMap;
+import org.hiero.base.sequence.map.StandardSequenceMap;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.roster.RosterWrapper;
-import org.hiero.consensus.model.sequence.map.SequenceMap;
-import org.hiero.consensus.model.sequence.map.StandardSequenceMap;
 
 /**
  * Recognizes events that have already been submitted to the simulated network, and keeps a {@link TrackedEvent} of each
@@ -67,7 +67,7 @@ final class EventDeduplicator {
      */
     private final SequenceMap<EventDescriptorWrapper, List<TrackedEvent>> trackedByDescriptor =
             new StandardSequenceMap<>(
-                    ConsensusConstants.ROUND_FIRST, INITIAL_CAPACITY, true, EventDescriptorWrapper::birthRound);
+                    ConsensusLayerConstants.ROUND_FIRST, INITIAL_CAPACITY, true, EventDescriptorWrapper::birthRound);
 
     /**
      * The event window of the node that is furthest behind, which bounds what the rest of the network still needs.
@@ -80,7 +80,7 @@ final class EventDeduplicator {
      * only moves towards larger values, but the oldest event window in the network can move backwards when a node
      * restarts or when a node is added to a network that is already running, so the two are tracked separately.
      */
-    private long shiftedToThreshold = ConsensusConstants.ROUND_FIRST;
+    private long shiftedToThreshold = ConsensusLayerConstants.ROUND_FIRST;
 
     /**
      * Constructor.

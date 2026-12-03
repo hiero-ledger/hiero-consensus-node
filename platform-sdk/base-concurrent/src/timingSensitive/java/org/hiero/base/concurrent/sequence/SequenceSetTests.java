@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.consensus.model.sequence.set;
+package org.hiero.base.concurrent.sequence;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.hiero.base.concurrent.manager.AdHocThreadManager.getStaticThreadManager;
@@ -25,6 +25,8 @@ import java.util.stream.Stream;
 import org.hiero.base.concurrent.framework.Stoppable;
 import org.hiero.base.concurrent.framework.StoppableThread;
 import org.hiero.base.concurrent.framework.config.StoppableThreadConfiguration;
+import org.hiero.base.sequence.set.SequenceSet;
+import org.hiero.base.sequence.set.StandardSequenceSet;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.consensus.model.sequence.map;
+package org.hiero.base.concurrent.sequence;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Map;
@@ -10,6 +10,8 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.ToLongFunction;
 import org.hiero.base.concurrent.locks.IndexLock;
 import org.hiero.base.concurrent.locks.Locks;
+import org.hiero.base.sequence.map.AbstractSequenceMap;
+import org.hiero.base.sequence.map.SequenceMap;
 
 /**
  * A thread safe implementation of {@link SequenceMap}.

@@ -21,6 +21,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.hedera.hapi.node.base.SemanticVersion;
 import com.swirlds.base.time.Time;
@@ -55,6 +56,7 @@ import org.hiero.consensus.fakes.noop.NoOpRecycleBin;
 import org.hiero.consensus.gossip.GossipModule;
 import org.hiero.consensus.hashgraph.HashgraphModule;
 import org.hiero.consensus.iss.detection.IssDetectionModule;
+import org.hiero.consensus.main.ConsensusLayer;
 import org.hiero.consensus.main.model.ConsensusLayerRosterInputs;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.hashgraph.EventWindow;
@@ -76,9 +78,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
- * Unit tests for {@link ConsensusLayerWiring}
+ * Unit tests for {@link AdapterWiring}
  */
-class ConsensusLayerWiringTests {
+class AdapterWiringTests {
 
     @TempDir
     static Path tmpDir;
@@ -108,7 +110,7 @@ class ConsensusLayerWiringTests {
 
         final ConsensusLayerRosterInputs rosterInputs = fakeRosterInputs();
 
-        final ConsensusLayerInputs inputs = new ConsensusLayerInputs(
+        final AdapterInputs inputs = new AdapterInputs(
                 configuration,
                 new NoOpMetrics(),
                 Time.getCurrent(),
@@ -157,8 +159,10 @@ class ConsensusLayerWiringTests {
                 model, configuration, metrics, time, stateLifecycleManager, statusMonitorModule);
         final StateModule stateModule = createNoOpStateManagementModule(
                 model, configuration, fileSystemManager, metrics, time, stateLifecycleManager);
+        final ConsensusLayer consensusLayer = mock(ConsensusLayer.class);
+        when(consensusLayer.getStatusMonitorModule()).thenReturn(statusMonitorModule);
 
-        final ConsensusLayerBuildingBlocks buildingBlocks = new ConsensusLayerBuildingBlocks(
+        final AdapterBuildingBlocks buildingBlocks = new AdapterBuildingBlocks(
                 model,
                 configuration,
                 RosterWrapperHistory.of(rosterInputs),
@@ -174,14 +178,14 @@ class ConsensusLayerWiringTests {
                 runningEventHashOverrideWiring,
                 initialEventWindowDispatcher,
                 notifierWiring,
-                statusMonitorModule,
+                consensusLayer,
                 NotificationEngine.buildEngine(getStaticThreadManager()),
                 null,
                 null,
                 null,
                 null,
                 null);
-        ConsensusLayerWiring.wire(inputs, buildingBlocks);
+        AdapterWiring.wire(inputs, buildingBlocks);
 
         eventStreamWiring.bind(mock(ConsensusEventStream.class));
         notifierWiring.bind(mock(AppNotifier.class));

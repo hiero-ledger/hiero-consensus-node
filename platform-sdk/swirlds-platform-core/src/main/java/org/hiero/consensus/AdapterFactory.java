@@ -56,6 +56,9 @@ import org.hiero.consensus.gossip.config.SyncConfig;
 import org.hiero.consensus.hashgraph.HashgraphModule;
 import org.hiero.consensus.io.RecycleBin;
 import org.hiero.consensus.iss.detection.IssDetectionModule;
+import org.hiero.consensus.main.ConsensusLayer;
+import org.hiero.consensus.main.ConsensusLayerFactory;
+import org.hiero.consensus.main.ConsensusLayerInputs;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.metrics.statistics.EventPipelineTracker;
@@ -86,7 +89,7 @@ import org.hiero.consensus.wiring.framework.wires.input.NoInput;
 /**
  * A factory used to construct the consensus layer.
  */
-public class ConsensusLayerFactory {
+public class AdapterFactory {
 
     private static final Logger logger = LogManager.getLogger();
 
@@ -163,7 +166,7 @@ public class ConsensusLayerFactory {
      *
      * @param inputs inputs for the consensus layer
      */
-    public ConsensusLayerFactory(@NonNull final ConsensusLayerInputs inputs) {
+    public AdapterFactory(@NonNull final AdapterInputs inputs) {
         configuration = inputs.configuration();
         modulesConfig = configuration.getConfigData(ModulesConfig.class);
         metrics = inputs.metrics();
@@ -194,7 +197,14 @@ public class ConsensusLayerFactory {
      * @return the result of the factory, containing the platform coordinator and the building blocks
      */
     @NonNull
-    public ConsensusLayerBuildingBlocks create() {
+    public AdapterBuildingBlocks create() {
+        final ConsensusLayerInputs consensusLayerInputs =
+                new ConsensusLayerInputs(configuration, metrics, time, selfId);
+        final ConsensusLayerFactory factory =
+                new ConsensusLayerFactory(consensusLayerInputs, wiringModel, null, Map.of());
+        final ConsensusLayer consensusLayer = factory.create();
+        final StatusMonitorModule statusMonitorModule = consensusLayer.getStatusMonitorModule();
+
         final EventCreatorModule eventCreatorModule = createEventCreatorModule();
         final IntakeEventCounter intakeEventCounter = createIntakeEventCounter();
         final EventPipelineTracker eventPipelineTracker = createEventPipelineTracker(eventCreatorModule);
@@ -209,7 +219,6 @@ public class ConsensusLayerFactory {
                 intakeEventCounter, latestCompleteStateNexus, reservedSignedStateResultPromise, fallenBehindMonitor);
         final IssDetectionModule issDetectionModule = createIssDetectionModule();
 
-        final StatusMonitorModule statusMonitorModule = createStatusMonitorModule();
         final SignedStateNexus latestImmutableStateNexus = createLatestImmutableStateNexus(initialState);
         final TransactionHandlingModule transactionHandlingModule =
                 createTransactionHandlingModule(latestImmutableStateNexus, statusMonitorModule);
@@ -243,9 +252,9 @@ public class ConsensusLayerFactory {
         initializePcesModule(
                 pcesModule, pipelineFlusher, statusMonitorModule, issDetectionModule, eventPipelineTracker);
 
-        ConsensusLayerStaticSetup.setup(configuration);
+        AdapterStaticSetup.setup(configuration);
 
-        return new ConsensusLayerBuildingBlocks(
+        return new AdapterBuildingBlocks(
                 wiringModel,
                 configuration,
                 rosterHistory,
@@ -261,7 +270,7 @@ public class ConsensusLayerFactory {
                 runningEventHashOverrideWiring,
                 initialEventWindowDispatcher,
                 notifierWiring,
-                statusMonitorModule,
+                consensusLayer,
                 notificationEngine,
                 savedStateController,
                 reservedSignedStateResultPromise,
@@ -275,11 +284,6 @@ public class ConsensusLayerFactory {
         final double fallenBehindThreshold =
                 configuration.getConfigData(FallenBehindConfig.class).fallenBehindThreshold();
         return new FallenBehindMonitor(rosterHistory.activeRoster(), selfId, fallenBehindThreshold);
-    }
-
-    @NonNull
-    private StatusMonitorModule createStatusMonitorModule() {
-        return new StatusMonitorModule(wiringModel, configuration, metrics, time, selfId);
     }
 
     @NonNull
@@ -334,10 +338,10 @@ public class ConsensusLayerFactory {
      * Setup the reconnect module with the necessary dependencies.
      *
      * @param platform the {@link Platform}
-     * @param buildingBlocks the {@link ConsensusLayerBuildingBlocks}
+     * @param buildingBlocks the {@link AdapterBuildingBlocks}
      */
     public void setupReconnectModule(
-            @NonNull final Platform platform, @NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+            @NonNull final Platform platform, @NonNull final AdapterBuildingBlocks buildingBlocks) {
         final ReconnectModule reconnectModule = createModule(ReconnectModule.class, modulesConfig.reconnect());
         reconnectModule.initialize(
                 configuration,

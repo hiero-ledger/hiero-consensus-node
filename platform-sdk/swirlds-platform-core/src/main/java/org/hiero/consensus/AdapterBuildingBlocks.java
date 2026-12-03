@@ -15,19 +15,19 @@ import org.hiero.consensus.gossip.GossipModule;
 import org.hiero.consensus.gossip.ReservedSignedStateResult;
 import org.hiero.consensus.hashgraph.HashgraphModule;
 import org.hiero.consensus.iss.detection.IssDetectionModule;
+import org.hiero.consensus.main.ConsensusLayer;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.roster.RosterWrapperHistory;
 import org.hiero.consensus.monitoring.FallenBehindMonitor;
 import org.hiero.consensus.pces.PcesModule;
 import org.hiero.consensus.state.SavedStateController;
 import org.hiero.consensus.state.StateModule;
-import org.hiero.consensus.status.monitor.StatusMonitorModule;
 import org.hiero.consensus.transaction.handling.TransactionHandlingModule;
 import org.hiero.consensus.wiring.framework.component.ComponentWiring;
 import org.hiero.consensus.wiring.framework.model.WiringModel;
 import org.hiero.consensus.wiring.framework.transformers.WireTransformer;
 
-public record ConsensusLayerBuildingBlocks(
+public record AdapterBuildingBlocks(
         @NonNull WiringModel wiringModel,
         @NonNull Configuration configuration,
         @NonNull RosterWrapperHistory rosterHistory,
@@ -43,7 +43,7 @@ public record ConsensusLayerBuildingBlocks(
         @NonNull RunningEventHashOverrideWiring runningEventHashOverrideWiring,
         @NonNull WireTransformer<EventWindow, EventWindow> initialEventWindowDispatcher,
         @NonNull ComponentWiring<AppNotifier, Void> notifierWiring,
-        @NonNull StatusMonitorModule statusMonitorModule,
+        @NonNull ConsensusLayer consensusLayer,
         @NonNull NotificationEngine notificationEngine,
         @NonNull SavedStateController savedStateController,
         @NonNull BlockingResourceProvider<ReservedSignedStateResult> reservedSignedStateResultPromise,

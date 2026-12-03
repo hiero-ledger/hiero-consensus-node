@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.consensus.model.sequence.map;
+package org.hiero.base.sequence.map;
 
 import java.util.HashMap;
 import java.util.Map;

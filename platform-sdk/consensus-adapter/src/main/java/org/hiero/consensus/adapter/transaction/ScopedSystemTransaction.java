@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.consensus.model.transaction;
+package org.hiero.consensus.adapter.transaction;
 
 import static java.util.Objects.requireNonNull;
 
