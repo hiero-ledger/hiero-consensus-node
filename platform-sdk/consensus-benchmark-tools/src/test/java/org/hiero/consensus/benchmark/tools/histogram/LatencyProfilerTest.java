@@ -33,16 +33,15 @@ class LatencyProfilerTest {
         profiler.beforeIteration(null, null);
         final PipelineRecorder recorder = LatencyProfiler.pipelineRecorder();
         assertThat(LatencyProfiler.pipelineRecorder()).isSameAs(recorder);
-        recorder.preparePass();
-        recorder.startPass();
+        recorder.startMeasurement();
         recorder.record(1_000);
         recorder.record(3_000);
-        recorder.endPass();
-        recorder.preparePass();
-        recorder.startPass();
+        recorder.stopMeasurement();
+        recorder.processUnsaturatedMeasurement();
+        recorder.startMeasurement();
         recorder.record(9_000);
-        recorder.endPass();
-        recorder.discardSaturatedPass();
+        recorder.stopMeasurement();
+        recorder.discardSaturatedMeasurement();
         final Map<String, Double> results = scores(profiler.afterIteration(null, null, null));
 
         assertThat(recorder.gcDiscardedInvocations())
