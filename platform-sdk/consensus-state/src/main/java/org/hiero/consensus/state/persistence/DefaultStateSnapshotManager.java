@@ -7,7 +7,6 @@ import static com.swirlds.logging.legacy.LogMarker.STATE_TO_DISK;
 import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
 import static java.util.Objects.requireNonNull;
 import static org.hiero.base.file.FileUtils.deleteDirectory;
-import static org.hiero.base.file.FileUtils.deleteDirectoryAndLog;
 import static org.hiero.consensus.state.SignedStateFileUtils.CONSENSUS_SNAPSHOT_FILE_NAME;
 import static org.hiero.consensus.state.SignedStateFileUtils.getConsensusSnapshot;
 import static org.hiero.consensus.state.snapshot.StateToDiskReason.UNKNOWN;
@@ -318,13 +317,7 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
         int index = savedStates.size() - 1;
         final StateConfig stateConfig = configuration.getConfigData(StateConfig.class);
         for (; index >= stateConfig.signedStateDisk(); index--) {
-
-            final SavedStateInfo savedStateInfo = savedStates.get(index);
-            try {
-                deleteDirectoryAndLog(savedStateInfo.stateDirectory());
-            } catch (final IOException e) {
-                // Intentionally ignored, deleteDirectoryAndLog will log any exceptions that happen
-            }
+            deleteState(savedStates.get(index).stateDirectory());
         }
 
         if (index < 0) {
