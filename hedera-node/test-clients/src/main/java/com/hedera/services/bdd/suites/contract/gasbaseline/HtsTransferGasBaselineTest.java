@@ -12,6 +12,8 @@ import static com.hedera.services.bdd.spec.transactions.TxnVerbs.mintToken;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.tokenAssociate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.tokenCreate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.uploadInitCode;
+import static com.hedera.services.bdd.spec.transactions.contract.HapiParserUtil.asHeadlongAddress;
+import static com.hedera.services.bdd.spec.transactions.token.CustomFeeSpecs.fixedHbarFee;
 import static com.hedera.services.bdd.spec.transactions.token.TokenMovement.moving;
 import static com.hedera.services.bdd.spec.transactions.token.TokenMovement.movingHbar;
 import static com.hedera.services.bdd.spec.transactions.token.TokenMovement.movingUnique;
@@ -69,6 +71,12 @@ public class HtsTransferGasBaselineTest {
     private static final String FT_AUTO_1 = "htsTransferFtAuto1";
     private static final String FT_AUTO_2 = "htsTransferFtAuto2";
     private static final String NFT_AUTO = "htsTransferNftAuto";
+    private static final String COLLECTOR = "htsTransferCollector";
+    private static final String FT_FEE = "htsTransferFtFee";
+    private static final String NFT_FEE = "htsTransferNftFee";
+    // The addresses of accounts that do not exist, so that a transfer to them creates the account
+    private static final Address NEW_ACCOUNT_1 = asHeadlongAddress("0xa0b0c0d0e0f00102030405060708090a0b0c0d0e");
+    private static final Address NEW_ACCOUNT_2 = asHeadlongAddress("0xb1c1d1e1f1011112131415161718191a1b1c1d1e");
 
     private static volatile Address contract;
     private static volatile Address receiver;
@@ -81,6 +89,8 @@ public class HtsTransferGasBaselineTest {
     private static volatile Address ftAuto1;
     private static volatile Address ftAuto2;
     private static volatile Address nftAuto;
+    private static volatile Address ftFee;
+    private static volatile Address nftFee;
 
     /**
      * A transfer: the baseline name, the function to call, its arguments, the gas limits to call with (the limits
@@ -129,6 +139,21 @@ public class HtsTransferGasBaselineTest {
                 .initialSupply(0)
                 .supplyKey(SUPPLY_KEY)
                 .exposingAddressTo(address -> nftAuto = address));
+        ops.add(cryptoCreate(COLLECTOR));
+        // Transfers of these tokens charge a fixed fee of hbar to the sender
+        ops.add(tokenCreate(FT_FEE)
+                .treasury(TREASURY)
+                .initialSupply(10_000)
+                .withCustom(fixedHbarFee(1, COLLECTOR))
+                .exposingAddressTo(address -> ftFee = address));
+        ops.add(tokenCreate(NFT_FEE)
+                .tokenType(TokenType.NON_FUNGIBLE_UNIQUE)
+                .treasury(TREASURY)
+                .initialSupply(0)
+                .supplyKey(SUPPLY_KEY)
+                .withCustom(fixedHbarFee(1, COLLECTOR))
+                .exposingAddressTo(address -> nftFee = address));
+        ops.add(mintToken(NFT_FEE, List.of(ByteString.copyFromUtf8("serial-1"))));
         ops.add(mintToken(
                 NFT,
                 List.of(
@@ -137,11 +162,18 @@ public class HtsTransferGasBaselineTest {
                         ByteString.copyFromUtf8("serial-3"),
                         ByteString.copyFromUtf8("serial-4"))));
         ops.add(mintToken(NFT_AUTO, List.of(ByteString.copyFromUtf8("serial-1"))));
-        ops.add(tokenAssociate(RECEIVER, FT, NFT));
+        ops.add(tokenAssociate(RECEIVER, FT, NFT, FT_FEE, NFT_FEE));
         ops.add(tokenAssociate(OWNER, FT, NFT));
         // The contract associates itself with the tokens it sends
         ops.add(doingContextual(spec -> allRunFor(
-                spec, associate(FT), associate(NFT), associate(FT_AUTO_1), associate(FT_AUTO_2), associate(NFT_AUTO))));
+                spec,
+                associate(FT),
+                associate(NFT),
+                associate(FT_AUTO_1),
+                associate(FT_AUTO_2),
+                associate(NFT_AUTO),
+                associate(FT_FEE),
+                associate(NFT_FEE))));
         ops.add(cryptoTransfer(
                 movingHbar(10 * ONE_HBAR).between(TREASURY, HTS_CONTRACT),
                 moving(5_000, FT).between(TREASURY, HTS_CONTRACT),
@@ -150,7 +182,9 @@ public class HtsTransferGasBaselineTest {
                 moving(1_000, FT_AUTO_2).between(TREASURY, HTS_CONTRACT),
                 movingUnique(NFT, 1L, 2L, 4L).between(TREASURY, HTS_CONTRACT),
                 movingUnique(NFT, 3L).between(TREASURY, OWNER),
-                movingUnique(NFT_AUTO, 1L).between(TREASURY, HTS_CONTRACT)));
+                movingUnique(NFT_AUTO, 1L).between(TREASURY, HTS_CONTRACT),
+                moving(1_000, FT_FEE).between(TREASURY, HTS_CONTRACT),
+                movingUnique(NFT_FEE, 1L).between(TREASURY, HTS_CONTRACT)));
         // The contract can spend the tokens of the owner
         ops.add(cryptoApproveAllowance()
                 .payingWith(OWNER)
@@ -261,7 +295,30 @@ public class HtsTransferGasBaselineTest {
                     "erc721-transfer-from-auto-association",
                     "erc721TransferFromCall",
                     () -> new Object[] {nftAuto, contract, autoReceiver3, BigInteger.ONE},
-                    new long[] {28500, 755000, ENOUGH_GAS}));
+                    new long[] {28500, 755000, ENOUGH_GAS}),
+            new TransferCall(
+                    "transfer-token-custom-fees",
+                    "transferTokenCall",
+                    () -> new Object[] {ftFee, contract, receiver, 5L},
+                    new long[] {55500, ENOUGH_GAS}),
+            new TransferCall(
+                    "transfer-nft-custom-fees",
+                    "transferNFTCall",
+                    () -> new Object[] {nftFee, contract, receiver, 1L},
+                    new long[] {54000, ENOUGH_GAS}),
+            new TransferCall(
+                    "crypto-transfer-v2-lazy-creation",
+                    "cryptoTransferV2Call",
+                    () -> new Object[] {
+                        Tuple.singleton(new Tuple[] {accountAmountV2(contract, -1), accountAmountV2(NEW_ACCOUNT_1, 1)}),
+                        new Tuple[0]
+                    },
+                    new long[] {746000, ENOUGH_GAS}),
+            new TransferCall(
+                    "transfer-token-lazy-creation",
+                    "transferTokenCall",
+                    () -> new Object[] {ft, contract, NEW_ACCOUNT_2, 5L},
+                    new long[] {1450000, ENOUGH_GAS}));
 
     static SpecOperation call(final TransferCall call, final String txn, final long gas) {
         return doingContextual(spec -> allRunFor(
