@@ -26,14 +26,14 @@ import java.lang.management.ManagementFactory;
  * replay the measured inputs and drain the pipeline
  * record(latency)                 once for every value that arrived
  * stopMeasurement()               reads the allocated bytes of all threads and the number of garbage collections again
- * keepMeasurement()               if the pipeline kept up
+ * processUnsaturatedMeasurement() if the pipeline kept up
  * discardSaturatedMeasurement()   if it did not
  * </pre>
  *
- * <p>Every stopped measurement ends with {@code keepMeasurement()} or {@code discardSaturatedMeasurement()}. Stopping
- * and the decision are separate calls, because the check whether the pipeline kept up allocates, and that allocation
- * must not count. The decision also clears the latencies for the next measurement, so that {@code startMeasurement()}
- * does no work that would delay the first measured input.
+ * <p>Every stopped measurement ends with {@code processUnsaturatedMeasurement()} or
+ * {@code discardSaturatedMeasurement()}. Stopping and the decision are separate calls, because the check whether the
+ * pipeline kept up allocates, and that allocation must not count. The decision also clears the latencies for the next
+ * measurement, so that {@code startMeasurement()} does no work that would delay the first measured input.
  *
  * <p>A discarded measurement's latencies and allocation are dropped, and the profiler counts its invocation as
  * discarded; JMH still includes the invocation in its primary score. A discard is not an error: the next invocation
@@ -117,7 +117,7 @@ public final class PipelineRecorder {
         }
         if (state == State.STOPPED) {
             throw new IllegalStateException("The latest measurement was neither kept nor discarded; call"
-                    + " keepMeasurement() or discardSaturatedMeasurement()");
+                    + " processUnsaturatedMeasurement() or discardSaturatedMeasurement()");
         }
         state = State.RUNNING;
         gcCountAtStart = GarbageCollections.count();
