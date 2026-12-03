@@ -31,6 +31,54 @@ interface IHtsApproveNft {
     function approveNFT(address token, address approved, uint256 serialNumber) external returns (int64 responseCode);
 }
 
+// The classic transfers with an allowance, and the cryptoTransfer with hbar, are not in IHederaTokenService (or have
+// other types there), but the HTS system contract implements them
+interface IHtsTransfers {
+    struct AccountAmount {
+        address accountID;
+        int64 amount;
+        bool isApproval;
+    }
+
+    struct TransferList {
+        AccountAmount[] transfers;
+    }
+
+    struct NftTransfer {
+        address senderAccountID;
+        address receiverAccountID;
+        int64 serialNumber;
+        bool isApproval;
+    }
+
+    struct TokenTransferList {
+        address token;
+        AccountAmount[] transfers;
+        NftTransfer[] nftTransfers;
+    }
+
+    function cryptoTransfer(TransferList memory transferList, TokenTransferList[] memory tokenTransfers)
+        external
+        returns (int64 responseCode);
+
+    function transferFrom(address token, address from, address to, uint256 amount)
+        external
+        returns (int64 responseCode);
+
+    function transferFromNFT(address token, address from, address to, uint256 serialNumber)
+        external
+        returns (int64 responseCode);
+}
+
+interface IErc20Transfers {
+    function transfer(address to, uint256 amount) external returns (bool);
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
+}
+
+interface IErc721Transfers {
+    function transferFrom(address from, address to, uint256 tokenId) external;
+}
+
 interface IErc20Approvals {
     function approve(address spender, uint256 amount) external returns (bool);
 }
@@ -295,5 +343,79 @@ contract HtsGasBaselineContract {
         returns (int64 responseCode)
     {
         return HTS.updateTokenKeys(token, keys);
+    }
+
+    // Transfers, called at the address of the HTS system contract (0x167)
+
+    function cryptoTransferCall(IHederaTokenService.TokenTransferList[] memory tokenTransfers)
+        external
+        returns (int64 responseCode)
+    {
+        return HTS.cryptoTransfer(tokenTransfers);
+    }
+
+    function cryptoTransferV2Call(
+        IHtsTransfers.TransferList memory transferList,
+        IHtsTransfers.TokenTransferList[] memory tokenTransfers
+    ) external returns (int64 responseCode) {
+        return IHtsTransfers(address(HTS)).cryptoTransfer(transferList, tokenTransfers);
+    }
+
+    function transferTokensCall(address token, address[] memory accountIds, int64[] memory amounts)
+        external
+        returns (int64 responseCode)
+    {
+        return HTS.transferTokens(token, accountIds, amounts);
+    }
+
+    function transferTokenCall(address token, address sender, address recipient, int64 amount)
+        external
+        returns (int64 responseCode)
+    {
+        return HTS.transferToken(token, sender, recipient, amount);
+    }
+
+    function transferNFTsCall(
+        address token,
+        address[] memory senders,
+        address[] memory receivers,
+        int64[] memory serialNumbers
+    ) external returns (int64 responseCode) {
+        return HTS.transferNFTs(token, senders, receivers, serialNumbers);
+    }
+
+    function transferNFTCall(address token, address sender, address recipient, int64 serialNumber)
+        external
+        returns (int64 responseCode)
+    {
+        return HTS.transferNFT(token, sender, recipient, serialNumber);
+    }
+
+    function transferFromCall(address token, address from, address to, uint256 amount)
+        external
+        returns (int64 responseCode)
+    {
+        return IHtsTransfers(address(HTS)).transferFrom(token, from, to, amount);
+    }
+
+    function transferFromNFTCall(address token, address from, address to, uint256 serialNumber)
+        external
+        returns (int64 responseCode)
+    {
+        return IHtsTransfers(address(HTS)).transferFromNFT(token, from, to, serialNumber);
+    }
+
+    // ERC-20 and ERC-721 transfers, called at the address of the token
+
+    function erc20TransferCall(address token, address to, uint256 amount) external returns (bool) {
+        return IErc20Transfers(token).transfer(to, amount);
+    }
+
+    function erc20TransferFromCall(address token, address from, address to, uint256 amount) external returns (bool) {
+        return IErc20Transfers(token).transferFrom(from, to, amount);
+    }
+
+    function erc721TransferFromCall(address token, address from, address to, uint256 tokenId) external {
+        IErc721Transfers(token).transferFrom(from, to, tokenId);
     }
 }
