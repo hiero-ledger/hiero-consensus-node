@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.state.nexus.DefaultLatestCompleteStateNexus;
 import org.hiero.consensus.state.nexus.LockFreeStateNexus;
 import org.hiero.consensus.state.nexus.SignedStateNexus;
@@ -54,7 +54,7 @@ class SignedStateNexusTest {
                 new RandomSignedStateGenerator().setRound(round).build().reserve("test");
 
         assertNull(nexus.getState("reason"), "Should be null when initialized");
-        assertEquals(ConsensusConstants.ROUND_UNDEFINED, nexus.getRound(), "Should be undefined when initialized");
+        assertEquals(ConsensusLayerConstants.ROUND_UNDEFINED, nexus.getRound(), "Should be undefined when initialized");
         nexus.setState(original);
 
         try (final ReservedSignedState get = nexus.getState("reason")) {
@@ -69,7 +69,7 @@ class SignedStateNexusTest {
 
         nexus.clear();
         assertNull(nexus.getState("reason"));
-        assertEquals(ConsensusConstants.ROUND_UNDEFINED, nexus.getRound(), "Should be undefined when cleared");
+        assertEquals(ConsensusLayerConstants.ROUND_UNDEFINED, nexus.getRound(), "Should be undefined when cleared");
     }
 
     @ParameterizedTest

@@ -20,7 +20,7 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.concurrent.framework.config.CompositeThreadNameProvider;
 import org.hiero.base.concurrent.framework.config.ThreadConfiguration;
 import org.hiero.base.concurrent.manager.AdHocThreadManager;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
+import org.hiero.consensus.AdapterBuildingBlocks;
 import org.hiero.consensus.main.model.NodeId;
 
 /**
@@ -52,7 +52,7 @@ public class DefaultReconnectModule implements ReconnectModule {
             @NonNull final Configuration configuration,
             @NonNull final Time time,
             @NonNull final Roster activeRoster,
-            @NonNull final ConsensusLayerBuildingBlocks buildingBlocks,
+            @NonNull final AdapterBuildingBlocks buildingBlocks,
             @NonNull final Platform platform,
             @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager,
             @NonNull final ConsensusStateEventHandler consensusStateEventHandler,

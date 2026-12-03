@@ -10,7 +10,7 @@ import com.swirlds.state.StateLifecycleManager;
 import com.swirlds.state.merkle.VirtualMapState;
 import com.swirlds.virtualmap.VirtualMap;
 import edu.umd.cs.findbugs.annotations.NonNull;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
+import org.hiero.consensus.AdapterBuildingBlocks;
 import org.hiero.consensus.main.model.NodeId;
 
 /**
@@ -36,7 +36,7 @@ public interface ReconnectModule {
             @NonNull Configuration configuration,
             @NonNull Time time,
             @NonNull Roster activeRoster,
-            @NonNull ConsensusLayerBuildingBlocks buildingBlocks,
+            @NonNull AdapterBuildingBlocks buildingBlocks,
             @NonNull Platform platform,
             @NonNull StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager,
             @NonNull ConsensusStateEventHandler consensusStateEventHandler,
