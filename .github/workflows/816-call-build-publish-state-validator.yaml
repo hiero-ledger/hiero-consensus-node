@@ -99,10 +99,17 @@ jobs:
           fi
 
           DEST_NAME="hedera-state-validator-${MAJOR_MINOR}.jar"
+          # A release version is also published under its full version, so a later build of the
+          # same major.minor doesn't replace it. A SNAPSHOT build is published under major.minor only.
+          VERSIONED_DEST_NAME=""
+          if [[ "${FULL_VER}" != *-SNAPSHOT ]]; then
+            VERSIONED_DEST_NAME="hedera-state-validator-${FULL_VER}.jar"
+          fi
           echo "full_ver=${FULL_VER}" >> "${GITHUB_OUTPUT}"
           echo "major_minor=${MAJOR_MINOR}" >> "${GITHUB_OUTPUT}"
           echo "jar_path=${JAR_PATH}" >> "${GITHUB_OUTPUT}"
           echo "dest_name=${DEST_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "versioned_dest_name=${VERSIONED_DEST_NAME}" >> "${GITHUB_OUTPUT}"
 
       - name: Authenticate to Google Cloud
         id: gcloud-auth
@@ -128,6 +135,7 @@ jobs:
         env:
           SRC: ${{ steps.version-and-artifact.outputs.jar_path }}
           DEST_NAME: ${{ steps.version-and-artifact.outputs.dest_name }}
+          VERSIONED_DEST_NAME: ${{ steps.version-and-artifact.outputs.versioned_dest_name }}
           BUCKET_PATH: "gs://hedera-ci-ephemeral-artifacts/hedera/hedera-state-validator"
         run: |
           set -euo pipefail
@@ -135,6 +143,12 @@ jobs:
           echo "Destination: ${BUCKET_PATH}/${DEST_NAME}"
           gsutil -m cp "${SRC}" "${BUCKET_PATH}/${DEST_NAME}"
           echo "gcs_uri=${BUCKET_PATH}/${DEST_NAME}" >> "${GITHUB_OUTPUT}"
+
+          if [[ -n "${VERSIONED_DEST_NAME}" ]]; then
+            echo "Destination: ${BUCKET_PATH}/${VERSIONED_DEST_NAME}"
+            gsutil -m cp "${SRC}" "${BUCKET_PATH}/${VERSIONED_DEST_NAME}"
+            echo "gcs_versioned_uri=${BUCKET_PATH}/${VERSIONED_DEST_NAME}" >> "${GITHUB_OUTPUT}"
+          fi
 
       - name: Summary
         run: |
@@ -146,4 +160,7 @@ jobs:
             echo "GCS URI: Publication skipped due to dry-run mode." >> "${GITHUB_STEP_SUMMARY}"
           else
             echo "GCS URI: ${{ steps.upload.outputs.gcs_uri }}" >> "${GITHUB_STEP_SUMMARY}"
+            if [[ -n "${{ steps.upload.outputs.gcs_versioned_uri }}" ]]; then
+              echo "Versioned GCS URI: ${{ steps.upload.outputs.gcs_versioned_uri }}" >> "${GITHUB_STEP_SUMMARY}"
+            fi
           fi
