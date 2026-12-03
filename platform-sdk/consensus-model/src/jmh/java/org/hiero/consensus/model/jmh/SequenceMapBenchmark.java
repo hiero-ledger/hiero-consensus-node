@@ -4,13 +4,13 @@ package org.hiero.consensus.model.jmh;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import org.hiero.base.sequence.map.SequenceMap;
+import org.hiero.base.sequence.map.StandardSequenceMap;
 import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
 import org.hiero.consensus.benchmark.tools.histogram.LatencyRecorder;
 import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.sequence.map.SequenceMap;
-import org.hiero.consensus.model.sequence.map.StandardSequenceMap;
 import org.hiero.otter.fixtures.falcon.recording.FalconRecorder;
 import org.hiero.otter.fixtures.falcon.recording.Recording;
 import org.hiero.otter.fixtures.falcon.recording.RecordingSpec;
@@ -222,7 +222,7 @@ public class SequenceMapBenchmark {
      */
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
-        // Disabled until changes in network simulation are done
+        // Disabled until the work on the simulated network is done, then pin the expected values again
         //        final Result actual = new Result(foundParents, map.getSize(), map.getFirstSequenceNumberInWindow());
         //        final Result expected = expectedResult();
         //        if (!actual.equals(expected)) {

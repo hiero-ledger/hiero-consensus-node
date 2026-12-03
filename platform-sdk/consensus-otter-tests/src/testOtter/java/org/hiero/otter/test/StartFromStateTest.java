@@ -25,6 +25,7 @@ import org.hiero.consensus.event.creator.config.EventCreationConfig_;
 import org.hiero.consensus.fakes.crypto.DetRandomProvider;
 import org.hiero.consensus.fakes.crypto.KeysAndCertsGenerator;
 import org.hiero.consensus.state.saved.SavedStateMetadata;
+import org.hiero.consensus.test.fixtures.WeightGenerators;
 import org.hiero.otter.fixtures.Network;
 import org.hiero.otter.fixtures.Node;
 import org.hiero.otter.fixtures.OtterTest;
@@ -83,6 +84,8 @@ public class StartFromStateTest {
                 .haveConsistentRounds();
         assertContinuouslyThat(network.newReconnectResults()).doNotAttemptToReconnect();
 
+        // We do not require realistic weights to test the migration path, and it causes problems in a 3 node network
+        network.weightGenerator(WeightGenerators.BALANCED);
         network.start();
 
         final long highestRound = network.newConsensusResults().results().stream()
