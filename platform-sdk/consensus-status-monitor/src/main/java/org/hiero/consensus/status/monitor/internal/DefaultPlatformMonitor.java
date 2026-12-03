@@ -81,6 +81,11 @@ public class DefaultPlatformMonitor implements PlatformMonitor {
 
     /**
      * {@inheritDoc}
+     *
+     * <p>Only a self event created in the current runtime demonstrates event-creation liveness
+     * and triggers the {@code CHECKING} &rarr; {@code ACTIVE} transition. Self events reaching
+     * consensus only via replay from local storage or via gossip are not sufficient on their
+     * own; {@link UptimeTracker#trackRound(ConsensusRound)} does not report them.
      */
     @Override
     public PlatformStatus consensusRound(@NonNull final ConsensusRound round) {
