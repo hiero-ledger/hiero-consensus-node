@@ -33,6 +33,8 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
@@ -64,6 +66,11 @@ public class HtsSupplyAndApprovalGasBaselineTest {
     private static final String NFT_TO_BURN = "htsDispatchNftToBurn";
     private static final String FT_TO_ASSOCIATE = "htsDispatchFtToAssociate";
     private static final String FT_TO_DISSOCIATE = "htsDispatchFtToDissociate";
+
+    // The tokens that the associations of many tokens and the HRC-719 associations change, one set for each function
+    private static final List<String> ASSOCIATION_KEYS = List.of(
+            "associateMany1", "associateMany2", "dissociateMany1", "dissociateMany2", "hrcAssociate", "hrcDissociate");
+    private static final Map<String, Address> ASSOCIATION_TOKENS = new ConcurrentHashMap<>();
 
     private static volatile Address contract;
     private static volatile Address spender;
@@ -118,6 +125,11 @@ public class HtsSupplyAndApprovalGasBaselineTest {
                 .adminKey(ADMIN_KEY)
                 .supplyKey(SUPPLY_KEY)
                 .exposingAddressTo(address -> nftToBurn = address));
+        for (final var key : ASSOCIATION_KEYS) {
+            ops.add(tokenCreate("htsDispatchFt-" + key)
+                    .treasury(TREASURY)
+                    .exposingAddressTo(address -> ASSOCIATION_TOKENS.put(key, address)));
+        }
         ops.add(tokenCreate(FT_TO_ASSOCIATE).treasury(TREASURY).exposingAddressTo(address -> ftToAssociate = address));
         ops.add(tokenCreate(FT_TO_DISSOCIATE)
                 .treasury(TREASURY)
@@ -144,6 +156,9 @@ public class HtsSupplyAndApprovalGasBaselineTest {
                 associate(contract, ft),
                 associate(contract, nft),
                 associate(contract, ftToDissociate),
+                associate(contract, ASSOCIATION_TOKENS.get("dissociateMany1")),
+                associate(contract, ASSOCIATION_TOKENS.get("dissociateMany2")),
+                associate(contract, ASSOCIATION_TOKENS.get("hrcDissociate")),
                 cryptoTransfer(movingUnique(NFT, 3L).between(TREASURY, HTS_CONTRACT)))));
         lifecycle.doAdhoc(ops.toArray(SpecOperation[]::new));
     }
@@ -311,5 +326,59 @@ public class HtsSupplyAndApprovalGasBaselineTest {
                         () -> new Object[] {nft, spender, false},
                         743000,
                         Mask.LOGS))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> associateTokens() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "associate-tokens",
+                        "associateTokensCall",
+                        () -> new Object[] {
+                            contract,
+                            new Address[] {
+                                ASSOCIATION_TOKENS.get("associateMany1"), ASSOCIATION_TOKENS.get("associateMany2")
+                            }
+                        },
+                        1456000))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> dissociateTokens() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "dissociate-tokens",
+                        "dissociateTokensCall",
+                        () -> new Object[] {
+                            contract,
+                            new Address[] {
+                                ASSOCIATION_TOKENS.get("dissociateMany1"), ASSOCIATION_TOKENS.get("dissociateMany2")
+                            }
+                        },
+                        1456000))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> hrc719Associate() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "hrc719-associate",
+                        "hrc719AssociateCall",
+                        () -> new Object[] {ASSOCIATION_TOKENS.get("hrcAssociate")},
+                        742000))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> hrc719Dissociate() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new DispatchCall(
+                        "hrc719-dissociate",
+                        "hrc719DissociateCall",
+                        () -> new Object[] {ASSOCIATION_TOKENS.get("hrcDissociate")},
+                        744000))));
     }
 }

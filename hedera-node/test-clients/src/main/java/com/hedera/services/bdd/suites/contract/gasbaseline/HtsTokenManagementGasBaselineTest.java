@@ -77,6 +77,7 @@ public class HtsTokenManagementGasBaselineTest {
     private static final String PAUSE_KEY = "htsAdminPauseKey";
     private static final String WIPE_KEY = "htsAdminWipeKey";
     private static final String SUPPLY_KEY = "htsAdminSupplyKey";
+    private static final String FEE_SCHEDULE_KEY = "htsAdminFeeScheduleKey";
     // The state of the account and of the token (frozen, KYC granted, paused, the supply) is what these functions
     // change, so each of them has a fungible token of its own, in the state it needs
     private static final List<String> FT_KEYS =
@@ -84,6 +85,8 @@ public class HtsTokenManagementGasBaselineTest {
     private static final String NFT = "htsAdminNft";
     private static final String FT_TO_DELETE = "htsAdminFtToDelete";
     private static final String FT_TO_UPDATE = "htsAdminFtToUpdate";
+    private static final String FT_WITH_FEES = "htsAdminFtWithFees";
+    private static final String NFT_WITH_FEES = "htsAdminNftWithFees";
     private static final Address ZERO_ADDRESS = asHeadlongAddress(new byte[20]);
 
     private static volatile Address account;
@@ -91,6 +94,9 @@ public class HtsTokenManagementGasBaselineTest {
     private static volatile Address nft;
     private static volatile Address ftToDelete;
     private static volatile Address ftToUpdate;
+    private static volatile Address ftWithFees;
+    private static volatile Address nftWithFees;
+    private static volatile Address treasury;
     private static volatile Address contract;
 
     @BeforeAll
@@ -98,7 +104,9 @@ public class HtsTokenManagementGasBaselineTest {
         final var ops = new ArrayList<SpecOperation>();
         ops.add(uploadInitCode(HTS_CONTRACT));
         ops.add(contractCreate(HTS_CONTRACT).gas(5_000_000L).exposingAddressTo(address -> contract = address));
-        ops.add(cryptoCreate(TREASURY).balance(ONE_HUNDRED_HBARS));
+        ops.add(cryptoCreate(TREASURY)
+                .balance(ONE_HUNDRED_HBARS)
+                .exposingCreatedIdTo(id -> treasury = idAsHeadlongAddress(id)));
         ops.add(cryptoCreate(ACCOUNT)
                 .balance(ONE_HUNDRED_HBARS)
                 .exposingCreatedIdTo(id -> account = idAsHeadlongAddress(id)));
@@ -107,7 +115,8 @@ public class HtsTokenManagementGasBaselineTest {
         // key that either a regular key or the contract can sign
         ops.add(newKeyNamed(CONTRACT_OR_ADMIN_KEY)
                 .shape(threshOf(1, SIMPLE, CONTRACT).signedWith(sigs(ON, HTS_CONTRACT))));
-        for (final var key : List.of(ADMIN_KEY, FREEZE_KEY, KYC_KEY, PAUSE_KEY, WIPE_KEY, SUPPLY_KEY)) {
+        for (final var key :
+                List.of(ADMIN_KEY, FREEZE_KEY, KYC_KEY, PAUSE_KEY, WIPE_KEY, SUPPLY_KEY, FEE_SCHEDULE_KEY)) {
             ops.add(newKeyNamed(key));
         }
         for (final var key : FT_KEYS) {
@@ -129,6 +138,21 @@ public class HtsTokenManagementGasBaselineTest {
                 .wipeKey(WIPE_KEY)
                 .supplyKey(SUPPLY_KEY)
                 .exposingAddressTo(address -> nft = address));
+        // The tokens whose custom fees are updated; the fee schedule key is a regular key while they are created
+        ops.add(tokenCreate(FT_WITH_FEES)
+                .treasury(TREASURY)
+                .initialSupply(1_000)
+                .adminKey(ADMIN_KEY)
+                .feeScheduleKey(FEE_SCHEDULE_KEY)
+                .exposingAddressTo(address -> ftWithFees = address));
+        ops.add(tokenCreate(NFT_WITH_FEES)
+                .tokenType(TokenType.NON_FUNGIBLE_UNIQUE)
+                .treasury(TREASURY)
+                .initialSupply(0)
+                .adminKey(ADMIN_KEY)
+                .supplyKey(SUPPLY_KEY)
+                .feeScheduleKey(FEE_SCHEDULE_KEY)
+                .exposingAddressTo(address -> nftWithFees = address));
         ops.add(tokenCreate(FT_TO_DELETE)
                 .treasury(TREASURY)
                 .adminKey(ADMIN_KEY)
@@ -167,6 +191,8 @@ public class HtsTokenManagementGasBaselineTest {
             }
         }
         ops.add(tokenUpdate(NFT).wipeKey(CONTRACT_KEY).signedByPayerAnd(ADMIN_KEY));
+        ops.add(tokenUpdate(FT_WITH_FEES).feeScheduleKey(CONTRACT_KEY).signedByPayerAnd(ADMIN_KEY));
+        ops.add(tokenUpdate(NFT_WITH_FEES).feeScheduleKey(CONTRACT_KEY).signedByPayerAnd(ADMIN_KEY));
         ops.add(tokenUpdate(FT_TO_DELETE)
                 .adminKey(CONTRACT_OR_ADMIN_KEY)
                 .signedByPayerAnd(ADMIN_KEY, CONTRACT_OR_ADMIN_KEY));
@@ -324,5 +350,40 @@ public class HtsTokenManagementGasBaselineTest {
                             }
                         },
                         43500))));
+    }
+
+    /** A fixed fee of 1 tinybar, in the format of the update of custom fees (the amounts are int64). */
+    private static Tuple fixedHbarFee() {
+        return Tuple.from(1L, ZERO_ADDRESS, true, false, treasury);
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> updateFungibleTokenCustomFees() {
+        return hapiTest(withOps(
+                List.of(),
+                HtsSupplyAndApprovalGasBaselineTest.sweeps(new DispatchCall(
+                        "update-fungible-token-custom-fees",
+                        "updateFungibleTokenCustomFeesCall",
+                        () -> new Object[] {
+                            ftWithFees,
+                            new Tuple[] {fixedHbarFee()},
+                            new Tuple[] {Tuple.from(1L, 100L, 1L, 10L, false, treasury)}
+                        },
+                        45000))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> updateNonFungibleTokenCustomFees() {
+        return hapiTest(withOps(
+                List.of(),
+                HtsSupplyAndApprovalGasBaselineTest.sweeps(new DispatchCall(
+                        "update-non-fungible-token-custom-fees",
+                        "updateNonFungibleTokenCustomFeesCall",
+                        () -> new Object[] {
+                            nftWithFees,
+                            new Tuple[] {fixedHbarFee()},
+                            new Tuple[] {Tuple.from(1L, 10L, 0L, ZERO_ADDRESS, false, treasury)}
+                        },
+                        45500))));
     }
 }

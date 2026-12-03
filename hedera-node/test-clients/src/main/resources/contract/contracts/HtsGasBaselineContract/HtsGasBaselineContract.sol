@@ -24,6 +24,52 @@ interface IErc721Views {
 
 interface IHrc719 {
     function isAssociated() external returns (bool);
+    function associate() external returns (int64 responseCode);
+    function dissociate() external returns (int64 responseCode);
+}
+
+// The classic allowance functions take the serial number of an NFT as a uint256, unlike IHederaTokenService, which the
+// HTS system contract implements
+interface IHtsAllowances {
+    function getApproved(address token, uint256 serialNumber) external returns (int64 responseCode, address approved);
+}
+
+// The functions that update the custom fees of a token. Their fees have int64 fields, unlike the fees of
+// IHederaTokenService
+interface IHtsFeeUpdates {
+    struct FixedFee {
+        int64 amount;
+        address tokenId;
+        bool useHbarsForPayment;
+        bool useCurrentTokenForPayment;
+        address feeCollector;
+    }
+
+    struct FractionalFee {
+        int64 numerator;
+        int64 denominator;
+        int64 minimumAmount;
+        int64 maximumAmount;
+        bool netOfTransfers;
+        address feeCollector;
+    }
+
+    struct RoyaltyFee {
+        int64 numerator;
+        int64 denominator;
+        int64 amount;
+        address tokenId;
+        bool useHbarsForPayment;
+        address feeCollector;
+    }
+
+    function updateFungibleTokenCustomFees(address token, FixedFee[] memory fixedFees, FractionalFee[] memory fractionalFees)
+        external
+        returns (int64 responseCode);
+
+    function updateNonFungibleTokenCustomFees(address token, FixedFee[] memory fixedFees, RoyaltyFee[] memory royaltyFees)
+        external
+        returns (int64 responseCode);
 }
 
 // The HTS system contract implements approveNFT with a uint256 serial number, unlike IHederaTokenService
@@ -144,6 +190,27 @@ contract HtsGasBaselineContract {
 
     function isKycCall(address token, address account) external returns (int64 responseCode, bool kycGranted) {
         return HTS.isKyc(token, account);
+    }
+
+    function allowanceCall(address token, address owner, address spender)
+        external
+        returns (int64 responseCode, uint256 amount)
+    {
+        return HTS.allowance(token, owner, spender);
+    }
+
+    function getApprovedCall(address token, uint256 serialNumber)
+        external
+        returns (int64 responseCode, address approved)
+    {
+        return IHtsAllowances(address(0x167)).getApproved(token, serialNumber);
+    }
+
+    function isApprovedForAllCall(address token, address owner, address operator)
+        external
+        returns (int64 responseCode, bool approved)
+    {
+        return HTS.isApprovedForAll(token, owner, operator);
     }
 
     function getTokenCustomFeesCall(address token)
@@ -288,6 +355,38 @@ contract HtsGasBaselineContract {
 
     function dissociateTokenCall(address account, address token) external returns (int64 responseCode) {
         return HTS.dissociateToken(account, token);
+    }
+
+    function associateTokensCall(address account, address[] memory tokens) external returns (int64 responseCode) {
+        return HTS.associateTokens(account, tokens);
+    }
+
+    function dissociateTokensCall(address account, address[] memory tokens) external returns (int64 responseCode) {
+        return HTS.dissociateTokens(account, tokens);
+    }
+
+    function hrc719AssociateCall(address token) external returns (int64 responseCode) {
+        return IHrc719(token).associate();
+    }
+
+    function hrc719DissociateCall(address token) external returns (int64 responseCode) {
+        return IHrc719(token).dissociate();
+    }
+
+    function updateFungibleTokenCustomFeesCall(
+        address token,
+        IHtsFeeUpdates.FixedFee[] memory fixedFees,
+        IHtsFeeUpdates.FractionalFee[] memory fractionalFees
+    ) external returns (int64 responseCode) {
+        return IHtsFeeUpdates(address(0x167)).updateFungibleTokenCustomFees(token, fixedFees, fractionalFees);
+    }
+
+    function updateNonFungibleTokenCustomFeesCall(
+        address token,
+        IHtsFeeUpdates.FixedFee[] memory fixedFees,
+        IHtsFeeUpdates.RoyaltyFee[] memory royaltyFees
+    ) external returns (int64 responseCode) {
+        return IHtsFeeUpdates(address(0x167)).updateNonFungibleTokenCustomFees(token, fixedFees, royaltyFees);
     }
 
     function approveCall(address token, address spender, uint256 amount) external returns (int64 responseCode) {

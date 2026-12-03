@@ -163,7 +163,7 @@ public class HtsViewGasBaselineTest {
     final Stream<DynamicTest> isKyc() {
         return hapiTest(withOps(
                 List.of(),
-                sweeps(new ViewCall("is-kyc", HTS_CONTRACT, "isKycCall", () -> new Object[] {ft, owner}, 26000))));
+                sweeps(new ViewCall("is-kyc", HTS_CONTRACT, "isKycCall", () -> new Object[] {ft, owner}, 26250))));
     }
 
     @HapiTest
@@ -397,5 +397,38 @@ public class HtsViewGasBaselineTest {
                         "hrc719IsAssociatedCall",
                         () -> new Object[] {ft},
                         28250))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> allowance() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "allowance", HTS_CONTRACT, "allowanceCall", () -> new Object[] {ft, owner, spender}, 26750))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> getApproved() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "get-approved",
+                        HTS_CONTRACT,
+                        "getApprovedCall",
+                        () -> new Object[] {nft, BigInteger.ONE},
+                        26750,
+                        Mask.OUTPUT))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> isApprovedForAll() {
+        return hapiTest(withOps(
+                List.of(),
+                sweeps(new ViewCall(
+                        "is-approved-for-all",
+                        HTS_CONTRACT,
+                        "isApprovedForAllCall",
+                        () -> new Object[] {nft, owner, operator},
+                        25750))));
     }
 }

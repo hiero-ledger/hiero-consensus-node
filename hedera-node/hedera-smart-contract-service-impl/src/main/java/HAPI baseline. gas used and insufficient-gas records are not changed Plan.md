@@ -83,6 +83,12 @@ A table that maps every function in the ADR's Per Function Details to its test. 
   - **Shape:** the same as in 3b (parent `CONTRACT_REVERT_EXECUTED`, child `INSUFFICIENT_GAS`). Child `gasUsed` is 15,284, except `rejectTokens` (26,551) and the redirects (1,200 for `name()`, 705,424 for `approve`). They need 41,000 to 56,000 gas, the redirect of `approve` 744,000, and the redirect of `name()` 28,500, which has a `REVERTED_SUCCESS` child just below that, as the views do.
   - **Wrapper:** `redirectForToken` returns the result of the redirected call as it is, not the `(responseCode, result)` of the interface, so the wrapper calls it with a low-level call.
   - **Not covered:** the `0x16c` variants, and the airdrops that need more than one pending record.
+- **3f. The `0x167` functions left out of 3a to 3e (9 functions, 18 baselines):**
+  - **Classic views** (in `HtsViewGasBaselineTest`): `allowance(token,owner,spender)`, `getApproved(token,serial)` and `isApprovedForAll(token,owner,operator)`. The serial of `getApproved` is a `uint256` in the system contract (not `int64` as in `IHederaTokenService.sol`), so the wrapper uses a local interface. The usual shape of the views.
+  - **Associations** (in `HtsSupplyAndApprovalGasBaselineTest`): `associateTokens` and `dissociateTokens` (two tokens each, so the child `gasUsed` is 1,409,649; they need 1,458,000 gas) and HRC-719 `associate()` and `dissociate()` at the address of the token (child `gasUsed` 705,424; they need about 744,000 and 746,000). Each function has tokens of its own.
+  - **Custom fees** (in `HtsTokenManagementGasBaselineTest`): `updateFungibleTokenCustomFees` and `updateNonFungibleTokenCustomFees` (child `gasUsed` 15,284; they need about 45,500 and 46,000). The wrapper is the fee schedule key; their fees have `int64` fields, so the wrapper uses a local interface.
+  - **Not covered:** `updateNFTsMetadata` (it exists only at `0x16c`), the other `0x16c` variants, and the V2 and V3 selectors.
+  - **Wrapper:** adding functions to the wrapper changes the gas of its own selector dispatch, which moved the window of `isKyc` (its insufficient limit went from 26,000 to 26,250, and its baseline was re-recorded). Re-run all the baseline classes after a change of the wrapper.
 
 ### 4. Other contracts
 
