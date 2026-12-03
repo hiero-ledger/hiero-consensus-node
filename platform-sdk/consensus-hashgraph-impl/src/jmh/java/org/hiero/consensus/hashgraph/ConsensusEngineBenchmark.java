@@ -229,21 +229,15 @@ public class ConsensusEngineBenchmark {
      */
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
-        // disabled for now (2026-11-10), as it requires re-pinning after major network changes are done
-        /*
-        if (decidedRounds != expectedRounds
-                || preConsensusEvents != NUMBER_OF_EVENTS
-                || staleEvents != expectedStaleEvents) {
+        if (preConsensusEvents != NUMBER_OF_EVENTS) {
             throw new IllegalStateException(
-                    ("Expected %d consensus rounds, %d pre-consensus events, and %d stale events,"
-                                    + " but got %d, %d, and %d")
-                            .formatted(
-                                    expectedRounds,
-                                    NUMBER_OF_EVENTS,
-                                    expectedStaleEvents,
-                                    decidedRounds,
-                                    preConsensusEvents,
-                                    staleEvents));
+                    "Expected %d pre-consensus events, but got %d".formatted(NUMBER_OF_EVENTS, preConsensusEvents));
+        }
+        // Disabled until the work on the simulated network is done, then pin the expected values again
+        /*
+        if (decidedRounds != expectedRounds || staleEvents != expectedStaleEvents) {
+            throw new IllegalStateException("Expected %d consensus rounds and %d stale events, but got %d and %d"
+                    .formatted(expectedRounds, expectedStaleEvents, decidedRounds, staleEvents));
         }
          */
         events = null;

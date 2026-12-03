@@ -9,13 +9,13 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
+import org.hiero.base.sequence.map.SequenceMap;
+import org.hiero.base.sequence.map.StandardSequenceMap;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.roster.RosterWrapper;
-import org.hiero.consensus.model.sequence.map.SequenceMap;
-import org.hiero.consensus.model.sequence.map.StandardSequenceMap;
 
 /**
  * Recognizes events that have already been submitted to the simulated network, and keeps a {@link TrackedEvent} of each
@@ -36,9 +36,9 @@ import org.hiero.consensus.model.sequence.map.StandardSequenceMap;
  * <p>One {@link TrackedEvent} is kept per descriptor and signature, with the nodes that have submitted it recorded as
  * its holders, in a bit set indexed by rank, which is the index of the node in the roster.
  *
- * <p>This is the lookup half of {@link TrackedEvents}, which owns it: it finds the tracked event of a submission by
- * descriptor and signature. The other half, the tracked events in the order they were first submitted, is kept by
- * {@link TrackedEvents} itself. Nothing outside {@link TrackedEvents} uses this class.
+ * <p>This is the lookup half of {@link TrackedEvents}, which owns it: it finds the tracked event of a submission or of
+ * a copy in flight by descriptor and signature. The other half, the tracked events in the order they were first
+ * submitted, is kept by {@link TrackedEvents} itself. Nothing outside {@link TrackedEvents} uses this class.
  *
  * <p>This class is not safe to use from more than one thread. It is only used from the single-threaded phase of a
  * tick, after the nodes that submit events have stopped running.
@@ -67,7 +67,7 @@ final class EventDeduplicator {
      */
     private final SequenceMap<EventDescriptorWrapper, List<TrackedEvent>> trackedByDescriptor =
             new StandardSequenceMap<>(
-                    ConsensusConstants.ROUND_FIRST, INITIAL_CAPACITY, true, EventDescriptorWrapper::birthRound);
+                    ConsensusLayerConstants.ROUND_FIRST, INITIAL_CAPACITY, true, EventDescriptorWrapper::birthRound);
 
     /**
      * The event window of the node that is furthest behind, which bounds what the rest of the network still needs.
@@ -80,7 +80,7 @@ final class EventDeduplicator {
      * only moves towards larger values, but the oldest event window in the network can move backwards when a node
      * restarts or when a node is added to a network that is already running, so the two are tracked separately.
      */
-    private long shiftedToThreshold = ConsensusConstants.ROUND_FIRST;
+    private long shiftedToThreshold = ConsensusLayerConstants.ROUND_FIRST;
 
     /**
      * Constructor.
@@ -99,7 +99,7 @@ final class EventDeduplicator {
      * returned as a new tracked event without being recorded. The map no longer tracks birth rounds that old, so there
      * is no way to tell whether such an event has been seen before. The submission is still routed: the map never moves
      * back, but the event window of a node can, when it restarts, so a node may still need the event. Since it is not
-     * recorded, it is not recognized again, nor sent again to a node that restarts later.
+     * recorded, it is not found again, nor sent again to a node that restarts later.
      *
      * @param event     the submitted event
      * @param submitter the rank of the node submitting the event
@@ -131,6 +131,30 @@ final class EventDeduplicator {
             trackedEvents.add(tracked);
         }
         return tracked.addHolder(submitter) ? tracked : null;
+    }
+
+    /**
+     * Finds the tracked event of an event that has been submitted.
+     *
+     * @param event an instance of the event
+     * @return the tracked event, or {@code null} if it has not been submitted or is too old to be remembered
+     */
+    @Nullable
+    TrackedEvent find(@NonNull final PlatformEvent event) {
+        if (isTooOldToBeTracked(event)) {
+            return null;
+        }
+        final List<TrackedEvent> trackedEvents = trackedByDescriptor.get(event.getDescriptor());
+        if (trackedEvents == null) {
+            return null;
+        }
+        final Bytes signature = event.getSignature();
+        for (final TrackedEvent candidate : trackedEvents) {
+            if (candidate.signature().equals(signature)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     /**

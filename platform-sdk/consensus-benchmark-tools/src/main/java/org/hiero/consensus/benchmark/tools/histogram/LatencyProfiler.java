@@ -220,7 +220,6 @@ public final class LatencyProfiler implements InternalProfiler {
             gcDiscardedInvocations += recorder.discardedInvocations();
         }
         if (pipeline != null) {
-            pipeline.endIteration();
             histogram.add(pipeline.histogram());
             allocatedBytes += pipeline.allocatedBytes();
             gcDiscardedInvocations += pipeline.gcDiscardedInvocations();
