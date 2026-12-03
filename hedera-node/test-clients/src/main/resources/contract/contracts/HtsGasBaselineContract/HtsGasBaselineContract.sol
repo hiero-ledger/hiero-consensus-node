@@ -70,6 +70,43 @@ interface IHtsTransfers {
         returns (int64 responseCode);
 }
 
+// Airdrops: the HTS system contract at 0x167 (airdrop, and the batch cancel, claim and reject) ...
+interface IHtsAirdrops {
+    struct PendingAirdrop {
+        address sender;
+        address receiver;
+        address token;
+        int64 serial;
+    }
+
+    struct NftId {
+        address token;
+        int64 serial;
+    }
+
+    function airdropTokens(IHtsTransfers.TokenTransferList[] memory tokenTransfers)
+        external
+        returns (int32 responseCode);
+
+    function cancelAirdrops(PendingAirdrop[] memory pendingAirdrops) external returns (int64 responseCode);
+
+    function claimAirdrops(PendingAirdrop[] memory pendingAirdrops) external returns (int64 responseCode);
+
+    function rejectTokens(address rejectingAddress, address[] memory ftTokens, NftId[] memory nftIds)
+        external
+        returns (int64 responseCode);
+}
+
+// ... and the functions at the address of the token (HRC-904 and HRC-1028)
+interface IHrcAirdrops {
+    function cancelAirdropFT(address receiver) external returns (int64 responseCode);
+    function cancelAirdropNFT(address receiver, int64 serial) external returns (int64 responseCode);
+    function claimAirdropFT(address sender) external returns (int64 responseCode);
+    function claimAirdropNFT(address sender, int64 serial) external returns (int64 responseCode);
+    function rejectTokenFT() external returns (int64 responseCode);
+    function rejectTokenNFTs(int64[] memory serials) external returns (int64 responseCode);
+}
+
 interface IErc20Transfers {
     function transfer(address to, uint256 amount) external returns (bool);
     function transferFrom(address from, address to, uint256 amount) external returns (bool);
@@ -417,5 +454,113 @@ contract HtsGasBaselineContract {
 
     function erc721TransferFromCall(address token, address from, address to, uint256 tokenId) external {
         IErc721Transfers(token).transferFrom(from, to, tokenId);
+    }
+
+    // Token creation, called at the address of the HTS system contract (0x167). The call is payable: the value is the
+    // part of the price of the creation that is not paid as gas.
+
+    function createFungibleTokenCall(
+        IHederaTokenService.HederaToken memory token,
+        uint256 initialTotalSupply,
+        uint256 decimals
+    ) external payable returns (int64 responseCode, address tokenAddress) {
+        return HTS.createFungibleToken{value: msg.value}(token, initialTotalSupply, decimals);
+    }
+
+    function createFungibleTokenWithCustomFeesCall(
+        IHederaTokenService.HederaToken memory token,
+        uint256 initialTotalSupply,
+        uint256 decimals,
+        IHederaTokenService.FixedFee[] memory fixedFees,
+        IHederaTokenService.FractionalFee[] memory fractionalFees
+    ) external payable returns (int64 responseCode, address tokenAddress) {
+        return HTS.createFungibleTokenWithCustomFees{value: msg.value}(
+            token, initialTotalSupply, decimals, fixedFees, fractionalFees
+        );
+    }
+
+    function createNonFungibleTokenCall(IHederaTokenService.HederaToken memory token)
+        external
+        payable
+        returns (int64 responseCode, address tokenAddress)
+    {
+        return HTS.createNonFungibleToken{value: msg.value}(token);
+    }
+
+    function createNonFungibleTokenWithCustomFeesCall(
+        IHederaTokenService.HederaToken memory token,
+        IHederaTokenService.FixedFee[] memory fixedFees,
+        IHederaTokenService.RoyaltyFee[] memory royaltyFees
+    ) external payable returns (int64 responseCode, address tokenAddress) {
+        return HTS.createNonFungibleTokenWithCustomFees{value: msg.value}(token, fixedFees, royaltyFees);
+    }
+
+    // Airdrops, called at the address of the HTS system contract (0x167)
+
+    function airdropTokensCall(IHtsTransfers.TokenTransferList[] memory tokenTransfers)
+        external
+        returns (int32 responseCode)
+    {
+        return IHtsAirdrops(address(HTS)).airdropTokens(tokenTransfers);
+    }
+
+    function cancelAirdropsCall(IHtsAirdrops.PendingAirdrop[] memory pendingAirdrops)
+        external
+        returns (int64 responseCode)
+    {
+        return IHtsAirdrops(address(HTS)).cancelAirdrops(pendingAirdrops);
+    }
+
+    function claimAirdropsCall(IHtsAirdrops.PendingAirdrop[] memory pendingAirdrops)
+        external
+        returns (int64 responseCode)
+    {
+        return IHtsAirdrops(address(HTS)).claimAirdrops(pendingAirdrops);
+    }
+
+    function rejectTokensCall(address rejectingAddress, address[] memory ftTokens, IHtsAirdrops.NftId[] memory nftIds)
+        external
+        returns (int64 responseCode)
+    {
+        return IHtsAirdrops(address(HTS)).rejectTokens(rejectingAddress, ftTokens, nftIds);
+    }
+
+    // Airdrops, called at the address of the token
+
+    function cancelAirdropFTCall(address token, address receiver) external returns (int64 responseCode) {
+        return IHrcAirdrops(token).cancelAirdropFT(receiver);
+    }
+
+    function cancelAirdropNFTCall(address token, address receiver, int64 serial)
+        external
+        returns (int64 responseCode)
+    {
+        return IHrcAirdrops(token).cancelAirdropNFT(receiver, serial);
+    }
+
+    function claimAirdropFTCall(address token, address sender) external returns (int64 responseCode) {
+        return IHrcAirdrops(token).claimAirdropFT(sender);
+    }
+
+    function claimAirdropNFTCall(address token, address sender, int64 serial) external returns (int64 responseCode) {
+        return IHrcAirdrops(token).claimAirdropNFT(sender, serial);
+    }
+
+    function rejectTokenFTCall(address token) external returns (int64 responseCode) {
+        return IHrcAirdrops(token).rejectTokenFT();
+    }
+
+    function rejectTokenNFTsCall(address token, int64[] memory serials) external returns (int64 responseCode) {
+        return IHrcAirdrops(token).rejectTokenNFTs(serials);
+    }
+
+    // The redirect of a call to the token, called at the address of the HTS system contract (0x167). The HTS system
+    // contract returns the result of the redirected call as it is, not the (responseCode, result) of the interface.
+
+    function redirectForTokenCall(address token, bytes memory data) external returns (bytes memory) {
+        (bool success, bytes memory result) =
+            address(HTS).call(abi.encodeWithSelector(IHederaTokenService.redirectForToken.selector, token, data));
+        require(success);
+        return result;
     }
 }
