@@ -4,10 +4,16 @@ package org.hiero.consensus.event.intake.impl;
 import static org.hiero.consensus.wiring.framework.wires.SolderType.INJECT;
 
 import java.util.concurrent.TimeUnit;
+import org.hiero.base.crypto.SigningSchema;
 import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
 import org.hiero.consensus.benchmark.tools.pipeline.PipelineTimer;
 import org.hiero.consensus.event.DefaultIntakeEventCounter;
 import org.hiero.consensus.model.hashgraph.EventWindow;
+import org.hiero.consensus.model.roster.RosterWrapper;
+import org.hiero.otter.fixtures.falcon.recording.FalconRecorder;
+import org.hiero.otter.fixtures.falcon.recording.NodeRecording;
+import org.hiero.otter.fixtures.falcon.recording.Recording;
+import org.hiero.otter.fixtures.falcon.recording.RecordingSpec;
 import org.hiero.otter.fixtures.falcon.recording.Step;
 import org.hiero.otter.fixtures.falcon.recording.Step.CreationAttempt;
 import org.hiero.otter.fixtures.falcon.recording.Step.NewEventWindow;
@@ -29,35 +35,38 @@ import org.openjdk.jmh.annotations.Warmup;
  * Measures the latency of an event through the event intake, {@link DefaultEventIntakeModule}: from the time gossip
  * hands the event over until the orphan buffer releases it. On the way, the event is hashed, its fields are validated,
  * duplicates are dropped, its signature is verified, and it waits in the orphan buffer until its parents are released.
- * The branch detector and the branch reporter come after the orphan buffer, so they are not part of the latency.
+ * The branch detector and the branch reporter are not included in the measurement, because they are not on the
+ * critical data flow path.
  *
- * <p>{@link RecordedNode} records a simulated network of 28 nodes once per trial. The benchmark replays what the first
- * node's intake got, at the recorded times: the events received from other nodes, the events the node created, and the
- * event windows from its consensus engine. A {@link PipelineTimer} hands each of them to the intake at its due time,
- * without waiting for earlier events to finish, so the latency includes the time an event waits in the intake's queues
- * and for its parents. A replay at a higher rate would shorten that waiting.
+ * <p>The benchmark records a simulated network of 28 nodes once per trial and replays what the first node's intake
+ * got, at the recorded times: the events received from other nodes, the events the node created, and the event windows
+ * from its consensus engine. A {@link PipelineTimer} hands each of them to the intake at its due time, without waiting
+ * for earlier events to finish, so the latency includes the time an event waits in the intake's queues and for its
+ * parents.
  *
- * <p>One invocation replays the whole recording: a replay. A replay starts with a new node: a new {@link NodeContext}
- * with a new intake on it, built in the per-invocation setup and stopped after the replay. The events before the first
- * event window that moves the ancient threshold fill the intake's components, so that the intake is measured in a
- * state like that of a long run; their latencies are not recorded. From that window on, the latency of every received
- * event is recorded. The node's own events enter after the hasher; they are replayed, but their latencies are not
- * recorded.
+ * <p>One invocation replays the whole recording, which takes about 3.5 minutes. The length of an JMH iteration is set
+ * to 1 second. As a result, an iteration consists of a single invocation which consists of a single, full replay.
  *
- * <p>The intake runs on the {@link NodeContext} as in production, with its event pipeline tracker and the latency
- * gauges. In production, gossip counts every event it hands to the intake in the {@link DefaultIntakeEventCounter};
- * the benchmark counts every received event of a replay before the replay starts, so that the counting is not measured.
+ * <p>Each invocation starts with a new node: a new {@link NodeContext} with a new intake on it, built in the
+ * per-invocation setup and stopped after replaying the full recording. The events before the first event window that
+ * moves the ancient threshold fill the intake's components, so that the intake is measured in a state like that of a
+ * long run; their latencies are not recorded. From that window on, the latency of every received event is recorded.
+ * The node's own events enter after the hasher; they are replayed, but their latencies are not recorded.
  *
- * <p>After every replay, the benchmark checks that no pipeline thread threw and that the expected number of received
- * events left the intake. The recording runs the event creator and the consensus code, so a change to them can change
- * the events and this number; the expected number then changes in the same pull request.
+ * <p>The intake runs on the {@link NodeContext} which sets up its components as in production, with its event pipeline
+ * tracker and the latency gauges. In production, gossip counts every event it hands to the intake in the
+ * {@link DefaultIntakeEventCounter}; the benchmark counts every received event of a replay before the replay starts,
+ * so that the counting is not measured.
+ *
+ * <p>After every invocation, the benchmark checks that no pipeline thread threw and that the expected number of
+ * received events left the intake. The recording runs the event creator and the consensus code, so a change to them
+ * can change the events and this number; the expected number then changes in the same pull request.
  *
  * <p>{@link LatencyProfiler} reports the latencies and the bytes allocated per recorded event: run the benchmark with
  * {@code -prof} and the profiler's class name. JMH's primary score is the time of a replay, which the recording fixes.
  *
- * <p>A replay takes about 3.5 minutes, longer than the 1 s of an iteration, so every iteration is one replay. A replay
- * records just over the 100,000 latencies that p99.9 needs. The heap holds what a replay allocates in the young
- * generation, so that no garbage collection falls into a replay; the calibration discarded none.
+ * <p>Replaying one recording results in 100,000 latencies that p99.9 needs. The heap holds what a replay allocates in
+ * the young generation, so that no garbage collection occurs during the measurement; the calibration discarded none.
  *
  * <h2>Calibration</h2>
  * <ul>
@@ -82,6 +91,15 @@ import org.openjdk.jmh.annotations.Warmup;
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
 public class IntakePipelineBenchmark {
 
+    /** The seed of the simulation. The same seed produces the same events. */
+    private static final long SEED = 0;
+
+    /** The number of nodes in the simulated network. */
+    private static final int NUMBER_OF_NODES = 28;
+
+    /** The number of events the recorded node releases from its orphan buffer, its own included. */
+    private static final int NUMBER_OF_EVENTS = 115_000;
+
     /** The number of received events whose latencies a replay records. */
     private static final int EXPECTED_ARRIVALS = 104_902;
 
@@ -89,13 +107,16 @@ public class IntakePipelineBenchmark {
     private static final long GENESIS_ANCIENT_THRESHOLD =
             EventWindow.getGenesisEventWindow().ancientThreshold();
 
-    /** The recorded node whose intake the benchmark replays. */
-    private RecordedNode recordedNode;
+    /** The recording that is going to be replayed. It is recorded once per trial. */
+    private NodeRecording nodeRecording;
+
+    /** The roster of the recording. */
+    private RosterWrapper roster;
 
     /** The context the event intake of the current replay runs on. */
     private NodeContext context;
 
-    /** Replays the recording into the intake of the current replay and records the latencies. */
+    /** Replays the recording into the intake and records the latencies. */
     private PipelineTimer timer;
 
     /**
@@ -103,7 +124,11 @@ public class IntakePipelineBenchmark {
      */
     @Setup(Level.Trial)
     public void recordNetwork() {
-        recordedNode = RecordedNode.record();
+        final Recording recording = FalconRecorder.record(RecordingSpec.builder(NUMBER_OF_NODES, SEED, NUMBER_OF_EVENTS)
+                .signingSchema(SigningSchema.RSA)
+                .build());
+        nodeRecording = recording.nodes().getFirst();
+        roster = recording.roster();
     }
 
     /**
@@ -113,9 +138,9 @@ public class IntakePipelineBenchmark {
      */
     @Setup(Level.Invocation)
     public void prepareInvocation() {
-        context = NodeContext.create(recordedNode.nodeId(), recordedNode.roster());
+        context = NodeContext.create(nodeRecording.nodeId(), roster);
 
-        for (final Step step : recordedNode.steps()) {
+        for (final Step step : nodeRecording.steps()) {
             if (step instanceof final Received received) {
                 context.intakeEventCounter().eventEnteredIntakePipeline(received.sender());
             }
@@ -133,7 +158,7 @@ public class IntakePipelineBenchmark {
                 context.eventPipelineTracker());
 
         // The exit point must be attached before the wiring model starts.
-        timer = PipelineTimer.builder(recordedNode.steps())
+        timer = PipelineTimer.builder(nodeRecording.steps())
                 .entryPoint(Received.class, Received::event, intake.unhashedEventsInputWire())
                 .entryPoint(
                         CreationAttempt.class, CreationAttempt::created, intake.nonValidatedEventsInputWire(), INJECT)
