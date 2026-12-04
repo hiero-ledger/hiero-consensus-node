@@ -100,15 +100,14 @@ public class ContainerConstants {
     }
 
     /**
-     * Returns the Java tool options to enable debugging and attaching to the container.
+     * Returns the JVM argument that starts a JDWP agent, so that a debugger can attach to the process. The agent
+     * listens on all interfaces of the container; the port is published to the test machine only.
      *
-     * @param debugPort the debug port to expose
-     * @return the Java tool options string
+     * @param debugPort the port the agent listens on
+     * @return the JVM argument
      */
     @NonNull
-    public static String getJavaToolOptions(final int debugPort) {
-        return String.format(
-                "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:%s -Djdk.attach.allowAttachSelf=true -XX:+StartAttachListener",
-                debugPort);
+    public static String getJdwpAgentArgument(final int debugPort) {
+        return "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:" + debugPort;
     }
 }
