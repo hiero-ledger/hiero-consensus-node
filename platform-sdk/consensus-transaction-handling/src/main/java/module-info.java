@@ -26,6 +26,7 @@ module org.hiero.consensus.transaction.handling {
     requires org.hiero.consensus.hashgraph;
     requires org.hiero.consensus.metrics;
     requires org.hiero.consensus.platformstate;
+    requires org.hiero.consensus.tracing;
     requires org.apache.logging.log4j;
     requires static transitive com.github.spotbugs.annotations;
 

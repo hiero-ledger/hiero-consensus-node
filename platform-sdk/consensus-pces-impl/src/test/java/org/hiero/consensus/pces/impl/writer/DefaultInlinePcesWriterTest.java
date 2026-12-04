@@ -281,4 +281,43 @@ class DefaultInlinePcesWriterTest {
 
         PcesWriterTestUtils.verifyStream(tempDir, events, configuration, RECYCLE_BIN, 0);
     }
+
+    @Test
+    void writeEventRecordsEventPcesWrittenTracePoint() throws Exception {
+        assertTrue(org.hiero.consensus.tracing.Tracer.ENABLED);
+
+        final Random random = RandomUtils.getRandomPrintSeed();
+        final StandardGraphGenerator generator =
+                PcesWriterTestUtils.buildGraphGenerator(configuration, METRICS, TIME, random);
+        final PlatformEvent event = generator.generateEventWithoutIndex();
+
+        final PcesFileTracker pcesFiles = new PcesFileTracker();
+        final PcesFileManager fileManager = new PcesFileManager(configuration, METRICS, TIME, pcesFiles, tempDir, 0);
+        final CommonPcesWriter commonPcesWriter = new CommonPcesWriter(configuration, fileManager);
+        final DefaultInlinePcesWriter writer =
+                new DefaultInlinePcesWriter(configuration, METRICS, TIME, commonPcesWriter, selfId);
+        writer.beginStreamingNewEvents();
+
+        final Path traceFile = tempDir.resolve("trace.bin");
+        org.hiero.consensus.tracing.Tracer.initialize(traceFile, 1024);
+        try {
+            writer.writeEvent(event);
+        } finally {
+            org.hiero.consensus.tracing.Tracer.shutdown();
+        }
+
+        final byte[] bytes = java.nio.file.Files.readAllBytes(traceFile);
+        boolean found = false;
+        final java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(bytes);
+        while (buf.remaining() >= org.hiero.consensus.tracing.TraceWriter.RECORD_SIZE_BYTES) {
+            buf.getLong();
+            buf.getLong();
+            if (buf.get() == org.hiero.consensus.tracing.Point.EVENT_PCES_WRITTEN.code()) {
+                found = true;
+            }
+            buf.getLong();
+            buf.getLong(); // threadId — record is now 33 bytes
+        }
+        assertTrue(found, "expected an EVENT_PCES_WRITTEN trace record");
+    }
 }

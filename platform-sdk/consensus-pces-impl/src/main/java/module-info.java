@@ -29,6 +29,7 @@ module org.hiero.consensus.pces.impl {
     requires com.swirlds.logging;
     requires org.hiero.base.concurrent;
     requires org.hiero.base.crypto;
+    requires org.hiero.consensus.tracing;
     requires org.apache.logging.log4j;
     requires static transitive com.github.spotbugs.annotations;
 
