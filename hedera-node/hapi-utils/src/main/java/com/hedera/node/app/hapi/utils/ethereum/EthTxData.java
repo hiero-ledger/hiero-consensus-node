@@ -276,8 +276,14 @@ public record EthTxData(
         };
     }
 
+    /**
+     * Returns the value of this transaction in tinybars, capped at {@code Long.MAX_VALUE} exactly as
+     * {@link #effectiveTinybarValue()} is, so that a value beyond the range of a {@code long} cannot overflow.
+     *
+     * @return the value in tinybars
+     */
     public long getAmount() {
-        return value.divide(WEIBARS_IN_A_TINYBAR).longValueExact();
+        return effectiveTinybarValue();
     }
 
     public BigInteger getMaxGasAsBigInteger(final long tinybarGasPrice) {
