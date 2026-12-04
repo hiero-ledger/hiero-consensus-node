@@ -21,12 +21,12 @@ import java.util.function.Consumer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.file.FileSystemManager;
+import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.main.model.ConsensusEvent;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.main.model.Event;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.Round;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
 import org.hiero.otter.fixtures.app.OtterService;
 import org.hiero.otter.fixtures.app.state.OtterServiceStateSpecification;
 import org.hiero.otter.fixtures.network.transactions.OtterTransaction;
@@ -59,7 +59,7 @@ public class ConsistencyService implements OtterService {
     private final ConsistencyServiceRoundHistory roundHistory = new ConsistencyServiceRoundHistory();
 
     /** The round number of the previous round handled. */
-    private long previousRoundHandled = ConsensusConstants.ROUND_UNDEFINED;
+    private long previousRoundHandled = ConsensusLayerConstants.ROUND_UNDEFINED;
 
     /**
      * {@inheritDoc}
@@ -118,7 +118,7 @@ public class ConsistencyService implements OtterService {
     }
 
     private void verifyRoundIncreases(@NonNull final Round round) {
-        if (previousRoundHandled == ConsensusConstants.ROUND_UNDEFINED) {
+        if (previousRoundHandled == ConsensusLayerConstants.ROUND_UNDEFINED) {
             previousRoundHandled = round.getRoundNum();
             return;
         }
