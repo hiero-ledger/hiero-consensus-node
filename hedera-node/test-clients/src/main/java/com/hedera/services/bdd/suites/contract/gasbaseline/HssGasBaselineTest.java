@@ -4,20 +4,27 @@ package com.hedera.services.bdd.suites.contract.gasbaseline;
 import static com.hedera.node.app.service.contract.impl.utils.ConversionUtils.headlongAddressOf;
 import static com.hedera.services.bdd.junit.TestTags.SMART_CONTRACT;
 import static com.hedera.services.bdd.spec.HapiSpec.hapiTest;
+import static com.hedera.services.bdd.spec.keys.SigMapGenerator.Nature.FULL_PREFIXES;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.contractCall;
+import static com.hedera.services.bdd.spec.transactions.TxnVerbs.contractCallWithFunctionAbi;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.contractCreate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.cryptoCreate;
+import static com.hedera.services.bdd.spec.transactions.TxnVerbs.cryptoTransfer;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.scheduleCreate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.tokenCreate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.uploadInitCode;
+import static com.hedera.services.bdd.spec.transactions.crypto.HapiCryptoTransfer.tinyBarsFromTo;
 import static com.hedera.services.bdd.spec.utilops.CustomSpecAssert.allRunFor;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.doingContextual;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.getEd25519PrivateKeyFromSpec;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.newKeyNamed;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.overriding;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.restoreDefault;
+import static com.hedera.services.bdd.suites.HapiSuite.FUNDING;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HUNDRED_HBARS;
+import static com.hedera.services.bdd.suites.contract.Utils.FunctionType.FUNCTION;
 import static com.hedera.services.bdd.suites.contract.Utils.asScheduleId;
+import static com.hedera.services.bdd.suites.contract.Utils.getABIFor;
 import static com.hedera.services.bdd.suites.contract.Utils.idAsHeadlongAddress;
 import static com.hedera.services.bdd.suites.contract.gasbaseline.GasBaseline.ENOUGH_GAS;
 import static com.hedera.services.bdd.suites.contract.gasbaseline.GasBaseline.masking;
@@ -36,7 +43,10 @@ import com.hedera.services.bdd.junit.support.TestLifecycle;
 import com.hedera.services.bdd.spec.HapiSpec;
 import com.hedera.services.bdd.spec.SpecOperation;
 import com.hedera.services.bdd.spec.keys.RepeatableKeyGenerator;
+import com.hedera.services.bdd.spec.keys.TrieSigMapGenerator;
 import com.hedera.services.bdd.suites.contract.gasbaseline.GasBaseline.Mask;
+import com.hederahashgraph.api.proto.java.ScheduleID;
+import com.hederahashgraph.api.proto.java.TokenType;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.math.BigInteger;
 import java.util.List;
@@ -65,6 +75,7 @@ public class HssGasBaselineTest {
     static final String TREASURY = "hssTreasury";
     static final String SCHEDULE_CALL_FLAG = "contracts.systemContract.scheduleService.scheduleCall.enabled";
     static final String PAYER = "hssPayer";
+    static final String SUPPLY_KEY = "hssSupplyKey";
 
     /** Expiry shifts (seconds from now) are unique, so that no two schedules are identical. */
     private static final AtomicInteger EXPIRY_SHIFT = new AtomicInteger(300);
@@ -202,6 +213,26 @@ public class HssGasBaselineTest {
                 .hasAnyKnownStatus();
     }
 
+    /** Schedules a non-fungible token create (through HAPI), and exposes the address of the schedule. */
+    static SpecOperation scheduleNftCreate(final String name, final AtomicReference<Address> schedule) {
+        return scheduleCreate(
+                        name,
+                        tokenCreate(name)
+                                .tokenType(TokenType.NON_FUNGIBLE_UNIQUE)
+                                .treasury(TREASURY)
+                                .symbol("HSSNFT")
+                                .supplyKey(SUPPLY_KEY)
+                                .initialSupply(0L))
+                .exposingCreatedIdTo(id -> schedule.set(headlongAddressOf(id)));
+    }
+
+    static SpecOperation getScheduledNonFungibleInfo(final String txn, final long gas, final Address schedule) {
+        return contractCall(GET_SCHEDULE_INFO_CONTRACT, "getNonFungibleCreateTokenInfo", schedule)
+                .via(txn)
+                .gas(gas)
+                .hasAnyKnownStatus();
+    }
+
     static SpecOperation payerKey() {
         return newKeyNamed(PAYER_KEY).generator(new RepeatableKeyGenerator());
     }
@@ -213,15 +244,18 @@ public class HssGasBaselineTest {
                 .exposingCreatedIdTo(id -> payer.set(idAsHeadlongAddress(id)));
     }
 
+    /**
+     * The function is a view, so it has no child record, and the calling contract keeps only 1/64 of its gas, too
+     * little to finish after the system contract halts: the insufficient case (25,800, with 1,131 gas left for the
+     * system contract, which needs 1,200) is a parent record with {@code INSUFFICIENT_GAS} only.
+     */
     @HapiTest
     final Stream<DynamicTest> hasScheduleCapacity() {
-        // The system contract needs very little gas, so the call runs out of gas in the contract before the
-        // system contract does; only the success case is recorded
         return hapiTest(withOps(
                 List.of(),
                 GasBaseline.sweep(
                         "hss/has-schedule-capacity",
-                        new long[] {ENOUGH_GAS},
+                        new long[] {25_800, ENOUGH_GAS},
                         HssGasBaselineTest::hasScheduleCapacity)));
     }
 
@@ -319,6 +353,36 @@ public class HssGasBaselineTest {
                                 spec, signSchedule(txn, gas, schedule.get(), signatureMap(spec, schedule.get())))))));
     }
 
+    /**
+     * {@code signSchedule()} called on the address of the schedule (the IHRC755 proxy), by the account whose
+     * signature the schedule needs. The signature completes the schedule, so the scheduled transfer runs.
+     */
+    @HapiTest
+    final Stream<DynamicTest> signScheduleThroughProxy() {
+        final var payer = new AtomicReference<Address>();
+        final var schedule = new AtomicReference<ScheduleID>();
+        return hapiTest(withOps(
+                List.of(
+                        payerKey(),
+                        payer(payer),
+                        scheduleCreate("proxySignSchedule", cryptoTransfer(tinyBarsFromTo(PAYER, FUNDING, 1)))
+                                .exposingCreatedIdTo(schedule::set)),
+                GasBaseline.sweep(
+                        "hss/sign-schedule-proxy",
+                        new long[] {36_000, ENOUGH_GAS},
+                        masking(Mask.CALL_DATA_GAS),
+                        (txn, gas) -> doingContextual(spec -> allRunFor(
+                                spec,
+                                contractCallWithFunctionAbi(
+                                                String.valueOf(schedule.get().getScheduleNum()),
+                                                getABIFor(FUNCTION, "signSchedule", "IHRC755"))
+                                        .payingWith(PAYER)
+                                        .sigMapPrefixes(TrieSigMapGenerator.withNature(FULL_PREFIXES))
+                                        .via(txn)
+                                        .gas(gas)
+                                        .hasAnyKnownStatus())))));
+    }
+
     @HapiTest
     final Stream<DynamicTest> scheduleNative() {
         final var autoRenew = new AtomicReference<Address>();
@@ -346,5 +410,21 @@ public class HssGasBaselineTest {
                         masking(Mask.OUTPUT, Mask.CALL_DATA_GAS),
                         (txn, gas) -> doingContextual(
                                 spec -> allRunFor(spec, getScheduledFungibleInfo(txn, gas, schedule.get()))))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> getScheduledCreateNonFungibleTokenInfo() {
+        final var schedule = new AtomicReference<Address>();
+        return hapiTest(withOps(
+                List.of(
+                        cryptoCreate(TREASURY),
+                        newKeyNamed(SUPPLY_KEY),
+                        scheduleNftCreate("nftCreateSchedule", schedule)),
+                GasBaseline.sweep(
+                        "hss/get-scheduled-non-fungible-token-info",
+                        new long[] {27_000, ENOUGH_GAS},
+                        masking(Mask.OUTPUT, Mask.CALL_DATA_GAS),
+                        (txn, gas) -> doingContextual(
+                                spec -> allRunFor(spec, getScheduledNonFungibleInfo(txn, gas, schedule.get()))))));
     }
 }

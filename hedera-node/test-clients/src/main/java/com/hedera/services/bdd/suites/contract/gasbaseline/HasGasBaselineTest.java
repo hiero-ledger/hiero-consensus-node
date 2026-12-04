@@ -57,13 +57,14 @@ import org.junit.jupiter.api.Tag;
 
 /**
  * Baseline of the gas used and of the records of the Hedera Account Service (HAS) system contract functions, called
- * through {@code HRC632Contract} (and, for {@code setUnlimitedAutomaticAssociations}, through the account's own
- * address). See {@link GasBaseline}.
+ * through {@code HRC632Contract} (and, for {@code setUnlimitedAutomaticAssociations} and the proxy overloads of
+ * {@code hbarAllowance} and {@code hbarApprove}, through the account's own address). See {@link GasBaseline}.
  */
 @Tag(SMART_CONTRACT)
 @HapiTestLifecycle
 public class HasGasBaselineTest {
     private static final String HRC632_CONTRACT = "HRC632Contract";
+    private static final String IHRC632 = "IHRC632";
 
     @BeforeAll
     static void beforeAll(@NonNull final TestLifecycle lifecycle) {
@@ -187,6 +188,58 @@ public class HasGasBaselineTest {
                                                 HRC632_CONTRACT,
                                                 "hbarApproveCall",
                                                 contract.get(),
+                                                spender.get(),
+                                                BigInteger.valueOf(1_000_000L))
+                                        .payingWith(ACCOUNT)
+                                        .via(txn)
+                                        .gas(gas)
+                                        .hasAnyKnownStatus())))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> hbarAllowanceThroughProxy() {
+        final var accountId = new AtomicReference<AccountID>();
+        final var spender = new AtomicReference<Address>();
+        return hapiTest(withOps(
+                List.of(
+                        cryptoCreate(ACCOUNT).balance(100 * ONE_HUNDRED_HBARS).exposingCreatedIdTo(accountId::set),
+                        cryptoCreate(SPENDER).exposingCreatedIdTo(id -> spender.set(idAsHeadlongAddress(id))),
+                        cryptoApproveAllowance()
+                                .addCryptoAllowance(ACCOUNT, SPENDER, 1_000_000)
+                                .payingWith(ACCOUNT)),
+                GasBaseline.sweep(
+                        "has/hbar-allowance-proxy",
+                        new long[] {22_300, ENOUGH_GAS},
+                        masking(Mask.CALL_DATA_GAS),
+                        (txn, gas) -> doingContextual(spec -> allRunFor(
+                                spec,
+                                contractCallWithFunctionAbi(
+                                                String.valueOf(accountId.get().getAccountNum()),
+                                                getABIFor(FUNCTION, "hbarAllowance", IHRC632),
+                                                spender.get())
+                                        .payingWith(ACCOUNT)
+                                        .via(txn)
+                                        .gas(gas)
+                                        .hasAnyKnownStatus())))));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> hbarApproveThroughProxy() {
+        final var accountId = new AtomicReference<AccountID>();
+        final var spender = new AtomicReference<Address>();
+        return hapiTest(withOps(
+                List.of(
+                        cryptoCreate(ACCOUNT).balance(100 * ONE_HUNDRED_HBARS).exposingCreatedIdTo(accountId::set),
+                        cryptoCreate(SPENDER).exposingCreatedIdTo(id -> spender.set(idAsHeadlongAddress(id)))),
+                GasBaseline.sweep(
+                        "has/hbar-approve-proxy",
+                        new long[] {726_500, ENOUGH_GAS},
+                        masking(Mask.CALL_DATA_GAS),
+                        (txn, gas) -> doingContextual(spec -> allRunFor(
+                                spec,
+                                contractCallWithFunctionAbi(
+                                                String.valueOf(accountId.get().getAccountNum()),
+                                                getABIFor(FUNCTION, "hbarApprove", IHRC632),
                                                 spender.get(),
                                                 BigInteger.valueOf(1_000_000L))
                                         .payingWith(ACCOUNT)

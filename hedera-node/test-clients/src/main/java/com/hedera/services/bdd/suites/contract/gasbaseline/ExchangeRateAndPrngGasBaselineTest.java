@@ -70,18 +70,26 @@ public class ExchangeRateAndPrngGasBaselineTest {
                         (txn, gas) -> call(contract, function, value, txn, gas))));
     }
 
+    // The Exchange Rate call has no child record, and after the system contract halts the calling contract keeps only
+    // 1/64 of its gas and runs out too: the insufficient record is a parent INSUFFICIENT_GAS, the same as when the
+    // calling contract runs out on its own, so the record cannot show which ran out. The limits were chosen with a
+    // temporary print of the remaining gas in CustomMessageCallProcessor.completeSystemContract, so that 0x168 gets
+    // 99 gas of the 100 it needs. The window is narrow: with a few gas less the contract does not reach the call, with
+    // 1 gas
+    // more the system contract succeeds and only the calling contract runs out.
+
     @HapiTest
     final Stream<DynamicTest> tinycentsToTinybars() {
-        return run("exchange-rate/tinycents-to-tinybars", EXCHANGE_RATE_CONTRACT, "gatedAccess", ONE_HBAR, 26900);
+        return run("exchange-rate/tinycents-to-tinybars", EXCHANGE_RATE_CONTRACT, "gatedAccess", ONE_HBAR, 26_618);
     }
 
     @HapiTest
     final Stream<DynamicTest> tinybarsToTinycents() {
-        return run("exchange-rate/tinybars-to-tinycents", EXCHANGE_RATE_CONTRACT, "approxUsdValue", ONE_HBAR, 24730);
+        return run("exchange-rate/tinybars-to-tinycents", EXCHANGE_RATE_CONTRACT, "approxUsdValue", ONE_HBAR, 24_435);
     }
 
     @HapiTest
     final Stream<DynamicTest> getPseudorandomSeed() {
-        return run("prng/get-pseudorandom-seed", PRNG_CONTRACT, "getPseudorandomSeed", 0, 38000);
+        return run("prng/get-pseudorandom-seed", PRNG_CONTRACT, "getPseudorandomSeed", 0, 38_000);
     }
 }

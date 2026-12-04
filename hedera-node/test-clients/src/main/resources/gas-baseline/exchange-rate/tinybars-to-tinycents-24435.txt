@@ -19,20 +19,20 @@ contractCallResult {
     contractNum: <masked>
   }
   errorMessage: "INSUFFICIENT_GAS"
-  gasUsed: 24730
+  gasUsed: 24435
 }
 transferList {
   accountAmounts {
     accountID {
       accountNum: <masked>
     }
-    amount: -1755830
+    amount: -1734885
   }
   accountAmounts {
     accountID {
       accountNum: <masked>
     }
-    amount: 1755830
+    amount: 1734885
   }
 }
 

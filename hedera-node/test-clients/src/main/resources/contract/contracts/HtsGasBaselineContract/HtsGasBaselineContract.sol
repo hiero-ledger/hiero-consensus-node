@@ -2,7 +2,7 @@
 pragma solidity >=0.6.0 <0.9.0;
 pragma experimental ABIEncoderV2;
 
-import "./IHederaTokenService.sol";
+import "../IHederaTokenService/IHederaTokenService.sol";
 
 // The token functions of the ERC-20, ERC-721 and HRC-719 interfaces. The EVM redirects calls to the address of the
 // token to the Hedera Token Service (HTS).

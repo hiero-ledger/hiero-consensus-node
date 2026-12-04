@@ -65,10 +65,11 @@ public final class GasBaseline {
          */
         OUTPUT,
         /**
-         * The gas values that depend on the call data, which has different zero and non-zero bytes from run to run
-         * (for example when it holds a schedule address or a signature): the remaining gas of the call ({@code gas})
-         * and the gas used and the transfers of the parent record (the fee depends on the gas used). The gas used of
-         * the child records is kept.
+         * <p>The intrinsic gas of a transaction charges 4 gas for each zero byte of call data and 16 for each non-zero
+         * one, so an entity number that changes from run to run changes the parent gas used. This does not weaken the
+         * baseline: the parent gas used is the intrinsic gas, the gas of the calling contract and the gas of the
+         * system contract, and the last one is the gas used of the child record, which is kept. Functions without
+         * entity numbers in the call data keep the parent gas used.
          */
         CALL_DATA_GAS,
         /**

@@ -46,12 +46,15 @@ A table that maps every function in the ADR's Per Function Details to its test. 
 - Calling contract: `HRC632Contract` and the existing HAS test contracts.
 - Reuse the setup of `IsAuthorizedTest`, `AliasTest`, `HbarAllowanceApprovalTest` and `HRCSetUnlimitedAutoAssociationsTest`.
 - Start with the harness and `isAuthorizedRaw`, then the other seven.
+- **Proxy overloads:** `hbarAllowance(address)` and `hbarApprove(address,int256)` are called on the address of the account (the `IHRC632` ABI, paid by the account, as `setUnlimitedAutomaticAssociations`). Child `gasUsed` 1,200 and 705,424; insufficient limits 22,300 and 726,500 (parent and child `INSUFFICIENT_GAS`).
 
 ### 2. HSS
 
 - Functions: `schedulecall` (all variants), `deleteschedule`, `signschedule` (including `authorizeSchedule`), `hasschedulecapacity`, `getscheduledinfo`, `schedulenative`.
 - Calling contracts: the existing schedule test contracts.
 - Covers `ScheduleNativeCall`, which has its own insufficient-gas handling.
+- **Added:** `getScheduledCreateNonFungibleTokenInfo` (through `GetScheduleInfo`, a scheduled NFT create; child `gasUsed` 1,200, limit 27,000), and `signSchedule()` called on the address of the schedule (the `IHRC755` ABI, paid by the account whose signature the scheduled transfer needs, with full signature prefixes; child `gasUsed` 15,284, limit 36,000).
+- **`hasScheduleCapacity`:** a view with no child record, called with `staticcall`. After the system contract halts, the calling contract keeps only 1/64 of its gas and runs out too, so the insufficient case (25,800, which leaves the system contract 1,131 gas of the 1,200 it needs) is a parent-only `INSUFFICIENT_GAS`, as for Exchange Rate. It needs 27,003.
 
 ### 3. HTS
 
@@ -93,9 +96,10 @@ A table that maps every function in the ADR's Per Function Details to its test. 
 ### 4. Other contracts
 
 - **Exchange Rate and PRNG (they don't go through `Call`, see Open Question 3). Done, `ExchangeRateAndPrngGasBaselineTest` (3 calls, 6 baselines in `gas-baseline/exchange-rate/` and `gas-baseline/prng/`):** `tinycentsToTinybars` and `tinybarsToTinycents` at `0x168`, and `getPseudorandomSeed` at `0x169`, through the existing contracts `ExchangeRatePrecompile` (`approxUsdValue()` converts the value sent to tinycents, and `gatedAccess()` converts its toll of 1 cent to tinybars in a modifier, so both calls send 1 hbar) and `PrngSystemContract` (`getPseudorandomSeed()`). The returned values and the pseudorandom bytes of the record are masked (`Mask.OUTPUT`).
-  - **Exchange Rate:** the price is the configuration value `precompileExchangeRateGasCost` (100), and the call has no child record. The insufficient case (24,730 for `approxUsdValue`, which needs 24,762, and 26,900 for `gatedAccess`, which needs 26,931) is a parent record with `INSUFFICIENT_GAS` and `gasUsed` equal to the gas limit.
+  - **Exchange Rate:** the price is the configuration value `precompileExchangeRateGasCost` (100), and the call has no child record. The insufficient case (24,435 for `approxUsdValue`, which needs 24,762, and 26,618 for `gatedAccess`, which needs 26,931) is a parent record with `INSUFFICIENT_GAS` and `gasUsed` equal to the gas limit. The record cannot show which ran out (the calling contract runs out right after the system contract halts), so the limits were checked with a temporary print of the remaining gas: `0x168` gets 99 of the 100 it needs. The earlier limits (24,730 and 26,900) left it 377 and 389 gas, so only the calling contract ran out.
   - **PRNG:** the call has a child record (13,875 gas, the canonical price). In the insufficient case (38,000; it needs 38,315) the parent is `CONTRACT_REVERT_EXECUTED` and the child is `REVERTED_SUCCESS`, not `INSUFFICIENT_GAS`: the contract creates the record, with the pseudorandom bytes, before the gas check, and the revert of the parent rolls it back. This is the record that changes when the check moves before the work.
   - **Not covered:** PRNG called with a value, and a call with an invalid selector.
+- **Not supported:** CLPR (`0x16e`) and the verifier contracts (`0x16f` Besu QBFT, `0x170` Sei, `0x171` Ethereum, `0x173` Canton) are not covered.
 
 ## Order of work in each phase
 
