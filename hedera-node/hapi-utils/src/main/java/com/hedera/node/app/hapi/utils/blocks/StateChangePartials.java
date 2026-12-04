@@ -11,6 +11,7 @@ import com.hedera.hapi.block.stream.output.schema.MapUpdateChangeSchema;
 import com.hedera.hapi.block.stream.output.schema.SingletonUpdateChangeSchema;
 import com.hedera.hapi.node.state.common.EntityNumber;
 import com.hedera.hapi.node.state.primitives.ProtoBytes;
+import com.hedera.hapi.node.state.primitives.ProtoLong;
 import com.hedera.hapi.node.state.primitives.ProtoString;
 import com.hedera.pbj.runtime.Codec;
 import com.hedera.pbj.runtime.CopyBuilderTracked;
@@ -106,6 +107,7 @@ public final class StateChangePartials {
 
         public Object stateValue(Object value) {
             if (javaType == ProtoBytes.class && value instanceof Bytes bytes) return new ProtoBytes(bytes);
+            if (javaType == ProtoLong.class && value instanceof Long number) return new ProtoLong(number);
             if (javaType == ProtoString.class && value instanceof String text) return new ProtoString(text);
             if (javaType == EntityNumber.class && value instanceof Long number) return new EntityNumber(number);
             if (!javaType.isInstance(value)) throw new IllegalArgumentException("Wrong value type for " + name);
@@ -115,6 +117,7 @@ public final class StateChangePartials {
         public Object wireValue(Object value) {
             return switch (value) {
                 case ProtoBytes bytes -> bytes.value();
+                case ProtoLong number -> number.value();
                 case ProtoString text -> text.value();
                 case EntityNumber number -> number.number();
                 default -> value;

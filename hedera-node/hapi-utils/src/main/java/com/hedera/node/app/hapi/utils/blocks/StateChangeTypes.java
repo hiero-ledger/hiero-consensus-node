@@ -14,6 +14,7 @@ import com.hedera.hapi.node.state.blockrecords.BlockInfo;
 import com.hedera.hapi.node.state.blockrecords.RunningHashes;
 import com.hedera.hapi.node.state.blockstream.BlockStreamInfo;
 import com.hedera.hapi.node.state.clpr.ClprChannel;
+import com.hedera.hapi.node.state.clpr.ClprChannelSequence;
 import com.hedera.hapi.node.state.clpr.ClprConnector;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifestConstruction;
@@ -38,6 +39,7 @@ import com.hedera.hapi.node.state.history.RecordedHistorySignature;
 import com.hedera.hapi.node.state.history.WrapsMessageHistory;
 import com.hedera.hapi.node.state.hooks.EvmHookState;
 import com.hedera.hapi.node.state.primitives.ProtoBytes;
+import com.hedera.hapi.node.state.primitives.ProtoLong;
 import com.hedera.hapi.node.state.primitives.ProtoString;
 import com.hedera.hapi.node.state.roster.Roster;
 import com.hedera.hapi.node.state.roster.RosterState;
@@ -83,6 +85,7 @@ final class StateChangeTypes {
     static final ValueType RUNNING_HASHES = type(RunningHashes.class, RunningHashes.PROTOBUF);
     static final ValueType BLOCK_STREAM_INFO = type(BlockStreamInfo.class, BlockStreamInfo.PROTOBUF);
     static final ValueType CLPR_CHANNEL = type(ClprChannel.class, ClprChannel.PROTOBUF);
+    static final ValueType CLPR_CHANNEL_SEQUENCE = type(ClprChannelSequence.class, ClprChannelSequence.PROTOBUF);
     static final ValueType CLPR_CONNECTOR = type(ClprConnector.class, ClprConnector.PROTOBUF);
     static final ValueType CLPR_ENDPOINT_MANIFEST = type(ClprEndpointManifest.class, ClprEndpointManifest.PROTOBUF);
     static final ValueType CLPR_ENDPOINT_MANIFEST_CONSTRUCTION =
@@ -111,6 +114,7 @@ final class StateChangeTypes {
     static final ValueType WRAPS_MESSAGE_HISTORY = type(WrapsMessageHistory.class, WrapsMessageHistory.PROTOBUF);
     static final ValueType EVM_HOOK_STATE = type(EvmHookState.class, EvmHookState.PROTOBUF);
     static final ValueType PROTO_BYTES = type(ProtoBytes.class, ProtoBytes.PROTOBUF);
+    static final ValueType PROTO_LONG = type(ProtoLong.class, ProtoLong.PROTOBUF);
     static final ValueType PROTO_STRING = type(ProtoString.class, ProtoString.PROTOBUF);
     static final ValueType ROSTER = type(Roster.class, Roster.PROTOBUF);
     static final ValueType ROSTER_STATE = type(RosterState.class, RosterState.PROTOBUF);
@@ -149,6 +153,7 @@ final class StateChangeTypes {
             RUNNING_HASHES,
             BLOCK_STREAM_INFO,
             CLPR_CHANNEL,
+            CLPR_CHANNEL_SEQUENCE,
             CLPR_CONNECTOR,
             CLPR_ENDPOINT_MANIFEST,
             CLPR_ENDPOINT_MANIFEST_CONSTRUCTION,
@@ -173,6 +178,7 @@ final class StateChangeTypes {
             WRAPS_MESSAGE_HISTORY,
             EVM_HOOK_STATE,
             PROTO_BYTES,
+            PROTO_LONG,
             PROTO_STRING,
             ROSTER,
             ROSTER_STATE,
@@ -203,6 +209,7 @@ final class StateChangeTypes {
             entry(ValueChoiceOneOfType.BYTECODE_VALUE.protoOrdinal(), BYTECODE),
             entry(ValueChoiceOneOfType.FILE_VALUE.protoOrdinal(), FILE),
             entry(ValueChoiceOneOfType.NFT_VALUE.protoOrdinal(), NFT),
+            entry(ValueChoiceOneOfType.PROTO_LONG_VALUE.protoOrdinal(), PROTO_LONG),
             entry(ValueChoiceOneOfType.PROTO_STRING_VALUE.protoOrdinal(), PROTO_STRING),
             entry(ValueChoiceOneOfType.SCHEDULE_VALUE.protoOrdinal(), SCHEDULE),
             entry(ValueChoiceOneOfType.SCHEDULE_LIST_VALUE.protoOrdinal(), SCHEDULE_LIST),
@@ -257,6 +264,7 @@ final class StateChangeTypes {
             entry(NewValueOneOfType.NODE_REWARDS_VALUE.protoOrdinal(), NODE_REWARDS),
             entry(NewValueOneOfType.NODE_PAYMENTS_VALUE.protoOrdinal(), NODE_PAYMENTS),
             entry(NewValueOneOfType.NODE_ID_VALUE.protoOrdinal(), NODE_ID),
+            entry(NewValueOneOfType.CLPR_CHANNEL_SEQUENCE_VALUE.protoOrdinal(), CLPR_CHANNEL_SEQUENCE),
             entry(NewValueOneOfType.CLPR_LEDGER_CONFIGURATION_VALUE.protoOrdinal(), CLPR_LEDGER_CONFIGURATION),
             entry(NewValueOneOfType.CLPR_ENDPOINT_MANIFEST_VALUE.protoOrdinal(), CLPR_ENDPOINT_MANIFEST),
             entry(
@@ -274,6 +282,7 @@ final class StateChangeTypes {
             case RunningHashes ignored -> RUNNING_HASHES;
             case BlockStreamInfo ignored -> BLOCK_STREAM_INFO;
             case ClprChannel ignored -> CLPR_CHANNEL;
+            case ClprChannelSequence ignored -> CLPR_CHANNEL_SEQUENCE;
             case ClprConnector ignored -> CLPR_CONNECTOR;
             case ClprEndpointManifest ignored -> CLPR_ENDPOINT_MANIFEST;
             case ClprEndpointManifestConstruction ignored -> CLPR_ENDPOINT_MANIFEST_CONSTRUCTION;
@@ -298,6 +307,7 @@ final class StateChangeTypes {
             case WrapsMessageHistory ignored -> WRAPS_MESSAGE_HISTORY;
             case EvmHookState ignored -> EVM_HOOK_STATE;
             case ProtoBytes ignored -> PROTO_BYTES;
+            case ProtoLong ignored -> PROTO_LONG;
             case ProtoString ignored -> PROTO_STRING;
             case Roster ignored -> ROSTER;
             case RosterState ignored -> ROSTER_STATE;
