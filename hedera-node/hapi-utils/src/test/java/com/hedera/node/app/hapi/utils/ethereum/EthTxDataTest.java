@@ -135,6 +135,26 @@ class EthTxDataTest {
     }
 
     @Test
+    void amountIsExactUpToLongMaxValueTinybars() {
+        final var maxTinybars = BigInteger.valueOf(Long.MAX_VALUE);
+        final var subject = EthTxData.populateEthTxData(HexFormat.of().parseHex(RAW_TX_TYPE_0))
+                .replaceValue(maxTinybars.multiply(WEIBARS_IN_A_TINYBAR));
+        assertEquals(Long.MAX_VALUE, subject.getAmount());
+        assertEquals(subject.effectiveTinybarValue(), subject.getAmount());
+    }
+
+    @Test
+    void amountAvoidsOverflow() {
+        final var base = EthTxData.populateEthTxData(HexFormat.of().parseHex(RAW_TX_TYPE_0));
+        final var firstValueBeyondLongRange =
+                BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.ONE).multiply(WEIBARS_IN_A_TINYBAR);
+        final var muchLargerValue = BigInteger.TWO.pow(255);
+        assertEquals(
+                Long.MAX_VALUE, base.replaceValue(firstValueBeyondLongRange).getAmount());
+        assertEquals(Long.MAX_VALUE, base.replaceValue(muchLargerValue).getAmount());
+    }
+
+    @Test
     void extractFrontierSignature() {
         final var frontierTx = EthTxData.populateEthTxData(HexFormat.of().parseHex(RAW_TX_TYPE_0));
         assertNotNull(frontierTx);
