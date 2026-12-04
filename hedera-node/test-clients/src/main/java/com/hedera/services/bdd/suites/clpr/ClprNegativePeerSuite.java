@@ -11,7 +11,6 @@ import static com.hedera.services.bdd.spec.HapiSpec.hapiTest;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCreateChannel;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCreateConnector;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprSubmitBundle;
-import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprUpdateLedgerConfiguration;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.contractCall;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.contractCreate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.cryptoCreate;
@@ -66,7 +65,6 @@ import org.junit.jupiter.api.Tag;
  */
 @Tag(CLPR)
 public class ClprNegativePeerSuite {
-
     private static final String VERIFIER_CONTRACT = "ClprPassThroughVerifier";
     private static final String CONNECTOR_CONTRACT = "PassThroughAuth";
     private static final String CLPR_CONTRACT = "ClprSystemContract";
@@ -78,15 +76,15 @@ public class ClprNegativePeerSuite {
     @DisplayName("Malformed (raw) bundle → CLPR_BUNDLE_VERIFICATION_FAILED")
     final Stream<DynamicTest> malformedBundleRejected() {
         return hapiTest(ClprChannelCrypto.withVerifier(
-                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, defaultLedgerConfig(), crypto -> {
                     return blockingOrder(
-                            clprUpdateLedgerConfiguration()
-                                    .configuration(defaultLedgerConfig())
-                                    .payingWith(GENESIS),
                             clprCreateChannel()
                                     .channelId(crypto.channelId())
                                     .salt(crypto.salt())
                                     .peerVerifier(crypto.peerVerifier())
+                                    .trustAnchor(crypto.peerTrustAnchor())
+                                    .localConfigTimestamp(crypto.localConfigTimestamp())
+                                    .localTrustAnchorHash(crypto.localTrustAnchorHash())
                                     .verifierContract(VERIFIER_CONTRACT)
                                     .configProofBytes(toConfigProofBytes(defaultLedgerConfig()))
                                     .payingWith(GENESIS),
@@ -106,7 +104,7 @@ public class ClprNegativePeerSuite {
     @DisplayName("Out-of-order replies → channel PAUSED (spec §4.5)")
     final Stream<DynamicTest> outOfOrderReplies() {
         return hapiTest(ClprChannelCrypto.withVerifier(
-                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, defaultLedgerConfig(), crypto -> {
                     final var aSentRunningHash = new AtomicReference<byte[]>();
                     return blockingOrder(concat(
                             setupChannelWithTwoSends(crypto, defaultLedgerConfig(), aSentRunningHash),
@@ -126,7 +124,7 @@ public class ClprNegativePeerSuite {
     @DisplayName("PAUSED → ACTIVE recovery after a multi-message bundle (spec §4.5)")
     final Stream<DynamicTest> pausedToActiveRecoveryAfterMultiMessageBundle() {
         return hapiTest(ClprChannelCrypto.withVerifier(
-                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, defaultLedgerConfig(), crypto -> {
                     final var aSentRunningHash = new AtomicReference<byte[]>();
                     return blockingOrder(concat(
                             setupChannelWithTwoSends(crypto, defaultLedgerConfig(), aSentRunningHash),
@@ -161,6 +159,7 @@ public class ClprNegativePeerSuite {
                 VERIFIER_CONTRACT,
                 "hiero:testing",
                 CLPR_SERVICE_ADDRESS_20,
+                defaultLedgerConfig(),
                 crypto -> withOpContext((spec, log) -> {
                     final var original = readLedgerConfig(spec);
                     // This embedded fixture represents a ledger that began with a small queue limit.
@@ -210,7 +209,7 @@ public class ClprNegativePeerSuite {
     @DisplayName("Interleaved Data+Reply in same bundle → channel stays ACTIVE")
     final Stream<DynamicTest> interleavedDataAndReplyInSameBundle() {
         return hapiTest(ClprChannelCrypto.withVerifier(
-                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, defaultLedgerConfig(), crypto -> {
                     final var aSentRunningHash = new AtomicReference<byte[]>();
                     return blockingOrder(concat(
                             setupChannelWithTwoSends(crypto, defaultLedgerConfig(), aSentRunningHash),
@@ -226,7 +225,7 @@ public class ClprNegativePeerSuite {
     // ── Setup helpers ────────────────────────────────────────────────────────
 
     /**
-     * Builds the common setup: ledger config + verifier/connector/system contracts + channel
+     * Builds the common setup: connector/system contracts + channel
      * creation + connector registration + 2 app-originated sends. Captures A's
      * {@code sentRunningHash} into {@code aSentRunningHash} so forged bundles can pass Step 4.
      */
@@ -236,7 +235,6 @@ public class ClprNegativePeerSuite {
             final AtomicReference<byte[]> aSentRunningHash) {
         return new SpecOperation[] {
             overriding("clpr.minLockedStake", "100"),
-            clprUpdateLedgerConfiguration().configuration(config).payingWith(GENESIS),
             uploadInitCode(CONNECTOR_CONTRACT),
             contractCreate(CONNECTOR_CONTRACT),
             uploadInitCode(CLPR_CONTRACT),
@@ -246,6 +244,9 @@ public class ClprNegativePeerSuite {
                     .channelId(crypto.channelId())
                     .salt(crypto.salt())
                     .peerVerifier(crypto.peerVerifier())
+                    .trustAnchor(crypto.peerTrustAnchor())
+                    .localConfigTimestamp(crypto.localConfigTimestamp())
+                    .localTrustAnchorHash(crypto.localTrustAnchorHash())
                     .verifierContract(VERIFIER_CONTRACT)
                     .configProofBytes(toConfigProofBytes(config))
                     .payingWith(GENESIS),
