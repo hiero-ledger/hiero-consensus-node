@@ -407,7 +407,7 @@ public class HssGasBaselineTest {
                 GasBaseline.sweep(
                         "hss/get-scheduled-fungible-token-info",
                         new long[] {27_000, ENOUGH_GAS},
-                        masking(Mask.OUTPUT, Mask.CALL_DATA_GAS),
+                        masking(Mask.OUTPUT_SIZE, Mask.CALL_DATA_GAS),
                         (txn, gas) -> doingContextual(
                                 spec -> allRunFor(spec, getScheduledFungibleInfo(txn, gas, schedule.get()))))));
     }
@@ -423,7 +423,7 @@ public class HssGasBaselineTest {
                 GasBaseline.sweep(
                         "hss/get-scheduled-non-fungible-token-info",
                         new long[] {27_000, ENOUGH_GAS},
-                        masking(Mask.OUTPUT, Mask.CALL_DATA_GAS),
+                        masking(Mask.OUTPUT_SIZE, Mask.CALL_DATA_GAS),
                         (txn, gas) -> doingContextual(
                                 spec -> allRunFor(spec, getScheduledNonFungibleInfo(txn, gas, schedule.get()))))));
     }

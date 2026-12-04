@@ -56,6 +56,11 @@ public final class GasBaseline {
     private static final String MODULE_MARKER_DIR = "src/main/resources";
     private static final String MASKED = "<masked>";
     private static final Pattern MASKED_NUMBERS = Pattern.compile("(\\w*(?:seconds|nanos|Num|nonce)): -?\\d+");
+    /**
+     * The shard and realm of an entity id. They are left out of the text when zero (the embedded network), and set
+     * on a subprocess network (for example 11 and 12 in CI), so their lines are removed to keep one baseline for both.
+     */
+    private static final Pattern SHARD_AND_REALM_LINES = Pattern.compile("(?m)^\\s*(?:shardNum|realmNum): -?\\d+\\n");
 
     /** Values of a snapshot that differ from run to run for some functions, and can be masked. */
     public enum Mask {
@@ -64,6 +69,12 @@ public final class GasBaseline {
          * example an address derived from a key, or a random number.
          */
         OUTPUT,
+        /**
+         * The bytes returned by the call and their size (replaced with {@code <masked>}), for results whose size
+         * depends on the network: the token infos hold the ledger id, which a network with TSS (a subprocess network)
+         * sets from its history proof, and the embedded network from the configuration.
+         */
+        OUTPUT_SIZE,
         /**
          * <p>The intrinsic gas of a transaction charges 4 gas for each zero byte of call data and 16 for each non-zero
          * one, so an entity number that changes from run to run changes the parent gas used. This does not weaken the
@@ -170,9 +181,10 @@ public final class GasBaseline {
         final var sb = new StringBuilder();
         for (int i = 0; i < records.size(); i++) {
             sb.append(i == 0 ? "# parent\n" : "# child " + i + "\n");
-            sb.append(MASKED_NUMBERS
+            final var text = SHARD_AND_REALM_LINES
                     .matcher(normalized(records.get(i), i == 0, masks).toString())
-                    .replaceAll("$1: " + MASKED));
+                    .replaceAll("");
+            sb.append(MASKED_NUMBERS.matcher(text).replaceAll("$1: " + MASKED));
             sb.append('\n');
         }
         return sb.toString();
@@ -227,7 +239,10 @@ public final class GasBaseline {
                     normalizedResult.setLogInfo(i, maskedLog);
                 }
             }
-            if (masks.contains(Mask.OUTPUT)) {
+            if (masks.contains(Mask.OUTPUT_SIZE)
+                    && !result.getContractCallResult().isEmpty()) {
+                normalizedResult.setContractCallResult(ByteString.copyFromUtf8(MASKED));
+            } else if (masks.contains(Mask.OUTPUT)) {
                 normalizedResult.setContractCallResult(ByteString.copyFrom(
                         new byte[result.getContractCallResult().size()]));
             }

@@ -226,7 +226,7 @@ public class HtsViewGasBaselineTest {
                         "getFungibleTokenInfoCall",
                         () -> new Object[] {ft},
                         26250,
-                        Mask.OUTPUT))));
+                        Mask.OUTPUT_SIZE))));
     }
 
     @HapiTest
@@ -239,7 +239,7 @@ public class HtsViewGasBaselineTest {
                         "getTokenInfoCall",
                         () -> new Object[] {ft},
                         26000,
-                        Mask.OUTPUT))));
+                        Mask.OUTPUT_SIZE))));
     }
 
     @HapiTest
@@ -265,7 +265,7 @@ public class HtsViewGasBaselineTest {
                         "getNonFungibleTokenInfoCall",
                         () -> new Object[] {nft, 1L},
                         26500,
-                        Mask.OUTPUT))));
+                        Mask.OUTPUT_SIZE))));
     }
 
     @HapiTest
