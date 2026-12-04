@@ -718,7 +718,6 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         // Verify getEarliestAvailableBlockNumber() is called during block switching and potentially during shutdown.
         // The worker checks if the connection has fallen too far behind.
         verify(bufferService, atLeastOnce()).getEarliestAvailableBlockNumber();
-        verify(bufferService, atLeastOnce()).getLastBlockNumberProduced();
         verifyNoMoreInteractions(bufferService);
     }
 
@@ -1118,7 +1117,6 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         verify(requestCall).completeRequests();
         verify(bufferService, atLeastOnce()).getBlockState(blockNumber);
         verify(bufferService, atLeastOnce()).getEarliestAvailableBlockNumber();
-        verify(bufferService, atLeastOnce()).getLastBlockNumberProduced();
         verify(bufferService).getHighestAckedBlockNumber();
         verify(metrics).recordConnectionOpened(ConnectionType.BLOCK_STREAMING);
         verify(metrics).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
@@ -1709,7 +1707,6 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         verify(bufferService, atLeastOnce()).getBlockState(10);
         verify(bufferService, atLeastOnce()).getBlockState(11);
         verify(bufferService, atLeastOnce()).getEarliestAvailableBlockNumber();
-        verify(bufferService, atLeastOnce()).getLastBlockNumberProduced();
         verify(metrics, atLeastOnce()).recordStreamingBlockNumber(anyLong());
         verify(metrics, atLeastOnce()).recordRequestBlockItemCount(anyInt());
         verify(metrics, atLeastOnce()).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());

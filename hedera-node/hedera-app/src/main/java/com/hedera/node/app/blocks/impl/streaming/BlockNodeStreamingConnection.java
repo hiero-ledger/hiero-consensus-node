@@ -1225,22 +1225,14 @@ public class BlockNodeStreamingConnection extends BlockNodePublisherConnection {
             // Swap blocks and reset
             block = bufferService().getBlockState(latestActiveBlockNumber);
 
-            // A missing block below the latest produced one will never arrive, e.g. a gap between blocks restored
-            // from disk and blocks produced after a reconnect; the latest produced block itself is always buffered
-            if (block == null
-                    && (latestActiveBlockNumber < bufferService().getEarliestAvailableBlockNumber()
-                            || latestActiveBlockNumber < bufferService().getLastBlockNumberProduced())) {
-                // a block is buffered before it counts as produced, so look again: it may have been produced meanwhile
-                block = bufferService().getBlockState(latestActiveBlockNumber);
-                if (block == null) {
-                    // Indicate that the block node should catch up from another trustworthy block node
-                    logger.warn(
-                            "{} Wanted block ({}) is not obtainable; notifying block node it is too far behind and closing connection",
-                            BlockNodeStreamingConnection.this,
-                            latestActiveBlockNumber);
-                    close(CloseReason.BLOCK_NODE_BEHIND, true, EndStream.Code.TOO_FAR_BEHIND);
-                    return;
-                }
+            if (block == null && latestActiveBlockNumber < bufferService().getEarliestAvailableBlockNumber()) {
+                // Indicate that the block node should catch up from another trustworthy block node
+                logger.warn(
+                        "{} Wanted block ({}) is not obtainable; notifying block node it is too far behind and closing connection",
+                        BlockNodeStreamingConnection.this,
+                        latestActiveBlockNumber);
+                close(CloseReason.BLOCK_NODE_BEHIND, true, EndStream.Code.TOO_FAR_BEHIND);
+                return;
             }
 
             resetForBlockStart(false);

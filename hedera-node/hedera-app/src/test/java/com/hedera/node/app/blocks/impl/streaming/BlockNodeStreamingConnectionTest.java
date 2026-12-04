@@ -1096,75 +1096,6 @@ class BlockNodeStreamingConnectionTest extends BlockNodeCommunicationTestBase {
     }
 
     @Test
-    void testConnectionWorker_producedBlockMissingFromBufferIsTooFarBehind() throws Exception {
-        activateConnection();
-        final AtomicLong streamingBlockNumber = streamingBlockNumber();
-
-        // block 10 was produced (latest is 12) but is not buffered, e.g. a gap left by a restored buffer
-        streamingBlockNumber.set(10);
-        when(bufferService.getEarliestAvailableBlockNumber()).thenReturn(5L);
-        when(bufferService.getLastBlockNumberProduced()).thenReturn(12L);
-        when(bufferService.getBlockState(anyLong())).thenReturn(null);
-        when(bufferService.getHighestAckedBlockNumber()).thenReturn(-1L);
-
-        final Object worker = createWorker();
-        invokeDoWork(worker);
-
-        assertThat(connection.currentState()).isEqualTo(ConnectionState.CLOSED);
-        assertThat(connection.closeReason()).isEqualTo(CloseReason.BLOCK_NODE_BEHIND);
-        verify(metrics)
-                .recordPublisherRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.TOO_FAR_BEHIND);
-        verify(connectionManager).notifyConnectionClosed(connection);
-    }
-
-    @Test
-    void testConnectionWorker_blockNotYetProducedIsAwaited() throws Exception {
-        activateConnection();
-        final AtomicLong streamingBlockNumber = streamingBlockNumber();
-
-        streamingBlockNumber.set(10);
-        when(bufferService.getEarliestAvailableBlockNumber()).thenReturn(5L);
-        when(bufferService.getLastBlockNumberProduced()).thenReturn(9L);
-        when(bufferService.getBlockState(anyLong())).thenReturn(null);
-
-        final Object worker = createWorker();
-        invokeDoWork(worker);
-
-        assertThat(connection.currentState()).isEqualTo(ConnectionState.ACTIVE);
-        assertThat(connection.closeReason()).isNull();
-        verifyNoInteractions(connectionManager);
-        verifyNoInteractions(requestCall);
-    }
-
-    @Test
-    void testConnectionWorker_blockProducedAfterLookupIsNotTooFarBehind() throws Exception {
-        activateConnection();
-        final AtomicLong streamingBlockNumber = streamingBlockNumber();
-        streamingBlockNumber.set(10);
-        final BlockState block10 = new BlockState(10, 2_000L);
-        block10.addItem(newBlockHeaderItem(10));
-        final AtomicLong lastProduced = new AtomicLong(9L);
-        when(bufferService.getEarliestAvailableBlockNumber()).thenReturn(5L);
-        when(bufferService.getLastBlockNumberProduced()).thenAnswer(_ -> lastProduced.get());
-        // the worker stalls right after its first lookup while blocks 10 and 11 are produced
-        final AtomicBoolean firstLookup = new AtomicBoolean(true);
-        when(bufferService.getBlockState(10L)).thenAnswer(_ -> {
-            if (firstLookup.compareAndSet(true, false)) {
-                lastProduced.set(11L);
-                return null;
-            }
-            return block10;
-        });
-
-        final Object worker = createWorker();
-        invokeDoWork(worker);
-
-        assertThat(connection.currentState()).isEqualTo(ConnectionState.ACTIVE);
-        assertThat(connection.closeReason()).isNull();
-        verify(connectionManager, never()).notifyConnectionClosed(any());
-    }
-
-    @Test
     void testConnectionWorker_blockJump() throws Exception {
         activateConnection();
         final AtomicLong streamingBlockNumber = streamingBlockNumber();
@@ -1222,7 +1153,6 @@ class BlockNodeStreamingConnectionTest extends BlockNodeCommunicationTestBase {
         verify(bufferService, atLeastOnce()).getBlockState(11);
         verify(bufferService, atLeastOnce()).getBlockState(12);
         verify(bufferService, atLeastOnce()).getEarliestAvailableBlockNumber();
-        verify(bufferService, atLeastOnce()).getLastBlockNumberProduced();
         verify(metrics, times(1)).recordRequestBlockItemCount(1);
         verify(metrics, atLeastOnce()).recordStreamingBlockNumber(anyLong());
         verify(metrics, atLeastOnce()).recordLatestBlockEndOfBlockSent(anyLong());
