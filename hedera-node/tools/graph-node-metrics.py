@@ -7,7 +7,6 @@ This is a plain command-line wrapper around the scripts of the hcn-metrics-csv-g
 
 import argparse
 import difflib
-import json
 import os
 import re
 import subprocess
@@ -93,63 +92,51 @@ def check_python():
 
 
 def import_skill_modules():
+    """(catalog, discover, statscsv) from the skill's scripts."""
     if not os.path.isdir(SKILL_SCRIPTS):
         sys.exit("error: the graphing scripts were not found at %s.\n"
                  "This script must stay in hedera-node/tools of the repository checkout." % SKILL_SCRIPTS)
     sys.path.insert(0, SKILL_SCRIPTS)
     import catalog
-    return catalog
+    import discover
+    import statscsv
+    return catalog, discover, statscsv
 
 
-def run_script(name, *args, capture=False):
-    """Run one of the skill's scripts with this Python. Returns (exit code, captured stdout)."""
-    cmd = [sys.executable, os.path.join(SKILL_SCRIPTS, name)] + list(args)
-    if capture:
-        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
-        return p.returncode, p.stdout
-    return subprocess.run(cmd).returncode, ""
+def run_script(name, *args):
+    """Run one of the skill's scripts with this Python. Returns its exit code."""
+    return subprocess.run([sys.executable, os.path.join(SKILL_SCRIPTS, name)] + list(args)).returncode
 
 
 # ---------------------------------------------------------------- nodes
 
-def discover(run_dir, out):
-    """Find the node files. Stops with an explanation if the folder doesn't hold exactly one file per node."""
-    code, output = run_script("discover.py", run_dir, "--out", out, capture=True)
-    nodes_json = os.path.join(out, "nodes.json")
-    if code != 0 or not os.path.exists(nodes_json):
-        if "No metric CSVs found" in output:
-            sys.exit("error: no metric CSV files found under %s\n"
-                     "Point RUN_DIR at the folder that holds the run's MainNetStats<N>.csv files "
-                     "(or archives of them)." % run_dir)
-        sys.exit("error: searching %s for metric CSV files failed:\n%s" % (run_dir, output))
-    with open(nodes_json) as f:
-        doc = json.load(f)
-
-    def rel(e):
-        return os.path.relpath(e["source"].replace("::", os.sep), run_dir)
-
-    by_node = {}
-    for e in doc["nodes"]:
-        by_node.setdefault(e["node"], []).append(e)
-    dups = {n: es for n, es in by_node.items() if n is not None and len(es) > 1}
-    if dups:
+def find_nodes(discover, run_dir, out):
+    """The node files to use. Stops with an explanation if the folder doesn't hold exactly one file per node."""
+    entries = discover.find(run_dir, out)
+    if not entries:
+        sys.exit("error: no metric CSV files found under %s\n"
+                 "Point RUN_DIR at the folder that holds the run's MainNetStats<N>.csv files "
+                 "(or archives of them)." % run_dir)
+    duplicates, no_id, mismatched = discover.issues(entries)
+    if duplicates:
         lines = []
-        for n in sorted(dups):
-            lines.append("  node %s has %d files:" % (n, len(dups[n])))
-            lines += ["    %s" % rel(e) for e in dups[n]]
+        for n in sorted(duplicates):
+            lines.append("  node %s has %d files:" % (n, len(duplicates[n])))
+            lines += ["    %s" % discover.label(e["source"], run_dir) for e in duplicates[n]]
         sys.exit("error: RUN_DIR holds more than one metric file for some nodes, so it probably contains "
                  "several runs:\n%s\nPoint RUN_DIR at the folder of a single run, e.g. the folder that holds "
                  "only the first file listed above." % "\n".join(lines))
-    for e in by_node.get(None, []):
-        print("warning: skipping %s: it has no memberID and its name has no node number." % rel(e))
-    for e in doc["nodes"]:
-        if e["member_id"] is not None and e["name_guess"] is not None and e["member_id"] != e["name_guess"]:
-            print("warning: %s says memberID %s, but its name says node %s; using %s."
-                  % (rel(e), e["member_id"], e["name_guess"], e["member_id"]))
-    usable = [e for e in doc["nodes"] if not e.get("ignored")]
+    for e in no_id:
+        print("warning: skipping %s: it has no memberID and its name has no node number."
+              % discover.label(e["source"], run_dir))
+    for e in mismatched:
+        print("warning: %s says memberID %s, but its name says node %s; using %s."
+              % (discover.label(e["source"], run_dir), e["member_id"], e["name_guess"], e["member_id"]))
+    usable = [e for e in entries if not e.get("ignored")]
     if not usable:
         sys.exit("error: none of the metric files under %s has a node id." % run_dir)
-    return doc, usable
+    discover.write_nodes(run_dir, out, entries)
+    return usable
 
 
 def parse_nodes(ap, text, usable):
@@ -169,95 +156,46 @@ def parse_nodes(ap, text, usable):
     return wanted
 
 
-def print_nodes(doc, usable, run_dir):
+def print_nodes(discover, usable, run_dir):
     print("Run: %s\n" % run_dir)
     print("%-5s %s" % ("node", "file"))
     for e in sorted(usable, key=lambda e: e["node"]):
-        print("%-5s %s" % (e["node"], os.path.relpath(e["source"].replace("::", os.sep), run_dir)))
+        print("%-5s %s" % (e["node"], discover.label(e["source"], run_dir)))
 
 
 # ---------------------------------------------------------------- groups
 
-def slug(text):
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+def print_groups(catalog, names):
+    """List every name --groups accepts, from a catalog.GroupNames."""
+    print("Use these names with --groups and --exclude-groups (comma-separated).\n")
+    print("Categories (each covers all its metrics):")
+    for name, count in names.categories.values():
+        print("  %-34s %4d metrics" % (name, count))
+    print("\nTopics, by category (a topic name alone works if it is in only one category):")
+    descs = {(c, t): d for c, t, d, _, _ in catalog.load_topics()}
+    cur = None
+    for (c, t), count in names.topics.items():
+        if c != cur:
+            cur = c
+            print("  %s" % c)
+        label = "other" if t == catalog.OTHER else catalog.slug(t)
+        desc = "metrics in no topic yet" if t == catalog.OTHER else descs.get((c, t), "")
+        print("    %-32s %4d  %s" % (label, count, desc))
+    print("\nNamed groups (from .claude/skills/hcn-metrics-csv-graphs/references/metric-groups.md):")
+    if not names.named:
+        print("  none defined yet")
+    for g, (d, _) in sorted(names.named.items()):
+        print("  %-34s %s" % (g, d))
 
 
-def glob_escape(text):
-    """Make text match itself in the catalog's fnmatch-based selectors."""
-    return re.sub(r"([*?\[])", r"[\1]", text)
-
-
-class Groups(object):
-    """Every name --groups accepts, each mapped to selectors in the skill's selection-file syntax."""
-
-    def __init__(self, catalog, metrics):
-        self.catalog = catalog
-        self.metrics = metrics
-        self.named = catalog.load_groups()
-        self.categories = {}  # lowercase name -> (shown name, count)
-        self.topics = {}      # (category, topic) -> count, in display order
-        for m in metrics:
-            name, count = self.categories.get(m.cat.lower(), (m.cat, 0))
-            self.categories[m.cat.lower()] = (name, count + 1)
-            self.topics[(m.cat, m.topic)] = self.topics.get((m.cat, m.topic), 0) + 1
-
-    def selectors(self, name):
-        """Selectors for one --groups name, or None if the name is unknown."""
-        key = name.strip().lower()
-        if key == "other":
-            return ["topic:%s" % glob_escape(self.catalog.OTHER)]
-        if key in self.named:
-            return ["group:%s" % key]
-        if name.strip() in self.named:
-            return ["group:%s" % name.strip()]
-        if key in self.categories:
-            return ["category:%s" % glob_escape(self.categories[key][0])]
-        if "/" in key:
-            cat, _, top = key.partition("/")
-            hits = [(c, t) for c, t in self.topics if c.lower() == cat.strip() and slug(t) == slug(top)]
-        else:
-            hits = [(c, t) for c, t in self.topics if slug(t) == slug(key)]
-        if hits:
-            return ["topic:%s/%s" % (glob_escape(c), glob_escape(t)) for c, t in hits]
-        return None
-
-    def all_names(self):
-        names = set(self.named) | {"other"} | set(n for n, _ in self.categories.values())
-        for c, t in self.topics:
-            names.add(slug(t))
-            names.add("%s/%s" % (c, slug(t)))
-        return sorted(names)
-
-    def print_all(self):
-        print("Use these names with --groups and --exclude-groups (comma-separated).\n")
-        print("Categories (each covers all its metrics):")
-        for name, count in self.categories.values():
-            print("  %-34s %4d metrics" % (name, count))
-        print("\nTopics, by category (a topic name alone works if it is in only one category):")
-        descs = {(c, t): d for c, t, d, _, _ in self.catalog.load_topics()}
-        cur = None
-        for (c, t), count in self.topics.items():
-            if c != cur:
-                cur = c
-                print("  %s" % c)
-            label = "other" if t == self.catalog.OTHER else slug(t)
-            desc = "metrics in no topic yet" if t == self.catalog.OTHER else descs.get((c, t), "")
-            print("    %-32s %4d  %s" % (label, count, desc))
-        print("\nNamed groups (from .claude/skills/hcn-metrics-csv-graphs/references/metric-groups.md):")
-        if not self.named:
-            print("  none defined yet")
-        for g, (d, _) in sorted(self.named.items()):
-            print("  %-34s %s" % (g, d))
-
-
-def build_selection(ap, groups, include, exclude):
+def build_selection(ap, catalog, names, include, exclude):
     selectors = []
     for option, text, prefix in (("--groups", include, ""), ("--exclude-groups", exclude, "-")):
         for name in [x.strip() for x in (text or "").split(",") if x.strip()]:
-            sel = groups.selectors(name)
+            sel = names.selectors(name)
             if sel is None:
-                short = [n for n in groups.all_names() if "/" not in n]
-                close = [n for n in short if slug(name) in slug(n)]
+                short = [n for n in names.all_names() if "/" not in n]
+                close = [n for n in short if catalog.slug(name) in catalog.slug(n)]
                 close += [n for n in difflib.get_close_matches(name.lower(), short, n=4) if n not in close]
                 ap.error("unknown group %r in %s.%s Run --list-groups to see every group."
                          % (name, option, " Did you mean: %s?" % ", ".join(close[:6]) if close else ""))
@@ -265,9 +203,9 @@ def build_selection(ap, groups, include, exclude):
     return selectors or ["all"]
 
 
-def default_name(include, exclude, nodes):
+def default_name(catalog, include, exclude, nodes):
     def part(text):
-        names = [slug(x) for x in text.split(",") if x.strip()]
+        names = [catalog.slug(x) for x in text.split(",") if x.strip()]
         return "%dgroups" % len(names) if len(names) > MAX_NAME_GROUPS else "+".join(names)
 
     name = "metrics"
@@ -315,8 +253,7 @@ def main():
     out = os.path.abspath(os.path.expanduser(args.out or os.path.join(run_dir, "metrics-graphs")))
 
     check_python()
-    catalog = import_skill_modules()
-    import statscsv
+    catalog, discover, statscsv = import_skill_modules()
     for option, value in (("--start", args.start), ("--end", args.end)):
         if value is not None:
             try:
@@ -324,19 +261,19 @@ def main():
             except ValueError:
                 ap.error("%s %r is not a time; use 'YYYY-MM-DD HH:MM[:SS]' or 'HH:MM[:SS]', in UTC" % (option, value))
 
-    doc, usable = discover(run_dir, out)
+    usable = find_nodes(discover, run_dir, out)
     if args.list_nodes:
-        print_nodes(doc, usable, run_dir)
+        print_nodes(discover, usable, run_dir)
         return 0
     nodes = parse_nodes(ap, args.nodes, usable)
     node_arg = ",".join(map(str, nodes)) if nodes is not None else "all"
 
     metrics = catalog.load_metrics(out, node_arg)
-    groups = Groups(catalog, metrics)
+    names = catalog.GroupNames(metrics)
     if args.list_groups:
-        groups.print_all()
+        print_groups(catalog, names)
         return 0
-    selectors = build_selection(ap, groups, args.groups, args.exclude_groups)
+    selectors = build_selection(ap, catalog, names, args.groups, args.exclude_groups)
     chosen = catalog.selected_metrics(selectors, metrics)
     if not chosen:
         ap.error("the chosen groups leave no metrics to graph")
@@ -344,14 +281,14 @@ def main():
     if others:
         print("info: %d metric(s) are in no topic yet (group 'other'): %s" % (len(others), ", ".join(others)))
 
-    name = args.name or default_name(args.groups, args.exclude_groups, nodes)
+    name = args.name or default_name(catalog, args.groups, args.exclude_groups, nodes)
     selection_file = os.path.join(out, "%s.selection.txt" % name)
     with open(selection_file, "w") as f:
         f.write("# written by %s\n%s\n" % (os.path.basename(sys.argv[0]), "\n".join(selectors)))
     print("%d of %d metrics selected, %s node(s)" % (len(chosen), len(metrics),
                                                      "all %d" % len(usable) if nodes is None else len(nodes)))
 
-    code, _ = run_script("prepare.py", out, "--nodes", node_arg)
+    code = run_script("prepare.py", out, "--nodes", node_arg)
     if code != 0:
         return 1
     plot_args = [out, "--nodes", node_arg, "--select", selection_file, "--name", name,
@@ -362,7 +299,7 @@ def main():
         plot_args += ["--end", args.end]
     if args.force:
         plot_args.append("--force")
-    code, _ = run_script("plot.py", *plot_args)
+    code = run_script("plot.py", *plot_args)
     if code == 3:
         print("\nTo make it smaller, choose fewer --groups (see --list-groups), fewer --nodes, or a shorter "
               "--start/--end window. Or pass --force to write it anyway.")

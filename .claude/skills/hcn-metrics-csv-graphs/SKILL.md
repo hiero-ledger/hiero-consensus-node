@@ -14,9 +14,10 @@ Before starting, read [references/csv-format.md](references/csv-format.md) for t
 topics and families work.
 
 **Used without AI too:** `hedera-node/tools/graph-node-metrics.py` is a plain command-line wrapper around these
-scripts. It runs `discover.py`, `prepare.py` and `plot.py` with their command-line options, imports `catalog.py`
-(`load_metrics`, `load_groups`, `load_topics`, `selected_metrics`, `OTHER`) and `statscsv.parse_user_time`, and builds
-group names from the topic names in `references/topics.md`. When you change any of these, check that
+scripts. It runs `prepare.py` and `plot.py` with their command-line options, and imports `discover.py` (`find`,
+`issues`, `label`, `write_nodes`), `catalog.py` (`load_metrics`, `load_topics`, `selected_metrics`, `GroupNames`,
+`slug`, `OTHER`) and `statscsv.parse_user_time`. `GroupNames` turns topic names from `references/topics.md` into names
+like `gossip-sync`. When you change any of these, check that
 `graph-node-metrics.py --help`, `--list-groups` and a small render still work.
 
 ## Hard rules
