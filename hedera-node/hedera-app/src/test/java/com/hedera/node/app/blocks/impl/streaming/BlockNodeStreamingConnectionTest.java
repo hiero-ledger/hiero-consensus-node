@@ -1809,7 +1809,7 @@ class BlockNodeStreamingConnectionTest extends BlockNodeCommunicationTestBase {
         final Constructor<?> constructor =
                 pendingClose.getClass().getDeclaredConstructor(CloseReason.class, long.class);
         constructor.setAccessible(true);
-        pendingCloseRef.set(constructor.newInstance(reason.invoke(pendingClose), System.nanoTime() - 1));
+        pendingCloseRef.set(constructor.newInstance(reason.invoke(pendingClose), System.currentTimeMillis() - 1));
     }
 
     private void assertRequestContainsItems(final PublishStreamRequestBytes request, final BlockItem... expectedItems) {

@@ -21,7 +21,6 @@ import java.util.List;
 import java.util.StringJoiner;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -73,10 +72,10 @@ public class BlockNodeStreamingConnection extends BlockNodePublisherConnection {
      * A request to close this connection at the next block boundary.
      *
      * @param reason the reason why this connection is being closed
-     * @param deadlineNanos the {@link System#nanoTime()} value after which the connection is closed even if the
-     *                      boundary has not been reached
+     * @param deadlineMillis the {@link System#currentTimeMillis()} value after which the connection is closed even if
+     *                       the boundary has not been reached
      */
-    private record PendingClose(@NonNull CloseReason reason, long deadlineNanos) {}
+    private record PendingClose(@NonNull CloseReason reason, long deadlineMillis) {}
     /**
      * The pending request to close this connection at the next block boundary, else null. For example: if set while the
      * connection is actively streaming a block, then the connection will continue to stream the remaining block and
@@ -582,12 +581,13 @@ public class BlockNodeStreamingConnection extends BlockNodePublisherConnection {
     public void closeAtBlockBoundary(@NonNull final CloseReason closeReason) {
         requireNonNull(closeReason, "Close reason is required");
 
-        final long timeoutNanos =
-                Math.max(0L, TimeUnit.NANOSECONDS.convert(bncConfig().closeAtBlockBoundaryTimeout()));
+        final long timeoutMillis =
+                Math.max(0L, bncConfig().closeAtBlockBoundaryTimeout().toMillis());
         // captured before publishing, since the worker may close the connection before the log line is written
         final String context = toString();
         // first request wins; reason and deadline are published together
-        if (pendingCloseRef.compareAndSet(null, new PendingClose(closeReason, System.nanoTime() + timeoutNanos))) {
+        if (pendingCloseRef.compareAndSet(
+                null, new PendingClose(closeReason, System.currentTimeMillis() + timeoutMillis))) {
             logger.info("{} Connection will be closed at the next block boundary (reason: {})", context, closeReason);
         }
     }
@@ -685,7 +685,7 @@ public class BlockNodeStreamingConnection extends BlockNodePublisherConnection {
             connectionStatistics().recordHeartbeat(System.currentTimeMillis());
 
             final PendingClose pendingClose = pendingCloseRef.get();
-            if (pendingClose != null && System.nanoTime() - pendingClose.deadlineNanos() >= 0) {
+            if (pendingClose != null && System.currentTimeMillis() >= pendingClose.deadlineMillis()) {
                 logger.warn(
                         "{} Block boundary not reached before the close deadline; closing connection (reason: {})",
                         BlockNodeStreamingConnection.this,
