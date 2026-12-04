@@ -20,12 +20,16 @@ Example: `data/saved/com.hedera.services.ServicesMain/0/123/4242`.
 
 ### 1.1 Atomic write
 
-`SignedStateFileWriter.writeSignedStateToDisk` wraps the whole directory build
-inside `FileUtils.executeAndRename`, which:
+`SignedStateFileWriter.writeSignedStateToDisk` and `startWritingSignedStateToDisk` build the
+directory in a temporary directory:
 
-1. Creates a fresh temporary directory under `swirlds-tmp/` (from `TemporaryFileConfig`).
-2. Runs the full `writeSignedStateFilesToDirectory` operation there.
-3. Calls `Files.move(tmp, finalRoundDir, ATOMIC_MOVE)`.
+1. `startWritingSignedStateToDisk` creates a fresh temporary directory under `swirlds-tmp/`
+   (from `TemporaryFileConfig`), writes the state files there, and starts the state snapshot.
+2. `StateWrite#complete` waits for the snapshot and copies the PCES files.
+3. It then calls `Files.move(tmp, finalRoundDir, ATOMIC_MOVE)`.
+
+`writeSignedStateToDisk` runs both steps with a synchronous snapshot. If the write fails or is
+closed before it completes, the temporary directory is deleted.
 
 Readers therefore never observe a half-built round directory; if the process is
 killed mid-write, the temp directory is orphaned (and cleaned up) without
@@ -205,7 +209,7 @@ threshold). File naming follows `PcesFile`:
 <pcesDir>/<ts>_seq<sequenceNumber>_minBR<min>_maxBR<max>_orig<origin>.pces
 ```
 
-`writeSignedStateFilesToDirectory` explicitly notes this step is a temporary
+`SignedStateFileWriter#copyPcesFiles` explicitly notes this step is a temporary
 arrangement (#23415); PCES file format is out of scope for this document.
 
 ---

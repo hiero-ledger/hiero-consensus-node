@@ -138,9 +138,17 @@ A signed state passes through six phases.
    `RECONNECT` to the incoming state instead. (The enum contains
    additional values — `ISS`, `FATAL_ERROR`, `PCES_RECOVERY_COMPLETE`
    — that have no current production caller.)
-5. **Write.** `SignedStateFileWriter#writeSignedStateToDisk` writes inside
-   `executeAndRename`. After the state files are written, it copies PCES
-   files into the round directory by calling
+5. **Write.** `DefaultStateSnapshotManager#saveStateTask`
+   ([`DefaultStateSnapshotManager.java#saveStateTask`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/persistence/DefaultStateSnapshotManager.java#saveStateTask)):
+   1. Starts the write with `SignedStateFileWriter#startWritingSignedStateToDisk`
+      ([`SignedStateFileWriter.java#startWritingSignedStateToDisk`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/SignedStateFileWriter.java#startWritingSignedStateToDisk)).
+      It writes the state files and starts the snapshot in a temporary directory.
+   2. Releases the state.
+   3. Calls `StateWrite#complete`
+      ([`SignedStateFileWriter.java#StateWrite`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/SignedStateFileWriter.java#StateWrite)), which waits
+      for the snapshot and moves the directory into place.
+
+   Before the move, `StateWrite#complete` copies PCES files into the round directory by calling
    `pcesModule.copyPcesFilesRetryOnFailure`
    ([`SignedStateFileWriter.java#copyPcesFiles`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/SignedStateFileWriter.java#copyPcesFiles)).
 6. **Reclaim.** `DefaultStateGarbageCollector#heartbeat`
@@ -156,11 +164,11 @@ reproduced here.
 
 ## On-disk layout
 
-`SignedStateFileWriter.writeSignedStateToDisk`
-([`SignedStateFileWriter.java#writeSettingsUsed`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/SignedStateFileWriter.java#writeSettingsUsed))
+`SignedStateFileWriter#startWritingSignedStateToDisk`
+([`SignedStateFileWriter.java#startWritingSignedStateToDisk`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/SignedStateFileWriter.java#startWritingSignedStateToDisk))
 is the entry point used whenever a signed state is persisted — periodic
-snapshot, freeze state, or state dump. The writer computes the round
-directory via
+snapshot, freeze state, or state dump. The round
+directory is computed via
 [`SignedStateFilePath`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/persistence/SignedStateFilePath.java):
 
 ```
@@ -168,8 +176,8 @@ directory via
 ```
 
 The whole round directory is built under a temporary path and moved into
-place via `executeAndRename`
-([`SignedStateFileWriter.java#generateSettingsUsed`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/SignedStateFileWriter.java#generateSettingsUsed)),
+place with an atomic move by `StateWrite#complete`
+([`SignedStateFileWriter.java#StateWrite`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/SignedStateFileWriter.java#StateWrite)),
 so readers never observe a half-built directory; on a mid-write crash the
 temporary tree is orphaned without affecting the live `saved/…/<round>/`
 hierarchy.
@@ -326,12 +334,19 @@ notifier in
   they collect enough signatures or age out, at which point the
   reservation flows on as part of the collector's list output).
 
-`StateSnapshotManager::saveStateTask` is the only consumer that
-transfers ownership to a helper:
-`SignedStateFileWriter#writeSignedStateToDisk` takes the reservation
-and releases it (early for async snapshots, after the write for
-synchronous ones), with a defensive `try { ... } finally { if
-(!rs.isClosed()) rs.close(); }` covering early returns and errors.
+`StateSnapshotManager::saveStateTask` and `dumpStateTask` own the
+reservation and release it themselves
+([`DefaultStateSnapshotManager.java#saveStateTask`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/persistence/DefaultStateSnapshotManager.java#saveStateTask)):
+
+1. A `try (reservedSignedState)` block reads what the result needs and
+   only starts the write
+   (`SignedStateFileWriter#startWritingSignedStateToDisk`).
+2. The write is completed after the block, without the state. An async
+   snapshot is written by `VirtualMap#flush`
+   ([`VirtualMap.java#flush`](../../../../swirlds-virtualmap/src/main/java/com/swirlds/virtualmap/VirtualMap.java#flush)),
+   which can only flush the state once it is released.
+
+`SignedStateFileWriter` never releases a reservation.
 
 ## ISS detection
 
