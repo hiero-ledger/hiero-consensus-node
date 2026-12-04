@@ -394,6 +394,29 @@ class ClprEndpointManifestReconcilerTest {
         }
 
         @Test
+        void closeDropsGatheredEndpointWithMalformedHost() {
+            // Gathered before an upgrade added the admission check, so it is rechecked when the construction closes.
+            final var malformed = endpoint("node_1.svc", 50211, new byte[] {1});
+            final var valid = endpoint("node2.svc", 50211, new byte[] {2});
+            given(constructionStore.get())
+                    .willReturn(constructionGathering(
+                            List.of(1L, 2L),
+                            List.of(gathered(1L, malformed), gathered(2L, valid)),
+                            NOW.plusSeconds(600)));
+            given(manifestStore.get()).willReturn(manifest(1L, List.of()));
+
+            subject.reconcile(
+                    NOW,
+                    rosterOf(1L, 2L),
+                    manifestStore,
+                    constructionStore,
+                    ClprConfigBuilder.newBuilder().publishDnsEndpoints(true).build());
+
+            final var written = captureWrittenManifest();
+            assertThat(written.endpoints()).containsExactly(valid);
+        }
+
+        @Test
         @DisplayName("fast close advances the manifest with gathered endpoints sorted by IP identity")
         void fastCloseAdvancesManifest() {
             final var ep1 = endpoint("10.0.0.1", 50211, new byte[] {1});
