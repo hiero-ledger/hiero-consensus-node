@@ -47,7 +47,5 @@ public interface ConnectionManager {
      * Close the current connection of this manager, if there is one. Used when gossip is destroyed, after the threads
      * using this manager have been stopped.
      */
-    default void disconnect() {
-        getConnection().disconnect();
-    }
+    void disconnect();
 }
