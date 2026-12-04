@@ -59,7 +59,10 @@ public final class GasBaseline {
 
     /** Values of a snapshot that differ from run to run for some functions, and can be masked. */
     public enum Mask {
-        /** The bytes returned by the call (only their size is kept), for example an address derived from a key. */
+        /**
+         * The bytes returned by the call and the pseudorandom bytes of the record (only their size is kept), for
+         * example an address derived from a key, or a random number.
+         */
         OUTPUT,
         /**
          * The gas values that depend on the call data, which has different zero and non-zero bytes from run to run
@@ -189,6 +192,10 @@ public final class GasBaseline {
                 .clearMemo();
         // The exchange rate is the rate of the moment, and the block number is the position in the stream of the run
         builder.setReceipt(record.getReceipt().toBuilder().clearExchangeRate().clearBlockNumber());
+        if (masks.contains(Mask.OUTPUT) && record.hasPrngBytes()) {
+            builder.setPrngBytes(
+                    ByteString.copyFrom(new byte[record.getPrngBytes().size()]));
+        }
         if (record.hasContractCallResult()) {
             // Keep only the size of the call data, it can contain signatures that differ from run to run
             final var result = record.getContractCallResult();

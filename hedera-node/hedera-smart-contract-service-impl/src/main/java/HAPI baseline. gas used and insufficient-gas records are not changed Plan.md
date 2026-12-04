@@ -92,7 +92,10 @@ A table that maps every function in the ADR's Per Function Details to its test. 
 
 ### 4. Other contracts
 
-- Exchange Rate and PRNG (they don't go through `Call`, see Open Question 3).
+- **Exchange Rate and PRNG (they don't go through `Call`, see Open Question 3). Done, `ExchangeRateAndPrngGasBaselineTest` (3 calls, 6 baselines in `gas-baseline/exchange-rate/` and `gas-baseline/prng/`):** `tinycentsToTinybars` and `tinybarsToTinycents` at `0x168`, and `getPseudorandomSeed` at `0x169`, through the existing contracts `ExchangeRatePrecompile` (`approxUsdValue()` converts the value sent to tinycents, and `gatedAccess()` converts its toll of 1 cent to tinybars in a modifier, so both calls send 1 hbar) and `PrngSystemContract` (`getPseudorandomSeed()`). The returned values and the pseudorandom bytes of the record are masked (`Mask.OUTPUT`).
+  - **Exchange Rate:** the price is the configuration value `precompileExchangeRateGasCost` (100), and the call has no child record. The insufficient case (24,730 for `approxUsdValue`, which needs 24,762, and 26,900 for `gatedAccess`, which needs 26,931) is a parent record with `INSUFFICIENT_GAS` and `gasUsed` equal to the gas limit.
+  - **PRNG:** the call has a child record (13,875 gas, the canonical price). In the insufficient case (38,000; it needs 38,315) the parent is `CONTRACT_REVERT_EXECUTED` and the child is `REVERTED_SUCCESS`, not `INSUFFICIENT_GAS`: the contract creates the record, with the pseudorandom bytes, before the gas check, and the revert of the parent rolls it back. This is the record that changes when the check moves before the work.
+  - **Not covered:** PRNG called with a value, and a call with an invalid selector.
 
 ## Order of work in each phase
 
