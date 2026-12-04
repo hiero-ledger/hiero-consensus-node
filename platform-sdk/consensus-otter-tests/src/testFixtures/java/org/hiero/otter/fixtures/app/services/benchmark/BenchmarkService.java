@@ -12,8 +12,8 @@ import java.util.function.Consumer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.utility.InstantUtils;
+import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.main.model.ConsensusEvent;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
 import org.hiero.otter.fixtures.app.OtterService;
 import org.hiero.otter.fixtures.app.state.OtterServiceStateSpecification;
 import org.hiero.otter.fixtures.network.transactions.BenchmarkTransaction;
@@ -75,8 +75,8 @@ public class BenchmarkService implements OtterService {
         // Capture handle time immediately before any other operations
         final Instant handleTime = Instant.now();
 
-        final BenchmarkTransaction benchmarkTx = transaction.getBenchmarkTransaction();
-        final Instant submissionTime = InstantUtils.microsToInstant(benchmarkTx.getSubmissionTimeMicros());
+        final BenchmarkTransaction benchmarkTx = transaction.benchmarkTransactionOrThrow();
+        final Instant submissionTime = InstantUtils.microsToInstant(benchmarkTx.submissionTimeMicros());
         final long latencyMicros = ChronoUnit.MICROS.between(submissionTime, handleTime);
 
         // Log the measurement data in a parseable format
@@ -85,7 +85,7 @@ public class BenchmarkService implements OtterService {
                 DEMO_INFO.getMarker(),
                 "{} nonce={}, latency={}μs, submissionTime={}, handleTime={}",
                 BENCHMARK_LOG_PREFIX,
-                transaction.getNonce(),
+                transaction.nonce(),
                 latencyMicros,
                 InstantUtils.instantToMicros(submissionTime),
                 InstantUtils.instantToMicros(handleTime));

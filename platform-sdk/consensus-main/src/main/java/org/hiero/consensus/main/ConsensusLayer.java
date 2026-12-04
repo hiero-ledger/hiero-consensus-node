@@ -8,6 +8,7 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
 import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.main.model.Round;
+import org.hiero.consensus.status.monitor.StatusMonitorModule;
 
 /**
  * The public API of the consensus layer. The consensus layer is responsible for producing rounds consisting of
@@ -123,4 +124,19 @@ public interface ConsensusLayer {
          */
         CATASTROPHIC_FAILURE;
     }
+
+    /**
+     * This method is temporary and will be removed when the adapter work is complete.
+     *
+     * @param roundNum the round number of the state just written to disk
+     * @param isFreezeState true if the state written to disk is the freeze state
+     */
+    @Deprecated
+    void stateWrittenToDisk(long roundNum, boolean isFreezeState);
+
+    /**
+     * This method is temporary and will be removed when the adapter work is complete.
+     */
+    @Deprecated
+    StatusMonitorModule getStatusMonitorModule();
 }

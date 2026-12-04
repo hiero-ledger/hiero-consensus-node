@@ -49,7 +49,7 @@ public class NoOpOutputWire<OUT> extends StandardOutputWire<OUT> {
      * {@inheritDoc}
      */
     @Override
-    public void solderTo(@NonNull final InputWire<OUT> inputWire, @NonNull final SolderType solderType) {
+    public void solderTo(@NonNull final InputWire<? super OUT> inputWire, @NonNull final SolderType solderType) {
         // intentional no-op
     }
 
