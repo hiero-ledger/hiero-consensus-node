@@ -9,10 +9,10 @@ public enum Echoes {
      * A node is sent a forwarded copy of its own event like it is sent any other, which is subject to the rule that
      * only a copy that arrives before every other copy in flight to the node is sent.
      */
-    SENT,
+    SEND,
 
     /**
      * A node is sent no forwarded copy of its own event.
      */
-    NOT_SENT
+    NOT_SEND
 }

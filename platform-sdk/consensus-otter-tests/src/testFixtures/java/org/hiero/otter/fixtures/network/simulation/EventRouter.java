@@ -534,7 +534,7 @@ final class EventRouter {
      * @return {@code true} if the event may be sent to the node
      */
     private boolean isWantedBy(@NonNull final TrackedEvent tracked, final int receiver) {
-        if (receiver == tracked.creator() && echoes == Echoes.NOT_SENT) {
+        if (receiver == tracked.creator() && echoes == Echoes.NOT_SEND) {
             return false;
         }
         return !eventWindows.latest(receiver).isAncient(tracked.event());

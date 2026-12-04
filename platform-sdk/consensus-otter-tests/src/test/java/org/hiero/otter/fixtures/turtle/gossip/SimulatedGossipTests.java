@@ -134,7 +134,7 @@ class SimulatedGossipTests {
                 time.now(),
                 createEqualWeightRosterWrapper(nodeIds.toArray(NodeId[]::new)),
                 gossips,
-                Echoes.SENT,
+                Echoes.SEND,
                 CONFIGURATION);
         gossipNetwork.connectivity = network;
         network.setConnections(connections);
@@ -207,7 +207,7 @@ class SimulatedGossipTests {
                 time.now(),
                 createEqualWeightRosterWrapper(selfId, peerId),
                 List.of(self.gossip(), peer.gossip()),
-                Echoes.SENT,
+                Echoes.SEND,
                 CONFIGURATION);
         gossipNetwork.connectivity = network;
 
@@ -391,7 +391,7 @@ class SimulatedGossipTests {
                 Instant.EPOCH,
                 createEqualWeightRosterWrapper(nodeId),
                 List.of(node.gossip()),
-                Echoes.SENT,
+                Echoes.SEND,
                 CONFIGURATION);
         return node;
     }

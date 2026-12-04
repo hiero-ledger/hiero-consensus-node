@@ -200,9 +200,15 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
             }
         }
         this.eventReceivers = roster.nodeIds().stream()
-                .map(nodeId -> Optional.ofNullable(receiversById.get(nodeId))
-                        .orElseThrow(() -> new IllegalArgumentException(
-                                "Node " + nodeId + " is in the roster but has no event receiver")))
+                .map(nodeId -> {
+                            final EventReceiver receiver = receiversById.get(nodeId);
+                            if (receiver == null) {
+                                throw new IllegalArgumentException(
+                                        "Node " + nodeId + " is in the roster but has no event receiver");
+                            }
+                            return receiver;
+                        }
+                )
                 .toList();
 
         final int nodeCount = roster.size();

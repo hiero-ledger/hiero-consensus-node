@@ -71,7 +71,7 @@ public class FalconNetwork extends SimulatedNetwork implements TimeTickReceiver 
             @NonNull final SimulatorTimeManager timeManager,
             @NonNull final TransactionGenerator transactionGenerator) {
         // Falcon nodes receive no forwarded copies of their own events
-        super(random, timeManager, transactionGenerator, NodeIdAssignment.SEQUENTIAL, Echoes.NOT_SENT);
+        super(random, timeManager, transactionGenerator, NodeIdAssignment.SEQUENTIAL, Echoes.NOT_SEND);
     }
 
     /**

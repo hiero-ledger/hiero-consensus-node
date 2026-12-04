@@ -65,7 +65,7 @@ public class TurtleNetwork extends SimulatedNetwork implements TimeTickReceiver 
             @NonNull final TurtleTransactionGenerator transactionGenerator,
             @NonNull final NodeIdAssignment nodeIdAssignment) {
         // Turtle nodes receive forwarded copies of their own events, so that tests exercise the safety net of OBSERVING
-        super(random, timeManager, transactionGenerator, nodeIdAssignment, Echoes.SENT);
+        super(random, timeManager, transactionGenerator, nodeIdAssignment, Echoes.SEND);
         this.turtleTransactionGenerator = requireNonNull(transactionGenerator);
         this.logging = requireNonNull(logging);
         this.rootOutputDirectory = requireNonNull(rootOutputDirectory);
