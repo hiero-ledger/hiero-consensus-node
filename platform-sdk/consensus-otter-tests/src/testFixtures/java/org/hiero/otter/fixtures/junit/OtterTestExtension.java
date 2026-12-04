@@ -193,11 +193,10 @@ public class OtterTestExtension
         }
 
         final List<Capability> requiredCapabilities = getRequiredCapabilitiesFromTest(extensionContext);
-        final boolean allSupported =
-                switch (environment) {
-                    case TURTLE -> TurtleTestEnvironment.supports(requiredCapabilities);
-                    case CONTAINER -> ContainerTestEnvironment.supports(requiredCapabilities);
-                };
+        final boolean allSupported = switch (environment) {
+            case TURTLE -> TurtleTestEnvironment.supports(requiredCapabilities);
+            case CONTAINER -> ContainerTestEnvironment.supports(requiredCapabilities);
+        };
         return allSupported
                 ? ConditionEvaluationResult.enabled(
                         "Environment %s supports all required capabilities".formatted(environment))

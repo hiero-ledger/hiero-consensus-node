@@ -260,8 +260,9 @@ public class DabEnabledUpgradeTest implements LifecycleTest {
                         .gossipCaCertificate(VALID_CERT),
                 prepareFakeUpgrade(),
                 // node4 was not active before this upgrade, so it could not have exported a candidate roster
-                validateCandidateRoster(exceptNodeIds(4L), addressBook -> assertThat(nodeIdsFrom(addressBook))
-                        .contains(4L)),
+                validateCandidateRoster(
+                        exceptNodeIds(4L),
+                        addressBook -> assertThat(nodeIdsFrom(addressBook)).contains(4L)),
                 upgradeToNextConfigVersion(ENV_OVERRIDES, FakeNmt.addNode(4L)));
     }
 

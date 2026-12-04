@@ -1743,13 +1743,16 @@ public class TransferWithCustomRoyaltyFees {
                                                     .setSenderAccountID(aliasedSenderId)
                                                     .setReceiverAccountID(htsCollectorId)
                                                     .setSerialNumber(1))),
-                                    ttl(spec, feeDenom, ttlB -> ttlB.addTransfers(AccountAmount.newBuilder()
-                                                    .setAccountID(htsCollectorId)
-                                                    .setAmount(-1000))
-                                            .addTransfers(AccountAmount.newBuilder()
-                                                    .setAccountID(
-                                                            spec.registry().getAccountID(tokenOwner))
-                                                    .setAmount(+1000)))));
+                                    ttl(
+                                            spec,
+                                            feeDenom,
+                                            ttlB -> ttlB.addTransfers(AccountAmount.newBuilder()
+                                                            .setAccountID(htsCollectorId)
+                                                            .setAmount(-1000))
+                                                    .addTransfers(AccountAmount.newBuilder()
+                                                            .setAccountID(spec.registry()
+                                                                    .getAccountID(tokenOwner))
+                                                            .setAmount(+1000)))));
                         })
                         .signedByPayerAnd(tokenOwner, htsCollector)
                         .hasKnownStatus(TOKEN_AIRDROP_WITH_FALLBACK_ROYALTY),
@@ -1766,13 +1769,16 @@ public class TransferWithCustomRoyaltyFees {
                                                     .setSenderAccountID(aliasedSenderId)
                                                     .setReceiverAccountID(htsCollectorId)
                                                     .setSerialNumber(2))),
-                                    ttl(spec, feeDenom, ttlB -> ttlB.addTransfers(AccountAmount.newBuilder()
-                                                    .setAccountID(htsCollectorId)
-                                                    .setAmount(-1000))
-                                            .addTransfers(AccountAmount.newBuilder()
-                                                    .setAccountID(
-                                                            spec.registry().getAccountID(tokenTreasury))
-                                                    .setAmount(+1000)))));
+                                    ttl(
+                                            spec,
+                                            feeDenom,
+                                            ttlB -> ttlB.addTransfers(AccountAmount.newBuilder()
+                                                            .setAccountID(htsCollectorId)
+                                                            .setAmount(-1000))
+                                                    .addTransfers(AccountAmount.newBuilder()
+                                                            .setAccountID(spec.registry()
+                                                                    .getAccountID(tokenTreasury))
+                                                            .setAmount(+1000)))));
                         })
                         .signedByPayerAnd(tokenTreasury, htsCollector),
                 // And even a non-exempt sender can airdrop when the receiver is exempt from the fallback fee that

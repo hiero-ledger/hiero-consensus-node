@@ -352,12 +352,11 @@ public class SelfDestructSuite {
         final var contract = SELF_DESTRUCT_CALLABLE_CONTRACT;
         final var beneficiary = BENEFICIARY;
 
-        final var expectedStatus =
-                switch (evmVersion) {
-                    case HapiSuite.EVM_VERSION_046 -> INVALID_CONTRACT_ID;
-                    case HapiSuite.EVM_VERSION_050 -> SUCCESS;
-                    default -> throw new IllegalArgumentException("unexpected evm version: " + evmVersion);
-                };
+        final var expectedStatus = switch (evmVersion) {
+            case HapiSuite.EVM_VERSION_046 -> INVALID_CONTRACT_ID;
+            case HapiSuite.EVM_VERSION_050 -> SUCCESS;
+            default -> throw new IllegalArgumentException("unexpected evm version: " + evmVersion);
+        };
 
         return hapiTest(
                 uploadInitCode(contract),
@@ -373,12 +372,11 @@ public class SelfDestructSuite {
             @NonNull final SpecContract quickSelfDestructContract,
             @NonNull final SpecContract selfDestructCallableContract) {
 
-        final var expectedDeletionStatus =
-                switch (evmVersion) {
-                    case HapiSuite.EVM_VERSION_046 -> true;
-                    case HapiSuite.EVM_VERSION_050 -> true;
-                    default -> throw new IllegalArgumentException("unexpected evm version: " + evmVersion);
-                };
+        final var expectedDeletionStatus = switch (evmVersion) {
+            case HapiSuite.EVM_VERSION_046 -> true;
+            case HapiSuite.EVM_VERSION_050 -> true;
+            default -> throw new IllegalArgumentException("unexpected evm version: " + evmVersion);
+        };
 
         return hapiTest(
                 withOpContext((spec, opLog) -> {
@@ -408,12 +406,11 @@ public class SelfDestructSuite {
             @NonNull final SpecContract quickSelfDestructContract,
             @NonNull final SpecContract selfDestructCallableContract) {
 
-        final var expectedDeletionStatus =
-                switch (evmVersion) {
-                    case HapiSuite.EVM_VERSION_046 -> true;
-                    case HapiSuite.EVM_VERSION_050 -> false;
-                    default -> throw new IllegalArgumentException("unexpected evm version: " + evmVersion);
-                };
+        final var expectedDeletionStatus = switch (evmVersion) {
+            case HapiSuite.EVM_VERSION_046 -> true;
+            case HapiSuite.EVM_VERSION_050 -> false;
+            default -> throw new IllegalArgumentException("unexpected evm version: " + evmVersion);
+        };
 
         return hapiTest(
                 withOpContext((spec, opLog) -> {

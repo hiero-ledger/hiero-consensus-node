@@ -42,7 +42,9 @@ javaModuleDependencies.allLocalModules().forEach { module ->
                 xml.required = true
                 // use a naming pattern expected by codecov: jacoco*.xml
                 xml.outputLocation.set(
-                    layout.buildDirectory.file("reports/jacoco-xml/jacoco_${module.moduleName}.xml")
+                    layout.buildDirectory.file(
+                        "reports/jacoco-xml/jacoco_${module.moduleName}.xml",
+                    ),
                 )
             }
             executionData.from(aggregatedExecutionData())

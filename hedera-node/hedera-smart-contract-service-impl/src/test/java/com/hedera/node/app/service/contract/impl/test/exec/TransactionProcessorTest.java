@@ -1012,13 +1012,12 @@ class TransactionProcessorTest {
         final var result =
                 subject.processTransaction(transaction, worldUpdater, context, tracer, config, opsDurationCounter);
 
-        final var expectedStatus =
-                switch (finalization) {
-                    case SUCCESS -> SUCCESS;
-                    case EXECUTION_REVERT -> CONTRACT_REVERT_EXECUTED;
-                    case MISSING_BENEFICIARY -> CONTRACT_EXECUTION_EXCEPTION;
-                    default -> MAX_CHILD_RECORDS_EXCEEDED;
-                };
+        final var expectedStatus = switch (finalization) {
+            case SUCCESS -> SUCCESS;
+            case EXECUTION_REVERT -> CONTRACT_REVERT_EXECUTED;
+            case MISSING_BENEFICIARY -> CONTRACT_EXECUTION_EXCEPTION;
+            default -> MAX_CHILD_RECORDS_EXCEEDED;
+        };
         assertEquals(expectedStatus, result.finalStatus());
         assertEquals(failsFinalization ? GAS_LIMIT : SUCCESS_RESULT.gasUsed(), result.gasUsed());
         if (failsFinalization) {

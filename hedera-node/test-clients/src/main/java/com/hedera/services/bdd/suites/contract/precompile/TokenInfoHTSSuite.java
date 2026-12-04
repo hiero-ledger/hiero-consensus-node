@@ -225,19 +225,17 @@ public class TokenInfoHTSSuite {
                                                     .contractCallResult(htsPrecompileResult()
                                                             .forFunction(FunctionType.HAPI_GET_TOKEN_INFO)
                                                             .withStatus(SUCCESS)
-                                                            .withTokenInfo(
-                                                                    getTokenInfoStructForFungibleToken(
-                                                                            spec,
-                                                                            PRIMARY_TOKEN_NAME,
-                                                                            SYMBOL,
-                                                                            MEMO,
-                                                                            spec.registry()
-                                                                                    .getAccountID(TOKEN_TREASURY),
-                                                                            getTokenKeyFromSpec(
-                                                                                    spec, TokenKeyType.ADMIN_KEY),
-                                                                            expirySecond,
-                                                                            targetLedgerId.get(),
-                                                                            TokenKycStatus.Revoked))))));
+                                                            .withTokenInfo(getTokenInfoStructForFungibleToken(
+                                                                    spec,
+                                                                    PRIMARY_TOKEN_NAME,
+                                                                    SYMBOL,
+                                                                    MEMO,
+                                                                    spec.registry()
+                                                                            .getAccountID(TOKEN_TREASURY),
+                                                                    getTokenKeyFromSpec(spec, TokenKeyType.ADMIN_KEY),
+                                                                    expirySecond,
+                                                                    targetLedgerId.get(),
+                                                                    TokenKycStatus.Revoked))))));
                 }));
     }
 
@@ -326,19 +324,17 @@ public class TokenInfoHTSSuite {
                                                             .forFunction(FunctionType.HAPI_GET_FUNGIBLE_TOKEN_INFO)
                                                             .withStatus(SUCCESS)
                                                             .withDecimals(decimals)
-                                                            .withTokenInfo(
-                                                                    getTokenInfoStructForFungibleToken(
-                                                                            spec,
-                                                                            FUNGIBLE_TOKEN_NAME,
-                                                                            FUNGIBLE_SYMBOL,
-                                                                            MEMO,
-                                                                            spec.registry()
-                                                                                    .getAccountID(TOKEN_TREASURY),
-                                                                            getTokenKeyFromSpec(
-                                                                                    spec, TokenKeyType.ADMIN_KEY),
-                                                                            expirySecond,
-                                                                            targetLedgerId.get(),
-                                                                            TokenKycStatus.Revoked))))));
+                                                            .withTokenInfo(getTokenInfoStructForFungibleToken(
+                                                                    spec,
+                                                                    FUNGIBLE_TOKEN_NAME,
+                                                                    FUNGIBLE_SYMBOL,
+                                                                    MEMO,
+                                                                    spec.registry()
+                                                                            .getAccountID(TOKEN_TREASURY),
+                                                                    getTokenKeyFromSpec(spec, TokenKeyType.ADMIN_KEY),
+                                                                    expirySecond,
+                                                                    targetLedgerId.get(),
+                                                                    TokenKycStatus.Revoked))))));
                 }));
     }
 
@@ -444,20 +440,18 @@ public class TokenInfoHTSSuite {
                                                     .contractCallResult(htsPrecompileResult()
                                                             .forFunction(FunctionType.HAPI_GET_NON_FUNGIBLE_TOKEN_INFO)
                                                             .withStatus(SUCCESS)
-                                                            .withTokenInfo(
-                                                                    getTokenInfoStructForNonFungibleToken(
-                                                                            spec,
-                                                                            NON_FUNGIBLE_TOKEN_NAME,
-                                                                            NON_FUNGIBLE_SYMBOL,
-                                                                            MEMO,
-                                                                            spec.registry()
-                                                                                    .getAccountID(TOKEN_TREASURY),
-                                                                            getTokenKeyFromSpec(
-                                                                                    spec, TokenKeyType.ADMIN_KEY),
-                                                                            expirySecond,
-                                                                            targetLedgerId.get(),
-                                                                            TokenKycStatus.Revoked,
-                                                                            1L))
+                                                            .withTokenInfo(getTokenInfoStructForNonFungibleToken(
+                                                                    spec,
+                                                                    NON_FUNGIBLE_TOKEN_NAME,
+                                                                    NON_FUNGIBLE_SYMBOL,
+                                                                    MEMO,
+                                                                    spec.registry()
+                                                                            .getAccountID(TOKEN_TREASURY),
+                                                                    getTokenKeyFromSpec(spec, TokenKeyType.ADMIN_KEY),
+                                                                    expirySecond,
+                                                                    targetLedgerId.get(),
+                                                                    TokenKycStatus.Revoked,
+                                                                    1L))
                                                             .withNftTokenInfo(nftTokenInfo)))));
                 }));
     }
@@ -972,18 +966,14 @@ public class TokenInfoHTSSuite {
                                         .contractCallResult(resultWith()
                                                 .contractCallResult(htsPrecompileResult()
                                                         .forFunction(FunctionType.HAPI_GET_TOKEN_CUSTOM_FEES)
-                                                        .withCustomFees(List.of(
-                                                                CustomFee.newBuilder()
-                                                                        .setFixedFee(
-                                                                                FixedFee.newBuilder()
-                                                                                        .build())
-                                                                        .setFractionalFee(
-                                                                                FractionalFee.newBuilder()
-                                                                                        .build())
-                                                                        .setRoyaltyFee(
-                                                                                RoyaltyFee.newBuilder()
-                                                                                        .build())
-                                                                        .build()))
+                                                        .withCustomFees(List.of(CustomFee.newBuilder()
+                                                                .setFixedFee(FixedFee.newBuilder()
+                                                                        .build())
+                                                                .setFractionalFee(FractionalFee.newBuilder()
+                                                                        .build())
+                                                                .setRoyaltyFee(RoyaltyFee.newBuilder()
+                                                                        .build())
+                                                                .build()))
                                                         .withStatus(SUCCESS)))))));
     }
 
@@ -1082,19 +1072,18 @@ public class TokenInfoHTSSuite {
                                                             .forFunction(FunctionType.HAPI_GET_TOKEN_INFO)
                                                             .withStatus(SUCCESS)
                                                             .withDecimals(decimals)
-                                                            .withTokenInfo(
-                                                                    getTokenInfoStructForFungibleToken(
-                                                                            spec,
-                                                                            UPDATE_NAME,
-                                                                            UPDATE_SYMBOL,
-                                                                            UPDATE_MEMO,
-                                                                            spec.registry()
-                                                                                    .getAccountID(UPDATED_TREASURY),
-                                                                            spec.registry()
-                                                                                    .getKey(CONTRACT_KEY),
-                                                                            expirySecond,
-                                                                            targetLedgerId.get(),
-                                                                            TokenKycStatus.Revoked))))));
+                                                            .withTokenInfo(getTokenInfoStructForFungibleToken(
+                                                                    spec,
+                                                                    UPDATE_NAME,
+                                                                    UPDATE_SYMBOL,
+                                                                    UPDATE_MEMO,
+                                                                    spec.registry()
+                                                                            .getAccountID(UPDATED_TREASURY),
+                                                                    spec.registry()
+                                                                            .getKey(CONTRACT_KEY),
+                                                                    expirySecond,
+                                                                    targetLedgerId.get(),
+                                                                    TokenKycStatus.Revoked))))));
                 }));
     }
 
@@ -1193,19 +1182,18 @@ public class TokenInfoHTSSuite {
                                                             .forFunction(FunctionType.HAPI_GET_FUNGIBLE_TOKEN_INFO)
                                                             .withStatus(SUCCESS)
                                                             .withDecimals(decimals)
-                                                            .withTokenInfo(
-                                                                    getTokenInfoStructForFungibleToken(
-                                                                            spec,
-                                                                            UPDATE_NAME,
-                                                                            UPDATE_SYMBOL,
-                                                                            UPDATE_MEMO,
-                                                                            spec.registry()
-                                                                                    .getAccountID(UPDATED_TREASURY),
-                                                                            spec.registry()
-                                                                                    .getKey(CONTRACT_KEY),
-                                                                            expirySecond,
-                                                                            targetLedgerId.get(),
-                                                                            TokenKycStatus.Revoked))))));
+                                                            .withTokenInfo(getTokenInfoStructForFungibleToken(
+                                                                    spec,
+                                                                    UPDATE_NAME,
+                                                                    UPDATE_SYMBOL,
+                                                                    UPDATE_MEMO,
+                                                                    spec.registry()
+                                                                            .getAccountID(UPDATED_TREASURY),
+                                                                    spec.registry()
+                                                                            .getKey(CONTRACT_KEY),
+                                                                    expirySecond,
+                                                                    targetLedgerId.get(),
+                                                                    TokenKycStatus.Revoked))))));
                 }));
     }
 
@@ -1314,20 +1302,19 @@ public class TokenInfoHTSSuite {
                                                     .contractCallResult(htsPrecompileResult()
                                                             .forFunction(FunctionType.HAPI_GET_NON_FUNGIBLE_TOKEN_INFO)
                                                             .withStatus(SUCCESS)
-                                                            .withTokenInfo(
-                                                                    getTokenInfoStructForNonFungibleToken(
-                                                                            spec,
-                                                                            UPDATE_NAME,
-                                                                            UPDATE_SYMBOL,
-                                                                            UPDATE_MEMO,
-                                                                            spec.registry()
-                                                                                    .getAccountID(UPDATED_TREASURY),
-                                                                            spec.registry()
-                                                                                    .getKey(CONTRACT_KEY),
-                                                                            expirySecond,
-                                                                            targetLedgerId.get(),
-                                                                            TokenKycStatus.Revoked,
-                                                                            1L))
+                                                            .withTokenInfo(getTokenInfoStructForNonFungibleToken(
+                                                                    spec,
+                                                                    UPDATE_NAME,
+                                                                    UPDATE_SYMBOL,
+                                                                    UPDATE_MEMO,
+                                                                    spec.registry()
+                                                                            .getAccountID(UPDATED_TREASURY),
+                                                                    spec.registry()
+                                                                            .getKey(CONTRACT_KEY),
+                                                                    expirySecond,
+                                                                    targetLedgerId.get(),
+                                                                    TokenKycStatus.Revoked,
+                                                                    1L))
                                                             .withNftTokenInfo(nftTokenInfo)))));
                 }));
     }
@@ -1391,10 +1378,8 @@ public class TokenInfoHTSSuite {
                                                                 //
                                                                 //  spec.registry().getKey(TOKEN_INFO_AS_KEY)
                                                                 Key.newBuilder()
-                                                                        .setContractID(
-                                                                                spec.registry()
-                                                                                        .getContractId(
-                                                                                                TOKEN_INFO_CONTRACT))
+                                                                        .setContractID(spec.registry()
+                                                                                .getContractId(TOKEN_INFO_CONTRACT))
                                                                         .build()))),
                                 recordWith()
                                         .status(SUCCESS)
@@ -1403,9 +1388,8 @@ public class TokenInfoHTSSuite {
                                                         .forFunction(FunctionType.HAPI_GET_TOKEN_KEY)
                                                         .withStatus(SUCCESS)
                                                         .withTokenKeyValue(Key.newBuilder()
-                                                                .setContractID(
-                                                                        spec.registry()
-                                                                                .getContractId(TOKEN_INFO_CONTRACT))
+                                                                .setContractID(spec.registry()
+                                                                        .getContractId(TOKEN_INFO_CONTRACT))
                                                                 .build()))),
                                 recordWith()
                                         .status(SUCCESS)

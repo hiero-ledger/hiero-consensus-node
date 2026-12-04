@@ -218,23 +218,25 @@ public class CodeDelegationType4TransactionTest extends CodeDelegationTestBase {
             deployEvmContract(spec, REVERTING_CONTRACT);
             createPayerAccountWithAlias(spec);
             createSecp256k1Keys(spec, DELEGATING_ACCOUNT);
-            allRunFor(spec, overriding("contracts.codeDelegations.enabled", "true"), sourcing(() -> ethereumCall(
-                            REVERTING_CONTRACT, "revertWithRevertReason")
-                    .signingWith(PAYER_KEY)
-                    .payingWith(RELAYER)
-                    .type(EthTransactionType.EIP7702)
-                    .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), DELEGATING_ACCOUNT)
-                    .gasLimit(2_000_000L)
-                    .hasKnownStatus(ResponseCodeEnum.CONTRACT_REVERT_EXECUTED)
-                    .via(DELEGATION_SET)
-                    .exposingGasTo((_, gas) -> {
-                        final var expectedGas = 21_000L /* intrinsic gas base fee */
-                                + 64 /* payload cost */
-                                + 25_000L /* code delegation fee with new account creation */
-                                + 408 /*call costs in gas*/
-                                + 586_854L /* auto creation hapi fee, proxyWorldUpdater.lazyCreationCostInGas(authorityAddress) */;
-                        assertEquals(expectedGas, gas);
-                    })));
+            allRunFor(
+                    spec,
+                    overriding("contracts.codeDelegations.enabled", "true"),
+                    sourcing(() -> ethereumCall(REVERTING_CONTRACT, "revertWithRevertReason")
+                            .signingWith(PAYER_KEY)
+                            .payingWith(RELAYER)
+                            .type(EthTransactionType.EIP7702)
+                            .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), DELEGATING_ACCOUNT)
+                            .gasLimit(2_000_000L)
+                            .hasKnownStatus(ResponseCodeEnum.CONTRACT_REVERT_EXECUTED)
+                            .via(DELEGATION_SET)
+                            .exposingGasTo((_, gas) -> {
+                                final var expectedGas = 21_000L /* intrinsic gas base fee */
+                                        + 64 /* payload cost */
+                                        + 25_000L /* code delegation fee with new account creation */
+                                        + 408 /*call costs in gas*/
+                                        + 586_854L /* auto creation hapi fee, proxyWorldUpdater.lazyCreationCostInGas(authorityAddress) */;
+                                assertEquals(expectedGas, gas);
+                            })));
             allRunFor(
                     spec,
                     getAliasedAccountInfo(DELEGATING_ACCOUNT)
@@ -261,26 +263,28 @@ public class CodeDelegationType4TransactionTest extends CodeDelegationTestBase {
             deployEvmContract(spec, REVERTING_CONTRACT);
             createPayerAccountWithAlias(spec);
             createSecp256k1Keys(spec, DELEGATING_ACCOUNT_1, DELEGATING_ACCOUNT_2, DELEGATING_ACCOUNT_3);
-            allRunFor(spec, overriding("contracts.codeDelegations.enabled", "true"), sourcing(() -> ethereumCall(
-                            REVERTING_CONTRACT, "revertWithRevertReason")
-                    .signingWith(PAYER_KEY)
-                    .payingWith(RELAYER)
-                    .type(EthTransactionType.EIP7702)
-                    .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), DELEGATING_ACCOUNT_1)
-                    .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), DELEGATING_ACCOUNT_2)
-                    .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), DELEGATING_ACCOUNT_3)
-                    .gasLimit(2_000_000L)
-                    .hasKnownStatus(ResponseCodeEnum.CONTRACT_REVERT_EXECUTED)
-                    .via(DELEGATION_SET)
-                    .exposingGasTo((_, gas) -> {
-                        final var expectedGas = 21_000L /* intrinsic gas base fee */
-                                + 64 /* payload cost */
-                                + 3 * 25_000L /* code delegation fee with new account creation */
-                                + 408 /*call costs in gas*/
-                                + 3
-                                        * 586_854L /* auto creation hapi fee, proxyWorldUpdater.lazyCreationCostInGas(authorityAddress) */;
-                        assertEquals(expectedGas, gas);
-                    })));
+            allRunFor(
+                    spec,
+                    overriding("contracts.codeDelegations.enabled", "true"),
+                    sourcing(() -> ethereumCall(REVERTING_CONTRACT, "revertWithRevertReason")
+                            .signingWith(PAYER_KEY)
+                            .payingWith(RELAYER)
+                            .type(EthTransactionType.EIP7702)
+                            .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), DELEGATING_ACCOUNT_1)
+                            .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), DELEGATING_ACCOUNT_2)
+                            .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), DELEGATING_ACCOUNT_3)
+                            .gasLimit(2_000_000L)
+                            .hasKnownStatus(ResponseCodeEnum.CONTRACT_REVERT_EXECUTED)
+                            .via(DELEGATION_SET)
+                            .exposingGasTo((_, gas) -> {
+                                final var expectedGas = 21_000L /* intrinsic gas base fee */
+                                        + 64 /* payload cost */
+                                        + 3 * 25_000L /* code delegation fee with new account creation */
+                                        + 408 /*call costs in gas*/
+                                        + 3
+                                                * 586_854L /* auto creation hapi fee, proxyWorldUpdater.lazyCreationCostInGas(authorityAddress) */;
+                                assertEquals(expectedGas, gas);
+                            })));
             allRunFor(
                     spec,
                     getAliasedAccountInfo(DELEGATING_ACCOUNT_1)
@@ -319,23 +323,25 @@ public class CodeDelegationType4TransactionTest extends CodeDelegationTestBase {
             deployEvmContract(spec, REVERTING_CONTRACT);
             createPayerAccountWithAlias(spec);
             final var delegatingAccount = createEvmAccountWithKey(spec);
-            allRunFor(spec, overriding("contracts.codeDelegations.enabled", "true"), sourcing(() -> ethereumCall(
-                            REVERTING_CONTRACT, "revertWithRevertReason")
-                    .signingWith(PAYER_KEY)
-                    .payingWith(RELAYER)
-                    .type(EthTransactionType.EIP7702)
-                    .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), delegatingAccount.name())
-                    .gasLimit(2_000_000L)
-                    .hasKnownStatus(ResponseCodeEnum.CONTRACT_REVERT_EXECUTED)
-                    .via(DELEGATION_SET)
-                    .exposingGasTo((_, gas) -> {
-                        final var numDelegations = 1;
-                        final var expectedGas = 21_000L /* intrinsic gas base fee */
-                                + 64 /* payload cost */
-                                + numDelegations * 25_000L /* code delegation fee with new account creation */
-                                + 408 /* call costs in gas */;
-                        assertEquals(expectedGas, gas);
-                    })));
+            allRunFor(
+                    spec,
+                    overriding("contracts.codeDelegations.enabled", "true"),
+                    sourcing(() -> ethereumCall(REVERTING_CONTRACT, "revertWithRevertReason")
+                            .signingWith(PAYER_KEY)
+                            .payingWith(RELAYER)
+                            .type(EthTransactionType.EIP7702)
+                            .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), delegatingAccount.name())
+                            .gasLimit(2_000_000L)
+                            .hasKnownStatus(ResponseCodeEnum.CONTRACT_REVERT_EXECUTED)
+                            .via(DELEGATION_SET)
+                            .exposingGasTo((_, gas) -> {
+                                final var numDelegations = 1;
+                                final var expectedGas = 21_000L /* intrinsic gas base fee */
+                                        + 64 /* payload cost */
+                                        + numDelegations * 25_000L /* code delegation fee with new account creation */
+                                        + 408 /* call costs in gas */;
+                                assertEquals(expectedGas, gas);
+                            })));
             allRunFor(
                     spec,
                     getAliasedAccountInfo(delegatingAccount.name())
@@ -351,26 +357,28 @@ public class CodeDelegationType4TransactionTest extends CodeDelegationTestBase {
             deployEvmContract(spec, CONTRACT);
             createPayerAccountWithAlias(spec);
             createSecp256k1Keys(spec, DELEGATING_ACCOUNT_1, DELEGATING_ACCOUNT_2, DELEGATING_ACCOUNT_3);
-            allRunFor(spec, overriding("contracts.codeDelegations.enabled", "true"), sourcing(() -> ethereumCall(
-                            CONTRACT, "create")
-                    .signingWith(PAYER_KEY)
-                    .payingWith(RELAYER)
-                    .gasLimit(1_500_000L)
-                    .type(EthTransactionType.EIP7702)
-                    .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), DELEGATING_ACCOUNT_1)
-                    .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), DELEGATING_ACCOUNT_2)
-                    .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), DELEGATING_ACCOUNT_3)
-                    .via(DELEGATION_SET)
-                    .hasKnownStatus(ResponseCodeEnum.SUCCESS)
-                    .exposingGasTo((_, gas) -> {
-                        final var expectedGas = 21_000L /* intrinsic gas base fee */
-                                + 64 /* payload cost */
-                                + 3 * 25_000L /* code delegation fee with new account creation */
-                                + 108_893L /*call costs in gas*/
-                                + 2
-                                        * 586_854L /* auto creation hapi fee, proxyWorldUpdater.lazyCreationCostInGas(authorityAddress) */;
-                        assertEquals(expectedGas, gas);
-                    })));
+            allRunFor(
+                    spec,
+                    overriding("contracts.codeDelegations.enabled", "true"),
+                    sourcing(() -> ethereumCall(CONTRACT, "create")
+                            .signingWith(PAYER_KEY)
+                            .payingWith(RELAYER)
+                            .gasLimit(1_500_000L)
+                            .type(EthTransactionType.EIP7702)
+                            .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), DELEGATING_ACCOUNT_1)
+                            .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), DELEGATING_ACCOUNT_2)
+                            .addCodeDelegationWithSpecNonce(DELEGATION_TARGET.get(), DELEGATING_ACCOUNT_3)
+                            .via(DELEGATION_SET)
+                            .hasKnownStatus(ResponseCodeEnum.SUCCESS)
+                            .exposingGasTo((_, gas) -> {
+                                final var expectedGas = 21_000L /* intrinsic gas base fee */
+                                        + 64 /* payload cost */
+                                        + 3 * 25_000L /* code delegation fee with new account creation */
+                                        + 108_893L /*call costs in gas*/
+                                        + 2
+                                                * 586_854L /* auto creation hapi fee, proxyWorldUpdater.lazyCreationCostInGas(authorityAddress) */;
+                                assertEquals(expectedGas, gas);
+                            })));
             allRunFor(
                     spec,
                     getAliasedAccountInfo(DELEGATING_ACCOUNT_1)

@@ -95,10 +95,12 @@ public class RecordParsers {
         final Map<Instant, List<TransactionSidecarRecord>> sidecarRecords = new HashMap<>();
         for (final var sidecarFile : sidecarFiles) {
             final var data = RecordStreamingUtils.readSidecarFile(authorizedDir, sidecarFile);
-            data.getSidecarRecordsList().forEach(sidecarRecord -> sidecarRecords
-                    .computeIfAbsent(
-                            timestampToInstant(sidecarRecord.getConsensusTimestamp()), ignore -> new ArrayList<>())
-                    .add(sidecarRecord));
+            data.getSidecarRecordsList()
+                    .forEach(sidecarRecord -> sidecarRecords
+                            .computeIfAbsent(
+                                    timestampToInstant(sidecarRecord.getConsensusTimestamp()),
+                                    ignore -> new ArrayList<>())
+                            .add(sidecarRecord));
         }
         return sidecarRecords;
     }

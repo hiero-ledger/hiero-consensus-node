@@ -94,9 +94,11 @@ public class CryptoDeleteAllowanceSuite {
                 cryptoApproveAllowance()
                         .addNftAllowance(OWNER, "nonFungibleToken", SPENDER, false, List.of(1L))
                         .signedBy(DEFAULT_PAYER, OWNER),
-                submitModified(withSuccessivelyVariedBodyIds(), () -> cryptoDeleteAllowance()
-                        .addNftDeleteAllowance(OWNER, "nonFungibleToken", List.of(1L))
-                        .signedBy(DEFAULT_PAYER, OWNER)));
+                submitModified(
+                        withSuccessivelyVariedBodyIds(),
+                        () -> cryptoDeleteAllowance()
+                                .addNftDeleteAllowance(OWNER, "nonFungibleToken", List.of(1L))
+                                .signedBy(DEFAULT_PAYER, OWNER)));
     }
 
     @HapiTest

@@ -55,9 +55,11 @@ public class SubmitMessageSuite {
 
     @HapiTest
     final Stream<DynamicTest> idVariantsTreatedAsExpected() {
-        return hapiTest(createTopic("testTopic"), submitModified(withSuccessivelyVariedBodyIds(), () -> submitMessageTo(
-                        "testTopic")
-                .message("HI")));
+        return hapiTest(
+                createTopic("testTopic"),
+                submitModified(
+                        withSuccessivelyVariedBodyIds(),
+                        () -> submitMessageTo("testTopic").message("HI")));
     }
 
     @HapiTest

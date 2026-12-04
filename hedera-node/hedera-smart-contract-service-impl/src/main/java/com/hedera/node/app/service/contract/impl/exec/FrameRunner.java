@@ -186,11 +186,10 @@ public class FrameRunner {
             @NonNull final ActionSidecarContentTracer tracer,
             @NonNull final CustomMessageCallProcessor messageCall,
             @NonNull final ContractCreationProcessor contractCreation) {
-        final var executor =
-                switch (frame.getType()) {
-                    case MESSAGE_CALL -> messageCall;
-                    case CONTRACT_CREATION -> contractCreation;
-                };
+        final var executor = switch (frame.getType()) {
+            case MESSAGE_CALL -> messageCall;
+            case CONTRACT_CREATION -> contractCreation;
+        };
         executor.process(frame, tracer);
 
         frame.getExceptionalHaltReason().ifPresent(haltReason -> propagateHaltException(frame, haltReason));

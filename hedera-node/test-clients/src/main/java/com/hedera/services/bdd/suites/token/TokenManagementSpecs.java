@@ -567,10 +567,12 @@ public class TokenManagementSpecs {
                         cryptoCreate("autoRenewAccount"),
                         tokenCreate("t").adminKey("adminKey"))
                 .when()
-                .then(submitModified(withSuccessivelyVariedBodyIds(), () -> tokenUpdate("t")
-                        .autoRenewPeriod(7776000L)
-                        .autoRenewAccount("autoRenewAccount")
-                        .signedBy(DEFAULT_PAYER, "adminKey", "autoRenewAccount")));
+                .then(submitModified(
+                        withSuccessivelyVariedBodyIds(),
+                        () -> tokenUpdate("t")
+                                .autoRenewPeriod(7776000L)
+                                .autoRenewAccount("autoRenewAccount")
+                                .signedBy(DEFAULT_PAYER, "adminKey", "autoRenewAccount")));
     }
 
     @HapiTest

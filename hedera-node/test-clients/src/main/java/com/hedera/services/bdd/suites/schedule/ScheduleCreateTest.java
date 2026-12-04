@@ -192,10 +192,13 @@ public class ScheduleCreateTest {
 
     @HapiTest
     final Stream<DynamicTest> idVariantsTreatedAsExpected() {
-        return hapiTest(cryptoCreate(PAYER), submitModified(withSuccessivelyVariedBodyIds(), () -> scheduleCreate(
-                        ONLY_BODY_AND_PAYER, cryptoTransfer(tinyBarsFromTo(PAYER, GENESIS, 1)))
-                .withEntityMemo("" + new SecureRandom().nextLong())
-                .designatingPayer(PAYER)));
+        return hapiTest(
+                cryptoCreate(PAYER),
+                submitModified(
+                        withSuccessivelyVariedBodyIds(),
+                        () -> scheduleCreate(ONLY_BODY_AND_PAYER, cryptoTransfer(tinyBarsFromTo(PAYER, GENESIS, 1)))
+                                .withEntityMemo("" + new SecureRandom().nextLong())
+                                .designatingPayer(PAYER)));
     }
 
     @HapiTest

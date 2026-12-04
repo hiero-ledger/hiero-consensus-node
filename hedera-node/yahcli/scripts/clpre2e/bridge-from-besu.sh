@@ -22,7 +22,6 @@
 # Optional env (defaults shown):
 #   SMART_CONTRACTS_REPO  ../../../../../clpr-smart-contracts  (sibling repo)
 #   CHAIN_ID              auto-detect from $SMART_CONTRACTS_REPO/deployments/
-#   PEER_PK               0x00…00A11CE   (CreateChannel.s.sol default)
 #   CONNECTOR_PK          0x00…00C044EC  (CreateConnector.s.sol default)
 #   PEER_CHAIN_ID         read from channel.json's peerChainId
 #   NET                   localhost
@@ -46,7 +45,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Walk up 4 levels to land on the hiero repo root (so REPO_ROOT/hedera-node exists).
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
 
-# yahcli launcher + gen-channel-identity helper live two levels up (the yahcli/
+# yahcli launcher lives two levels up (the yahcli/
 # directory). Override with YAHCLI_DIR=/path if running against a non-standard
 # layout.
 YAHCLI_DIR="$(cd "${YAHCLI_DIR:-${SCRIPT_DIR}/../..}" && pwd)"
@@ -89,7 +88,6 @@ CONFIG_LOCAL="${CONFIG_LOCAL:-${YAHCLI_DIR}/ledger-config.json}"
 
 # Scratch + log dirs stay next to this script — they're per-run artifacts, no
 # reason to put them inside the yahcli dir where they'd collide with other tooling.
-CHANNEL_FILE="${SCRIPT_DIR}/.bridge/channel.json"
 CONNECTOR_FILE="${SCRIPT_DIR}/.bridge/connector.json"
 QBFT_CONFIG_PAYLOAD="${SCRIPT_DIR}/.bridge/besu-config-payload.bin"
 LOG_DIR="${SCRIPT_DIR}/.run-logs-bridge"
@@ -111,13 +109,8 @@ die()    { printf "${RED}     FAIL${RESET} %s\n" "$*" >&2; exit 1; }
 
 # Identity keys come from files (never from env vars or the command line). Unset = the well-known
 # dev defaults that match the clpr-smart-contracts scripts.
-if [[ -n "${PEER_PK:-}" || -n "${CONNECTOR_PK:-}" ]]; then
-    die "PEER_PK / CONNECTOR_PK are no longer supported; put each key in a 0600 file and set PEER_PK_FILE / CONNECTOR_PK_FILE"
-fi
-if [[ -n "${PEER_PK_FILE:-}" ]]; then
-    PEER_PK_HEX="$(kf_read_key_file "${PEER_PK_FILE}")" || die "bad PEER_PK_FILE"
-else
-    PEER_PK_HEX="0x00000000000000000000000000000000000000000000000000000000000a11ce"
+if [[ -n "${CONNECTOR_PK:-}" ]]; then
+    die "Use CONNECTOR_PK_FILE to supply the connector key"
 fi
 if [[ -n "${CONNECTOR_PK_FILE:-}" ]]; then
     CONNECTOR_PK_HEX="$(kf_read_key_file "${CONNECTOR_PK_FILE}")" || die "bad CONNECTOR_PK_FILE"
@@ -181,7 +174,6 @@ header "Preflight"
 [[ -d "${YAHCLI_DIR}" ]]              || die "yahcli directory not found at ${YAHCLI_DIR}; set YAHCLI_DIR=/path/to/yahcli"
 [[ -x "${YAHCLI_DIR}/yahcli" ]]       || die "missing ${YAHCLI_DIR}/yahcli launcher"
 [[ -f "${YAHCLI_DIR}/yahcli.jar" ]]   || die "missing yahcli.jar — (cd ${REPO_ROOT} && ./gradlew :yahcli:copyYahCli)"
-[[ -x "${SCRIPT_DIR}/gen-channel-identity.sh" ]] || die "missing gen-channel-identity.sh in ${SCRIPT_DIR}"
 [[ -f "${CONFIG_LOCAL}" ]]            || die "missing local ledger-config: ${CONFIG_LOCAL}"
 [[ -f "${PASS_THROUGH_AUTH}" ]]       || die "missing PassThroughAuth.bin at ${PASS_THROUGH_AUTH}"
 [[ -n "${VERIFIER_CONTRACT:-}" ]]     || die "VERIFIER_CONTRACT env var is required (id of pre-deployed Besu-QBFT verifier on this Hiero net)"
@@ -191,9 +183,9 @@ for tool in jq cast python3; do
 done
 
 CONFIG_PAYLOAD_PY="${TOOLS_DIR}/build-besu-qbft-config-payload.py"
-SIGN_CONNECTOR_PY="${TOOLS_DIR}/sign-clpr-connector-identity.py"
+DERIVE_CONNECTOR_PY="${TOOLS_DIR}/derive-clpr-connector-identity.py"
 [[ -f "${CONFIG_PAYLOAD_PY}" ]]  || die "missing ${CONFIG_PAYLOAD_PY}"
-[[ -f "${SIGN_CONNECTOR_PY}" ]]  || die "missing ${SIGN_CONNECTOR_PY}"
+[[ -f "${DERIVE_CONNECTOR_PY}" ]]  || die "missing ${DERIVE_CONNECTOR_PY}"
 
 echo "  JAVA_HOME            : ${JAVA_HOME:-(system default)}"
 echo "  SMART_CONTRACTS_REPO : ${SMART_CONTRACTS_REPO}"
@@ -289,18 +281,17 @@ echo "  CONNECTOR_ID   : ${CONNECTOR_ID}"
 echo "  VALIDATOR      : ${VALIDATOR}"
 echo "  CODE_HASH      : ${CODE_HASH}"
 echo "  PEER_CHAIN_ID  : ${PEER_CHAIN_ID}"
-echo "  PEER_PK        : (set; not printed)"
 echo "  CONNECTOR_PK   : (set; not printed)"
 ok "Besu state resolved"
 
-# ─── [1/9] Push local Hiero ledger configuration ──────────────────────────
-header "[1/9] update-ledger-configuration on ${NET}"
+# ─── [1/6] Push local Hiero ledger configuration ──────────────────────────
+header "[1/6] update-ledger-configuration on ${NET}"
 yh "update-ledger-configuration on ${NET}" "${LOG_DIR}/01-update-cfg.log" \
     -n "${NET}" -p "${PAYER}" \
     clpr update-ledger-configuration --config-file "${CONFIG_LOCAL}"
 
-# ─── [2/9] Build Besu QBFT config payload → config-proof hex ──────────────
-header "[2/9] build Besu QBFT config proof (with throttles from on-chain)"
+# ─── [2/6] Build Besu QBFT config payload → config-proof hex ──────────────
+header "[2/6] build Besu QBFT config proof (with throttles from on-chain)"
 
 # Fetch the live LedgerConfiguration from Besu. cast renders it as a nested
 # tuple, including the throttles 7-tuple. The
@@ -392,65 +383,39 @@ CONFIG_PROOF_HEX="$(echo "${PAYLOAD_OUT}" | awk '/^qbft_ledger_configuration_pay
 note "config-proof payload: ${QBFT_CONFIG_PAYLOAD}"
 note "config-proof hex (${#CONFIG_PROOF_HEX} chars): ${CONFIG_PROOF_HEX:0:60}…"
 
-# ─── [3/9] Generate channel identity bundle ────────────────────────────
-header "[3/9] generate channel identity (using PEER_PK from smart-contracts side)"
-kf_write_key_file "${CHANNEL_FILE}.key" "${PEER_PK_HEX}"
-"${SCRIPT_DIR}/gen-channel-identity.sh" \
-    --channel-id "${CHANNEL_ID}" \
-    --key-file   "${CHANNEL_FILE}.key" \
-    --out        "${CHANNEL_FILE}" >/dev/null
-CHANNEL_COMMIT="$(jq -r '.ownershipCommitment' "${CHANNEL_FILE}")"
-[[ -n "${CHANNEL_COMMIT}" && "${CHANNEL_COMMIT}" != "null" ]] || die "no ownershipCommitment in ${CHANNEL_FILE}"
-note "ownershipCommitment: ${CHANNEL_COMMIT}"
-
-# ─── [4/9] register-channel on Hiero ───────────────────────────────────
-header "[4/9] register-channel on ${NET}"
-yh "register-channel" "${LOG_DIR}/04-register-conn.log" \
+# Use the same salt and EVM-side verifier used when the EVM channel was opened.
+: "${CHANNEL_SALT:?Set CHANNEL_SALT to the EVM channel salt (32-byte hex)}"
+: "${EVM_VERIFIER_ADDRESS:?Set EVM_VERIFIER_ADDRESS to the verifier on the EVM ledger (20-byte hex)}"
+header "[3/6] create-channel on ${NET} via verifier ${VERIFIER_CONTRACT}"
+yh_allow_status "CLPR_CHANNEL_ALREADY_EXISTS" "create-channel" "${LOG_DIR}/05-complete-conn.log" \
     -n "${NET}" -p "${PAYER}" \
-    clpr register-channel --commitment "${CHANNEL_COMMIT}"
-
-# ─── [5/9] complete-channel on Hiero ───────────────────────────────────
-header "[5/9] complete-channel on ${NET} via verifier ${VERIFIER_CONTRACT}"
-yh_allow_status "CLPR_CHANNEL_ALREADY_EXISTS" "complete-channel" "${LOG_DIR}/05-complete-conn.log" \
-    -n "${NET}" -p "${PAYER}" \
-    clpr complete-channel \
-        --identity "${CHANNEL_FILE}" \
+    clpr create-channel \
+        --channel-id "${CHANNEL_ID}" --salt "${CHANNEL_SALT}" --peer-verifier "${EVM_VERIFIER_ADDRESS}" \
         --verifier-contract "${VERIFIER_CONTRACT}" \
         --config-proof-hex "${CONFIG_PROOF_HEX}"
 
-# ─── [6/9] Build connector identity bundle (using CONNECTOR_PK + salt=0) ─
-header "[6/9] generate connector identity (using CONNECTOR_PK from smart-contracts side)"
+# ─── [4/6] Build connector identity bundle (using CONNECTOR_PK + salt=0) ─
+header "[4/6] generate connector identity (using CONNECTOR_PK from smart-contracts side)"
 # Public-only stub (no key material); the private key goes to ${CONNECTOR_FILE}.key (0600).
 CONNECTOR_STUB="$(mktemp)"
 cat > "${CONNECTOR_STUB}" <<JSON
 {
-  "channelId":   "${CHANNEL_ID}",
   "signatureScheme":"ECDSA_SECP256K1",
   "salt":           "0x0000000000000000000000000000000000000000000000000000000000000000"
 }
 JSON
 kf_write_key_file "${CONNECTOR_FILE}.key" "${CONNECTOR_PK_HEX}"
-python3 "${SIGN_CONNECTOR_PY}" "${CONNECTOR_STUB}" --key-file "${CONNECTOR_FILE}.key" --out "${CONNECTOR_FILE}" \
-    | tee "${LOG_DIR}/06-sign-connector.log" >/dev/null
+python3 "${DERIVE_CONNECTOR_PY}" "${CONNECTOR_STUB}" --key-file "${CONNECTOR_FILE}.key" --out "${CONNECTOR_FILE}" \
+    | tee "${LOG_DIR}/06-derive-connector.log" >/dev/null
 rm -f "${CONNECTOR_STUB}"
-CONNECTOR_COMMIT="$(jq -r '.commitment'  "${CONNECTOR_FILE}")"
 CONNECTOR_ID_HIERO="$(jq -r '.connectorId' "${CONNECTOR_FILE}")"
-[[ -n "${CONNECTOR_COMMIT}" && "${CONNECTOR_COMMIT}" != "null" ]] || die "no commitment in ${CONNECTOR_FILE}"
 note "connectorId (hiero): ${CONNECTOR_ID_HIERO}"
-note "commitment:          ${CONNECTOR_COMMIT}"
 if [[ "${CONNECTOR_ID_HIERO}" != "${CONNECTOR_ID}" ]]; then
-    note "${YELLOW}warn:${RESET} connectorId derived here ≠ value in smart-contracts/connector.json"
-    note "       Hiero will accept this, but it diverges from Besu's view."
+    die "Peer connector ID differs from keccak256(publicKey || salt). Check the peer deployment, key and salt."
 fi
 
-# ─── [7/9] register-connector on Hiero ────────────────────────────────────
-header "[7/9] register-connector on ${NET}"
-yh "register-connector" "${LOG_DIR}/07-register-connector.log" \
-    -n "${NET}" -p "${PAYER}" \
-    clpr register-connector --channel-id "${CHANNEL_ID}" --commitment "${CONNECTOR_COMMIT}"
-
-# ─── [8/9] deploy PassThroughAuth ─────────────────────────────────────────
-header "[8/9] deploy PassThroughAuth on ${NET}"
+# ─── [5/6] deploy PassThroughAuth ─────────────────────────────────────────
+header "[5/6] deploy PassThroughAuth on ${NET}"
 yh "contracts create PassThroughAuth" "${LOG_DIR}/08-create-pta.log" \
     -n "${NET}" -p "${PAYER}" contracts create \
         --init-code-file "${PASS_THROUGH_AUTH}" \
@@ -458,11 +423,11 @@ yh "contracts create PassThroughAuth" "${LOG_DIR}/08-create-pta.log" \
 CONNECTOR_CONTRACT="$(capture_contract_id "${LOG_DIR}/08-create-pta.log")"
 [[ -n "${CONNECTOR_CONTRACT}" ]] || die "could not capture PassThroughAuth contract id"
 
-# ─── [9/9] complete-connector on Hiero ────────────────────────────────────
-header "[9/9] complete-connector on ${NET}"
-yh "complete-connector" "${LOG_DIR}/09-complete-connector.log" \
+# ─── [6/6] create-connector on Hiero ────────────────────────────────────
+header "[6/6] create-connector on ${NET}"
+yh "create-connector" "${LOG_DIR}/09-create-connector.log" \
     -n "${NET}" -p "${PAYER}" \
-    clpr complete-connector \
+    clpr create-connector --channel-id "${CHANNEL_ID}" \
         --identity "${CONNECTOR_FILE}" \
         --connector-contract "${CONNECTOR_CONTRACT}" \
         --locked-stake "${LOCKED_STAKE}"
@@ -479,7 +444,6 @@ cat <<EOF
     Network            : ${NET}
     Verifier contract  : ${VERIFIER_CONTRACT}
     Connector contract : ${CONNECTOR_CONTRACT}
-    Channel bundle  : ${CHANNEL_FILE}
     Connector bundle   : ${CONNECTOR_FILE}
 
   Per-step logs        : ${LOG_DIR}/

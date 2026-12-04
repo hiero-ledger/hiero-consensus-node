@@ -34,8 +34,9 @@ public class SysDelSysUndelSpec {
     final Stream<DynamicTest> sysDelIdVariantsTreatedAsExpected() {
         return hapiTest(
                 fileCreate("misc").contents(ORIG_FILE),
-                submitModifiedWithFixedPayer(withSuccessivelyVariedBodyIds(), () -> systemFileDelete("misc")
-                        .payingWith(SYSTEM_DELETE_ADMIN)));
+                submitModifiedWithFixedPayer(
+                        withSuccessivelyVariedBodyIds(),
+                        () -> systemFileDelete("misc").payingWith(SYSTEM_DELETE_ADMIN)));
     }
 
     @HapiTest
@@ -43,8 +44,9 @@ public class SysDelSysUndelSpec {
         return hapiTest(
                 fileCreate("misc").contents(ORIG_FILE),
                 systemFileDelete("misc").payingWith(SYSTEM_DELETE_ADMIN),
-                submitModifiedWithFixedPayer(withSuccessivelyVariedBodyIds(), () -> systemFileUndelete("misc")
-                        .payingWith(SYSTEM_UNDELETE_ADMIN)));
+                submitModifiedWithFixedPayer(
+                        withSuccessivelyVariedBodyIds(),
+                        () -> systemFileUndelete("misc").payingWith(SYSTEM_UNDELETE_ADMIN)));
     }
 
     @HapiTest

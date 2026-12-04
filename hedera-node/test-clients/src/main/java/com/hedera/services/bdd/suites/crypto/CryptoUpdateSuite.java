@@ -120,8 +120,9 @@ public class CryptoUpdateSuite {
         final var newStakedAccountId = 21;
         return hapiTest(
                 cryptoCreate("user").stakedAccountId(stakedAccountId).declinedReward(true),
-                submitModified(withSuccessivelyVariedBodyIds(), () -> cryptoUpdate("user")
-                        .newStakedAccountId(newStakedAccountId)));
+                submitModified(
+                        withSuccessivelyVariedBodyIds(),
+                        () -> cryptoUpdate("user").newStakedAccountId(newStakedAccountId)));
     }
 
     @HapiTest
@@ -257,9 +258,11 @@ public class CryptoUpdateSuite {
     final Stream<DynamicTest> updateFailsWithOverlyLongLifetime() {
         return hapiTest(
                 cryptoCreate(TARGET_ACCOUNT),
-                doWithStartupConfigNow("entities.maxLifetime", (value, now) -> cryptoUpdate(TARGET_ACCOUNT)
-                        .expiring(now.getEpochSecond() + Long.parseLong(value) + 12345L)
-                        .hasKnownStatus(INVALID_EXPIRATION_TIME)));
+                doWithStartupConfigNow(
+                        "entities.maxLifetime",
+                        (value, now) -> cryptoUpdate(TARGET_ACCOUNT)
+                                .expiring(now.getEpochSecond() + Long.parseLong(value) + 12345L)
+                                .hasKnownStatus(INVALID_EXPIRATION_TIME)));
     }
 
     @HapiTest

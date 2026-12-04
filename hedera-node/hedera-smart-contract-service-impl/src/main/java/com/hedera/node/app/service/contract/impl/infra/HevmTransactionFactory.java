@@ -153,14 +153,13 @@ public class HevmTransactionFactory {
             @NonNull final TransactionBody body,
             @NonNull final AccountID payerId,
             @Nullable final ClprDispatchMetadata clprDispatchMetadata) {
-        final var hederaEvmTxn =
-                switch (body.data().kind()) {
-                    case CONTRACT_CREATE_INSTANCE -> fromHapiCreate(payerId, body.contractCreateInstanceOrThrow());
-                    case CONTRACT_CALL -> fromHapiCall(payerId, body.contractCallOrThrow(), clprDispatchMetadata);
-                    case ETHEREUM_TRANSACTION -> fromHapiEthereum(payerId, body.ethereumTransactionOrThrow());
-                    case HOOK_DISPATCH -> fromHookDispatch(payerId, body.hookDispatchOrThrow());
-                    default -> throw new IllegalArgumentException("Not a contract operation");
-                };
+        final var hederaEvmTxn = switch (body.data().kind()) {
+            case CONTRACT_CREATE_INSTANCE -> fromHapiCreate(payerId, body.contractCreateInstanceOrThrow());
+            case CONTRACT_CALL -> fromHapiCall(payerId, body.contractCallOrThrow(), clprDispatchMetadata);
+            case ETHEREUM_TRANSACTION -> fromHapiEthereum(payerId, body.ethereumTransactionOrThrow());
+            case HOOK_DISPATCH -> fromHookDispatch(payerId, body.hookDispatchOrThrow());
+            default -> throw new IllegalArgumentException("Not a contract operation");
+        };
         assertValidGasAndAmount(hederaEvmTxn);
         return hederaEvmTxn;
     }
@@ -332,29 +331,28 @@ public class HevmTransactionFactory {
         AccountID relayer = null;
         ContractID contractId = null;
 
-        final var gasLimit =
-                switch (body.data().kind()) {
-                    case CONTRACT_CREATE_INSTANCE ->
-                        body.contractCreateInstanceOrThrow().gas();
-                    case CONTRACT_CALL -> {
-                        final var contractCall = body.contractCallOrThrow();
-                        contractId = contractCall.contractID();
-                        yield contractCall.gas();
-                    }
-                    case ETHEREUM_TRANSACTION -> {
-                        final var ethTxData = assertValidEthTx(body.ethereumTransactionOrThrow());
-                        sender = asAliasedSender(ethTxData);
-                        relayer = body.transactionIDOrThrow().accountID();
-                        yield ethTxData.gasLimit();
-                    }
-                    case HOOK_DISPATCH ->
-                        body.hookDispatchOrThrow()
-                                .executionOrThrow()
-                                .callOrThrow()
-                                .evmHookCallOrThrow()
-                                .gasLimit();
-                    default -> throw new IllegalArgumentException("Not a contract operation");
-                };
+        final var gasLimit = switch (body.data().kind()) {
+            case CONTRACT_CREATE_INSTANCE ->
+                body.contractCreateInstanceOrThrow().gas();
+            case CONTRACT_CALL -> {
+                final var contractCall = body.contractCallOrThrow();
+                contractId = contractCall.contractID();
+                yield contractCall.gas();
+            }
+            case ETHEREUM_TRANSACTION -> {
+                final var ethTxData = assertValidEthTx(body.ethereumTransactionOrThrow());
+                sender = asAliasedSender(ethTxData);
+                relayer = body.transactionIDOrThrow().accountID();
+                yield ethTxData.gasLimit();
+            }
+            case HOOK_DISPATCH ->
+                body.hookDispatchOrThrow()
+                        .executionOrThrow()
+                        .callOrThrow()
+                        .evmHookCallOrThrow()
+                        .gasLimit();
+            default -> throw new IllegalArgumentException("Not a contract operation");
+        };
         final var isClprContractCall = body.hasContractCall() && clprDispatchMetadata != null;
         final var syntheticSenderAddress =
                 isClprContractCall ? pbjToBesuAddress(clprDispatchMetadata.senderAddress()) : null;

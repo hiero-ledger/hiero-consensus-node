@@ -249,16 +249,13 @@ public class AtomicBatchContractCallChildRecordIdentityTest {
                                     hollowTwo,
                                     second -> blockingOrder(
                                             atomicBatch(
-                                                            cryptoTransfer(
-                                                                            tinyBarsFromAccountToAlias(
-                                                                                    TRANSFER_PAYER, aliasKey, ONE_HBAR))
+                                                            cryptoTransfer(tinyBarsFromAccountToAlias(
+                                                                            TRANSFER_PAYER, aliasKey, ONE_HBAR))
                                                                     .batchKey(BATCH_OPERATOR)
                                                                     .payingWith(TRANSFER_PAYER)
                                                                     .via(transferInner),
-                                                            contractCall(
-                                                                            MULTI_CREATE,
-                                                                            MULTI_CALL_FN,
-                                                                            (Object) new Address[] {first, second})
+                                                            contractCall(MULTI_CREATE, MULTI_CALL_FN, (Object)
+                                                                            new Address[] {first, second})
                                                                     .batchKey(BATCH_OPERATOR)
                                                                     .payingWith(EVM_PAYER)
                                                                     .gas(2_000_000L)
@@ -277,9 +274,8 @@ public class AtomicBatchContractCallChildRecordIdentityTest {
                                                 final var evmId =
                                                         spec.registry().getTxnId(evmInner);
                                                 final var creations = evmRecords.get().stream()
-                                                        .filter(
-                                                                record -> record.getReceipt()
-                                                                        .hasAccountID())
+                                                        .filter(record -> record.getReceipt()
+                                                                .hasAccountID())
                                                         .toList();
                                                 assertEquals(
                                                         2,
@@ -290,9 +286,8 @@ public class AtomicBatchContractCallChildRecordIdentityTest {
                                                 assertEquals(
                                                         2,
                                                         creations.stream()
-                                                                .map(
-                                                                        record -> record.getTransactionID()
-                                                                                .getNonce())
+                                                                .map(record -> record.getTransactionID()
+                                                                        .getNonce())
                                                                 .distinct()
                                                                 .count(),
                                                         "the two creations should carry distinct nonces");

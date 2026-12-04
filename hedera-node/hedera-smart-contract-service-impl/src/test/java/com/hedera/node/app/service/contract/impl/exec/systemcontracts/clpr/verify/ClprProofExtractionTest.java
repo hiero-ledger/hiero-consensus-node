@@ -110,7 +110,8 @@ class ClprProofExtractionTest {
     void extractStateItemValue_returnsNullForNegativeLengthField() {
         final var input = Bytes.wrap(NEGATIVE_LEN_PAYLOAD);
         assertTimeoutPreemptively(
-                Duration.ofSeconds(2), () -> assertThat(ClprProofExtraction.extractStateItemValue(input))
+                Duration.ofSeconds(2),
+                () -> assertThat(ClprProofExtraction.extractStateItemValue(input))
                         .isNull());
     }
 

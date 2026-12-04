@@ -606,14 +606,17 @@ class SignScheduleTranslatorTest extends CallAttemptTestBase {
         final var signatureEd = randomBytes(64);
         final var sigMap = SignatureMap.newBuilder()
                 .sigPair(Stream.concat(
-                                IntStream.range(0, ecdsaKeysCount).mapToObj(_ -> SignaturePair.newBuilder()
-                                        .pubKeyPrefix(ecdsaKey.ecdsaSecp256k1OrThrow())
-                                        .ecdsaSecp256k1(com.hedera.pbj.runtime.io.buffer.Bytes.wrap(signatureEcdsa))
-                                        .build()),
-                                IntStream.range(0, ed25519KeysCount).mapToObj(_ -> SignaturePair.newBuilder()
-                                        .pubKeyPrefix(ed25519.ed25519OrThrow())
-                                        .ed25519(com.hedera.pbj.runtime.io.buffer.Bytes.wrap(signatureEd))
-                                        .build()))
+                                IntStream.range(0, ecdsaKeysCount)
+                                        .mapToObj(_ -> SignaturePair.newBuilder()
+                                                .pubKeyPrefix(ecdsaKey.ecdsaSecp256k1OrThrow())
+                                                .ecdsaSecp256k1(
+                                                        com.hedera.pbj.runtime.io.buffer.Bytes.wrap(signatureEcdsa))
+                                                .build()),
+                                IntStream.range(0, ed25519KeysCount)
+                                        .mapToObj(_ -> SignaturePair.newBuilder()
+                                                .pubKeyPrefix(ed25519.ed25519OrThrow())
+                                                .ed25519(com.hedera.pbj.runtime.io.buffer.Bytes.wrap(signatureEd))
+                                                .build()))
                         .toList())
                 .build();
 

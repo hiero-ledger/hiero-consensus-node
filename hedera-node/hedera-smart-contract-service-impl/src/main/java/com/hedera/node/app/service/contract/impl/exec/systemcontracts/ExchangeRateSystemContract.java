@@ -58,14 +58,13 @@ public class ExchangeRateSystemContract extends AbstractFullContract implements 
             final var selector = input.getInt(0);
             final var amount = biValueFrom(input);
             final var activeRate = proxyUpdaterFor(messageFrame).currentExchangeRate();
-            final var result =
-                    switch (selector) {
-                        case TO_TINYBARS_SELECTOR ->
-                            padded(ConversionUtils.fromAToB(amount, activeRate.hbarEquiv(), activeRate.centEquiv()));
-                        case TO_TINYCENTS_SELECTOR ->
-                            padded(ConversionUtils.fromAToB(amount, activeRate.centEquiv(), activeRate.hbarEquiv()));
-                        default -> null;
-                    };
+            final var result = switch (selector) {
+                case TO_TINYBARS_SELECTOR ->
+                    padded(ConversionUtils.fromAToB(amount, activeRate.hbarEquiv(), activeRate.centEquiv()));
+                case TO_TINYCENTS_SELECTOR ->
+                    padded(ConversionUtils.fromAToB(amount, activeRate.centEquiv(), activeRate.hbarEquiv()));
+                default -> null;
+            };
             requireNonNull(result);
             return new FullResult(PrecompileContractResult.success(result), gasRequirement, null);
         } catch (Exception e) {

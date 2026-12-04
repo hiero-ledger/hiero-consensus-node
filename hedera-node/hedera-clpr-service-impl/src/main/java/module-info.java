@@ -9,6 +9,7 @@ module com.hedera.node.app.service.clpr.impl {
     exports com.hedera.node.app.service.clpr.impl.handlers;
     exports com.hedera.node.app.service.clpr.impl.roster;
     exports com.hedera.node.app.service.clpr.impl.schemas;
+    exports com.hedera.node.app.service.clpr.impl.verifier.canton;
     exports com.hedera.node.app.service.clpr.impl.verifier.ethereum;
     exports com.hedera.node.app.service.clpr.impl.verifier.sei;
     exports com.hedera.node.app.service.clpr.impl.verifier;
@@ -33,8 +34,11 @@ module com.hedera.node.app.service.clpr.impl {
     requires com.hedera.cryptography.hints;
     requires com.hedera.cryptography.libsodium;
     requires com.hedera.node.app.service.contract;
+    requires com.swirlds.base;
+    requires org.hiero.base.concurrent;
     requires org.hiero.base.crypto;
     requires org.hiero.consensus.roster;
+    requires com.google.common;
     requires com.sun.jna;
     requires org.apache.logging.log4j;
     requires org.hyperledger.besu.internal.crypto;

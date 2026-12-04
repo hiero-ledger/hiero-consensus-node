@@ -301,18 +301,16 @@ public class ClprVolleyVisualizer {
         for (final var e : events) {
             final var time = TS.format(e.t);
             final var actor = e.side.equals("alice") ? "A" : "B";
-            final var label =
-                    switch (e.type) {
-                        case SERVE -> String.format("%s serve(\"%s\")", time, escape(e.payload));
-                        case MESSAGE_RECEIVED -> String.format("%s MessageReceived \"%s\"", time, escape(e.payload));
-                        case MESSAGE_DROPPED ->
-                            String.format("%s MessageDropped \"%s\" (25%%)", time, escape(e.payload));
-                        case RESPONSE_RECEIVED ->
-                            String.format(
-                                    "%s ResponseReceived msgId=%d status=%d data=\"%s\"",
-                                    time, e.messageId, e.status, escape(e.payload));
-                        case BOUNCED -> String.format("%s Bounced \"%s\" (75%%)", time, escape(e.payload));
-                    };
+            final var label = switch (e.type) {
+                case SERVE -> String.format("%s serve(\"%s\")", time, escape(e.payload));
+                case MESSAGE_RECEIVED -> String.format("%s MessageReceived \"%s\"", time, escape(e.payload));
+                case MESSAGE_DROPPED -> String.format("%s MessageDropped \"%s\" (25%%)", time, escape(e.payload));
+                case RESPONSE_RECEIVED ->
+                    String.format(
+                            "%s ResponseReceived msgId=%d status=%d data=\"%s\"",
+                            time, e.messageId, e.status, escape(e.payload));
+                case BOUNCED -> String.format("%s Bounced \"%s\" (75%%)", time, escape(e.payload));
+            };
             sb.append("    Note over ").append(actor).append(": ").append(label).append('\n');
 
             // Add an implicit arrow when a message lands on the other side.
@@ -349,14 +347,13 @@ public class ClprVolleyVisualizer {
 
         String cliLineColored() {
             final var sideColor = side.equals("alice") ? CYAN : MAGENTA;
-            final var typeColor =
-                    switch (type) {
-                        case SERVE -> YELLOW;
-                        case MESSAGE_RECEIVED -> GREEN;
-                        case MESSAGE_DROPPED -> RED;
-                        case RESPONSE_RECEIVED -> GREEN;
-                        case BOUNCED -> YELLOW;
-                    };
+            final var typeColor = switch (type) {
+                case SERVE -> YELLOW;
+                case MESSAGE_RECEIVED -> GREEN;
+                case MESSAGE_DROPPED -> RED;
+                case RESPONSE_RECEIVED -> GREEN;
+                case BOUNCED -> YELLOW;
+            };
             return String.format(
                     "%s[%-5s %s]%s %s%-18s%s conn=%s %s",
                     sideColor,

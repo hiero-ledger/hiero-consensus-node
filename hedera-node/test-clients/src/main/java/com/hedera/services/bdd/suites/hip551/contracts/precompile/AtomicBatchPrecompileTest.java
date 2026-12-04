@@ -2266,21 +2266,19 @@ class AtomicBatchPrecompileTest {
                                                                         ParsingConstants.FunctionType
                                                                                 .HAPI_GET_TOKEN_INFO)
                                                                 .withStatus(SUCCESS)
-                                                                .withTokenInfo(
-                                                                        buildBaseTokenInfo(
-                                                                                        spec,
-                                                                                        FUNGIBLE_TOKEN,
-                                                                                        SYMBOL,
-                                                                                        MEMO,
-                                                                                        spec.registry()
-                                                                                                .getAccountID(
-                                                                                                        TOKEN_TREASURY),
-                                                                                        spec.registry()
-                                                                                                .getKey(ADMIN_KEY),
-                                                                                        expirySecond,
-                                                                                        targetLedgerId.get(),
-                                                                                        TokenKycStatus.Revoked)
-                                                                                .build())))));
+                                                                .withTokenInfo(buildBaseTokenInfo(
+                                                                                spec,
+                                                                                FUNGIBLE_TOKEN,
+                                                                                SYMBOL,
+                                                                                MEMO,
+                                                                                spec.registry()
+                                                                                        .getAccountID(TOKEN_TREASURY),
+                                                                                spec.registry()
+                                                                                        .getKey(ADMIN_KEY),
+                                                                                expirySecond,
+                                                                                targetLedgerId.get(),
+                                                                                TokenKycStatus.Revoked)
+                                                                        .build())))));
                     }));
         }
 

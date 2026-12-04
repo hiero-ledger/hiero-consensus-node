@@ -120,8 +120,9 @@ public class FileUpdateSuite {
     final Stream<DynamicTest> idVariantsTreatedAsExpected() {
         return hapiTest(
                 fileCreate("file").contents("ABC"),
-                submitModified(withSuccessivelyVariedBodyIds(), () -> fileUpdate("file")
-                        .contents("DEF")));
+                submitModified(
+                        withSuccessivelyVariedBodyIds(),
+                        () -> fileUpdate("file").contents("DEF")));
     }
 
     @HapiTest
@@ -284,9 +285,12 @@ public class FileUpdateSuite {
     @HapiTest
     final Stream<DynamicTest> cannotUpdateExpirationPastMaxLifetime() {
         return hapiTest(
-                fileCreate("test"), doWithStartupConfig("entities.maxLifetime", maxLifetime -> fileUpdate("test")
-                        .lifetime(parseLong(maxLifetime) + 12_345L)
-                        .hasKnownStatus(AUTORENEW_DURATION_NOT_IN_RANGE)));
+                fileCreate("test"),
+                doWithStartupConfig(
+                        "entities.maxLifetime",
+                        maxLifetime -> fileUpdate("test")
+                                .lifetime(parseLong(maxLifetime) + 12_345L)
+                                .hasKnownStatus(AUTORENEW_DURATION_NOT_IN_RANGE)));
     }
 
     @LeakyEmbeddedHapiTest(

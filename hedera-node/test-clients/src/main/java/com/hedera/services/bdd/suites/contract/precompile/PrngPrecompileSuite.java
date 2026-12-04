@@ -266,13 +266,16 @@ public class PrngPrecompileSuite {
     final Stream<DynamicTest> prngPrecompileInsufficientGas() {
         final var prng = THE_PRNG_CONTRACT;
         final var randomBits = "randomBits";
-        return hapiTest(cryptoCreate(BOB), uploadInitCode(prng), contractCreate(prng), sourcing(() -> contractCall(
-                        prng, GET_SEED)
-                .gas(1L)
-                .payingWith(BOB)
-                .via(randomBits)
-                .hasPrecheckFrom(OK, INSUFFICIENT_GAS)
-                .hasKnownStatus(INSUFFICIENT_GAS)
-                .logged()));
+        return hapiTest(
+                cryptoCreate(BOB),
+                uploadInitCode(prng),
+                contractCreate(prng),
+                sourcing(() -> contractCall(prng, GET_SEED)
+                        .gas(1L)
+                        .payingWith(BOB)
+                        .via(randomBits)
+                        .hasPrecheckFrom(OK, INSUFFICIENT_GAS)
+                        .hasKnownStatus(INSUFFICIENT_GAS)
+                        .logged()));
     }
 }

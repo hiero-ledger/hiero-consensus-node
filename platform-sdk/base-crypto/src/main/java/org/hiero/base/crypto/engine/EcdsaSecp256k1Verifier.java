@@ -84,20 +84,24 @@ public class EcdsaSecp256k1Verifier {
     public boolean verify(@NonNull final byte[] rawSig, @NonNull final byte[] msgHash, @NonNull final byte[] pubKey) {
         // check message is already Keccak256 hash size
         if (msgHash.length != ECDSA_KECCAK_256_SIZE) {
-            logger.warn(TESTING_EXCEPTIONS.getMarker(), () -> "Message is not Keccak256 hash size 32 bytes [ msg = %s ]"
-                    .formatted(hex(msgHash)));
+            logger.warn(
+                    TESTING_EXCEPTIONS.getMarker(),
+                    () -> "Message is not Keccak256 hash size 32 bytes [ msg = %s ]".formatted(hex(msgHash)));
             return false;
         }
         // check public key size
         if (pubKey.length != ECDSA_UNCOMPRESSED_KEY_SIZE) {
-            logger.warn(TESTING_EXCEPTIONS.getMarker(), () -> "Public key is not %d bytes [ publicKey = %s ]"
-                    .formatted(ECDSA_UNCOMPRESSED_KEY_SIZE, hex(pubKey)));
+            logger.warn(
+                    TESTING_EXCEPTIONS.getMarker(),
+                    () -> "Public key is not %d bytes [ publicKey = %s ]"
+                            .formatted(ECDSA_UNCOMPRESSED_KEY_SIZE, hex(pubKey)));
             return false;
         }
         // check signature size
         if (rawSig.length != ECDSA_SIGNATURE_SIZE) {
-            logger.warn(TESTING_EXCEPTIONS.getMarker(), () -> "Signature is not %d bytes [ rawSig = %s ]"
-                    .formatted(ECDSA_SIGNATURE_SIZE, hex(rawSig)));
+            logger.warn(
+                    TESTING_EXCEPTIONS.getMarker(),
+                    () -> "Signature is not %d bytes [ rawSig = %s ]".formatted(ECDSA_SIGNATURE_SIZE, hex(rawSig)));
             return false;
         }
         // get cached buffers so we can reuse them and avoid allocating memory for each verification
@@ -108,7 +112,8 @@ public class EcdsaSecp256k1Verifier {
                 LIBSECP256K1.secp256k1EcdsaSignatureParseCompact(nativeSignatureSeg, MemorySegment.ofArray(rawSig));
         if (signatureParseResult != 1) {
             logger.warn(
-                    TESTING_EXCEPTIONS.getMarker(), () -> "Failed to parse signature [ publicKey = %s, rawSig = %s ]"
+                    TESTING_EXCEPTIONS.getMarker(),
+                    () -> "Failed to parse signature [ publicKey = %s, rawSig = %s ]"
                             .formatted(hex(pubKey), hex(rawSig)));
             return false;
         }
@@ -123,7 +128,8 @@ public class EcdsaSecp256k1Verifier {
                 nativePublicKeySeg, cache.uncompressedPublicKeyInputSeg, publicKeyInput.length);
         if (keyParseResult != 1) {
             logger.warn(
-                    TESTING_EXCEPTIONS.getMarker(), () -> "Failed to parse public key [ publicKey = %s, rawSig = %s ]"
+                    TESTING_EXCEPTIONS.getMarker(),
+                    () -> "Failed to parse public key [ publicKey = %s, rawSig = %s ]"
                             .formatted(hex(pubKey), hex(rawSig)));
             return false;
         }

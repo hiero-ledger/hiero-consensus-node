@@ -158,8 +158,9 @@ class HevmStaticTransactionFactoryTest {
         given(gasCalculator.transactionGasRequirements(anyInt(), anyInt(), anyBoolean(), any(), any()))
                 .willReturn(BASE_COST_CHARGING_RESULT);
 
-        assertCallFailsWith(ResponseCodeEnum.INSUFFICIENT_GAS, builder -> builder.gas(20_999L)
-                .functionParameters(CALL_DATA));
+        assertCallFailsWith(
+                ResponseCodeEnum.INSUFFICIENT_GAS,
+                builder -> builder.gas(20_999L).functionParameters(CALL_DATA));
 
         verify(gasCalculator)
                 .transactionGasRequirements(

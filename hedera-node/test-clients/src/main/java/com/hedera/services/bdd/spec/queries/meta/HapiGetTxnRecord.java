@@ -640,11 +640,13 @@ public class HapiGetTxnRecord extends HapiQueryOp<HapiGetTxnRecord> {
         assertChildRecords(spec, childRecords);
 
         if (assertEffectivePayersAreKnown) {
-            actualRecord.getAssessedCustomFeesList().forEach(acf -> acf.getEffectivePayerAccountIdList()
-                    .forEach(effPayer -> assertNotEquals(
-                            0L,
-                            effPayer.getAccountNum(),
-                            "Assessed fee " + acf + " has unknown" + " effective payer")));
+            actualRecord
+                    .getAssessedCustomFeesList()
+                    .forEach(acf -> acf.getEffectivePayerAccountIdList()
+                            .forEach(effPayer -> assertNotEquals(
+                                    0L,
+                                    effPayer.getAccountNum(),
+                                    "Assessed fee " + acf + " has unknown" + " effective payer")));
         }
     }
 

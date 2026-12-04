@@ -465,16 +465,18 @@ class AtomicEthereumSuite {
                         .fee(ONE_HUNDRED_HBARS)
                         .sending(DEPOSIT_AMOUNT)
                         .hasKnownStatus(CONTRACT_REVERT_EXECUTED),
-                getTxnRecord("referenceTx").exposingTo(r -> r.getTransferList()
-                        .getAccountAmountsList()
-                        .forEach(aa -> {
-                            if (aa.getAccountID().equals(r.getTransactionID().getAccountID())) {
-                                relayerFee.set(-aa.getAmount());
-                            } else if (aa.getAccountID()
-                                    .equals(r.getContractCallResult().getSenderId())) {
-                                senderFee.set(-aa.getAmount());
-                            }
-                        })),
+                getTxnRecord("referenceTx")
+                        .exposingTo(r -> r.getTransferList()
+                                .getAccountAmountsList()
+                                .forEach(aa -> {
+                                    if (aa.getAccountID()
+                                            .equals(r.getTransactionID().getAccountID())) {
+                                        relayerFee.set(-aa.getAmount());
+                                    } else if (aa.getAccountID()
+                                            .equals(r.getContractCallResult().getSenderId())) {
+                                        senderFee.set(-aa.getAmount());
+                                    }
+                                })),
                 atomicBatch(ethereumCall(PAY_RECEIVABLE_CONTRACT, "deposit", BigInteger.valueOf(DEPOSIT_AMOUNT + 1))
                                 .type(EthTxData.EthTransactionType.EIP1559)
                                 .signingWith(SECP_256K1_SOURCE_KEY)
@@ -490,22 +492,24 @@ class AtomicEthereumSuite {
                                 .batchKey(BATCH_OPERATOR))
                         .payingWith(BATCH_OPERATOR)
                         .hasKnownStatus(INNER_TRANSACTION_FAILED),
-                getTxnRecord("batchTx").exposingTo(r -> r.getTransferList()
-                        .getAccountAmountsList()
-                        .forEach(aa -> {
-                            if (aa.getAccountID().equals(r.getTransactionID().getAccountID())) {
-                                assertEquals(
-                                        relayerFee.get(),
-                                        -aa.getAmount(),
-                                        "Relayer fee should be the same as reference transaction");
-                            } else if (aa.getAccountID()
-                                    .equals(r.getContractCallResult().getSenderId())) {
-                                assertEquals(
-                                        senderFee.get(),
-                                        -aa.getAmount(),
-                                        "Sender fee should be the same as reference transaction");
-                            }
-                        })));
+                getTxnRecord("batchTx")
+                        .exposingTo(r -> r.getTransferList()
+                                .getAccountAmountsList()
+                                .forEach(aa -> {
+                                    if (aa.getAccountID()
+                                            .equals(r.getTransactionID().getAccountID())) {
+                                        assertEquals(
+                                                relayerFee.get(),
+                                                -aa.getAmount(),
+                                                "Relayer fee should be the same as reference transaction");
+                                    } else if (aa.getAccountID()
+                                            .equals(r.getContractCallResult().getSenderId())) {
+                                        assertEquals(
+                                                senderFee.get(),
+                                                -aa.getAmount(),
+                                                "Sender fee should be the same as reference transaction");
+                                    }
+                                })));
     }
 
     @HapiTest

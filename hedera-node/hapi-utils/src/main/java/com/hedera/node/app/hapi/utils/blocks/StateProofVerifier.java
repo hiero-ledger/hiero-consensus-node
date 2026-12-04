@@ -316,14 +316,13 @@ public final class StateProofVerifier {
             @NonNull final MerklePath path,
             @NonNull final List<byte[]> childHashes,
             @NonNull final MessageDigest digest) {
-        final byte[] baseHash =
-                switch (childHashes.size()) {
-                    case 1 -> computeSingleChildHash(childHashes.get(0), digest);
-                    case 2 -> joinHashes(childHashes.get(0), childHashes.get(1), digest);
-                    default ->
-                        throw new IllegalStateException(
-                                "Internal path must have 1 or 2 children, but found " + childHashes.size());
-                };
+        final byte[] baseHash = switch (childHashes.size()) {
+            case 1 -> computeSingleChildHash(childHashes.get(0), digest);
+            case 2 -> joinHashes(childHashes.get(0), childHashes.get(1), digest);
+            default ->
+                throw new IllegalStateException(
+                        "Internal path must have 1 or 2 children, but found " + childHashes.size());
+        };
 
         return computeRootOfSiblings(path.siblings(), baseHash, digest);
     }

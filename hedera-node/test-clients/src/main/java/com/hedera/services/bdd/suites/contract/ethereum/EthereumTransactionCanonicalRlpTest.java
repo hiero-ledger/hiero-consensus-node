@@ -156,8 +156,9 @@ public class EthereumTransactionCanonicalRlpTest {
             final var variant = Arrays.copyOf(canonical, canonical.length + 1);
             variant[canonical.length] = (byte) i;
             final var trailer = i;
-            assertNull(EthTxData.populateEthTxData(variant), () -> "a trailing 0x%02x must not be accepted"
-                    .formatted(trailer));
+            assertNull(
+                    EthTxData.populateEthTxData(variant),
+                    () -> "a trailing 0x%02x must not be accepted".formatted(trailer));
         }
     }
 

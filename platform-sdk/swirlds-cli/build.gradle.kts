@@ -34,7 +34,7 @@ tasks.jar {
                         .filter { it.extension == "jar" }
                         .map { "data/lib/" + it.name }
                         .sorted()
-                        .joinToString(separator = " ")
+                        .joinToString(separator = " "),
             )
         }
     }
@@ -56,7 +56,7 @@ val cleanRun =
             sdkDir.asFileTree.matching {
                 include("swirlds-cli.jar")
                 include("swirlds.jar")
-            }
+            },
         )
 
         val dataDir = sdkDir.dir("data")

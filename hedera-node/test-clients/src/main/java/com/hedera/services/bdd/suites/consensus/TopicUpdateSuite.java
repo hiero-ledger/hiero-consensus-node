@@ -107,8 +107,9 @@ public class TopicUpdateSuite {
                 cryptoCreate("replacementAccount"),
                 newKeyNamed("adminKey"),
                 createTopic("topic").adminKeyName("adminKey").autoRenewAccountId(autoRenewAccount),
-                submitModified(withSuccessivelyVariedBodyIds(), () -> updateTopic("topic")
-                        .autoRenewAccountId("replacementAccount")));
+                submitModified(
+                        withSuccessivelyVariedBodyIds(),
+                        () -> updateTopic("topic").autoRenewAccountId("replacementAccount")));
     }
 
     @HapiTest

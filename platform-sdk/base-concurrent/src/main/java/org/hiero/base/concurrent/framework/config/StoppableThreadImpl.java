@@ -312,9 +312,11 @@ class StoppableThreadImpl<T extends InterruptableRunnable> implements TypedStopp
                             "pausing thread {} is taking longer than {}",
                             this::getName,
                             logStackTracePauseDuration::toString);
-                    logger.error(EXCEPTION.getMarker(), "stack trace of {}:\n{}", this::getName, () -> new StackTrace(
-                                    t.getStackTrace())
-                            .toString());
+                    logger.error(
+                            EXCEPTION.getMarker(),
+                            "stack trace of {}:\n{}",
+                            this::getName,
+                            () -> new StackTrace(t.getStackTrace()).toString());
                 }
             }
         });

@@ -273,12 +273,11 @@ public class BlockNodeConfigService {
      * @param config the parsed configuration for one block node
      */
     private void logSharedEndpointTls(@NonNull final BlockNodeConfiguration config) {
-        final String upgraded =
-                switch (config.tlsInheritance()) {
-                    case NONE -> null;
-                    case SERVICE_FROM_STREAMING -> "service";
-                    case STREAMING_FROM_SERVICE -> "streaming";
-                };
+        final String upgraded = switch (config.tlsInheritance()) {
+            case NONE -> null;
+            case SERVICE_FROM_STREAMING -> "service";
+            case STREAMING_FROM_SERVICE -> "streaming";
+        };
         if (upgraded == null) {
             return;
         }

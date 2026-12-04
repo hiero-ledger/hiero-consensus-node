@@ -193,10 +193,12 @@ public class TokenClaimAirdropTest extends TokenAirdropBase {
                 createFT(FUNGIBLE_TOKEN_1, OWNER, 1000L),
                 tokenAirdrop(moving(1, FUNGIBLE_TOKEN_1).between(OWNER, RECEIVER_WITH_0_AUTO_ASSOCIATIONS))
                         .payingWith(OWNER),
-                submitModified(withSuccessivelyVariedBodyIds(), () -> tokenClaimAirdrop(
-                                pendingAirdrop(OWNER, RECEIVER_WITH_0_AUTO_ASSOCIATIONS, FUNGIBLE_TOKEN_1))
-                        .signedBy(DEFAULT_PAYER, RECEIVER_WITH_0_AUTO_ASSOCIATIONS)
-                        .payingWith(RECEIVER_WITH_0_AUTO_ASSOCIATIONS)));
+                submitModified(
+                        withSuccessivelyVariedBodyIds(),
+                        () -> tokenClaimAirdrop(
+                                        pendingAirdrop(OWNER, RECEIVER_WITH_0_AUTO_ASSOCIATIONS, FUNGIBLE_TOKEN_1))
+                                .signedBy(DEFAULT_PAYER, RECEIVER_WITH_0_AUTO_ASSOCIATIONS)
+                                .payingWith(RECEIVER_WITH_0_AUTO_ASSOCIATIONS)));
     }
 
     @EmbeddedHapiTest(NEEDS_STATE_ACCESS)

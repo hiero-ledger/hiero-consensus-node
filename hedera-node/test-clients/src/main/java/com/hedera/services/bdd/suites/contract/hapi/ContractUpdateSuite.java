@@ -92,11 +92,13 @@ public class ContractUpdateSuite {
                 contractCreate(CONTRACT).adminKey(ADMIN_KEY),
                 contractUpdate(CONTRACT).newMaxAutomaticAssociations(20).signedBy(DEFAULT_PAYER, ADMIN_KEY),
                 contractUpdate(CONTRACT).newMaxAutomaticAssociations(20).signedBy(DEFAULT_PAYER, ADMIN_KEY),
-                doWithStartupConfigNow("entities.maxLifetime", (value, now) -> contractUpdate(CONTRACT)
-                        .newMaxAutomaticAssociations(20)
-                        .newExpirySecs(now.getEpochSecond() + Long.parseLong(value) - 12345L)
-                        .signedBy(DEFAULT_PAYER)
-                        .hasKnownStatus(INVALID_SIGNATURE)),
+                doWithStartupConfigNow(
+                        "entities.maxLifetime",
+                        (value, now) -> contractUpdate(CONTRACT)
+                                .newMaxAutomaticAssociations(20)
+                                .newExpirySecs(now.getEpochSecond() + Long.parseLong(value) - 12345L)
+                                .signedBy(DEFAULT_PAYER)
+                                .hasKnownStatus(INVALID_SIGNATURE)),
                 getContractInfo(CONTRACT).has(contractWith().maxAutoAssociations(20)));
     }
 
@@ -255,9 +257,11 @@ public class ContractUpdateSuite {
         return hapiTest(
                 uploadInitCode(CONTRACT),
                 contractCreate(CONTRACT),
-                doWithStartupConfigNow("entities.maxLifetime", (value, now) -> contractUpdate(CONTRACT)
-                        .newExpirySecs(now.getEpochSecond() + Long.parseLong(value) + 12345L)
-                        .hasKnownStatus(INVALID_EXPIRATION_TIME)));
+                doWithStartupConfigNow(
+                        "entities.maxLifetime",
+                        (value, now) -> contractUpdate(CONTRACT)
+                                .newExpirySecs(now.getEpochSecond() + Long.parseLong(value) + 12345L)
+                                .hasKnownStatus(INVALID_EXPIRATION_TIME)));
     }
 
     @HapiTest

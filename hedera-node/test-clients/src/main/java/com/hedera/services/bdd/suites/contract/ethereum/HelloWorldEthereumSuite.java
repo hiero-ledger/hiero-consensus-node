@@ -510,13 +510,15 @@ public class HelloWorldEthereumSuite {
                         .via("autoAccount"),
                 newKeyNamed(contractAdminKey),
                 uploadInitCode(TOKEN_CREATE_CONTRACT),
-                submitModified(withSuccessivelyVariedBodyIds(), () -> ethereumContractCreate(TOKEN_CREATE_CONTRACT)
-                        .type(EthTxData.EthTransactionType.EIP1559)
-                        .signingWith(SECP_256K1_SOURCE_KEY)
-                        .payingWith(RELAYER)
-                        .nonce(0)
-                        .maxGasAllowance(ONE_HUNDRED_HBARS)
-                        .gasLimit(4_000_000L)));
+                submitModified(
+                        withSuccessivelyVariedBodyIds(),
+                        () -> ethereumContractCreate(TOKEN_CREATE_CONTRACT)
+                                .type(EthTxData.EthTransactionType.EIP1559)
+                                .signingWith(SECP_256K1_SOURCE_KEY)
+                                .payingWith(RELAYER)
+                                .nonce(0)
+                                .maxGasAllowance(ONE_HUNDRED_HBARS)
+                                .gasLimit(4_000_000L)));
     }
 
     @HapiTest

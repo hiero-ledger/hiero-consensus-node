@@ -7,7 +7,7 @@
       "throttleGroups": [
         {
           "opsPerSec": 0,
-          "milliOpsPerSec": 10000,
+          "milliOpsPerSec": 100000,
           "operations": [
             "ClprSubmitBundle"
           ]
@@ -59,12 +59,10 @@
 			"RegisteredNodeDelete",
 				"AtomicBatch",
 				"ClprUpdateLedgerConfiguration",
-				"ClprRegisterChannel",
-				"ClprCompleteChannel",
-				"ClprCloseChannel",
-				"ClprRegisterConnector",
-				"ClprCompleteConnector",
-				"ClprDeregisterConnector",
+				"ClprCreateChannel",
+				"ClprDeleteChannel",
+				"ClprCreateConnector",
+				"ClprDeleteConnector",
 				"ClprGetLedgerConfiguration",
 				"ClprGetEndpointManifest"
 		  ]

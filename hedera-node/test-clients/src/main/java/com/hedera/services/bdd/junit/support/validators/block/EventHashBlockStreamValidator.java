@@ -381,9 +381,10 @@ public class EventHashBlockStreamValidator implements BlockStreamValidator {
         if (Files.exists(pcesDir)) {
             final var nodeData = PcesEventHashReader.readPcesData(pcesDir);
             mergedHashes.addAll(nodeData.eventHashes());
-            nodeData.birthRoundsByCreator().forEach((creator, rounds) -> mergedBirthRounds
-                    .computeIfAbsent(creator, k -> new TreeSet<>())
-                    .addAll(rounds));
+            nodeData.birthRoundsByCreator()
+                    .forEach((creator, rounds) -> mergedBirthRounds
+                            .computeIfAbsent(creator, k -> new TreeSet<>())
+                            .addAll(rounds));
             nodesWithPces.add(label);
         } else {
             nodesWithoutPces.add(label);

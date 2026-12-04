@@ -137,59 +137,58 @@ public class StandardTaskSchedulerBuilder<OUT> extends AbstractTaskSchedulerBuil
 
         final AtomicLong inflightCount = buildInflightCount();
 
-        final TaskScheduler<OUT> scheduler =
-                switch (type) {
-                    case CONCURRENT ->
-                        new ConcurrentTaskScheduler<>(
-                                model,
-                                name,
-                                pool,
-                                buildUncaughtExceptionHandler(),
-                                counters.onRamp(),
-                                counters.offRamp(),
-                                unhandledTaskCapacity,
-                                flushingEnabled,
-                                squelchingEnabled,
-                                insertionIsBlocking,
-                                inflightCount);
-                    case SEQUENTIAL ->
-                        new SequentialTaskScheduler<>(
-                                model,
-                                name,
-                                pool,
-                                buildUncaughtExceptionHandler(),
-                                counters.onRamp(),
-                                counters.offRamp(),
-                                busyFractionTimer,
-                                unhandledTaskCapacity,
-                                flushingEnabled,
-                                squelchingEnabled,
-                                insertionIsBlocking);
-                    case SEQUENTIAL_THREAD ->
-                        new SequentialThreadTaskScheduler<>(
-                                model,
-                                name,
-                                buildUncaughtExceptionHandler(),
-                                counters.onRamp(),
-                                counters.offRamp(),
-                                dataCounter,
-                                busyFractionTimer,
-                                unhandledTaskCapacity,
-                                flushingEnabled,
-                                squelchingEnabled,
-                                insertionIsBlocking);
-                    case DIRECT, DIRECT_THREADSAFE ->
-                        new DirectTaskScheduler<>(
-                                model,
-                                name,
-                                buildUncaughtExceptionHandler(),
-                                counters.onRamp(),
-                                counters.offRamp(),
-                                squelchingEnabled,
-                                busyFractionTimer,
-                                type == DIRECT_THREADSAFE);
-                    case NO_OP -> new NoOpTaskScheduler<>(model, name, type, flushingEnabled, squelchingEnabled);
-                };
+        final TaskScheduler<OUT> scheduler = switch (type) {
+            case CONCURRENT ->
+                new ConcurrentTaskScheduler<>(
+                        model,
+                        name,
+                        pool,
+                        buildUncaughtExceptionHandler(),
+                        counters.onRamp(),
+                        counters.offRamp(),
+                        unhandledTaskCapacity,
+                        flushingEnabled,
+                        squelchingEnabled,
+                        insertionIsBlocking,
+                        inflightCount);
+            case SEQUENTIAL ->
+                new SequentialTaskScheduler<>(
+                        model,
+                        name,
+                        pool,
+                        buildUncaughtExceptionHandler(),
+                        counters.onRamp(),
+                        counters.offRamp(),
+                        busyFractionTimer,
+                        unhandledTaskCapacity,
+                        flushingEnabled,
+                        squelchingEnabled,
+                        insertionIsBlocking);
+            case SEQUENTIAL_THREAD ->
+                new SequentialThreadTaskScheduler<>(
+                        model,
+                        name,
+                        buildUncaughtExceptionHandler(),
+                        counters.onRamp(),
+                        counters.offRamp(),
+                        dataCounter,
+                        busyFractionTimer,
+                        unhandledTaskCapacity,
+                        flushingEnabled,
+                        squelchingEnabled,
+                        insertionIsBlocking);
+            case DIRECT, DIRECT_THREADSAFE ->
+                new DirectTaskScheduler<>(
+                        model,
+                        name,
+                        buildUncaughtExceptionHandler(),
+                        counters.onRamp(),
+                        counters.offRamp(),
+                        squelchingEnabled,
+                        busyFractionTimer,
+                        type == DIRECT_THREADSAFE);
+            case NO_OP -> new NoOpTaskScheduler<>(model, name, type, flushingEnabled, squelchingEnabled);
+        };
 
         if (type != NO_OP) {
             model.registerScheduler(scheduler, hyperlink);

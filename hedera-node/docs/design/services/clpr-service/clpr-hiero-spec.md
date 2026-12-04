@@ -16,52 +16,27 @@ The Hiero CLPR Service is deployed at EVM address `0x000000000000000000000000000
 (decimal `366`). This is a Hiero system-contract address following the standard Hedera
 numbering scheme.
 
-**Why this matters:** the service address is bound into the connector registration
-signature: `ECDSA(keccak256(connector_id ‖ service_address))` (spec §6.3 callout).
-Any Hiero connector contract must use `0x000000000000000000000000000000000000016e`
-as the `service_address` value when computing the binding.
-
-The address is a constant `CLPR_EVM_ADDRESS` in `ClprSystemContract`. It is also
-set in `LEDGER_CONFIGURATION.service_address` at genesis (via `V0650ClprSchema`).
-
-**Canonical spec note:** this address is Hiero-specific and must not appear in the
-canonical spec. Peer ledgers on non-Hiero platforms will have their own service
-address, and a connector's binding must use the service address of the *destination*
-ledger.
+Channel creation includes the local and peer service addresses in the derived channel ID.
+The Hiero service address is recorded in `LEDGER_CONFIGURATION.service_address`.
 
 ---
 
-## E-2. Signature schemes on `completeChannel`
+## E-2. Connector identity keys
 
-Hiero supports two signature schemes for connector registration
-(`clpr_complete_channel.proto`, `ClprSignatureScheme` enum):
+The payer and connector identity key sign the `createConnector` transaction.
+The transaction binds the connector identity to the channel, local connector
+contract, admin key, and stake. The connector ID is reusable across channels
+and ledgers. It is the Keccak-256 hash of the public key bytes followed by the
+32-byte salt.
 
-- **`ECDSA_SECP256K1`** — matches the secp256k1 keys commonly used by EVM-derived
-  chains and by Hiero EVM accounts.
-- **`ED25519`** — matches the Ed25519 keys used by many native Hedera accounts.
+| HAPI identity key | Public key bytes used to derive the connector ID |
+|-------------------|--------------------------------------------------|
+| Ed25519           | 32 raw bytes                                     |
+| ECDSA secp256k1   | 64 uncompressed `x ‖ y` bytes, without a prefix  |
 
-Both are verified through `CryptographyProvider.verifySync`.
-
-### Key and signature length conventions
-
-|     Scheme      |             Public key encoding             | Public key length | Signature length |
-|-----------------|---------------------------------------------|-------------------|------------------|
-| ECDSA secp256k1 | Uncompressed `x ‖ y` — **no** `0x04` prefix | 64 bytes          | 64 bytes         |
-| Ed25519         | Raw key bytes                               | 32 bytes          | 64 bytes         |
-
-For ECDSA, the 64-byte signature contains `r ‖ s` without a recovery byte. This is
-sufficient for signature verification. It is NOT sufficient for address recovery (which
-would require the recovery byte); signature verification uses the supplied public key
-directly rather than recovering a key from the signature.
-
-**Canonical spec note:** spec §6.2 lists no `signatureScheme` parameter to
-`completeChannel`. Per the drift review (S-11), the canonical spec should document
-"ledger-specific; consult your platform docs" for the signature scheme. Hiero's choice
-to support both schemes is additive; a peer connecting to Hiero should consult this
-document to determine acceptable key types.
-
-See also: [C-6 in DRIFT-REVIEW-2026-05.md](DRIFT-REVIEW-2026-05.md#c-6) for the
-outstanding endpoint-signature verification work that will build on these conventions.
+The transaction carries a compressed secp256k1 key. The handler decompresses it
+before deriving the ID. Channel creation authenticates the peer configuration
+through its verifier and checks the supplied channel ID.
 
 ---
 
@@ -130,7 +105,7 @@ See [C-6 in DRIFT-REVIEW-2026-05.md](DRIFT-REVIEW-2026-05.md#c-6) for the plan.
 ## E-5. `PrivilegesVerifier`-based admin gating
 
 The treasury (by default `0.0.2`), system admin (by default `0.0.50`), and configured
-`accounts.clprAdmin` payer can submit `closeChannel`, `evictPeerEndpoint`, and
+`accounts.clprAdmin` payer can submit `deleteChannel`, `evictPeerEndpoint`, and
 `updateLedgerConfiguration`.
 See [privileged transactions](../../../privileged-transactions.md#authorization-privileges-for-clpr-transactions).
 
@@ -170,7 +145,7 @@ to the storage it has paid for — either at registration time (locked stake det
 slot count) or through a rent model. This aligns with Hiero's broader paid-storage
 model. The flat percentage quota is a placeholder until that paid-storage model is
 implemented. **Future work:** tie slot quota to locked stake or a separate storage
-payment at `completeConnector` time; consider consistency with the EVM implementation's
+payment at `createConnector` time; consider consistency with the EVM implementation's
 approach to the same problem.
 
 **Canonical spec note:** the canonical spec does not define per-connector queue quotas.
@@ -281,10 +256,25 @@ actual send, which may never happen on an idle channel.
 
 ## E-10. Application execution gas and endpoint compensation
 
-Before verifier or application EVM execution, the submitting transaction's original
-payer prepays the network fee for `contracts.maxGasPerTransaction` gas. The gas-unit
-price uses the ordinary ContractCall price, congestion multiplier, and active exchange
-rate. Unused gas fees are refunded once the entire parent transaction succeeds. If a
+Immediately before the first verifier or application EVM dispatch, the submitting
+transaction's original payer reserves the network gas fee. Early validation failures do
+not create an escrow. Bundles reserve before processing DATA or response payloads,
+including before reversible connector compensation or slashing payouts. This prevents
+those transfers from backing the parent's gas payment, even when a callback is later
+skipped. A bundle reserves `contracts.maxGasPerTransaction` gas because
+its shared allowance covers both verification and callbacks; completion reserves only
+its verifier allowance, with its billable reservation capped at 300,000 gas units.
+The configured transaction maximum therefore determines a bundle payer's worst-case
+required balance, so CLPR execution profiles must choose it deliberately. The signed
+`transactionFee` must cover already charged base/byte fees plus the gas reservation.
+Node-submitted bundles sign `clpr.nodeSubmitBundleMaxFee`, which defaults to 1,000 HBAR.
+Explicitly configured caps still apply and must cover this reservation and the other
+applicable fees; increasing the cap does not increase the charge for actual execution.
+Before bundle validation, the handler also reserves signed-fee headroom for the full
+possible endpoint misbehavior penalty. This reserves capacity only: the penalty is
+collected only when applicable, and the gas escrow must leave that headroom available.
+The gas-unit price uses the ordinary ContractCall price, congestion multiplier, and active
+exchange rate; globally free fees or a free ContractCall service make this gas free. Unused gas fees are refunded once the entire parent transaction succeeds. If a
 later failure rolls back application state, payment for gas already used is replayed
 against that original payer before other failure penalties. Reversible transfers from
 connectors never provide the backing for this network payment.
@@ -302,8 +292,8 @@ The connector's worst-case gas reimbursement and compensation are transferred be
 the callback. Unused gas reimbursement is returned afterward. Response callbacks use
 the same gas payment and reimbursement path without the DATA compensation. An absent
 or underfunded originating connector causes best-effort response delivery to be skipped.
-Reverted callbacks still pay for gas consumed. A dispatch without a reported EVM result
-consumes its full gas reservation for billing.
+Reverted callbacks still pay for gas consumed. Gas is reported before rollback clears stream-builder results. A pre-execution failure
+without an EVM outcome bills zero gas; a reverted execution pays its reported gas.
 
 The sum of verifier and application gas grants cannot exceed the transaction cap.
 Callbacks share the remaining allowance: each DATA or response payload receives at
@@ -319,9 +309,12 @@ A multi-message bundle can therefore give each callback less than the per-messag
 ceiling. Applications must stay within the callback's allocated grant; exhausting it
 produces the existing application error response. Per-message limits remain ceilings.
 
-When integrating the separate [CLPR fee proposal](https://github.com/hiero-ledger/hiero-consensus-node/pull/28137),
-reconcile any prepaid verifier GAS fee with the actual-gas escrow to avoid charging the
-same execution twice. That fee proposal does not replace callback gas accounting.
+Verifier fees are billed once through the shared escrow, capped at 300,000 gas units
+across the operation. Native measured-fee settlement recognizes that ownership and adds
+applicable stored-byte fees without charging verifier gas again. Without an escrow-owned
+verifier, compatibility settlement applies the same billing cap. This reconciles the
+[CLPR fee proposal](https://github.com/hiero-ledger/hiero-consensus-node/pull/28137) with
+callback accounting; callback gas remains billed for its reported execution.
 
 See also the economics section in [config-and-slashing.md](config-and-slashing.md).
 

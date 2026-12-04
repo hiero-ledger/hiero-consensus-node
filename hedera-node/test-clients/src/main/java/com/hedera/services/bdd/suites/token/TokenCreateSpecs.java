@@ -154,22 +154,26 @@ public class TokenCreateSpecs {
                         tokenAssociate("feeCollector", "feeToken"))
                 .when()
                 .then(
-                        submitModified(withSuccessivelyVariedBodyIds(), () -> tokenCreate("fungibleToken")
-                                .treasury(TOKEN_TREASURY)
-                                .autoRenewAccount("autoRenewAccount")
-                                .withCustom(fixedHbarFee(1L, "feeCollector"))
-                                .withCustom(fixedHtsFee(1L, "feeToken", "feeCollector"))
-                                .withCustom(fractionalFee(1L, 100L, 1L, OptionalLong.of(5L), "feeCollector"))
-                                .signedBy(DEFAULT_PAYER, TOKEN_TREASURY, "feeCollector", "autoRenewAccount")),
-                        submitModified(withSuccessivelyVariedBodyIds(), () -> tokenCreate("nonFungibleToken")
-                                .treasury(TOKEN_TREASURY)
-                                .tokenType(NON_FUNGIBLE_UNIQUE)
-                                .initialSupply(0L)
-                                .supplyKey("supplyKey")
-                                .autoRenewAccount("autoRenewAccount")
-                                .withCustom(royaltyFeeWithFallback(
-                                        1L, 10L, fixedHbarFeeInheritingRoyaltyCollector(123L), "feeCollector"))
-                                .signedBy(DEFAULT_PAYER, TOKEN_TREASURY, "autoRenewAccount")));
+                        submitModified(
+                                withSuccessivelyVariedBodyIds(),
+                                () -> tokenCreate("fungibleToken")
+                                        .treasury(TOKEN_TREASURY)
+                                        .autoRenewAccount("autoRenewAccount")
+                                        .withCustom(fixedHbarFee(1L, "feeCollector"))
+                                        .withCustom(fixedHtsFee(1L, "feeToken", "feeCollector"))
+                                        .withCustom(fractionalFee(1L, 100L, 1L, OptionalLong.of(5L), "feeCollector"))
+                                        .signedBy(DEFAULT_PAYER, TOKEN_TREASURY, "feeCollector", "autoRenewAccount")),
+                        submitModified(
+                                withSuccessivelyVariedBodyIds(),
+                                () -> tokenCreate("nonFungibleToken")
+                                        .treasury(TOKEN_TREASURY)
+                                        .tokenType(NON_FUNGIBLE_UNIQUE)
+                                        .initialSupply(0L)
+                                        .supplyKey("supplyKey")
+                                        .autoRenewAccount("autoRenewAccount")
+                                        .withCustom(royaltyFeeWithFallback(
+                                                1L, 10L, fixedHbarFeeInheritingRoyaltyCollector(123L), "feeCollector"))
+                                        .signedBy(DEFAULT_PAYER, TOKEN_TREASURY, "autoRenewAccount")));
     }
 
     @HapiTest

@@ -250,13 +250,16 @@ public final class StateUtils {
                         new FreezeServiceImpl(),
                         new ScheduleServiceImpl(appContext),
                         new TokenServiceImpl(appContext),
-                        new UtilServiceImpl(appContext, (signedTxn, conf) -> componentRef
-                                .get()
-                                .transactionChecker()
-                                .parseSignedAndCheck(
-                                        signedTxn,
-                                        config.getConfigData(HederaConfig.class).nodeTransactionMaxBytes())
-                                .txBody()),
+                        new UtilServiceImpl(
+                                appContext,
+                                (signedTxn, conf) -> componentRef
+                                        .get()
+                                        .transactionChecker()
+                                        .parseSignedAndCheck(
+                                                signedTxn,
+                                                config.getConfigData(HederaConfig.class)
+                                                        .nodeTransactionMaxBytes())
+                                        .txBody()),
                         new RecordCacheService(),
                         new BlockRecordService(),
                         new BlockStreamService(),

@@ -73,7 +73,10 @@ public final class BenchmarkMetrics {
      */
 
     private static final FunctionGauge.Config<String> TIMESTAMP_CONFIG = new FunctionGauge.Config<>(
-                    "AAA", "time", String.class, () -> DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z")
+                    "AAA",
+                    "time",
+                    String.class,
+                    () -> DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z")
                             .format(Instant.now().atZone(ZoneId.of("UTC"))))
             .withDescription("the current time")
             .withFormat("%24s");
