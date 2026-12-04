@@ -88,13 +88,15 @@ configured thresholds are exceeded. Each attempt walks five phases.
    across an upgrade is not yet supported. `ReconnectController.loadState`
    double-checks that the state's roster matches the current one, throwing
    on a mismatch.
-   `ReconnectCoordinator.loadReconnectState` then re-initialises
-   every component that depends on an event window (hashgraph,
-   event intake, shadowgraph, …) against the new state. See
+   In `ReconnectController#loadState`, after `initWithState` the controller
+   submits a `ReconnectCompleteAction`, marks the state for a `RECONNECT`
+   save (`DefaultSavedStateController#reconnectStateReceived`), and only then
+   calls `ReconnectCoordinator.loadReconnectState` to re-initialise every
+   component that depends on an event window (hashgraph, event intake,
+   shadowgraph, …) against the new state. See
    [Post-reconnect resumption](#post-reconnect-resumption).
 
-5. **Resumption.** `ReconnectController` submits a
-   `ReconnectCompleteAction`; the status machine moves the node to
+5. **Resumption.** The status machine moves the node to
    `RECONNECT_COMPLETE`, then to `CHECKING` once the state is
    persisted to disk, and the loop returns to phase 1.
 
@@ -198,9 +200,9 @@ re-identified the judges of the learned state's snapshot, so it never
 re-emits a round already baked into that state — see
 [`restart-and-pces.md`](restart-and-pces.md#consensus-initialization-and-the-init-judge-gate).
 
-Status transitions follow loading in two stages.
-`ReconnectController` submits a `ReconnectCompleteAction` once a
-valid state has been learned, and the platform status machine moves
+Status transitions happen in two stages. `ReconnectController#loadState`
+submits a `ReconnectCompleteAction` right after `initWithState`, before
+components are re-initialised, and the platform status machine moves
 the node to `RECONNECT_COMPLETE`. The node only advances from
 `RECONNECT_COMPLETE` to `CHECKING` — the status at which it is
 permitted to create events — after the state has been written to

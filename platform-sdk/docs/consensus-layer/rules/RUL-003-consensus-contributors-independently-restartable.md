@@ -5,7 +5,7 @@ title: Every node contributing to consensus is independently restartable
 class: structural
 topics: [restart-and-pces, signed-state-management, reconnect, event-creator]
 components:
-  - swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java
+  - swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterWiring.java
   - consensus-pces-impl/src/main/java/org/hiero/consensus/pces/impl/writer/DefaultInlinePcesWriter.java
   - consensus-pces-impl/src/main/java/org/hiero/consensus/pces/impl/common/CommonPcesWriter.java
   - consensus-state/src/main/java/org/hiero/consensus/state/SignedStateFileWriter.java
@@ -65,7 +65,7 @@ persistence path, signed-state saving, and the reconnect gate.
 - **Steady state — persisted before observed.** Every validated event is written
   to PCES *before* any downstream component observes it: the writer's output wire
   is soldered ahead of consensus, gossip, and the event creator's parent-selection
-  input (`ConsensusLayerWiring.java#wirePcesOutputs`), and the inline writer writes the event to
+  input (`AdapterWiring.java#wirePcesOutputs`), and the inline writer writes the event to
   the current file before emitting it (`DefaultInlinePcesWriter.java#writeEvent`). So
   every event a node needs to reach consensus is durable on disk before consensus
   acts on it; on an ordinary restart the node rebuilds its hashgraph by replaying
@@ -91,7 +91,7 @@ persistence path, signed-state saving, and the reconnect gate.
   valid restart point. The node therefore persists the learned state before it
   resumes creating events — it enters `RECONNECT_COMPLETE` before the disk save
   begins (`ReconnectController.java#loadState`), marks the learned state to be saved
-  with reason `RECONNECT` (`DefaultSavedStateController.java#markSavedState`), gossips but
+  with reason `RECONNECT` (`DefaultSavedStateController.java#reconnectStateReceived`), gossips but
   does not create events while in that status (`PlatformStatusRule.java#isEventCreationPermitted`),
   and leaves it only when a `StateWrittenToDiskAction` reports the reconnect state
   (or later) on disk (`ReconnectCompleteStatusLogic.java#onStateWrittenToDisk`). See

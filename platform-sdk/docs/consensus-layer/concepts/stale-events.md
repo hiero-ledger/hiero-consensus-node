@@ -84,8 +84,8 @@ self-event.
 
 Stale events are produced by
 [
-`DefaultConsensusEngine.addEvent`](../../../consensus-hashgraph-impl/src/main/java/org/hiero/consensus/hashgraph/impl/DefaultConsensusEngine.java)
-(lines ~122, 180–185, 192–193): non-consensus events returned by
+`DefaultConsensusEngine.addEvent`](../../../consensus-hashgraph-impl/src/main/java/org/hiero/consensus/hashgraph/impl/DefaultConsensusEngine.java#addEvent):
+non-consensus events returned by
 `ConsensusLinker.setEventWindow` are appended to the stale-events
 list and emitted via
 [

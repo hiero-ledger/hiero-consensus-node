@@ -256,7 +256,7 @@ Two related operational cautions sit outside that rule:
   counts should only be modified by utilities designed to operate
   directly on merkle trees; use `SignedState.reserve(reason)` instead.
 - **Debug stack traces.** Setting `state.debugStackTracesEnabled = true`
-  ([`StateConfig.java:93`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/config/StateConfig.java))
+  ([`StateConfig.java#debugStackTracesEnabled`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/config/StateConfig.java#debugStackTracesEnabled))
   captures stack traces alongside reservation events, which is useful
   for diagnosing reference-count exceptions. The setting has non-trivial
   performance impact and **must never be enabled in production**.
@@ -304,7 +304,7 @@ Every consumer of a state-bearing wire — wired in
 [`StateModule.java`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/StateModule.java),
 with the inter-module fan-outs to ISS detection and the hashed-state
 notifier in
-[`AdapterWiring.java`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java)
+[`AdapterWiring.java`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterWiring.java)
 — follows one of three patterns:
 
 - **Terminal.** Wraps the input in `try (reservedState)` and produces a

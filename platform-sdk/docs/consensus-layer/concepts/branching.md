@@ -136,9 +136,10 @@ seeing requires a super-majority weight of paths (one per creator
 [`strongly-seeing.md`](strongly-seeing.md) for the full walkthrough.
 
 **Witness set per round.** A round's witnesses can include more than
-one event per creator if the creator branched. The class comment for
+one event per creator if the creator branched. The Javadoc on the
+`elections` field of
 [
-`RoundElections`](../../../consensus-hashgraph-impl/src/main/java/org/hiero/consensus/hashgraph/impl/consensus/RoundElections.java)
+`RoundElections`](../../../consensus-hashgraph-impl/src/main/java/org/hiero/consensus/hashgraph/impl/consensus/RoundElections.java#elections)
 notes explicitly: "if a member branches, it could have
 multiple [witnesses in a round]". Each branched witness has its own
 candidate-witness entry and its own fame election.

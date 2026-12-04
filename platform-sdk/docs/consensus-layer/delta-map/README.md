@@ -19,10 +19,10 @@ A file's index status rolls up its rows: `divergent` if any row is divergent, el
 
 |                Topic                 |   Status    |                                                                  Summary                                                                   |
 |--------------------------------------|-------------|--------------------------------------------------------------------------------------------------------------------------------------------|
-| `consensus-boundary.md`              | not-started | The overarching Consensus/Execution seam — API/impl module pair, unified API surface, and the `initialize` / `destroy` instance lifecycle. |
+| `consensus-boundary.md`              | partial     | The overarching Consensus/Execution seam — API/impl module pair, unified API surface, and the `initialize` / `destroy` instance lifecycle. |
 | `gossip.md`                          | partial     | Extraction and sync behaviour done; Sheriff discipline not started.                                                                        |
 | `event-intake.md`                    | partial     | Pipeline and persistence done (PCES permanently its own module); branch detection remains partial.                                         |
-| `event-creator.md`                   | partial     | Tipset and transaction pull done; the public Consensus API surface is missing.                                                             |
+| `event-creator.md`                   | partial     | Tipset and transaction pull done; the public Consensus API surface is declared but not wired.                                              |
 | `hashgraph.md`                       | partial     | Split and birth-round handling done; the `nextRound` pull API not started.                                                                 |
 | `health-monitor-and-backpressure.md` | partial     | Proposal's emergent backpressure (birth-round, tipset) done; `nextRound` not started.                                                      |
 | `reasons-not-to-gossip.md`           | partial     | Persistence and fallen-behind done; Sheriff shunning and dynamic throttles not started.                                                    |

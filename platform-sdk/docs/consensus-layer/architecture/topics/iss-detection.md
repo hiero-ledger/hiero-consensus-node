@@ -24,8 +24,8 @@ In scope:
   one exists.
 - Classifying disagreements as `SELF_ISS`, `OTHER_ISS`, or
   `CATASTROPHIC_ISS`.
-- Suppressing ISS detection for explicitly ignored rounds, for stale
-  freeze-round signatures, and (optionally) for preconsensus replay.
+- Suppressing ISS detection for stale freeze-round signatures and
+  (optionally) for preconsensus replay.
 - Recording the latest observed ISS round to a persistent scratchpad.
 - Responding to ISS by halting or restarting, per configuration.
 
@@ -139,10 +139,6 @@ validator's final status:
 
 ### Suppression and special cases
 
-- `ignoredRound` (constructor parameter, equal to
-  `IssDetector.DO_NOT_IGNORE_ROUNDS = -1` when disabled): any round
-  matching this value never produces a notification. Used for tests
-  and for manual recovery scenarios.
 - `ignorePreconsensusSignatures`: when true, peer signature
   transactions are ignored until `signalEndOfPreconsensusReplay()` has
   been called, discarding any state signature transactions in events
@@ -224,21 +220,21 @@ response logic above. Scheduler shapes come from
 `SEQUENTIAL CAPACITY(500) UNHANDLED_TASK_METRIC` for the detector,
 `DIRECT` for the handler.
 
-[`AdapterWiring`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java)
+[`AdapterWiring`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterWiring.java)
 solders the module's wire surface:
 
 - `stateInputWire()` ← `StateModule.hashedStateOutputWire()`, the output of
   the `postHasher_stateReserver`, so the detector holds its own reservation
   ([`StateModule.java#StateModule`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/StateModule.java#StateModule),
-  [`ConsensusLayerWiring.java#wireStateOutputs`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java#wireStateOutputs)).
+  [`AdapterWiring.java#wireStateOutputs`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterWiring.java#wireStateOutputs)).
 - `systemTransactionsInputWire()` ← the transaction handler's
   `handleSignaturesOutputWire()`
-  ([`ConsensusLayerWiring.java#wireTransactionHandlingOutputs`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java#wireTransactionHandlingOutputs)).
+  ([`AdapterWiring.java#wireTransactionHandlingOutputs`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterWiring.java#wireTransactionHandlingOutputs)).
 - `issNotificationOutputWire()` →
   `StatusMonitorModule.issNotificationInputWire()`
   (`PlatformMonitor::issNotification` — surfaces ISS to status tracking) and
   `AppNotifier::sendIssNotification` (Execution-side application callbacks)
-  ([`ConsensusLayerWiring.java#wireIssDetectionOutputs`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java#wireIssDetectionOutputs)).
+  ([`AdapterWiring.java#wireIssDetectionOutputs`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterWiring.java#wireIssDetectionOutputs)).
 
 `overridingStateInputWire()` and `signalEndOfPreconsensusReplayInputWire()`
 are unsoldered: `InitialStateLoader` and `ReconnectCoordinator` push the
