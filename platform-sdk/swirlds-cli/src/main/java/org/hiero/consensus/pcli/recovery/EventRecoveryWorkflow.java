@@ -179,7 +179,7 @@ public final class EventRecoveryWorkflow {
                     fileSystemManager,
                     selfId,
                     resultingStateDirectory,
-                    recoveredState.state(),
+                    recoveredState.state().get(),
                     stateLifecycleManager);
 
             logger.info(STARTUP.getMarker(), "Signed state written to disk");
