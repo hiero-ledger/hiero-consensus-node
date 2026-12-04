@@ -84,17 +84,25 @@ public class ContractGetInfoHandler extends PaidQueryHandler {
         requireNonNull(header);
         final var contractGetInfo = ContractGetInfoResponse.newBuilder().header(header);
         if (header.nodeTransactionPrecheckCode() == OK && header.responseType() == ANSWER_ONLY) {
-            final var contract = requireNonNull(contractFrom(context));
-            final var config = context.configuration();
-            contractGetInfo.contractInfo(infoFor(
-                    contract,
-                    config.getConfigData(TokensConfig.class),
-                    context.ledgerId(),
-                    config.getConfigData(StakingConfig.class),
-                    context.createStore(ReadableTokenStore.class),
-                    context.createStore(ReadableStakingInfoStore.class),
-                    context.createStore(ReadableTokenRelationStore.class),
-                    context.createStore(ReadableNetworkStakingRewardsStore.class)));
+            final var contract = contractFrom(context);
+            if (contract == null) {
+                // Queries read the working state, so a contract that validate() found can stop resolving to a smart
+                // contract before this second lookup; answer as validate() would have
+                contractGetInfo.header(header.copyBuilder()
+                        .nodeTransactionPrecheckCode(INVALID_CONTRACT_ID)
+                        .build());
+            } else {
+                final var config = context.configuration();
+                contractGetInfo.contractInfo(infoFor(
+                        contract,
+                        config.getConfigData(TokensConfig.class),
+                        context.ledgerId(),
+                        config.getConfigData(StakingConfig.class),
+                        context.createStore(ReadableTokenStore.class),
+                        context.createStore(ReadableStakingInfoStore.class),
+                        context.createStore(ReadableTokenRelationStore.class),
+                        context.createStore(ReadableNetworkStakingRewardsStore.class)));
+            }
         }
         return Response.newBuilder().contractGetInfo(contractGetInfo).build();
     }
