@@ -11,7 +11,9 @@ import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.hapi.node.state.clpr.ClprChannelSequence;
 import com.hedera.hapi.node.state.primitives.ProtoBytes;
 import com.hedera.hapi.node.state.primitives.ProtoLong;
+import com.hedera.node.app.hapi.utils.EntityType;
 import com.hedera.node.app.service.clpr.impl.ReadableChannelStoreImpl;
+import com.hedera.node.app.service.entityid.ReadableEntityCounters;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.state.spi.ReadableStates;
 import com.swirlds.state.test.fixtures.FunctionReadableSingletonState;
@@ -32,12 +34,15 @@ class ReadableChannelStoreImplTest {
     @Mock
     private ReadableStates readableStates;
 
+    @Mock
+    private ReadableEntityCounters entityCounters;
+
     @Test
     @DisplayName("an unset sequence reads as no index number issued and no syncable channel")
     void unsetSequenceIsEmpty() {
         givenSequence(null);
 
-        final var subject = new ReadableChannelStoreImpl(readableStates);
+        final var subject = new ReadableChannelStoreImpl(readableStates, entityCounters);
 
         assertThat(subject.lastIndexNum()).isZero();
         assertThat(subject.syncableChannelIds()).isEmpty();
@@ -58,10 +63,19 @@ class ReadableChannelStoreImplTest {
                         .value(new ProtoLong(3L), new ProtoBytes(CHANNEL_ID_1))
                         .build());
 
-        final var subject = new ReadableChannelStoreImpl(readableStates);
+        final var subject = new ReadableChannelStoreImpl(readableStates, entityCounters);
 
         assertThat(subject.lastIndexNum()).isEqualTo(3L);
         assertThat(subject.syncableChannelIds()).containsExactly(CHANNEL_ID_2, CHANNEL_ID_1);
+    }
+
+    @Test
+    @DisplayName("the size of state is the channel count")
+    void sizeOfStateIsTheChannelCount() {
+        given(entityCounters.getCounterFor(EntityType.CLPR_CHANNEL)).willReturn(7L);
+
+        assertThat(new ReadableChannelStoreImpl(readableStates, entityCounters).sizeOfState())
+                .isEqualTo(7L);
     }
 
     private void givenSequence(final ClprChannelSequence sequence) {
