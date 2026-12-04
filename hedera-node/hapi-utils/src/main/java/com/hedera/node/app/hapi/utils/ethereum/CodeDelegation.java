@@ -32,8 +32,20 @@ public record CodeDelegation(byte[] chainId, byte[] address, long nonce, int yPa
         requireNonNull(s);
     }
 
+    /** Returned by {@link #getChainId()} for a chain id too large to be the id of any chain this node runs on. */
+    public static final long UNREPRESENTABLE_CHAIN_ID = -1L;
+
+    /**
+     * Returns the chain id this delegation was signed for. A chain id that does not fit in a positive {@code long}
+     * cannot be the id of the chain this node runs on, so it is returned as {@link #UNREPRESENTABLE_CHAIN_ID} instead
+     * of being truncated to its low 64 bits (which could turn it into this chain's id, or into 0, the id that matches
+     * every chain).
+     *
+     * @return the chain id, or {@link #UNREPRESENTABLE_CHAIN_ID} if it does not fit in a positive {@code long}
+     */
     public long getChainId() {
-        return new java.math.BigInteger(1, chainId).longValue();
+        final var value = new BigInteger(1, chainId);
+        return value.bitLength() < Long.SIZE ? value.longValue() : UNREPRESENTABLE_CHAIN_ID;
     }
 
     /*
