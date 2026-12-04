@@ -1540,10 +1540,6 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         final BlockState block = new BlockState(10, 2_000L);
         doReturn(block).when(bufferService).getBlockState(10);
 
-        connection.updateConnectionState(ConnectionState.ACTIVE);
-        // sleep to let the worker detect the state change and start doing work
-        Thread.sleep(100);
-
         doAnswer(inv -> {
                     final PublishStreamRequestBytes req = inv.getArgument(0);
                     final BlockItemSetBytes itemSet = req.blockItems();
@@ -1578,9 +1574,14 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
                 .when(metrics)
                 .recordConnectionClosed(any(ConnectionType.class), closeReasonCaptor.capture());
 
+        // Buffer every item before the worker starts, so each attempt batches the items the same way. If items are
+        // added while the worker runs, a pause longer than maxRequestDelay between two adds sends the earlier items
+        // in a request of their own, which changes the request counts verified below.
         block.addItem(newBlockHeaderItem());
         block.addItem(newBlockTxItem(10_240)); // 10 KB
         block.addItem(newBlockTxItem(5_242_880)); // 5 MB
+
+        connection.updateConnectionState(ConnectionState.ACTIVE);
 
         assertThat(waitLatch.await(20, TimeUnit.SECONDS)).isTrue();
 
@@ -1644,10 +1645,6 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         doReturn(block).when(bufferService).getBlockState(10);
         doReturn(new BlockState(11, 2_000L)).when(bufferService).getBlockState(11);
 
-        connection.updateConnectionState(ConnectionState.ACTIVE);
-        // sleep to let the worker detect the state change and start doing work
-        Thread.sleep(100);
-
         final AtomicBoolean isFirstBlockEnd = new AtomicBoolean(true);
         doAnswer(inv -> {
                     final PublishStreamRequestBytes req = inv.getArgument(0);
@@ -1681,12 +1678,17 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         final Bytes item2 = BlockItem.PROTOBUF.toBytes(newBlockTxItem(5_242_880)); // 5 MB item
         final Bytes footer = BlockItem.PROTOBUF.toBytes(newBlockFooter());
         final Bytes proof = BlockItem.PROTOBUF.toBytes(newBlockProofItem(10, 1024));
+        // Buffer every item before the worker starts, so each attempt batches the items the same way. If items are
+        // added while the worker runs, a pause longer than maxRequestDelay between two adds sends the earlier items
+        // in a request of their own, which changes the request counts verified below.
         block.addSerializedItem(header, BlockItem.ItemOneOfType.BLOCK_HEADER);
         block.addSerializedItem(item1, BlockItem.ItemOneOfType.SIGNED_TRANSACTION);
         block.addSerializedItem(item2, BlockItem.ItemOneOfType.SIGNED_TRANSACTION);
         block.addSerializedItem(footer, BlockItem.ItemOneOfType.BLOCK_FOOTER);
         block.addSerializedItem(proof, BlockItem.ItemOneOfType.BLOCK_PROOF);
         block.closeBlock();
+
+        connection.updateConnectionState(ConnectionState.ACTIVE);
 
         assertThat(waitLatch.await(20, TimeUnit.SECONDS)).isTrue();
         assertThat(connection.currentState()).isEqualTo(ConnectionState.ACTIVE);
