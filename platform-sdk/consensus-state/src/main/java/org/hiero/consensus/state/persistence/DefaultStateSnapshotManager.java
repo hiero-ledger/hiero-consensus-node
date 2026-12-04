@@ -32,6 +32,7 @@ import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.EventConstants;
 import org.hiero.consensus.roster.RosterUtils;
 import org.hiero.consensus.state.SignedStateFileWriter;
+import org.hiero.consensus.state.SignedStateFileWriter.StateWrite;
 import org.hiero.consensus.state.config.StateConfig;
 import org.hiero.consensus.state.saved.SavedStateInfo;
 import org.hiero.consensus.state.saved.SavedStateMetadata;
@@ -121,39 +122,42 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
     @Nullable
     public StateSavingResult saveStateTask(@NonNull final ReservedSignedState reservedSignedState) {
         final long start = time.nanoTime();
-        final StateSavingResult stateSavingResult;
 
-        // The state is reserved before it is handed to this method, and it is released in the snapshot
-        // saving process (see SignedStateFileWriter#writeSignedStateFilesToDirectory).
-        // This try-finally ensures the state is closed on early returns (e.g., already saved to disk)
-        // or if an error occurs before reaching the inner close logic.
-        try {
+        // This method owns the reservation, and this block is the only place that releases it. The state is only
+        // used inside the block: an asynchronous snapshot can only complete once the state is released, and the
+        // state's data source may be closed after that, so everything needed later is read here.
+        final long round;
+        final Instant consensusTimestamp;
+        final boolean freezeState;
+        final Path directory;
+        final StateWrite stateWrite;
+        try (reservedSignedState) {
             final SignedState signedState = reservedSignedState.get();
+            round = signedState.getRound();
             if (signedState.hasStateBeenSavedToDisk()) {
                 logger.info(
                         EXCEPTION.getMarker(),
                         "Not saving signed state for round {} to disk because it has already been saved.",
-                        signedState.getRound());
+                        round);
                 return null;
             }
             checkSignatures(signedState);
-            // Read the round and timestamp before writing: an async snapshot releases the reservation, and the
-            // state's data source may be closed by the time the write returns
-            final long round = signedState.getRound();
-            final Instant consensusTimestamp = signedState.getConsensusTimestamp();
-            final boolean success = saveStateTask(reservedSignedState, round, getSignedStateDir(round));
-            if (!success) {
+            consensusTimestamp = signedState.getConsensusTimestamp();
+            freezeState = signedState.isFreezeState();
+            directory = getSignedStateDir(round);
+            stateWrite = startWrite(reservedSignedState, round, directory);
+            if (stateWrite == null) {
                 return null;
             }
+            // Marked before the release, since an asynchronous snapshot only completes after it. If the write then
+            // fails, this state isn't saved again
             signedState.stateSavedToDisk();
-            final long minBirthRound = deleteOldStates();
-            stateSavingResult =
-                    new StateSavingResult(round, signedState.isFreezeState(), consensusTimestamp, minBirthRound);
-        } finally {
-            if (!reservedSignedState.isClosed()) {
-                reservedSignedState.close();
-            }
         }
+
+        if (!completeWrite(stateWrite, round, directory)) {
+            return null;
+        }
+        final long minBirthRound = deleteOldStates();
 
         stateSnapshotManagerMetrics
                 .getStateToDiskTimeMetric()
@@ -162,7 +166,7 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
                 .getWriteStateToDiskTimeMetric()
                 .update(TimeUnit.NANOSECONDS.toMillis(time.nanoTime() - start));
 
-        return stateSavingResult;
+        return new StateSavingResult(round, freezeState, consensusTimestamp, minBirthRound);
     }
 
     /**
@@ -171,23 +175,21 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
     @Override
     public void dumpStateTask(@NonNull final StateDumpRequest request) {
         final ReservedSignedState reservedSignedState = request.reservedSignedState();
-        final SignedState signedState = reservedSignedState.get();
 
-        // The state is reserved before it is handed to this method, and it is released in the snapshot
-        // saving process (see SignedStateFileWriter#writeSignedStateFilesToDirectory);
-        // additionally, this try-finally ensures cleanup if an error occurs before reaching that point.
-        try {
-            final long round = signedState.getRound();
-            saveStateTask(
-                    reservedSignedState,
-                    round,
-                    fileSystemManager
-                            .resolve(getReason(signedState).getDescription())
-                            .resolve(String.format("node%d_round%d", selfId.id(), round)));
-        } finally {
-            if (!reservedSignedState.isClosed()) {
-                reservedSignedState.close();
-            }
+        // This method owns the reservation, and this block is the only place that releases it
+        final long round;
+        final Path directory;
+        final StateWrite stateWrite;
+        try (reservedSignedState) {
+            final SignedState signedState = reservedSignedState.get();
+            round = signedState.getRound();
+            directory = fileSystemManager
+                    .resolve(getReason(signedState).getDescription())
+                    .resolve(String.format("node%d_round%d", selfId.id(), round));
+            stateWrite = startWrite(reservedSignedState, round, directory);
+        }
+        if (stateWrite != null) {
+            completeWrite(stateWrite, round, directory);
         }
 
         request.finishedCallback().run();
@@ -199,25 +201,19 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
     }
 
     /**
-     * Writes the signed state to the specified directory via {@link SignedStateFileWriter}.
-     * <p>
-     * <b>Reservation contract:</b> This method passes the reservation to
-     * {@link SignedStateFileWriter#writeSignedStateToDisk}, which takes ownership and releases it.
-     * For synchronous snapshots, the reservation is released after the snapshot is written.
-     * For asynchronous snapshots (periodic snapshots with async enabled), the reservation is
-     * released early to unblock the virtual pipeline flush, and the method blocks until the
-     * flush-triggered snapshot completes or times out. Callers must not read the state after this method
-     * returns, which is why the round is passed in rather than read from the state.
+     * Starts writing the signed state to the specified directory via {@link SignedStateFileWriter}. The caller keeps
+     * the reservation, and must release it before completing the write with {@link #completeWrite}.
      *
      * @param reservedSignedState the reserved state to write
-     * @param round               the round of the state, read before the reservation may be released
+     * @param round               the round of the state
      * @param directory           the target directory for the state files
-     * @return {@code true} if the state was written successfully, {@code false} otherwise
+     * @return the started write, or {@code null} if it couldn't be started
      */
-    private boolean saveStateTask(
+    @Nullable
+    private StateWrite startWrite(
             @NonNull final ReservedSignedState reservedSignedState, final long round, @NonNull final Path directory) {
         try {
-            SignedStateFileWriter.writeSignedStateToDisk(
+            return SignedStateFileWriter.startWritingSignedStateToDisk(
                     configuration,
                     fileSystemManager,
                     selfId,
@@ -225,16 +221,34 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
                     getReason(reservedSignedState.get()),
                     reservedSignedState,
                     stateLifecycleManager);
+        } catch (final Throwable e) {
+            logWriteFailure(round, directory, e);
+            return null;
+        }
+    }
+
+    /**
+     * Completes a write started by {@link #startWrite}, after the state is released.
+     *
+     * @param stateWrite the started write
+     * @param round      the round of the state
+     * @param directory  the target directory for the state files
+     * @return {@code true} if the state was written successfully, {@code false} otherwise
+     */
+    private boolean completeWrite(
+            @NonNull final StateWrite stateWrite, final long round, @NonNull final Path directory) {
+        try (stateWrite) {
+            stateWrite.complete();
             return true;
         } catch (final Throwable e) {
-            logger.error(
-                    EXCEPTION.getMarker(),
-                    "Unable to write signed state to disk for round {} to {}.",
-                    round,
-                    directory,
-                    e);
+            logWriteFailure(round, directory, e);
             return false;
         }
+    }
+
+    private static void logWriteFailure(final long round, @NonNull final Path directory, @NonNull final Throwable e) {
+        logger.error(
+                EXCEPTION.getMarker(), "Unable to write signed state to disk for round {} to {}.", round, directory, e);
     }
 
     /**
