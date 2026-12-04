@@ -10,6 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.hedera.pbj.runtime.ProtoConstants;
+import com.hedera.pbj.runtime.ProtoParserTools;
 import com.hedera.pbj.runtime.ProtoWriterTools;
 import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
@@ -21,6 +23,8 @@ import org.hiero.base.crypto.Cryptography;
 import org.hiero.base.crypto.Hash;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class PullVirtualTreeRequestTest {
 
@@ -89,8 +93,8 @@ class PullVirtualTreeRequestTest {
         final PullVirtualTreeRequest request = new PullVirtualTreeRequest(
                 1, randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE), PREFIX_LENGTH);
 
-        // path: tag + fixed64; hash prefix: tag + length + prefix bytes
-        assertEquals(1 + Long.BYTES + 1 + 1 + PREFIX_LENGTH, request.getSizeInBytes());
+        // path: tag + 1-byte varint; hash prefix: tag + length + prefix bytes
+        assertEquals(1 + 1 + 1 + 1 + PREFIX_LENGTH, request.getSizeInBytes());
     }
 
     @Test
@@ -214,8 +218,8 @@ class PullVirtualTreeRequestTest {
 
         assertEquals(42, deserialized.path());
         assertArrayEquals(hash.copyToByteArray(), deserialized.hashBytes().toByteArray());
-        // path: tag + fixed64; hash: tag + length + hash bytes
-        assertEquals(1 + Long.BYTES + 1 + 1 + FULL_HASH_LENGTH, original.getSizeInBytes());
+        // path: tag + 1-byte varint; hash: tag + length + hash bytes
+        assertEquals(1 + 1 + 1 + 1 + FULL_HASH_LENGTH, original.getSizeInBytes());
 
         // A prefix length beyond the hash length sends the full hash
         assertEquals(original, new PullVirtualTreeRequest(42, hash, FULL_HASH_LENGTH + 10));
@@ -257,5 +261,61 @@ class PullVirtualTreeRequestTest {
         final PullVirtualTreeRequest deserialized = PullVirtualTreeRequest.parseFrom(BufferedData.wrap(bytes));
 
         assertEquals(largePath, deserialized.path());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "1, 1",
+        "127, 1",
+        "128, 2",
+        "16383, 2",
+        "16384, 3",
+        "34359738367, 5",
+        "34359738368, 6",
+        "9223372036854775807, 9"
+    })
+    @DisplayName("Path is a varint, as long as the path needs")
+    void pathIsVarint(final long path, final int pathSize) {
+        final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
+        final PullVirtualTreeRequest original = new PullVirtualTreeRequest(path, hash, PREFIX_LENGTH);
+
+        final byte[] bytes = new byte[original.getSizeInBytes()];
+        final BufferedData out = BufferedData.wrap(bytes);
+        original.writeTo(out);
+        assertEquals(bytes.length, out.position());
+        // path: tag + varint; hash prefix: tag + length + prefix bytes
+        assertEquals(1 + pathSize + 1 + 1 + PREFIX_LENGTH, bytes.length);
+
+        final PullVirtualTreeRequest deserialized = PullVirtualTreeRequest.parseFrom(BufferedData.wrap(bytes));
+        assertEquals(path, deserialized.path());
+        assertTrue(deserialized.matches(hash));
+    }
+
+    @Test
+    @DisplayName("The root path isn't written")
+    void rootPathNotWritten() {
+        final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
+        final PullVirtualTreeRequest original =
+                new PullVirtualTreeRequest(MerklePathUtils.ROOT_PATH, hash, PREFIX_LENGTH);
+
+        final byte[] bytes = new byte[original.getSizeInBytes()];
+        original.writeTo(BufferedData.wrap(bytes));
+        assertEquals(1 + 1 + PREFIX_LENGTH, bytes.length);
+        assertEquals(
+                MerklePathUtils.ROOT_PATH,
+                PullVirtualTreeRequest.parseFrom(BufferedData.wrap(bytes)).path());
+    }
+
+    @Test
+    @DisplayName("A fixed64 path is rejected")
+    void fixed64PathRejected() {
+        final BufferedData in = BufferedData.allocate(1 + Long.BYTES);
+        in.writeVarInt(
+                (PullVirtualTreeRequest.FIELD_PULLREQUEST_PATH.number() << ProtoParserTools.TAG_FIELD_OFFSET)
+                        | ProtoConstants.WIRE_TYPE_FIXED_64_BIT.ordinal(),
+                false);
+        in.writeLong(42);
+        in.flip();
+        assertThrows(IllegalArgumentException.class, () -> PullVirtualTreeRequest.parseFrom(in));
     }
 }

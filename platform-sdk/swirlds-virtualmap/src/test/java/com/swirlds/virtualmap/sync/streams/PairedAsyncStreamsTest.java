@@ -266,7 +266,7 @@ class PairedAsyncStreamsTest {
         try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "socket-timeout")) {
 
             // Short SO_TIMEOUT on the teacher socket; the learner never writes anything so the
-            // background reader's readInt() will block on the socket until SO_TIMEOUT fires and
+            // background reader's read() will block on the socket until SO_TIMEOUT fires and
             // throws SocketTimeoutException (a subclass of IOException) into AsyncInputStream.run().
             streams.setTeacherTimeout(100);
 

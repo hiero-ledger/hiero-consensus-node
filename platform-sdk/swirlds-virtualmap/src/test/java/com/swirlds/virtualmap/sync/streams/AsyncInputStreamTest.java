@@ -24,6 +24,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.hedera.pbj.runtime.io.DataEncodingException;
 import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.swirlds.virtualmap.sync.MerkleSynchronizationException;
 import com.swirlds.virtualmap.test.fixtures.sync.BlockingInputStream;
@@ -188,7 +189,7 @@ class AsyncInputStreamTest {
                         AsyncInputStream.Status.DONE,
                         in::getStatus,
                         Duration.ofSeconds(3),
-                        "Stream should not be alive after termination marker is read");
+                        "Stream should not be alive after end of stream header is read");
 
                 afterDone.accept(in);
 
@@ -207,7 +208,7 @@ class AsyncInputStreamTest {
         void emptyData() throws IOException, ParallelExecutionException, InterruptedException {
             final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
             final DataOutputStream dataOut = new DataOutputStream(byteOut);
-            dataOut.writeInt(-1); // termination
+            FrameHeader.writeEndOfStream(dataOut);
             dataOut.flush();
 
             createStreamAndTest(byteOut.toByteArray(), _ -> {}, _ -> {});
@@ -247,9 +248,9 @@ class AsyncInputStreamTest {
                         assertEquals(
                                 AsyncInputStream.Status.RUNNING,
                                 in.getStatus(),
-                                "Stream should be alive since termination marker is not yet read due to full queue");
+                                "Stream should be alive since end of stream header is not yet read due to full queue");
 
-                        // reading only one message should unblock background thread to read termination marker
+                        // reading only one message should unblock background thread to read end of stream header
                         int i = 0;
                         byte[] msg = in.readOrWait(yield);
                         assertNotNull(msg, "Message " + i + " should be available");
@@ -270,8 +271,8 @@ class AsyncInputStreamTest {
         void zeroLengthPayloadRoundTrips() throws IOException, ParallelExecutionException, InterruptedException {
             final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
             final DataOutputStream dataOut = new DataOutputStream(byteOut);
-            dataOut.writeInt(0); // empty payload
-            dataOut.writeInt(-1); // termination
+            FrameHeaderTestUtils.writeHeader(dataOut, 0); // empty payload
+            FrameHeader.writeEndOfStream(dataOut);
             dataOut.flush();
 
             createStreamAndTest(byteOut.toByteArray(), _ -> {}, in -> {
@@ -290,9 +291,9 @@ class AsyncInputStreamTest {
             }
             final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
             final DataOutputStream dataOut = new DataOutputStream(byteOut);
-            dataOut.writeInt(payload.length);
+            FrameHeaderTestUtils.writeHeader(dataOut, payload.length);
             dataOut.write(payload);
-            dataOut.writeInt(-1);
+            FrameHeader.writeEndOfStream(dataOut);
             dataOut.flush();
 
             createStreamAndTest(byteOut.toByteArray(), _ -> {}, in -> {
@@ -364,9 +365,9 @@ class AsyncInputStreamTest {
             }
             final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
             final DataOutputStream dataOut = new DataOutputStream(byteOut);
-            dataOut.writeInt(payload.length);
+            FrameHeaderTestUtils.writeHeader(dataOut, payload.length);
             dataOut.write(payload);
-            dataOut.writeInt(-1);
+            FrameHeader.writeEndOfStream(dataOut);
             dataOut.flush();
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
@@ -422,12 +423,36 @@ class AsyncInputStreamTest {
         }
 
         @Test
+        @DisplayName("A malformed frame header is propagated from work group")
+        void malformedHeaderIsPropagated() throws InterruptedException {
+            try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
+                // A varint above Integer.MAX_VALUE
+                final byte[] header = {(byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80, 0x01};
+                final DataInputStream inputStream = new DataInputStream(new ByteArrayInputStream(header));
+                final AsyncInputStream in = new AsyncInputStream(
+                        inputStream, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+
+                in.start(workGroup);
+
+                try {
+                    workGroup.join();
+                    fail("Should have thrown a ParallelExecutionException");
+                } catch (ParallelExecutionException ex) {
+                    assertInstanceOf(
+                            DataEncodingException.class, ex.getCause(), "DataEncodingException should be captured");
+                }
+
+                assertEquals(AsyncInputStream.Status.DONE, in.getStatus(), "Reader thread should be done");
+            }
+        }
+
+        @Test
         @DisplayName("IOException is propagated from work group")
         void ioExceptionIsPropagated() throws InterruptedException, IOException {
             final String error = "broken stream";
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
                 final DataInputStream inputStream = mock(DataInputStream.class);
-                when(inputStream.readInt()).thenThrow(new IOException(error));
+                when(inputStream.read()).thenThrow(new IOException(error));
 
                 final AsyncInputStream in = new AsyncInputStream(
                         inputStream, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
@@ -527,7 +552,7 @@ class AsyncInputStreamTest {
         void readReturnsNullOnInterrupt(final YieldStrategy yieldStrategy)
                 throws IOException, InterruptedException, ParallelExecutionException {
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "interrupted")) {
-                // Lock the underlying stream so the reader thread blocks inside readInt() and alive
+                // Lock the underlying stream so the reader thread blocks inside read() and alive
                 // stays true - this forces read to exit via the interrupt branch, not !alive.
                 final BlockingInputStream blockingIn =
                         new BlockingInputStream(new ByteArrayInputStream(encodeLongs(1)));
@@ -627,15 +652,15 @@ class AsyncInputStreamTest {
         return BufferedData.wrap(bytes).readLong();
     }
 
-    /** Writes {@code count} long-valued messages followed by the termination marker. */
+    /** Writes {@code count} long-valued messages followed by the end of stream header. */
     private static byte[] encodeLongs(final int count) throws IOException {
         final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
         final DataOutputStream dataOut = new DataOutputStream(byteOut);
         for (int i = 0; i < count; i++) {
-            dataOut.writeInt(Long.BYTES);
+            FrameHeaderTestUtils.writeHeader(dataOut, Long.BYTES);
             dataOut.writeLong(i);
         }
-        dataOut.writeInt(-1); // termination marker
+        FrameHeader.writeEndOfStream(dataOut);
         dataOut.flush();
         return byteOut.toByteArray();
     }

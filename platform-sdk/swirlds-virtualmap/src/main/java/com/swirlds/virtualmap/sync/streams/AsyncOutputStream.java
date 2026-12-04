@@ -21,11 +21,11 @@ import org.hiero.base.concurrent.pool.StandardWorkGroup;
 /// Allows producer threads to asynchronously send length-prefixed byte array messages over a stream.
 ///
 /// A background thread continuously dequeues messages from an internal bounded buffer and writes
-/// length-prefixed frames to the underlying [DataOutputStream]. Producers enqueue messages with
-/// [#sendAsync(byte[])] (which waits while the buffer is full, and fails once the writer has taken no message
-/// for `timeout`) and signal
-/// end-of-stream by calling [#done()]. After [#done()], the background thread drains any
-/// remaining queued messages, writes a `-1` termination marker, flushes, and exits.
+/// length-prefixed frames to the underlying [DataOutputStream] (see [FrameHeader] for the frame format).
+/// Producers enqueue messages with [#sendAsync(byte[])] (which waits while the buffer is full, and fails once
+/// the writer has taken no message for `timeout`) and signal end-of-stream by calling [#done()]. After
+/// [#done()], the background thread drains any remaining queued messages, writes the end of stream header,
+/// flushes, and exits.
 ///
 /// This object is thread safe. Multiple producers may call [#sendAsync(byte[])] in parallel and
 /// messages enqueued by a single producer are written to the stream in submission order. Ordering
@@ -97,6 +97,9 @@ public class AsyncOutputStream {
     // (guarded — no-op unless RUNNING); the background thread sets DONE on exit.
     private final AtomicReference<Status> status = new AtomicReference<>(Status.NOT_STARTED);
 
+    /// Buffer for frame headers, used only by the background writer thread.
+    private final byte[] headerBuffer = new byte[FrameHeader.MAX_SIZE];
+
     /// Constructs a new instance.
     ///
     /// @param outputStream  the stream all serialized messages are written to
@@ -150,7 +153,7 @@ public class AsyncOutputStream {
     }
 
     /// Signal that no more messages will be sent. The background thread drains any remaining queued
-    /// messages, writes a `-1` termination marker, flushes, and exits. This method only signals;
+    /// messages, writes the end of stream header, flushes, and exits. This method only signals;
     /// observers wait for actual termination via [StandardWorkGroup#join()].
     ///
     /// Calls made before [#start(StandardWorkGroup)] or after the stream has reached [Status#FINISHING]
@@ -231,8 +234,8 @@ public class AsyncOutputStream {
     /// runs dry (nothing arrived during the spin phase of the backoff, so the burst is over), and when
     /// `flushInterval` has elapsed since the last flush. The second is a wall-clock check independent of
     /// polling, so a continuously-populated queue still gets periodic flushes. On shutdown, drains remaining
-    /// messages, writes a `-1` termination marker, and flushes. If interrupted, returns without draining and
-    /// without the terminator.
+    /// messages, writes the end of stream header, and flushes. If interrupted, returns without draining and
+    /// without the end of stream header.
     private void run() {
         logger.debug(RECONNECT.getMarker(), "Background writer thread started");
         final long flushIntervalNanos = flushInterval.toNanos();
@@ -278,8 +281,7 @@ public class AsyncOutputStream {
                 writeMessage(msg);
             }
 
-            // Termination marker
-            outputStream.writeInt(-1);
+            FrameHeader.writeEndOfStream(outputStream);
             outputStream.flush();
         } catch (final IOException e) {
             // Recorded before finally sets DONE, so producers that see DONE can report it, see writerFailure
@@ -302,7 +304,7 @@ public class AsyncOutputStream {
     /// @param messageBytes the serialized message bytes
     /// @throws IOException if writing to the stream fails
     protected void writeMessage(@NonNull final byte[] messageBytes) throws IOException {
-        outputStream.writeInt(messageBytes.length);
+        outputStream.write(headerBuffer, 0, FrameHeader.encode(headerBuffer, messageBytes.length));
         outputStream.write(messageBytes);
     }
 }

@@ -22,14 +22,13 @@ import com.swirlds.virtualmap.config.VirtualMapLearnerSyncConfig_;
 import com.swirlds.virtualmap.config.VirtualMapTeacherSyncConfig_;
 import com.swirlds.virtualmap.datasource.VirtualDataSourceBuilder;
 import com.swirlds.virtualmap.internal.VirtualMapStatistics;
+import com.swirlds.virtualmap.sync.streams.FrameHeader;
 import com.swirlds.virtualmap.test.fixtures.TestKey;
 import com.swirlds.virtualmap.test.fixtures.TestValue;
 import com.swirlds.virtualmap.test.fixtures.TestValueCodec;
 import com.swirlds.virtualmap.test.fixtures.datasource.InMemoryBuilder;
 import com.swirlds.virtualmap.test.fixtures.sync.ReconnectTestUtils;
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ScheduledExecutorService;
@@ -341,10 +340,11 @@ class VirtualMapReconnectTest extends VirtualMapReconnectTestBase {
 
         // Every request the teacher received carries the configured prefix length, or the full hash if it's longer
         final int expectedLength = Math.min(hashPrefixLength, Cryptography.DEFAULT_DIGEST_TYPE.digestLength());
-        final DataInputStream in = new DataInputStream(new ByteArrayInputStream(teacherInput.toByteArray()));
+        final BufferedData in = BufferedData.wrap(teacherInput.toByteArray());
         int requests = 0;
-        for (int len = in.readInt(); len >= 0; len = in.readInt()) {
-            final byte[] message = in.readNBytes(len);
+        for (int len = FrameHeader.read(in); len != FrameHeader.END_OF_STREAM; len = FrameHeader.read(in)) {
+            final byte[] message = new byte[len];
+            assertEquals(len, in.readBytes(message), "the whole request should follow its header");
             final PullVirtualTreeRequest request = PullVirtualTreeRequest.parseFrom(BufferedData.wrap(message));
             assertEquals(expectedLength, request.hashPrefixLength(), "path=" + request.path());
             requests++;

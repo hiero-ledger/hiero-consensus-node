@@ -3,6 +3,8 @@ package com.swirlds.virtualmap.sync.streams;
 
 import static com.swirlds.logging.legacy.LogMarker.RECONNECT;
 
+import com.hedera.pbj.runtime.io.DataEncodingException;
+import com.hedera.pbj.runtime.io.stream.ReadableStreamingData;
 import com.swirlds.virtualmap.sync.MerkleSynchronizationException;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
@@ -38,11 +40,12 @@ import org.hiero.base.concurrent.pool.StandardWorkGroup;
  *
  * <p>
  * Lifecycle is tracked by {@link Status}: {@link Status#NOT_STARTED} → {@link Status#RUNNING} (set by a successful
- * {@link #start(StandardWorkGroup)}) → {@link Status#DONE} (set by the background thread when it exits — normal EOF marker, I/O error,
- * or interrupt). Shutdown is driven by either an {@link IOException} (EOF marker, socket timeout, etc.) on the stream
- * or by an interrupt delivered through {@link StandardWorkGroup}.
- * An I/O error is reported through the work group rather than the status, so {@link Status#DONE} does not distinguish
- * clean shutdown from a failure.
+ * {@link #start(StandardWorkGroup)}) → {@link Status#DONE} (set by the background thread when it exits — end of
+ * stream header, read failure, or interrupt). Shutdown is driven by the end of stream header (see {@link FrameHeader}),
+ * by a read failure (the stream ends early, a socket timeout, a malformed frame header, etc.), or by an interrupt
+ * delivered through {@link StandardWorkGroup}.
+ * A read failure is reported through the work group rather than the status, so {@link Status#DONE} does not
+ * distinguish clean shutdown from a failure.
  * </p>
  */
 public class AsyncInputStream {
@@ -62,6 +65,10 @@ public class AsyncInputStream {
     }
 
     private final DataInputStream inputStream;
+
+    // Reads frame headers from the same stream. It doesn't buffer, so message bodies can still be read from
+    // inputStream directly.
+    private final ReadableStreamingData headerInput;
 
     private final Queue<byte[]> inputQueue = new ConcurrentLinkedQueue<>();
 
@@ -93,6 +100,7 @@ public class AsyncInputStream {
             @NonNull final Duration timeout,
             final int maxMessageSizeBytes) {
         this.inputStream = Objects.requireNonNull(inputStream, "inputStream must not be null");
+        this.headerInput = new ReadableStreamingData(inputStream);
         Objects.requireNonNull(timeout, "timeout must not be null");
 
         if (queueSizeThreshold <= 0) {
@@ -134,15 +142,15 @@ public class AsyncInputStream {
 
     /**
      * Background thread loop. Continuously reads length-prefixed messages from the stream and
-     * enqueues them. A negative length value serves as a termination marker.
+     * enqueues them, until the end of stream header. See {@link FrameHeader} for the frame format.
      */
     private void run() {
         logger.debug(RECONNECT.getMarker(), "Background reader thread started");
 
         try {
             while (!Thread.currentThread().isInterrupted()) {
-                final int len = inputStream.readInt();
-                if (len < 0) {
+                final int len = FrameHeader.read(headerInput);
+                if (len == FrameHeader.END_OF_STREAM) {
                     logger.info(RECONNECT.getMarker(), "Async input stream is done");
                     return;
                 } else if (len > maxMessageSizeBytes) {
@@ -164,6 +172,12 @@ public class AsyncInputStream {
         } catch (final IOException e) {
             logger.warn(RECONNECT.getMarker(), "Async input stream failed due to I/O error", e);
             throw new UncheckedIOException(e);
+        } catch (final UncheckedIOException e) {
+            logger.warn(RECONNECT.getMarker(), "Async input stream failed due to I/O error", e);
+            throw e;
+        } catch (final DataEncodingException e) {
+            logger.warn(RECONNECT.getMarker(), "Async input stream read a malformed frame header", e);
+            throw e;
         } finally {
             status.set(Status.DONE);
             logger.debug(RECONNECT.getMarker(), "Background reader thread stopped");
