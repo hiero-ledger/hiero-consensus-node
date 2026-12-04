@@ -33,10 +33,13 @@ jmhModuleInfo {
     requires("org.hiero.consensus.model")
     requires("org.hiero.consensus.model.test.fixtures")
     requires("org.hiero.consensus.utility")
+    requires("org.hiero.otter.fixtures")
     requires("jmh.core")
 }
 
 jmh {
     // the benchmarks that are tracked; -PjmhTests=<pattern> runs others instead
-    includes.convention(listOf("EventFieldValidatorBenchmark", "EventHashingBenchmark"))
+    includes.convention(
+        listOf("EventFieldValidatorBenchmark", "EventHashingBenchmark", "OrphanBufferBenchmark"),
+    )
 }
