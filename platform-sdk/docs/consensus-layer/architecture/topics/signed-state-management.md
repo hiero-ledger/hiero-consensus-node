@@ -151,6 +151,7 @@ A signed state passes through six phases.
    Before the move, `StateWrite#complete` copies PCES files into the round directory by calling
    `pcesModule.copyPcesFilesRetryOnFailure`
    ([`SignedStateFileWriter.java#copyPcesFiles`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/SignedStateFileWriter.java#copyPcesFiles)).
+
 6. **Reclaim.** `DefaultStateGarbageCollector#heartbeat`
    ([`DefaultStateGarbageCollector.java`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/signed/DefaultStateGarbageCollector.java))
    destroys states whose reservation count has reached zero, off the hot
