@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus;
 
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.ROUND_FIRST;
+import static org.hiero.consensus.platformstate.PlatformStateAccessor.GENESIS_ROUND;
 import static org.hiero.consensus.wiring.framework.wires.SolderType.INJECT;
 
 import com.hedera.hapi.platform.event.StateSignatureTransaction;
+import com.hedera.hapi.platform.state.ConsensusSnapshot;
+import com.hedera.hapi.platform.state.MinimumJudgeInfo;
 import com.swirlds.platform.components.AppNotifier;
 import com.swirlds.platform.listeners.StateWriteToDiskCompleteNotification;
 import com.swirlds.platform.system.state.notifications.StateHashedNotification;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
+import java.util.List;
 import java.util.Objects;
 import java.util.Queue;
 import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
@@ -212,7 +218,11 @@ public class AdapterWiring {
                         "state signatures",
                         inputs.executionLayer()::submitStateSignature);
 
-        state.oldestMinimumBirthRoundOnDiskOutputWire()
+        state.stateSavingResultOutputWire()
+                .buildTransformer(
+                        "oldestRestartableConsensusSnapshot",
+                        "stateSavingResult",
+                        AdapterWiring::extractAncientThreshold)
                 .solderTo(buildingBlocks.pcesModule().minimumBirthRoundInputWire(), INJECT);
 
         final OutputWire<StateSavingResult> stateSavingResultOutputWire = state.stateSavingResultOutputWire();
@@ -236,6 +246,25 @@ public class AdapterWiring {
                 "stateWrittenToDiskActionInputWire",
                 "stateWrittenToDiskActionInputWire",
                 ssr -> buildingBlocks.consensusLayer().stateWrittenToDisk(ssr.round(), ssr.freezeState()));
+    }
+
+    private static long extractAncientThreshold(@Nullable final StateSavingResult stateSavingResult) {
+        if (stateSavingResult == null) {
+            return ROUND_FIRST;
+        }
+        final ConsensusSnapshot consensusSnapshot = stateSavingResult.oldestRestartableConsensusSnapshot();
+        if (consensusSnapshot == null) {
+            return ROUND_FIRST;
+        }
+        final List<MinimumJudgeInfo> minimumJudgeInfos = consensusSnapshot.minimumJudgeInfoList();
+        if (minimumJudgeInfos.isEmpty()) {
+            if (consensusSnapshot.round() == GENESIS_ROUND) {
+                return ROUND_FIRST;
+            }
+            throw new IllegalStateException(String.format(
+                    "No minimum judge info found in state for round %d, list is empty", consensusSnapshot.round()));
+        }
+        return minimumJudgeInfos.getFirst().minimumJudgeBirthRound();
     }
 
     /**
