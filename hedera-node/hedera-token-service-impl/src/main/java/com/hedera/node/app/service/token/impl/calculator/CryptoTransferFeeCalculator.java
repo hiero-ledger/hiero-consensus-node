@@ -133,19 +133,26 @@ public class CryptoTransferFeeCalculator implements ServiceFeeCalculator {
     }
 
     /**
-     * Counts all unique accounts involved in a CryptoTransfer transaction.
+     * Counts all unique accounts involved in a CryptoTransfer transaction. Unset account ids are not counted; such a
+     * body is rejected by {@code pureChecks}, but its fee may be computed before that result is acted on.
      */
     private long countUniqueAccounts(@NonNull final CryptoTransferTransactionBody op) {
         final Set<AccountID> accounts = new HashSet<>();
-        op.transfersOrElse(TransferList.DEFAULT).accountAmounts().forEach(aa -> accounts.add(aa.accountIDOrThrow()));
+        op.transfersOrElse(TransferList.DEFAULT).accountAmounts().forEach(aa -> addIfSet(accounts, aa.accountID()));
         op.tokenTransfers().forEach(ttl -> {
-            ttl.transfers().forEach(aa -> accounts.add(aa.accountIDOrThrow()));
+            ttl.transfers().forEach(aa -> addIfSet(accounts, aa.accountID()));
             ttl.nftTransfers().forEach(nft -> {
-                accounts.add(nft.senderAccountIDOrThrow());
-                accounts.add(nft.receiverAccountIDOrThrow());
+                addIfSet(accounts, nft.senderAccountID());
+                addIfSet(accounts, nft.receiverAccountID());
             });
         });
         return accounts.size();
+    }
+
+    private static void addIfSet(@NonNull final Set<AccountID> accounts, @Nullable final AccountID accountId) {
+        if (accountId != null) {
+            accounts.add(accountId);
+        }
     }
 
     /**
@@ -159,10 +166,9 @@ public class CryptoTransferFeeCalculator implements ServiceFeeCalculator {
         int customFeeNft = 0;
 
         for (final var ttl : op.tokenTransfers()) {
-            final var tokenId = ttl.tokenOrThrow();
-            final var token = tokenStore.get(tokenId);
-            // If token doesn't exist, still charge for the transfer attempt as a standard token
-            // transfer (no custom fees assumed). Validation at handle time returns INVALID_TOKEN_ID.
+            final var token = ttl.hasToken() ? tokenStore.get(ttl.tokenOrThrow()) : null;
+            // If token is unset or doesn't exist, still charge for the transfer attempt as a standard token
+            // transfer (no custom fees assumed). Validation rejects it later (INVALID_TOKEN_ID or pureChecks).
             final boolean hasCustomFees = token != null && !token.customFees().isEmpty();
             final boolean isFungible = token == null || token.tokenType() == TokenType.FUNGIBLE_COMMON;
             if (isFungible) {
