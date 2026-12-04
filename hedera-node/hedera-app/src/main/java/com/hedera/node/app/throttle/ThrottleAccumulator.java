@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.throttle;
 
-import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_COMPLETE_CHANNEL;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_CREATE_CHANNEL;
 import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_SUBMIT_BUNDLE;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONTRACT_CALL;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONTRACT_CALL_LOCAL;
@@ -111,7 +111,7 @@ public class ThrottleAccumulator {
             CONTRACT_CREATE,
             ETHEREUM_TRANSACTION,
             HOOK_DISPATCH,
-            CLPR_COMPLETE_CHANNEL,
+            CLPR_CREATE_CHANNEL,
             CLPR_SUBMIT_BUNDLE);
     private static final Set<HederaFunctionality> AUTO_CREATE_FUNCTIONS =
             EnumSet.of(CRYPTO_TRANSFER, ETHEREUM_TRANSACTION);
@@ -660,9 +660,7 @@ public class ThrottleAccumulator {
         }
 
         return switch (function) {
-            case SCHEDULE_CREATE ->
-                shouldThrottleScheduleCreate(
-                        effectiveManager, txnInfo, now, state, throttleUsages, useHighVolumeBucket);
+            case SCHEDULE_CREATE -> shouldThrottleScheduleCreate(effectiveManager, txnInfo, now, state, throttleUsages);
             case TOKEN_MINT ->
                 shouldThrottleMint(effectiveManager, txBody.tokenMintOrThrow(), now, configuration, throttleUsages);
             case CRYPTO_TRANSFER -> {
@@ -725,8 +723,7 @@ public class ThrottleAccumulator {
             final TransactionInfo txnInfo,
             final Instant now,
             final State state,
-            List<ThrottleUsage> throttleUsages,
-            final boolean useHighVolumeBucket) {
+            List<ThrottleUsage> throttleUsages) {
         final var txnBody = txnInfo.txBody();
         final var op = txnBody.scheduleCreateOrThrow();
         if (!op.hasScheduledTransactionBody()) {
@@ -761,8 +758,7 @@ public class ThrottleAccumulator {
                             .build();
                     final int implicitCreationsCount = getImplicitCreationsCount(transferTxnBody, accountStore);
                     if (implicitCreationsCount > 0) {
-                        return shouldThrottleImplicitCreations(
-                                implicitCreationsCount, now, throttleUsages, useHighVolumeBucket);
+                        return shouldThrottleImplicitCreations(implicitCreationsCount, now, throttleUsages, false);
                     }
                 }
             }
@@ -865,7 +861,7 @@ public class ThrottleAccumulator {
                         .evmHookCallOrElse(EvmHookCall.DEFAULT)
                         .gasLimit();
             // Each dispatches once to the Channel's verifier contract, with the verifier gas limit
-            case CLPR_COMPLETE_CHANNEL, CLPR_SUBMIT_BUNDLE -> {
+            case CLPR_CREATE_CHANNEL, CLPR_SUBMIT_BUNDLE -> {
                 final var clprConfig = configSupplier.get().getConfigData(ClprConfig.class);
                 yield clprConfig.enabled() ? clprConfig.verifierGasLimit() : 0L;
             }
@@ -922,6 +918,14 @@ public class ThrottleAccumulator {
         final boolean hasAutoAssociations = unlimitedAutoAssociations && autoAssociationsCount > 0;
         if (!hasImplicitCreations && !hasAutoAssociations) {
             return !manager.allReqsMetAt(now, throttleUsages);
+        }
+        // As HIP-1313 specifies, a high-volume transfer takes its implicit creations from the high-volume buckets
+        // and the transfer itself from the normal CryptoTransfer buckets
+        if (useHighVolumeBucket) {
+            final var transferManager = functionReqs.get(CRYPTO_TRANSFER);
+            if (transferManager == null || !transferManager.allReqsMetAt(now, throttleUsages)) {
+                return true;
+            }
         }
         // The two dimensions are additive, so a transfer doing both must lease from both buckets
         if (hasImplicitCreations

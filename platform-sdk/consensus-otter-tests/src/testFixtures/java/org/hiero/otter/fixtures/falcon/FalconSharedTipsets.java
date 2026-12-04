@@ -8,12 +8,12 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import org.hiero.base.sequence.map.SequenceMap;
+import org.hiero.base.sequence.map.StandardSequenceMap;
 import org.hiero.consensus.event.creator.impl.tipset.Tipset;
-import org.hiero.consensus.model.event.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.roster.RosterWrapper;
-import org.hiero.consensus.model.sequence.map.SequenceMap;
-import org.hiero.consensus.model.sequence.map.StandardSequenceMap;
 
 /**
  * The tipsets of events, shared by the {@link FalconSharedTipsetTracker}s of all mini nodes of a network, so that each

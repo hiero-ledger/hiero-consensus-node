@@ -32,6 +32,7 @@ import com.hedera.node.app.service.clpr.impl.ClprBundleValidator.ReplyValidation
 import com.hedera.node.app.service.clpr.impl.ClprHashUtils;
 import com.hedera.node.app.spi.workflows.PreCheckException;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -49,8 +50,17 @@ class ClprBundleValidatorTest {
     private static final ClprThrottles THROTTLES = ClprThrottles.newBuilder()
             .maxSyncBytes(1024)
             .maxMessagesPerBundle(10)
-            .maxMessagePayloadBytes(3)
+            .maxQueueDepth(10)
+            .maxMessagePayloadBytes(ClprMessagePayload.PROTOBUF.measureRecord(dataPayload(3)))
             .build();
+    private static final ClprThrottles ADVERTISED = ClprThrottles.newBuilder()
+            .maxQueueDepth(12000)
+            .maxMessagesPerBundle(1500)
+            .maxMessagePayloadBytes(90000)
+            .maxSyncBytes(5000000)
+            .maxGasPerMessage(1000000)
+            .build();
+
     private static final ClprLedgerConfiguration LEDGER_CONFIG = ClprLedgerConfiguration.newBuilder()
             .protocolVersion(1)
             .throttles(THROTTLES)
@@ -63,6 +73,10 @@ class ClprBundleValidatorTest {
             .endpointManifestVersion(2)
             .trustAnchorId(ANCHOR_ID)
             .build();
+
+    /** The same channel after receiving 2 messages, which a prevalidation read may not have caught up with yet. */
+    private static final ClprChannel RECEIVED_TWO =
+            CHANNEL.copyBuilder().receivedMessageId(2).build();
 
     private final ClprBundleValidator subject = new ClprBundleValidator();
 
@@ -142,7 +156,7 @@ class ClprBundleValidatorTest {
         assertRejected(
                 CHANNEL,
                 ClprBundleContent.newBuilder().newEndpointManifest(manifest(2)).build(),
-                CLPR_BUNDLE_VERIFICATION_FAILED);
+                CLPR_NO_PROGRESS);
         assertRejected(
                 CHANNEL,
                 anchorBundle(true, true).copyBuilder().messages(dataPayload(1)).build(),
@@ -234,15 +248,86 @@ class ClprBundleValidatorTest {
         assertThat(subject.validate(CHANNEL, content, config).newMessages()).hasSize(1);
     }
 
-    @Test
-    void dataPayloadLimitDoesNotApplyToReplyData() throws PreCheckException {
-        final var reply = ClprMessagePayload.newBuilder()
-                .messageReply(ClprMessageReply.newBuilder().messageReplyData(Bytes.wrap(new byte[4])))
+    @ParameterizedTest
+    @CsvSource({
+        "targetApplication, 0",
+        "targetApplication, 1",
+        "sender, 0",
+        "sender, 1",
+        "connectorId, 0",
+        "connectorId, 1"
+    })
+    void rejectsOversizedMessageMetadataBeforeSubmissionAndAtConsensus(final String field, final int dataBytes) {
+        final var oversized = Bytes.wrap(new byte[128]);
+        final var message = ClprMessage.newBuilder().messageData(Bytes.wrap(new byte[dataBytes]));
+        switch (field) {
+            case "targetApplication" -> message.targetApplication(oversized);
+            case "sender" -> message.sender(oversized);
+            case "connectorId" -> message.connectorId(oversized);
+            default -> throw new IllegalArgumentException(field);
+        }
+        final var payload = ClprMessagePayload.newBuilder().message(message).build();
+        final var content = bundle(CHANNEL, List.of(payload));
+
+        assertRejected(CHANNEL, content, CLPR_PAYLOAD_TOO_LARGE);
+        assertPrevalidationRejected(CHANNEL, content, CLPR_PAYLOAD_TOO_LARGE);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, true", "-1, false"})
+    void enforcesCompleteSerializedPayloadBoundaryBeforeSubmissionAndAtConsensus(
+            final int limitOffset, final boolean accepted) throws PreCheckException {
+        final var payload = dataPayload(3);
+        final var serializedSize =
+                Math.toIntExact(ClprMessagePayload.PROTOBUF.toBytes(payload).length());
+        final var content = bundle(CHANNEL, List.of(payload));
+        final var config = LEDGER_CONFIG
+                .copyBuilder()
+                .throttles(THROTTLES.copyBuilder().maxMessagePayloadBytes(serializedSize + limitOffset))
                 .build();
 
-        assertThat(subject.validate(CHANNEL, bundle(CHANNEL, List.of(reply)), LEDGER_CONFIG)
-                        .newMessages())
-                .containsExactly(reply);
+        if (accepted) {
+            assertThat(subject.validate(CHANNEL, content, config).newMessages()).containsExactly(payload);
+            subject.prevalidate(CHANNEL, content, config);
+        } else {
+            assertThatThrownBy(() -> subject.validate(CHANNEL, content, config))
+                    .isInstanceOf(PreCheckException.class)
+                    .has(responseCode(CLPR_PAYLOAD_TOO_LARGE));
+            assertThatThrownBy(() -> subject.prevalidate(CHANNEL, content, config))
+                    .isInstanceOf(PreCheckException.class)
+                    .has(responseCode(CLPR_PAYLOAD_TOO_LARGE));
+        }
+    }
+
+    @Test
+    void dataPayloadLimitDoesNotApplyToControlMessages() throws PreCheckException {
+        final var payload = configPayload(timestamp(11, 0));
+        final var content = bundle(CHANNEL, List.of(payload));
+        final var config = LEDGER_CONFIG
+                .copyBuilder()
+                .throttles(THROTTLES.copyBuilder().maxMessagePayloadBytes(1))
+                .build();
+        assertThat(ClprMessagePayload.PROTOBUF.toBytes(payload).length()).isGreaterThan(1);
+
+        assertThat(subject.validate(CHANNEL, content, config).newMessages()).containsExactly(payload);
+        subject.prevalidate(CHANNEL, content, config);
+    }
+
+    @Test
+    void keepsOversizedReplyInAttestedRunningHash() throws PreCheckException {
+        final var reply = replyPayload(1, 4);
+        final var content = bundle(CHANNEL, List.of(reply));
+        final var config = LEDGER_CONFIG
+                .copyBuilder()
+                .throttles(THROTTLES.copyBuilder().maxMessagePayloadBytes(1))
+                .build();
+        assertThat(ClprMessagePayload.PROTOBUF.toBytes(reply).length()).isGreaterThan(1);
+
+        final var validated = subject.validate(CHANNEL, content, config);
+        assertThat(validated.newMessages()).containsExactly(reply);
+        assertThat(validated.receivedRunningHash())
+                .isEqualTo(content.metadataOrThrow().sentRunningHash());
+        subject.prevalidate(CHANNEL, content, config);
     }
 
     @Test
@@ -408,7 +493,37 @@ class ClprBundleValidatorTest {
                 3L, replyPayload(10),
                 4L, dataPayload(1)));
 
-        assertThat(subject.validateReplies(channel, validated, queue)).isEqualTo(new ReplyValidation.AckedThrough(4));
+        assertThat(subject.validateReplies(channel, validated, queue, 1000))
+                .isEqualTo(new ReplyValidation.AckedThrough(
+                        4, validated.newMessages().size()));
+    }
+
+    @Test
+    void acceptsDataAtCapacityWhenALaterReplyInThePrefixFreesSpace() throws PreCheckException {
+        final var channel = CHANNEL.copyBuilder().nextMessageId(3).build();
+        final var messages = List.of(dataPayload(1), replyPayload(1));
+        final var validated = subject.validate(channel, withPeerAck(bundle(channel, messages), 1), LEDGER_CONFIG);
+        final var queue = queue(Map.of(1L, dataPayload(1), 2L, dataPayload(1)));
+
+        assertThat(subject.validateReplies(channel, validated, queue, 1))
+                .isEqualTo(new ReplyValidation.AckedThrough(1, 2));
+    }
+
+    @Test
+    void deferredReplyDoesNotAcknowledgeOutboundData() throws PreCheckException {
+        final var channel = CHANNEL.copyBuilder().nextMessageId(5).build();
+        final var messages = List.of(dataPayload(1), dataPayload(1), dataPayload(1), replyPayload(2));
+        final var validated = subject.validate(channel, withPeerAck(bundle(channel, messages), 2), LEDGER_CONFIG);
+        final var queue = queue(Map.of(
+                1L, configPayload(timestamp(11, 0)),
+                2L, dataPayload(1),
+                3L, dataPayload(1),
+                4L, dataPayload(1)));
+
+        // The one-way acknowledgement makes room for the first DATA. The later reply is deferred,
+        // so its target is still outstanding.
+        assertThat(subject.validateReplies(channel, validated, queue, 2))
+                .isEqualTo(new ReplyValidation.AckedThrough(1, 1));
     }
 
     @Test
@@ -418,7 +533,7 @@ class ClprBundleValidatorTest {
                 channel, withPeerAck(bundle(channel, List.of(replyPayload(2), replyPayload(1))), 2), LEDGER_CONFIG);
         final var queue = queue(Map.of(1L, dataPayload(1), 2L, dataPayload(1)));
 
-        assertThat(subject.validateReplies(channel, validated, queue))
+        assertThat(subject.validateReplies(channel, validated, queue, 1000))
                 .isEqualTo(new ReplyValidation.OrderingViolated(1, 2));
     }
 
@@ -429,7 +544,9 @@ class ClprBundleValidatorTest {
                 channel, withPeerAck(bundle(channel, List.of(replyPayload(2), dataPayload(1))), 3), LEDGER_CONFIG);
         final var queue = queue(Map.of(1L, configPayload(timestamp(11, 0)), 2L, dataPayload(1), 3L, dataPayload(1)));
 
-        assertThat(subject.validateReplies(channel, validated, queue)).isEqualTo(new ReplyValidation.AckedThrough(2));
+        assertThat(subject.validateReplies(channel, validated, queue, 1000))
+                .isEqualTo(new ReplyValidation.AckedThrough(
+                        2, validated.newMessages().size()));
     }
 
     @Test
@@ -437,7 +554,7 @@ class ClprBundleValidatorTest {
         final var channel = CHANNEL.copyBuilder().nextMessageId(2).build();
         final var validated = subject.validate(channel, withPeerAck(bundle(channel, List.of()), 1), LEDGER_CONFIG);
 
-        assertThatThrownBy(() -> subject.validateReplies(channel, validated, queue(Map.of(1L, dataPayload(1)))))
+        assertThatThrownBy(() -> subject.validateReplies(channel, validated, queue(Map.of(1L, dataPayload(1))), 1000))
                 .isInstanceOf(PreCheckException.class)
                 .has(responseCode(CLPR_NO_PROGRESS));
     }
@@ -448,7 +565,9 @@ class ClprBundleValidatorTest {
         final var validated = subject.validate(channel, withPeerAck(bundle(channel, List.of()), 2), LEDGER_CONFIG);
         final var queue = queue(Map.of(1L, configPayload(timestamp(11, 0)), 2L, replyPayload(10)));
 
-        assertThat(subject.validateReplies(channel, validated, queue)).isEqualTo(new ReplyValidation.AckedThrough(2));
+        assertThat(subject.validateReplies(channel, validated, queue, 1000))
+                .isEqualTo(new ReplyValidation.AckedThrough(
+                        2, validated.newMessages().size()));
     }
 
     @Test
@@ -458,7 +577,9 @@ class ClprBundleValidatorTest {
                 subject.validate(channel, bundle(channel, List.of(replyPayload(1), replyPayload(2))), LEDGER_CONFIG);
         final var queue = queue(Map.of(1L, configPayload(timestamp(11, 0)), 2L, replyPayload(10)));
 
-        assertThat(subject.validateReplies(channel, validated, queue)).isEqualTo(new ReplyValidation.AckedThrough(0));
+        assertThat(subject.validateReplies(channel, validated, queue, 1000))
+                .isEqualTo(new ReplyValidation.AckedThrough(
+                        0, validated.newMessages().size()));
     }
 
     @Test
@@ -466,7 +587,7 @@ class ClprBundleValidatorTest {
         final var channel = CHANNEL.copyBuilder().nextMessageId(2).build();
         final var validated = subject.validate(channel, bundle(channel, List.of(replyPayload(1))), LEDGER_CONFIG);
 
-        assertThat(subject.validateReplies(channel, validated, queue(Map.of(1L, dataPayload(1)))))
+        assertThat(subject.validateReplies(channel, validated, queue(Map.of(1L, dataPayload(1))), 1000))
                 .isEqualTo(new ReplyValidation.OrderingViolated(1, 1));
     }
 
@@ -479,7 +600,7 @@ class ClprBundleValidatorTest {
         final var validated =
                 subject.validate(channel, bundle(channel, List.of(replyPayload(replyTarget))), LEDGER_CONFIG);
 
-        assertThat(subject.validateReplies(channel, validated, queue(Map.of())))
+        assertThat(subject.validateReplies(channel, validated, queue(Map.of()), 1000))
                 .isEqualTo(new ReplyValidation.OrderingViolated(2, replyTarget));
     }
 
@@ -488,14 +609,15 @@ class ClprBundleValidatorTest {
         final var channel = CHANNEL.copyBuilder().nextMessageId(2).build();
         final var validated = subject.validate(channel, withPeerAck(bundle(channel, List.of()), 1), LEDGER_CONFIG);
 
-        assertThatThrownBy(() -> subject.validateReplies(channel, validated, queue(Map.of())))
+        assertThatThrownBy(() -> subject.validateReplies(channel, validated, queue(Map.of()), 1000))
                 .isInstanceOf(PreCheckException.class)
                 .has(responseCode(CLPR_INTERNAL_STATE_CORRUPTION));
     }
 
     @Test
-    void replyValidationSkipsAlreadyProcessedReplayPrefix() throws PreCheckException {
-        final var replay = replyPayload(1);
+    void replyValidationSkipsAlreadyProcessedReplayPrefixEvenWhenItsPayloadExceedsTheCurrentLimit()
+            throws PreCheckException {
+        final var replay = replyPayload(1, 4);
         final var channel = CHANNEL.copyBuilder()
                 .receivedMessageId(1)
                 .receivedRunningHash(ClprHashUtils.computeRunningHash(ZERO_HASH, replay))
@@ -507,10 +629,15 @@ class ClprBundleValidatorTest {
                 .copyBuilder()
                 .messages(replay, newReply)
                 .build();
-        final var validated = subject.validate(channel, content, LEDGER_CONFIG);
+        final var config = LEDGER_CONFIG
+                .copyBuilder()
+                .throttles(THROTTLES.copyBuilder().maxMessagePayloadBytes(1))
+                .build();
+        final var validated = subject.validate(channel, content, config);
 
-        assertThat(subject.validateReplies(channel, validated, queue(Map.of(2L, dataPayload(1)))))
-                .isEqualTo(new ReplyValidation.AckedThrough(2));
+        assertThat(subject.validateReplies(channel, validated, queue(Map.of(2L, dataPayload(1))), 1000))
+                .isEqualTo(new ReplyValidation.AckedThrough(
+                        2, validated.newMessages().size()));
     }
 
     @Test
@@ -518,8 +645,9 @@ class ClprBundleValidatorTest {
         final var channel = CHANNEL.copyBuilder().ackedMessageId(1).build();
         final var validated = subject.validate(channel, anchorBundle(true, true), LEDGER_CONFIG);
 
-        assertThat(subject.validateReplies(channel, validated, queue(Map.of())))
-                .isEqualTo(new ReplyValidation.AckedThrough(1));
+        assertThat(subject.validateReplies(channel, validated, queue(Map.of()), 1000))
+                .isEqualTo(new ReplyValidation.AckedThrough(
+                        1, validated.newMessages().size()));
     }
 
     private static ReadableMessageQueueStore queue(final Map<Long, ClprMessagePayload> messages) {
@@ -540,8 +668,14 @@ class ClprBundleValidatorTest {
     }
 
     private static ClprMessagePayload replyPayload(final long messageId) {
+        return replyPayload(messageId, 0);
+    }
+
+    private static ClprMessagePayload replyPayload(final long messageId, final int payloadBytes) {
         return ClprMessagePayload.newBuilder()
-                .messageReply(ClprMessageReply.newBuilder().messageId(messageId))
+                .messageReply(ClprMessageReply.newBuilder()
+                        .messageId(messageId)
+                        .messageReplyData(Bytes.wrap(new byte[payloadBytes])))
                 .build();
     }
 
@@ -553,11 +687,260 @@ class ClprBundleValidatorTest {
                 Arguments.of(timestamp(11, 1_000_000_000)));
     }
 
+    // ========== prevalidation: what a stale channel read could wrongly reject is left to consensus ==========
+
+    @Test
+    void prevalidationAcceptsBundleStartingPastAnOlderReceivedId() throws PreCheckException {
+        // Built for a channel that has already received 2 messages; this read is older and has received none
+        final var bundleAhead = bundle(RECEIVED_TWO, List.of(dataPayload(1)));
+
+        assertRejected(CHANNEL, bundleAhead, CLPR_BUNDLE_VERIFICATION_FAILED);
+        subject.prevalidate(CHANNEL, bundleAhead, LEDGER_CONFIG);
+    }
+
+    @Test
+    void prevalidationSkipsRunningHashForBundleStartingPastAnOlderReceivedId() throws PreCheckException {
+        // From this older read, the hash of the 2 messages in between is unknown
+        final var bundleAhead = withSentRunningHash(bundle(RECEIVED_TWO, List.of(dataPayload(1))), ANCHOR);
+
+        subject.prevalidate(CHANNEL, bundleAhead, LEDGER_CONFIG);
+    }
+
+    @Test
+    void prevalidationSkipsStoredConfigurationTimestampForBundleStartingPastAnOlderReceivedId()
+            throws PreCheckException {
+        // Not newer than this read's stored timestamp, which a configuration in between may have replaced
+        final var bundleAhead = bundle(RECEIVED_TWO, List.of(configPayload(PEER_TIMESTAMP)));
+
+        subject.prevalidate(CHANNEL, bundleAhead, LEDGER_CONFIG);
+    }
+
+    @Test
+    void prevalidationAcceptsAckOfMessageNotYetSentInAnOlderRead() throws PreCheckException {
+        // This read has sent nothing yet; the current channel may have sent 3 messages
+        final var ackOfUnsent = withPeerAck(bundle(CHANNEL, List.of(dataPayload(1))), 3);
+
+        assertRejected(CHANNEL, ackOfUnsent, CLPR_BUNDLE_VERIFICATION_FAILED);
+        subject.prevalidate(CHANNEL, ackOfUnsent, LEDGER_CONFIG);
+    }
+
+    // ========== prevalidation: what no newer channel could accept is rejected ==========
+
+    @Test
+    void prevalidationRejectsRunningHashMismatchWhenBundleContinuesTheChannel() {
+        final var badHash = withSentRunningHash(bundle(CHANNEL, List.of(dataPayload(1))), ANCHOR);
+
+        assertPrevalidationRejected(CHANNEL, badHash, CLPR_RUNNING_HASH_MISMATCH);
+    }
+
+    @Test
+    void prevalidationRejectsRunningHashMismatchOfTheNewTailWhenBundleRepeatsReceivedMessages() {
+        final var channel = CHANNEL.copyBuilder()
+                .receivedMessageId(1)
+                .receivedRunningHash(ClprHashUtils.computeRunningHash(ZERO_HASH, dataPayload(1)))
+                .build();
+        // Repeats message 1 and carries message 2, but attests a hash that is not the chain through 2
+        final var content = bundle(CHANNEL, List.of(dataPayload(1), dataPayload(2)));
+        final var badHash = withSentRunningHash(content, ANCHOR);
+
+        assertPrevalidationRejected(channel, badHash, CLPR_RUNNING_HASH_MISMATCH);
+    }
+
+    @Test
+    void prevalidationRejectsConfigurationNotNewerThanStoredWhenBundleContinuesTheChannel() {
+        assertPrevalidationRejected(
+                CHANNEL, bundle(CHANNEL, List.of(configPayload(PEER_TIMESTAMP))), CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
+
+    @Test
+    void prevalidationRejectsNoProgress() {
+        assertPrevalidationRejected(CHANNEL, bundle(CHANNEL, List.of()), CLPR_NO_PROGRESS);
+    }
+
+    @Test
+    void prevalidationRejectsBundleOfAlreadyReceivedMessagesOnly() {
+        assertPrevalidationRejected(
+                RECEIVED_TWO, bundle(CHANNEL, List.of(dataPayload(1))), CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
+
+    @Test
+    void prevalidationRejectsBundleClaimingFewerSentMessagesThanItCarries() {
+        final var content = bundle(CHANNEL, List.of(dataPayload(1)));
+
+        assertPrevalidationRejected(
+                CHANNEL,
+                content.copyBuilder()
+                        .metadata(content.metadataOrThrow().copyBuilder().nextMessageId(1))
+                        .build(),
+                CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
+
+    @Test
+    void prevalidationRejectsAckBelowTheChannelAck() {
+        final var channel =
+                CHANNEL.copyBuilder().ackedMessageId(1).nextMessageId(3).build();
+
+        assertPrevalidationRejected(
+                channel, withPeerAck(bundle(channel, List.of(dataPayload(1))), 0), CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
+
+    @Test
+    void prevalidationRejectsMoreMessagesThanMaxMessagesPerBundle() {
+        final var messages = Collections.nCopies(THROTTLES.maxMessagesPerBundle() + 1, dataPayload(1));
+
+        assertPrevalidationRejected(CHANNEL, bundle(CHANNEL, messages), CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
+
+    @Test
+    void prevalidationRejectsDataPayloadOverLimit() {
+        assertPrevalidationRejected(CHANNEL, bundle(CHANNEL, List.of(dataPayload(4))), CLPR_PAYLOAD_TOO_LARGE);
+    }
+
+    @Test
+    void prevalidationRejectsUnknownControlVariant() {
+        final var unknown = ClprMessagePayload.newBuilder()
+                .control(ClprControlMessage.DEFAULT)
+                .build();
+
+        assertPrevalidationRejected(CHANNEL, bundle(CHANNEL, List.of(unknown)), CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
+
+    @Test
+    void prevalidationRejectsUnsupportedPeerProtocolVersion() {
+        final var peerConfig = LEDGER_CONFIG
+                .copyBuilder()
+                .protocolVersion(2)
+                .timestamp(timestamp(11, 0))
+                .build();
+
+        assertPrevalidationRejected(
+                CHANNEL, bundle(CHANNEL, List.of(configPayload(peerConfig))), CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidTimestamps")
+    void prevalidationRejectsInvalidPeerConfigurationTimestamp(final Timestamp timestamp) {
+        final var peerConfig = LEDGER_CONFIG.copyBuilder().timestamp(timestamp).build();
+
+        assertPrevalidationRejected(
+                CHANNEL, bundle(CHANNEL, List.of(configPayload(peerConfig))), CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
+
+    @Test
+    void prevalidationRejectsNonIncreasingConfigurationsEvenForBundleStartingPastAnOlderReceivedId() {
+        final var messages = List.of(configPayload(timestamp(11, 1)), configPayload(timestamp(11, 0)));
+
+        assertPrevalidationRejected(CHANNEL, bundle(RECEIVED_TWO, messages), CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
+
+    @Test
+    void prevalidationRejectsMismatchedTrustAnchorAndId() {
+        assertPrevalidationRejected(CHANNEL, anchorBundle(true, false), CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
+
+    // ========== prevalidation: bundles without queue metadata ==========
+
+    @Test
+    void prevalidationAcceptsStateUpdateOnlyTrustAnchorBundle() throws PreCheckException {
+        subject.prevalidate(CHANNEL, anchorBundle(true, true), LEDGER_CONFIG);
+    }
+
+    @Test
+    void prevalidationAcceptsStateUpdateOnlyAdvancingManifestBundle() throws PreCheckException {
+        subject.prevalidate(
+                CHANNEL,
+                ClprBundleContent.newBuilder().newEndpointManifest(manifest(3)).build(),
+                LEDGER_CONFIG);
+    }
+
+    @Test
+    void prevalidationRejectsMessagesWithoutQueueMetadata() {
+        assertPrevalidationRejected(
+                CHANNEL,
+                anchorBundle(true, true).copyBuilder().messages(dataPayload(1)).build(),
+                CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
+
+    @Test
+    void prevalidationRejectsBundleWithoutQueueMetadataOrStateUpdate() {
+        assertPrevalidationRejected(CHANNEL, ClprBundleContent.DEFAULT, CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
+
+    private static ClprBundleContent withSentRunningHash(final ClprBundleContent content, final Bytes hash) {
+        return content.copyBuilder()
+                .metadata(content.metadataOrThrow().copyBuilder().sentRunningHash(hash))
+                .build();
+    }
+
+    private void assertPrevalidationRejected(
+            final ClprChannel channel, final ClprBundleContent content, final ResponseCodeEnum code) {
+        assertThatThrownBy(() -> subject.prevalidate(channel, content, LEDGER_CONFIG))
+                .isInstanceOf(PreCheckException.class)
+                .has(responseCode(code));
+    }
+
     private void assertRejected(
             final ClprChannel channel, final ClprBundleContent content, final ResponseCodeEnum code) {
         assertThatThrownBy(() -> subject.validate(channel, content, LEDGER_CONFIG))
                 .isInstanceOf(PreCheckException.class)
                 .has(responseCode(code));
+    }
+
+    static Stream<ClprThrottles> reducedAdvertisements() {
+        return Stream.of(
+                ADVERTISED.copyBuilder().maxMessagesPerBundle(1499).build(),
+                ADVERTISED.copyBuilder().maxQueueDepth(11999).build(),
+                ADVERTISED.copyBuilder().maxMessagePayloadBytes(89999).build(),
+                ADVERTISED.copyBuilder().maxSyncBytes(4999999).build());
+    }
+
+    @ParameterizedTest
+    @MethodSource("reducedAdvertisements")
+    void rejectsEachReducedPeerDeliveryLimitBeforeSubmissionAndAtConsensus(final ClprThrottles reduced) {
+        final var channel = CHANNEL.copyBuilder().peerThrottles(ADVERTISED).build();
+        final var config = LEDGER_CONFIG
+                .copyBuilder()
+                .timestamp(timestamp(11, 0))
+                .throttles(reduced)
+                .build();
+        final var content = bundle(channel, List.of(configPayload(config)));
+        assertPrevalidationRejected(channel, content, CLPR_BUNDLE_VERIFICATION_FAILED);
+        assertRejected(channel, content, CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
+
+    @Test
+    void comparesWithTheLatestAdvertisementAcrossUpdatesWithoutThrottles() throws PreCheckException {
+        final var channel = CHANNEL.copyBuilder().peerThrottles(ADVERTISED).build();
+        final var raised = ADVERTISED
+                .copyBuilder()
+                .maxSyncBytes(6000000)
+                .maxGasPerMessage(500000)
+                .build();
+        final var first = configPayload(LEDGER_CONFIG
+                .copyBuilder()
+                .timestamp(timestamp(11, 0))
+                .throttles(raised)
+                .build());
+        final var omitted = configPayload(LEDGER_CONFIG
+                .copyBuilder()
+                .timestamp(timestamp(12, 0))
+                .throttles((ClprThrottles) null)
+                .build());
+        final var later = LEDGER_CONFIG.copyBuilder().timestamp(timestamp(13, 0));
+        final var accepted = bundle(
+                channel,
+                List.of(first, omitted, configPayload(later.throttles(raised).build())));
+        assertThat(subject.validate(channel, accepted, LEDGER_CONFIG).newMessages())
+                .hasSize(3);
+        subject.prevalidate(channel, accepted, LEDGER_CONFIG);
+        final var lowered = bundle(
+                channel,
+                List.of(
+                        first,
+                        omitted,
+                        configPayload(later.throttles(ADVERTISED).build())));
+        assertPrevalidationRejected(channel, lowered, CLPR_BUNDLE_VERIFICATION_FAILED);
+        assertRejected(channel, lowered, CLPR_BUNDLE_VERIFICATION_FAILED);
     }
 
     private static ClprBundleContent anchorBundle(final boolean hasAnchor, final boolean hasId) {

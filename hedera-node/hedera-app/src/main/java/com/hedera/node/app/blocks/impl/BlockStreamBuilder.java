@@ -4,6 +4,7 @@ package com.hedera.node.app.blocks.impl;
 import static com.hedera.hapi.block.stream.output.StateIdentifier.STATE_ID_EVM_HOOK_STORAGE;
 import static com.hedera.hapi.block.stream.output.StateIdentifier.STATE_ID_STORAGE;
 import static com.hedera.hapi.node.base.HederaFunctionality.CRYPTO_CREATE;
+import static com.hedera.hapi.node.base.HederaFunctionality.TOKEN_AIRDROP;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.IDENTICAL_SCHEDULE_ALREADY_CREATED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.OK;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.REVERTED_SUCCESS;
@@ -11,8 +12,9 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
 import static com.hedera.hapi.util.HapiUtils.asTimestamp;
 import static com.hedera.node.app.hapi.utils.contracts.HookUtils.minimalRepresentationOf;
 import static com.hedera.node.app.service.token.HookDispatchUtils.HTS_HOOKS_CONTRACT_NUM;
-import static com.hedera.node.app.service.token.impl.comparator.TokenComparators.PENDING_AIRDROP_ID_COMPARATOR;
+import static com.hedera.node.app.service.token.impl.comparator.TokenComparators.PENDING_AIRDROP_RECORD_COMPARATOR;
 import static com.hedera.node.app.spi.workflows.HandleContext.TransactionCategory.BATCH_INNER;
+import static com.hedera.node.app.spi.workflows.record.StreamBuilder.SignedTxCustomizer.NOOP_SIGNED_TX_CUSTOMIZER;
 import static java.util.Collections.emptyList;
 import static java.util.Collections.emptySet;
 import static java.util.Objects.requireNonNull;
@@ -26,6 +28,7 @@ import com.hedera.hapi.block.stream.output.EthereumOutput;
 import com.hedera.hapi.block.stream.output.SignScheduleOutput;
 import com.hedera.hapi.block.stream.output.StateChange;
 import com.hedera.hapi.block.stream.output.StateChanges;
+import com.hedera.hapi.block.stream.output.TokenAirdropOutput;
 import com.hedera.hapi.block.stream.output.TransactionOutput;
 import com.hedera.hapi.block.stream.output.TransactionResult;
 import com.hedera.hapi.block.stream.output.UtilPrngOutput;
@@ -71,7 +74,6 @@ import com.hedera.hapi.streams.ContractActions;
 import com.hedera.hapi.streams.ContractBytecode;
 import com.hedera.hapi.streams.ContractStateChanges;
 import com.hedera.node.app.blocks.BlockItemsTranslator;
-import com.hedera.node.app.blocks.impl.contexts.AirdropOpContext;
 import com.hedera.node.app.blocks.impl.contexts.BaseOpContext;
 import com.hedera.node.app.blocks.impl.contexts.ContractOpContext;
 import com.hedera.node.app.blocks.impl.contexts.CryptoOpContext;
@@ -177,8 +179,6 @@ public class BlockStreamBuilder
     private static final Comparator<TokenAssociation> TOKEN_ASSOCIATION_COMPARATOR =
             Comparator.<TokenAssociation>comparingLong(a -> a.tokenIdOrThrow().tokenNum())
                     .thenComparingLong(a -> a.accountIdOrThrow().accountNumOrThrow());
-    private static final Comparator<PendingAirdropRecord> PENDING_AIRDROP_RECORD_COMPARATOR =
-            Comparator.comparing(PendingAirdropRecord::pendingAirdropIdOrThrow, PENDING_AIRDROP_ID_COMPARATOR);
 
     // --- Fields representing the input transaction ---
     /**
@@ -259,10 +259,6 @@ public class BlockStreamBuilder
      */
     private long runningHashVersion = 0L;
     /**
-     * Any new pending airdrops created by the transaction.
-     */
-    private List<PendingAirdropRecord> pendingAirdropRecords = emptyList();
-    /**
      * The EVM address of an account created by the transaction.
      */
     private Bytes evmAddress = Bytes.EMPTY;
@@ -313,6 +309,10 @@ public class BlockStreamBuilder
     private Long blockNumber;
 
     // --- Fields used to build the TransactionOutput(s) ---
+    /**
+     * Any new pending airdrops created by the transaction.
+     */
+    private List<PendingAirdropRecord> pendingAirdropRecords = emptyList();
     /**
      * Enumerates the types of contract operations that may have a result.
      */
@@ -657,11 +657,10 @@ public class BlockStreamBuilder
         // Don't duplicate the transaction bytes for the batch inner transactions, since the transactions
         // can be inferred from the parent transaction.
         if (category != BATCH_INNER) {
-            if (customizer != null) {
+            if (customizer != NOOP_SIGNED_TX_CUSTOMIZER) {
                 signedTx = customizer.apply(signedTx);
-                // Right now only ContractService sets a customizer, and leaves serializedSignedTx as null;
-                // but to future proof, we null out the serialized bytes so they definitely get recreated
-                // from the _customized_ signed transaction in the block below
+                // Null out the serialized bytes so they get recreated from the _customized_ signed transaction
+                // below; without a customizer, the bytes submitted via HAPI must be kept exactly as received
                 serializedSignedTx = null;
             }
             // The serialized bytes can only be null here if the transaction was synthetic (not submitted via HAPI)
@@ -863,9 +862,10 @@ public class BlockStreamBuilder
     public boolean hasExplicitContractSlotWrites() {
         return logicallyIdentical == null
                 && slotUsages != null
-                && slotUsages.stream().anyMatch(usage -> !usage.writtenSlotKeysOrElse(WrittenSlotKeys.DEFAULT)
-                        .keys()
-                        .isEmpty());
+                && slotUsages.stream()
+                        .anyMatch(usage -> !usage.writtenSlotKeysOrElse(WrittenSlotKeys.DEFAULT)
+                                .keys()
+                                .isEmpty());
     }
 
     /**
@@ -1610,6 +1610,10 @@ public class BlockStreamBuilder
 
         newTotalSupply = 0L;
         transactionFee = 0L;
+        // Nothing replays the fee of a rolled back preceding dispatch, so in the end it charged nothing
+        if (category == HandleContext.TransactionCategory.PRECEDING) {
+            transactionResultBuilder.transactionFeeCharged(0L);
+        }
 
         accountId = null;
         if (isContractCreate) {
@@ -1704,6 +1708,12 @@ public class BlockStreamBuilder
                             .build())));
         }
 
+        if (functionality == TOKEN_AIRDROP && status == SUCCESS) {
+            final var pending = pendingAirdropRecords.stream()
+                    .sorted(PENDING_AIRDROP_RECORD_COMPARATOR)
+                    .toList();
+            items.add(itemWith(TransactionOutput.newBuilder().tokenAirdrop(new TokenAirdropOutput(pending))));
+        }
         if (functionality == CRYPTO_CREATE && accountId != null) {
             items.add(itemWith(TransactionOutput.newBuilder()
                     .accountCreate(CreateAccountOutput.newBuilder()
@@ -1831,19 +1841,6 @@ public class BlockStreamBuilder
                         runningHashVersion,
                         sequenceNumber,
                         serializedSignedTx);
-            case TOKEN_AIRDROP -> {
-                if (!pendingAirdropRecords.isEmpty()) {
-                    pendingAirdropRecords.sort(PENDING_AIRDROP_RECORD_COMPARATOR);
-                }
-                yield new AirdropOpContext(
-                        memo,
-                        translationContextExchangeRates,
-                        transactionId,
-                        signedTx,
-                        functionality,
-                        pendingAirdropRecords,
-                        serializedSignedTx);
-            }
             case TOKEN_MINT ->
                 new MintOpContext(
                         memo,

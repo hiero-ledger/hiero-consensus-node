@@ -19,9 +19,9 @@ import java.util.concurrent.ExecutionException;
 import org.hiero.base.crypto.SigningSchema;
 import org.hiero.consensus.benchmark.tools.event.EventShape;
 import org.hiero.consensus.fakes.crypto.KeysAndCertsGenerator;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.model.quiescence.QuiescenceCommand;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.otter.fixtures.InstrumentedNode;
 import org.hiero.otter.fixtures.MiniNode;
 import org.hiero.otter.fixtures.Network;
@@ -68,7 +68,8 @@ public class FalconNetwork extends SimulatedNetwork implements TimeTickReceiver 
             @NonNull final Random random,
             @NonNull final SimulatorTimeManager timeManager,
             @NonNull final TransactionGenerator transactionGenerator) {
-        super(random, timeManager, transactionGenerator, false);
+        // Falcon nodes receive no forwarded copies of their own events
+        super(random, timeManager, transactionGenerator, false, false);
     }
 
     /**

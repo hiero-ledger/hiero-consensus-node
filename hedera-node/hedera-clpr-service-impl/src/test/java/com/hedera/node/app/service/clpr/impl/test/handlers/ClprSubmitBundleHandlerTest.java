@@ -1,19 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.service.clpr.impl.test.handlers;
 
+import static com.hedera.hapi.node.base.ResponseCodeEnum.AUTHORIZATION_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_DECODE_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_VERIFICATION_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CHANNEL_NOT_FOUND;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INTERNAL_STATE_CORRUPTION;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INVALID_CHANNEL_STATUS;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_NOT_ENABLED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_NO_PROGRESS;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_PAYLOAD_TOO_LARGE;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_QUEUE_FULL;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_RUNNING_HASH_MISMATCH;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.INSUFFICIENT_PAYER_BALANCE;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.INSUFFICIENT_TX_FEE;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BODY;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CHANNELS_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CONNECTORS_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.MESSAGE_QUEUE_STATE_ID;
+import static com.hedera.node.app.service.clpr.impl.test.handlers.ChannelIndexStubs.stubChannelIndex;
+import static com.hedera.node.app.spi.authorization.SystemPrivilege.AUTHORIZED;
+import static com.hedera.node.app.spi.authorization.SystemPrivilege.UNAUTHORIZED;
 import static com.hedera.node.app.spi.fixtures.workflows.ExceptionConditions.responseCode;
+import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.CONTRACT_GAS_USAGE;
+import static java.util.Objects.requireNonNull;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.*;
@@ -23,10 +33,15 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.lenient;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
+import com.esaulpaugh.headlong.abi.Function;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
@@ -74,26 +89,36 @@ import com.hedera.node.app.service.token.api.TokenServiceApi;
 import com.hedera.node.app.service.token.records.HookDispatchStreamBuilder;
 import com.hedera.node.app.spi.fees.FeeCharging;
 import com.hedera.node.app.spi.fees.Fees;
+import com.hedera.node.app.spi.fixtures.util.LogCaptor;
 import com.hedera.node.app.spi.info.NodeInfo;
 import com.hedera.node.app.spi.store.StoreFactory;
+import com.hedera.node.app.spi.workflows.ContractGasUsage;
 import com.hedera.node.app.spi.workflows.DispatchOptions;
 import com.hedera.node.app.spi.workflows.HandleContext;
 import com.hedera.node.app.spi.workflows.HandleException;
 import com.hedera.node.app.spi.workflows.PreCheckException;
 import com.hedera.node.app.spi.workflows.PureChecksContext;
+import com.hedera.node.app.spi.workflows.record.StreamBuilder;
 import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
+import com.swirlds.base.time.Time;
 import com.swirlds.state.spi.WritableStates;
 import com.swirlds.state.test.fixtures.MapWritableKVState;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Instant;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import org.apache.commons.lang3.RandomUtils;
+import org.apache.logging.log4j.LogManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -120,7 +145,7 @@ class ClprSubmitBundleHandlerTest {
             AccountID.newBuilder().accountNum(8888).build();
     // Per-message gas ceiling used by the default test config; the application callbacks
     // (onClprMessage / onClprResponse) are dispatched with this budget (spec §1.1 max_gas_per_message).
-    private static final long TEST_MAX_GAS_PER_MESSAGE = 15_000_000L;
+    private static final long TEST_MAX_GAS_PER_MESSAGE = 1_000_000L;
     // Connector execution charge, mirrored into the test config in setupHandleContext():
     //   worstCaseCharge = messageExecutionCost + messageExecutionCost * endpointMarginPercent / 100
     // (see ClprSubmitBundleHandler worstCaseCharge). Kept as named constants so the charge
@@ -142,6 +167,9 @@ class ClprSubmitBundleHandlerTest {
 
     @Mock
     private HandleContext handleContext;
+
+    @Mock
+    private HandleContext.SavepointStack applicationStack;
 
     @Mock
     private StoreFactory storeFactory;
@@ -203,6 +231,7 @@ class ClprSubmitBundleHandlerTest {
         lenient()
                 .when(writableStates.<Bytes, ClprChannel>get(CHANNELS_STATE_ID))
                 .thenReturn(writableChannels);
+        stubChannelIndex(writableStates);
         channelStore = new WritableChannelStore(writableStates);
 
         writableMessages = MapWritableKVState.<ClprMessageKey, ClprMessageValue>builder(
@@ -697,6 +726,875 @@ class ClprSubmitBundleHandlerTest {
         assertThat(response.payload().messageReplyOrThrow().messageReplyData()).isEqualTo(Bytes.wrap(innerData));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "17, 23, 1000000, true", // exact serialized destination payload limit
+        "18, 23, 1000000, false", // just over the limit, within the same ABI padding
+        "2000000, 17, 1000000, false", // large untrusted EVM return
+        "65526, 2000000, 4000000, true", // exact local serialized payload limit (10 framing bytes)
+        "65527, 2000000, 4000000, false", // framing takes this return over the local cap
+        "65537, 2000000, 4000000, false", // destination cannot override the local cap
+        "17, 1000, 65559, true", // exact serialized destination sync budget after proof overhead
+        "18, 1000, 65559, false", // within payload limit, but exceeds destination sync budget
+        "17, 0, 1000000, true" // destination advertises no payload limit, so the local cap applies
+    })
+    void boundsApplicationReply(
+            final int returnSize, final int peerMaxPayload, final long peerMaxSync, final boolean fits) {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .peerThrottles(defaultTestThrottles()
+                        .copyBuilder()
+                        .maxMessagePayloadBytes(peerMaxPayload)
+                        .maxSyncBytes(peerMaxSync)
+                        .build())
+                .build());
+        setupHandleContext(validSingleDataBundle(), true);
+        putConnector();
+        final var returnData = new byte[returnSize];
+        returnData[returnSize - 1] = 42;
+        given(dispatchResult.getEvmCallResult()).willReturn(abiEncodeBytes(returnData));
+
+        subject.handle(handleContext);
+
+        final var queued = messageQueueStore.getMessage(CHANNEL_ID, 1);
+        final var reply = queued.payloadOrThrow().messageReplyOrThrow();
+        assertThat(reply.messageId()).isEqualTo(1);
+        assertThat(reply.status())
+                .isEqualTo(fits ? ClprMessageReplyStatus.SUCCESS : ClprMessageReplyStatus.APPLICATION_ERROR);
+        assertThat(reply.messageReplyData()).isEqualTo(fits ? Bytes.wrap(returnData) : Bytes.EMPTY);
+        assertThat(queued.runningHashAfterProcessing())
+                .isEqualTo(ClprHashUtils.computeRunningHash(ZERO_HASH, queued.payloadOrThrow()));
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "1,17,SUCCESS,0,true",
+        "1,17,SUCCESS,-1,false",
+        "127,127,SUCCESS,0,true",
+        "128,128,SUCCESS,0,true",
+        "128,128,SUCCESS,-1,false",
+        "16384,16384,SUCCESS,0,true",
+        "72057594037927936,17,SUCCESS,0,true",
+        "72057594037927936,17,SUCCESS,-1,false",
+        "1,17,CONTRACT_REVERT_EXECUTED,0,true",
+        "1,17,CONTRACT_REVERT_EXECUTED,-1,false",
+        "128,128,CONTRACT_REVERT_EXECUTED,0,true",
+        "128,128,CONTRACT_REVERT_EXECUTED,-1,false"
+    })
+    void boundsCompleteSerializedReplyAtMetadataBoundaries(
+            final long inboundMessageId,
+            final int returnSize,
+            final ResponseCodeEnum dispatchStatus,
+            final int limitOffset,
+            final boolean fits) {
+        final var expectedStatus = dispatchStatus == ResponseCodeEnum.SUCCESS
+                ? ClprMessageReplyStatus.SUCCESS
+                : ClprMessageReplyStatus.APPLICATION_ERROR;
+        final var returned = new byte[returnSize];
+        final var expectedPayload = ClprMessagePayload.newBuilder()
+                .messageReply(ClprMessageReply.newBuilder()
+                        .messageId(inboundMessageId)
+                        .status(expectedStatus)
+                        .messageReplyData(Bytes.wrap(returned)))
+                .build();
+        final int limit = Math.toIntExact(
+                        ClprMessagePayload.PROTOBUF.toBytes(expectedPayload).length())
+                + limitOffset;
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, inboundMessageId - 1, ZERO_HASH);
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .peerThrottles(defaultTestThrottles().copyBuilder().maxMessagePayloadBytes(limit))
+                .build());
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, inboundMessageId - 1, 0, ZERO_HASH, List.of(dataPayload())),
+                true);
+        putConnector();
+        given(dispatchResult.status()).willReturn(dispatchStatus);
+        given(dispatchResult.getEvmCallResult()).willReturn(abiEncodeBytes(returned));
+
+        subject.handle(handleContext);
+
+        final var payload = messageQueueStore.getMessage(CHANNEL_ID, 1).payloadOrThrow();
+        final var reply = payload.messageReplyOrThrow();
+        assertThat(reply.messageId()).isEqualTo(inboundMessageId);
+        assertThat(reply.status()).isEqualTo(fits ? expectedStatus : ClprMessageReplyStatus.APPLICATION_ERROR);
+        assertThat(reply.messageReplyData()).isEqualTo(fits ? Bytes.wrap(returned) : Bytes.EMPTY);
+        assertThat(ClprMessagePayload.PROTOBUF.toBytes(payload).length()).isLessThanOrEqualTo(limit);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1,5,1000000", "128,6,1000000", "1,0,65541", "1,1024,33792", "1,1024,65536", "1,1024,65541"})
+    void impossibleReplyBudgetQueuesMinimumErrorWithoutApplicationWork(
+            final long inboundMessageId, final int peerPayloadLimit, final long peerSyncLimit) {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, inboundMessageId - 1, ZERO_HASH);
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .peerThrottles(defaultTestThrottles()
+                        .copyBuilder()
+                        .maxMessagePayloadBytes(peerPayloadLimit)
+                        .maxSyncBytes(peerSyncLimit))
+                .build());
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, inboundMessageId - 1, 0, ZERO_HASH, List.of(dataPayload())),
+                true);
+        putConnector();
+
+        subject.handle(handleContext);
+
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+        verify(tokenServiceApi, never()).transferFromTo(any(), any(), anyLong());
+        assertThat(writableMessages.size()).isEqualTo(1);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1).payloadOrThrow())
+                .isEqualTo(replyPayloadWithStatus(inboundMessageId, ClprMessageReplyStatus.APPLICATION_ERROR));
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isEqualTo(inboundMessageId);
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedRunningHash())
+                .isEqualTo(runningHashOver(ZERO_HASH, List.of(dataPayload())));
+    }
+
+    @Test
+    void minimumReplyWarningsAreRateLimitedAcrossBundlesAndResumeWithSuppressedCount() {
+        final var time = mock(Time.class);
+        final var initialTime = Instant.parse("2026-01-01T00:00:00Z");
+        subject = new ClprSubmitBundleHandler(
+                verifierFactory, entityIdFactory, channelLifecycle, new ClprBundleValidator(), time);
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .peerThrottles(defaultTestThrottles().copyBuilder().maxMessagePayloadBytes(1))
+                .build());
+        putConnector();
+        final var captured = new LogCaptor(LogManager.getLogger(ClprSubmitBundleHandler.class));
+        try {
+            final int[] messagesPerBundle = {3, 2, 1, 1};
+            final long[] elapsedSeconds = {0, 0, 59, 60};
+            int totalMessages = 0;
+            for (int bundle = 0; bundle < messagesPerBundle.length; bundle++) {
+                given(time.now()).willReturn(initialTime.plusSeconds(elapsedSeconds[bundle]));
+                final var before = channelStore.getChannel(CHANNEL_ID);
+                final var messages = Collections.nCopies(messagesPerBundle[bundle], dataPayload());
+                setupHandleContext(
+                        buildBundle(
+                                ClprChannelStatus.ACTIVE,
+                                before.receivedMessageId(),
+                                0,
+                                before.receivedRunningHash(),
+                                messages),
+                        true);
+
+                subject.handle(handleContext);
+
+                totalMessages += messages.size();
+                assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId())
+                        .isEqualTo(totalMessages);
+                assertThat(captured.warnLogs()).hasSize(bundle == 3 ? 2 : 1);
+            }
+            assertThat(captured.warnLogs().getFirst())
+                    .contains(
+                            "minimum error reply exceeds conservative allowance",
+                            "minimumReplyBytes=6",
+                            "maxSerializedReplyBytes=1",
+                            "skipping application dispatch")
+                    .doesNotContain("Due to rate limiting");
+            assertThat(captured.warnLogs().getLast()).contains("receivedMsgId=7", "5 times without being reported");
+            assertThat(writableMessages.size()).isEqualTo(totalMessages);
+            for (int id = 1; id <= totalMessages; id++) {
+                assertThat(messageQueueStore.getMessage(CHANNEL_ID, id).payloadOrThrow())
+                        .isEqualTo(replyPayloadWithStatus(id, ClprMessageReplyStatus.APPLICATION_ERROR));
+            }
+            verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+            verify(tokenServiceApi, never()).transferFromTo(any(), any(), anyLong());
+        } finally {
+            captured.stopCapture();
+        }
+    }
+
+    @Test
+    void impossibleReplyBudgetPreservesAckAnchorManifestAndDataProgress() {
+        putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
+        putOutboundSlot(1, replyPayload(1));
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .peerThrottles(defaultTestThrottles().copyBuilder().maxMessagePayloadBytes(1))
+                .build());
+        final var manifest = buildManifest(1, "10.0.0.1");
+        final var content = buildBundleWithManifest(manifest, List.of(dataPayload()));
+        final var bundle = content.copyBuilder()
+                .metadata(content.metadataOrThrow().copyBuilder().receivedMessageId(1))
+                .newTrustAnchor(Bytes.fromHex("01"))
+                .newTrustAnchorId(Bytes.fromHex("02"))
+                .build();
+        setupHandleContext(bundleTxn(bundle), true);
+        putConnector();
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.ackedMessageId()).isEqualTo(1);
+        assertThat(channel.receivedMessageId()).isEqualTo(1);
+        assertThat(channel.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, List.of(dataPayload())));
+        assertThat(channel.trustAnchor()).isEqualTo(bundle.newTrustAnchor());
+        assertThat(channel.trustAnchorId()).isEqualTo(bundle.newTrustAnchorId());
+        assertThat(channel.endpointManifest()).isEqualTo(manifest);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNull();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2).payloadOrThrow())
+                .isEqualTo(replyPayloadWithStatus(1, ClprMessageReplyStatus.APPLICATION_ERROR));
+        assertThat(writableMessages.size()).isEqualTo(1);
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+        verify(tokenServiceApi, never()).transferFromTo(any(), any(), anyLong());
+    }
+
+    @Test
+    void tinyPeerReplyBudgetStillAllowsAckAndStateProgress() {
+        putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
+        putOutboundSlot(1, replyPayload(1));
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .peerThrottles(defaultTestThrottles().copyBuilder().maxMessagePayloadBytes(1))
+                .build());
+        final var content = buildBundleWithManifest(null, List.of());
+        final var updated = content.copyBuilder()
+                .metadata(content.metadataOrThrow().copyBuilder().receivedMessageId(1))
+                .newTrustAnchor(Bytes.fromHex("01"))
+                .newTrustAnchorId(Bytes.fromHex("02"))
+                .build();
+        setupHandleContext(bundleTxn(updated), true);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.ackedMessageId()).isEqualTo(1);
+        assertThat(channel.trustAnchor()).isEqualTo(updated.newTrustAnchor());
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNull();
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void peerCanRaiseAnImpossibleReplyBudgetBeforeDataInTheSameBundle() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .peerThrottles(defaultTestThrottles().copyBuilder().maxMessagePayloadBytes(1))
+                .build());
+        final var repairedThrottles =
+                defaultTestThrottles().copyBuilder().maxMessagePayloadBytes(23).build();
+        final var configUpdate = ClprMessagePayload.newBuilder()
+                .control(ClprControlMessage.newBuilder()
+                        .configUpdate(ClprConfigUpdate.newBuilder()
+                                .configuration(
+                                        createLedgerConfig().copyBuilder().throttles(repairedThrottles))))
+                .build();
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(configUpdate, dataPayload())), true);
+        putConnector();
+        final var returned = new byte[17];
+        given(dispatchResult.getEvmCallResult()).willReturn(abiEncodeBytes(returned));
+
+        subject.handle(handleContext);
+
+        final var payload = messageQueueStore.getMessage(CHANNEL_ID, 1).payloadOrThrow();
+        assertThat(payload.messageReplyOrThrow().status()).isEqualTo(ClprMessageReplyStatus.SUCCESS);
+        assertThat(payload.messageReplyOrThrow().messageId()).isEqualTo(2);
+        assertThat(payload.messageReplyOrThrow().messageReplyData()).isEqualTo(Bytes.wrap(returned));
+        assertThat(ClprMessagePayload.PROTOBUF.toBytes(payload).length()).isEqualTo(23);
+        assertThat(channelStore.getChannel(CHANNEL_ID).peerThrottles()).isEqualTo(repairedThrottles);
+    }
+
+    @Test
+    void configBehindDataRepairsImpossibleReplyBudgetForLaterData() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .peerThrottles(defaultTestThrottles().copyBuilder().maxMessagePayloadBytes(1))
+                .build());
+        final var repairedThrottles =
+                defaultTestThrottles().copyBuilder().maxMessagePayloadBytes(23).build();
+        final var configUpdate = ClprMessagePayload.newBuilder()
+                .control(ClprControlMessage.newBuilder()
+                        .configUpdate(ClprConfigUpdate.newBuilder()
+                                .configuration(
+                                        createLedgerConfig().copyBuilder().throttles(repairedThrottles))))
+                .build();
+        final var messages = List.of(dataPayload(), configUpdate, dataPayload());
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, messages), true);
+        putConnector();
+        final var returned = new byte[17];
+        given(dispatchResult.getEvmCallResult()).willReturn(abiEncodeBytes(returned));
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.receivedMessageId()).isEqualTo(3);
+        assertThat(channel.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, messages));
+        assertThat(channel.peerThrottles()).isEqualTo(repairedThrottles);
+        assertThat(writableMessages.size()).isEqualTo(2);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1).payloadOrThrow())
+                .isEqualTo(replyPayloadWithStatus(1, ClprMessageReplyStatus.APPLICATION_ERROR));
+        final var success = messageQueueStore.getMessage(CHANNEL_ID, 2).payloadOrThrow();
+        assertThat(success.messageReplyOrThrow().messageId()).isEqualTo(3);
+        assertThat(success.messageReplyOrThrow().status()).isEqualTo(ClprMessageReplyStatus.SUCCESS);
+        assertThat(success.messageReplyOrThrow().messageReplyData()).isEqualTo(Bytes.wrap(returned));
+        assertThat(ClprMessagePayload.PROTOBUF.measureRecord(success)).isEqualTo(23);
+        verify(handleContext).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void configWithoutThrottlesPreservesImpossibleReplyBudgetAndLaterConfigProgress() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        final var reducedThrottles =
+                defaultTestThrottles().copyBuilder().maxMessagePayloadBytes(1).build();
+        final var lowered = ClprMessagePayload.newBuilder()
+                .control(ClprControlMessage.newBuilder()
+                        .configUpdate(ClprConfigUpdate.newBuilder()
+                                .configuration(
+                                        createLedgerConfig().copyBuilder().throttles(reducedThrottles))))
+                .build();
+        final var withoutThrottles = ClprMessagePayload.newBuilder()
+                .control(ClprControlMessage.newBuilder()
+                        .configUpdate(ClprConfigUpdate.newBuilder()
+                                .configuration(createLedgerConfig()
+                                        .copyBuilder()
+                                        .throttles((ClprThrottles) null)
+                                        .timestamp(CONFIG_TIMESTAMP
+                                                .copyBuilder()
+                                                .seconds(CONFIG_TIMESTAMP.seconds() + 1)))))
+                .build();
+        final var restored = ClprMessagePayload.newBuilder()
+                .control(ClprControlMessage.newBuilder()
+                        .configUpdate(ClprConfigUpdate.newBuilder()
+                                .configuration(createLedgerConfig()
+                                        .copyBuilder()
+                                        .timestamp(CONFIG_TIMESTAMP
+                                                .copyBuilder()
+                                                .seconds(CONFIG_TIMESTAMP.seconds() + 2)))))
+                .build();
+        // The final budget fits a reply, but the DATA still sees the earlier one-byte cap.
+        // A configuration without throttles must not reset that cap to the local fallback.
+        setupHandleContext(
+                buildBundle(
+                        ClprChannelStatus.ACTIVE,
+                        0,
+                        0,
+                        ZERO_HASH,
+                        List.of(lowered, withoutThrottles, dataPayload(), restored)),
+                true);
+
+        subject.handle(handleContext);
+
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+        assertThat(writableMessages.size()).isEqualTo(1);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1).payloadOrThrow())
+                .isEqualTo(replyPayloadWithStatus(3, ClprMessageReplyStatus.CONNECTOR_NOT_FOUND));
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isEqualTo(4);
+        assertThat(channelStore.getChannel(CHANNEL_ID).peerThrottles())
+                .isEqualTo(createLedgerConfig().throttles());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 9})
+    void earlierReplyHonorsFirstPeerAdvertisementLaterInBundle(final int peerPayloadLimit) {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        final var reducedThrottles = defaultTestThrottles()
+                .copyBuilder()
+                .maxMessagePayloadBytes(peerPayloadLimit)
+                .build();
+        final var configUpdate = ClprMessagePayload.newBuilder()
+                .control(ClprControlMessage.newBuilder()
+                        .configUpdate(ClprConfigUpdate.newBuilder()
+                                .configuration(createLedgerConfig()
+                                        .copyBuilder()
+                                        .throttles(reducedThrottles)
+                                        .build())
+                                .build())
+                        .build())
+                .build();
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(dataPayload(), configUpdate)), true);
+        putConnector();
+        lenient().when(dispatchResult.getEvmCallResult()).thenReturn(abiEncodeBytes(new byte[4]));
+
+        subject.handle(handleContext);
+
+        final var reply =
+                messageQueueStore.getMessage(CHANNEL_ID, 1).payloadOrThrow().messageReplyOrThrow();
+        assertThat(reply.status()).isEqualTo(ClprMessageReplyStatus.APPLICATION_ERROR);
+        assertThat(reply.messageReplyData()).isEqualTo(Bytes.EMPTY);
+        assertThat(channelStore.getChannel(CHANNEL_ID).peerThrottles()).isEqualTo(reducedThrottles);
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isEqualTo(2);
+        verify(handleContext, times(peerPayloadLimit == 1 ? 0 : 1)).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void replyUsesLastPeerLimitWhenBundleCarriesSeveralConfigUpdates() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        final var reducedThrottles =
+                defaultTestThrottles().copyBuilder().maxMessagePayloadBytes(9).build();
+        final var lowered = ClprMessagePayload.newBuilder()
+                .control(ClprControlMessage.newBuilder()
+                        .configUpdate(ClprConfigUpdate.newBuilder()
+                                .configuration(createLedgerConfig()
+                                        .copyBuilder()
+                                        .throttles(reducedThrottles)
+                                        .build())
+                                .build())
+                        .build())
+                .build();
+        final var restoredConfig = createLedgerConfig()
+                .copyBuilder()
+                .timestamp(CONFIG_TIMESTAMP
+                        .copyBuilder()
+                        .seconds(CONFIG_TIMESTAMP.seconds() + 1)
+                        .build())
+                .build();
+        final var restored = ClprMessagePayload.newBuilder()
+                .control(ClprControlMessage.newBuilder()
+                        .configUpdate(ClprConfigUpdate.newBuilder()
+                                .configuration(restoredConfig)
+                                .build())
+                        .build())
+                .build();
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(dataPayload(), lowered, restored)),
+                true);
+        putConnector();
+        final var returned = new byte[] {1, 2, 3, 4};
+        given(dispatchResult.getEvmCallResult()).willReturn(abiEncodeBytes(returned));
+
+        subject.handle(handleContext);
+
+        final var reply =
+                messageQueueStore.getMessage(CHANNEL_ID, 1).payloadOrThrow().messageReplyOrThrow();
+        assertThat(reply.status()).isEqualTo(ClprMessageReplyStatus.SUCCESS);
+        assertThat(reply.messageReplyData()).isEqualTo(Bytes.wrap(returned));
+        assertThat(channelStore.getChannel(CHANNEL_ID).peerThrottles()).isEqualTo(restoredConfig.throttles());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 9})
+    void acceptedReplyHonorsFirstPeerAdvertisementInDeferredTail(final int peerPayloadLimit) {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        final var reducedThrottles = defaultTestThrottles()
+                .copyBuilder()
+                .maxMessagePayloadBytes(peerPayloadLimit)
+                .build();
+        final var configUpdate = ClprMessagePayload.newBuilder()
+                .control(ClprControlMessage.newBuilder()
+                        .configUpdate(ClprConfigUpdate.newBuilder()
+                                .configuration(createLedgerConfig()
+                                        .copyBuilder()
+                                        .throttles(reducedThrottles)
+                                        .build())
+                                .build())
+                        .build())
+                .build();
+        // With max_queue_depth 1, only the first DATA has reply capacity; the second DATA and the
+        // configuration update are deferred, but the reply is proved after the peer's update applies.
+        setupHandleContext(
+                buildBundle(
+                        ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(dataPayload(), dataPayload(), configUpdate)),
+                true);
+        setQueueDepth(1);
+        putConnector();
+        lenient().when(dispatchResult.getEvmCallResult()).thenReturn(abiEncodeBytes(new byte[4]));
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.receivedMessageId()).isEqualTo(1);
+        assertThat(channel.peerThrottles()).isNull();
+        final var reply =
+                messageQueueStore.getMessage(CHANNEL_ID, 1).payloadOrThrow().messageReplyOrThrow();
+        assertThat(reply.status()).isEqualTo(ClprMessageReplyStatus.APPLICATION_ERROR);
+        assertThat(reply.messageReplyData()).isEqualTo(Bytes.EMPTY);
+        verify(handleContext, times(peerPayloadLimit == 1 ? 0 : 1)).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void fullOrdinaryQueueCanSendRepliesAndDefersConfigurationUpdate() {
+        putChannelWithConfigTimestamp(ClprChannelStatus.ACTIVE, 3, 0, 0, ZERO_HASH, ZERO_TIMESTAMP);
+        putOutboundDataMessage(1);
+        putOutboundDataMessage(2);
+        final var inbound = List.of(dataPayload(), dataPayload());
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, inbound), true);
+        setQueueDepth(2);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.nextMessageId()).isEqualTo(5);
+        assertThat(channel.lastConfigTimestamp()).isEqualTo(ZERO_TIMESTAMP);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 3).payloadOrThrow().hasMessageReply())
+                .isTrue();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 4).payloadOrThrow().hasMessageReply())
+                .isTrue();
+    }
+
+    @Test
+    void acceptsFittingPrefixAndDispatchesDeferredDataOnRetry() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        putConnector();
+        final var inbound = List.of(dataPayload(), dataPayload(), dataPayload());
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, inbound), true);
+        setQueueDepth(2);
+
+        subject.handle(handleContext);
+
+        final var afterPrefix = channelStore.getChannel(CHANNEL_ID);
+        assertThat(afterPrefix.receivedMessageId()).isEqualTo(2);
+        assertThat(afterPrefix.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, inbound.subList(0, 2)));
+        assertThat(afterPrefix.nextMessageId()).isEqualTo(3);
+        verify(handleContext, times(2)).dispatch(any(DispatchOptions.class));
+
+        // The peer can prove the original messages again with a fresh ACK. Only the unseen third DATA is dispatched.
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, inbound), true);
+        setQueueDepth(2);
+        subject.handle(handleContext);
+
+        final var afterRetry = channelStore.getChannel(CHANNEL_ID);
+        assertThat(afterRetry.receivedMessageId()).isEqualTo(3);
+        assertThat(afterRetry.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, inbound));
+        assertThat(afterRetry.ackedMessageId()).isEqualTo(2);
+        assertThat(writableMessages.size()).isEqualTo(1);
+        assertThat(messageQueueStore
+                        .getMessage(CHANNEL_ID, 3)
+                        .payloadOrThrow()
+                        .messageReplyOrThrow()
+                        .messageId())
+                .isEqualTo(3);
+        verify(handleContext, times(3)).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void fullQueueCommitsAnchorAndManifestWithoutAcceptingData() {
+        putChannel(ClprChannelStatus.ACTIVE, 5, 0, Bytes.EMPTY);
+        for (int id = 1; id <= 4; id++) {
+            putOutboundSlot(id, replyPayload(id));
+        }
+        final var manifest = buildManifest(1, "10.0.0.1");
+        final var bundle = buildBundleWithManifest(manifest, List.of(dataPayload()))
+                .copyBuilder()
+                .newTrustAnchor(Bytes.wrap(new byte[] {1}))
+                .newTrustAnchorId(Bytes.wrap(new byte[] {2}))
+                .build();
+        setupHandleContext(bundleTxn(bundle), true);
+        setQueueDepth(2);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.trustAnchor()).isEqualTo(bundle.newTrustAnchor());
+        assertThat(channel.trustAnchorId()).isEqualTo(bundle.newTrustAnchorId());
+        assertThat(channel.endpointManifest()).isEqualTo(manifest);
+        assertThat(channel.receivedMessageId()).isZero();
+        assertThat(channel.receivedRunningHash()).isEqualTo(Bytes.EMPTY);
+        assertThat(channel.nextMessageId()).isEqualTo(5);
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void queueAboveReducedLimitAcceptsOneWayAckWithoutData() {
+        putChannel(ClprChannelStatus.ACTIVE, 6, 0, ZERO_HASH);
+        for (int id = 1; id <= 5; id++) {
+            putOutboundSlot(id, replyPayload(id));
+        }
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(dataPayload())), true);
+        setQueueDepth(2);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.ackedMessageId()).isEqualTo(1);
+        assertThat(channel.receivedMessageId()).isZero();
+        assertThat(channel.nextMessageId()).isEqualTo(6);
+        assertThat(writableMessages.size()).isEqualTo(4);
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void rejectsDataBeforeDispatchWhenReplyCapacityIsExhausted() {
+        putChannel(ClprChannelStatus.ACTIVE, 5, 0, ZERO_HASH);
+        for (int id = 1; id <= 4; id++) {
+            putOutboundSlot(id, replyPayload(id));
+        }
+        final var originalChannel = channelStore.getChannel(CHANNEL_ID);
+        setupHandleContext(validSingleDataBundle(), true);
+        setQueueDepth(2);
+        putConnector();
+
+        assertThatThrownBy(() -> subject.handle(handleContext)).has(responseCode(CLPR_QUEUE_FULL));
+
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+        verify(tokenServiceApi, never()).transferFromTo(any(), any(), anyLong());
+        assertThat(channelStore.getChannel(CHANNEL_ID)).isEqualTo(originalChannel);
+        assertThat(writableMessages.size()).isEqualTo(4L);
+    }
+
+    @Test
+    void fullReplyQueueCanUseSpaceFreedByAckInSameBundle() {
+        putChannel(ClprChannelStatus.ACTIVE, 5, 0, ZERO_HASH);
+        for (int id = 1; id <= 4; id++) {
+            putOutboundSlot(id, replyPayload(id));
+        }
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(dataPayload())), true);
+        setQueueDepth(2);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.ackedMessageId()).isEqualTo(1);
+        assertThat(channel.nextMessageId()).isEqualTo(6);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNull();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 5).payloadOrThrow().hasMessageReply())
+                .isTrue();
+        assertThat(writableMessages.size()).isEqualTo(4L);
+    }
+
+    @Test
+    void replyToUnacknowledgedOneWaySlotDoesNotRemoveIt() {
+        putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
+        putOutboundSlot(1, replyPayload(9));
+        final var queued = messageQueueStore.getMessage(CHANNEL_ID, 1);
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(replyPayload(1))), true);
+
+        subject.handle(handleContext);
+
+        assertThat(channelStore.getChannel(CHANNEL_ID).ackedMessageId()).isZero();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isEqualTo(queued);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1", "2", "3", "4", "5", "6", "7"})
+    void expandOnlyQueueLimitDrainsPeerDataAheadOfReplies(final int bundleSize) {
+        // A keeps its advertised credit of 5 even after its growth ceiling falls to 2.
+        // B legitimately queues three DATA ahead of replies R1..R4.
+        putChannelWithConfigTimestamp(ClprChannelStatus.ACTIVE, 5, 0, 0, ZERO_HASH, ZERO_TIMESTAMP);
+        for (int id = 1; id <= 4; id++) {
+            putOutboundDataMessage(id);
+        }
+        final var currentConfig = createLedgerConfig()
+                .copyBuilder()
+                .throttles(defaultTestThrottles().copyBuilder().maxQueueDepth(5))
+                .build();
+        final var peerMessages = List.of(
+                dataPayload(),
+                dataPayload(),
+                dataPayload(),
+                replyPayload(1),
+                replyPayload(2),
+                replyPayload(3),
+                replyPayload(4));
+        final var lowerCeiling = HederaTestConfigBuilder.create()
+                .withValue("clpr.maxQueueDepthCeiling", 2)
+                .getOrCreateConfig();
+        int received = 0;
+        while (received < peerMessages.size()) {
+            final var channel = channelStore.getChannel(CHANNEL_ID);
+            final int end = Math.min(received + bundleSize, peerMessages.size());
+            setupHandleContext(
+                    buildBundle(
+                            ClprChannelStatus.ACTIVE,
+                            received,
+                            4,
+                            channel.receivedRunningHash(),
+                            peerMessages.subList(received, end)),
+                    true);
+            given(configStore.getConfiguration()).willReturn(currentConfig);
+            given(handleContext.configuration()).willReturn(lowerCeiling);
+
+            subject.handle(handleContext);
+
+            final var updated = channelStore.getChannel(CHANNEL_ID);
+            assertThat(updated.receivedMessageId()).isEqualTo(end);
+            assertThat(updated.nextMessageId() - updated.ackedMessageId() - 1).isLessThanOrEqualTo(10);
+            assertThat(updated.lastConfigTimestamp()).isEqualTo(CONFIG_TIMESTAMP);
+            received = end;
+        }
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.ackedMessageId()).isEqualTo(4);
+        assertThat(channel.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, peerMessages));
+        final var advertised = messageQueueStore
+                .getMessage(CHANNEL_ID, 5)
+                .payloadOrThrow()
+                .controlOrThrow()
+                .configUpdateOrThrow()
+                .configurationOrThrow();
+        assertThat(advertised.throttlesOrThrow().maxQueueDepth()).isEqualTo(5);
+        assertThat(advertised).isEqualTo(currentConfig);
+
+        // B can now receive and ACK A's config and replies, so both queues drain.
+        setupHandleContext(
+                buildBundle(
+                        ClprChannelStatus.ACTIVE,
+                        received,
+                        channel.nextMessageId() - 1,
+                        channel.receivedRunningHash(),
+                        List.of()),
+                true);
+        given(configStore.getConfiguration()).willReturn(currentConfig);
+        given(handleContext.configuration()).willReturn(lowerCeiling);
+        subject.handle(handleContext);
+        assertThat(writableMessages.size()).isZero();
+    }
+
+    @Test
+    void replyCreditRemainsFiniteForPeerExceedingItsAdvertisedCredit() {
+        putChannelWithConfigTimestamp(ClprChannelStatus.ACTIVE, 5, 0, 0, ZERO_HASH, ZERO_TIMESTAMP);
+        for (int id = 1; id <= 4; id++) {
+            putOutboundDataMessage(id);
+        }
+        setupHandleContext(
+                buildBundle(
+                        ClprChannelStatus.ACTIVE,
+                        0,
+                        4,
+                        ZERO_HASH,
+                        List.of(
+                                dataPayload(),
+                                dataPayload(),
+                                dataPayload(),
+                                dataPayload(),
+                                dataPayload(),
+                                dataPayload())),
+                true);
+        given(configStore.getConfiguration())
+                .willReturn(createLedgerConfig()
+                        .copyBuilder()
+                        .throttles(defaultTestThrottles().copyBuilder().maxQueueDepth(5))
+                        .build());
+
+        subject.handle(handleContext);
+
+        final var updated = channelStore.getChannel(CHANNEL_ID);
+        assertThat(updated.receivedMessageId()).isEqualTo(5);
+        assertThat(updated.nextMessageId() - updated.ackedMessageId() - 1).isEqualTo(10);
+        assertThat(writableMessages.size()).isEqualTo(10);
+    }
+
+    @Test
+    void queueAboveTwiceReducedLimitStillAcceptsOneWayAck() {
+        // Five outstanding slots after the ACK exceed the reduced total capacity of four.
+        putChannel(ClprChannelStatus.ACTIVE, 7, 0, ZERO_HASH);
+        for (int id = 1; id <= 6; id++) {
+            putOutboundSlot(id, replyPayload(id));
+        }
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(dataPayload())), true);
+        setQueueDepth(2);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.ackedMessageId()).isEqualTo(1);
+        assertThat(channel.receivedMessageId()).isZero();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNull();
+        assertThat(writableMessages.size()).isEqualTo(5);
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void deferredReplyKeepsOneWaySlotsPastTheAcceptedAck() {
+        putChannel(ClprChannelStatus.ACTIVE, 3, 0, ZERO_HASH);
+        putOutboundDataMessage(1);
+        putOutboundSlot(2, replyPayload(9));
+        putConnector();
+        // The peer has received both slots, but its reply to DATA 1 is deferred behind a third DATA.
+        setupHandleContext(
+                buildBundle(
+                        ClprChannelStatus.ACTIVE,
+                        0,
+                        2,
+                        ZERO_HASH,
+                        List.of(dataPayload(), dataPayload(), dataPayload(), replyPayload(1))),
+                true);
+        setQueueDepth(2);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.receivedMessageId()).isEqualTo(2);
+        assertThat(channel.ackedMessageId()).isZero();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNotNull();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNotNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"125,2", "126,1"})
+    void emptyErrorReplyBudgetUsesEachInboundMessageId(final long receivedBefore, final int dispatched) {
+        // A six-byte budget fits an empty APPLICATION_ERROR reply for ids below 128, but not for id 128.
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, receivedBefore, ZERO_HASH);
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .peerThrottles(defaultTestThrottles().copyBuilder().maxSyncBytes(65_536L + 6))
+                .build());
+        setupHandleContext(
+                buildBundle(
+                        ClprChannelStatus.ACTIVE, receivedBefore, 0, ZERO_HASH, List.of(dataPayload(), dataPayload())),
+                true);
+        putConnector();
+        given(dispatchResult.getEvmCallResult()).willReturn(abiEncodeBytes(new byte[0]));
+
+        subject.handle(handleContext);
+
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isEqualTo(receivedBefore + 2);
+        assertThat(writableMessages.size()).isEqualTo(2);
+        verify(handleContext, times(dispatched)).dispatch(any(DispatchOptions.class));
+        for (int slot = 1; slot <= 2; slot++) {
+            assertThat(messageQueueStore.getMessage(CHANNEL_ID, slot).payloadOrThrow())
+                    .isEqualTo(replyPayloadWithStatus(
+                            receivedBefore + slot,
+                            slot <= dispatched
+                                    ? ClprMessageReplyStatus.SUCCESS
+                                    : ClprMessageReplyStatus.APPLICATION_ERROR));
+        }
+    }
+
+    @Test
+    void incomingReplyIsBoundedByLocalLimitNotPeerLimit() {
+        putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
+        putOutboundDataMessage(1);
+        putConnectorWithStake(100_000_000L, 0);
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .peerThrottles(defaultTestThrottles().copyBuilder().maxMessagePayloadBytes(3))
+                .build());
+        final var reply = ClprMessagePayload.newBuilder()
+                .messageReply(ClprMessageReply.newBuilder()
+                        .messageId(1)
+                        .status(ClprMessageReplyStatus.SUCCESS)
+                        .messageReplyData(Bytes.wrap(new byte[] {1, 2, 3, 4})))
+                .build();
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(reply)), true);
+
+        subject.handle(handleContext);
+
+        final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(handleContext).dispatch(captor.capture());
+        final var calldata = captor.getValue().body().contractCallOrThrow().functionParameters();
+        assertThat(calldata.getByte(4 + 3 * 32 - 1)).isEqualTo((byte) ClprMessageReplyStatus.SUCCESS.protoOrdinal());
+        assertThat(calldata.getByte(4 + 5 * 32 - 1)).isEqualTo((byte) 4);
+    }
+
+    private void setQueueDepth(final int maxQueueDepth) {
+        given(configStore.getConfiguration())
+                .willReturn(createLedgerConfig()
+                        .copyBuilder()
+                        .throttles(defaultTestThrottles()
+                                .copyBuilder()
+                                .maxQueueDepth(maxQueueDepth)
+                                .build())
+                        .build());
+    }
+
     @Test
     @DisplayName("failed dispatch captures revert data in response")
     void failedDispatchCapturesRevertData() {
@@ -719,8 +1617,8 @@ class ClprSubmitBundleHandlerTest {
     }
 
     @Test
-    @DisplayName("null EVM result defaults to empty response data")
-    void nullEvmResultDefaultsToEmpty() {
+    @DisplayName("null successful EVM result rolls back before reporting application failure")
+    void nullSuccessfulEvmResultRollsBack() {
         putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
         final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(dataPayload()));
         setupHandleContext(bundle, true);
@@ -732,8 +1630,11 @@ class ClprSubmitBundleHandlerTest {
 
         final var response = messageQueueStore.getMessage(CHANNEL_ID, 0);
         assertThat(response).isNotNull();
-        assertThat(response.payload().messageReplyOrThrow().status()).isEqualTo(ClprMessageReplyStatus.SUCCESS);
+        assertThat(response.payload().messageReplyOrThrow().status())
+                .isEqualTo(ClprMessageReplyStatus.APPLICATION_ERROR);
         assertThat(response.payload().messageReplyOrThrow().messageReplyData()).isEqualTo(Bytes.EMPTY);
+        verify(applicationStack).rollbackPreservingThrottleUsage();
+        verify(applicationStack, never()).commit();
     }
 
     @Test
@@ -754,6 +1655,232 @@ class ClprSubmitBundleHandlerTest {
         assertThat(response.payload().messageReplyOrThrow().status())
                 .isEqualTo(ClprMessageReplyStatus.APPLICATION_ERROR);
         assertThat(response.payload().messageReplyOrThrow().messageReplyData()).isEqualTo(Bytes.EMPTY);
+        verify(applicationStack).rollback();
+        verify(applicationStack, never()).commit();
+    }
+
+    @Test
+    void validAbiEmptyResponseCommitsSuccessfulApplication() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(dataPayload())), true);
+        putConnector();
+        given(dispatchResult.getEvmCallResult()).willReturn(abiEncodeBytes(new byte[0]));
+
+        subject.handle(handleContext);
+
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1).payloadOrThrow()).isEqualTo(replyPayload(1));
+        verify(applicationStack).createSavepoint();
+        verify(applicationStack).commit();
+        verify(applicationStack, never()).rollbackPreservingThrottleUsage();
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "oversized",
+                "malformed",
+                "truncated",
+                "missing",
+                "unalignedOffset",
+                "gapBeforeTail",
+                "trailingWord"
+            })
+    void invalidSuccessfulResponseRollsBackBeforeSettlingExecutedGas(final String kind) {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .peerThrottles(defaultTestThrottles().copyBuilder().maxMessagePayloadBytes(128))
+                .build());
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(dataPayload())), true);
+        putConnector();
+        pricedGasContext();
+        final var result = switch (kind) {
+            case "oversized" -> abiEncodeBytes(new byte[256]);
+            case "malformed" -> Bytes.fromHex("ff");
+            case "truncated" -> Bytes.wrap(new byte[32]);
+            case "unalignedOffset", "gapBeforeTail" -> {
+                final int offset = kind.equals("unalignedOffset") ? 33 : 64;
+                final byte[] encoded = new byte[offset + 32];
+                encoded[31] = (byte) offset;
+                yield Bytes.wrap(encoded);
+            }
+            case "trailingWord" -> abiEncodeBytes(new byte[0]).append(Bytes.wrap(new byte[32]));
+            default -> Bytes.EMPTY;
+        };
+        given(dispatchResult.getEvmCallResult()).willReturn(result);
+
+        subject.handle(handleContext);
+
+        final var order = inOrder(tokenServiceApi, applicationStack, handleContext, dispatchResult);
+        order.verify(tokenServiceApi).transferFromTo(CONNECTOR_CONTRACT_ACCOUNT, PAYER_ID, WORST_CASE_CHARGE + 800);
+        order.verify(applicationStack).createSavepoint();
+        order.verify(handleContext).dispatch(any(DispatchOptions.class));
+        order.verify(applicationStack).rollbackPreservingThrottleUsage();
+        // The 100 gas reported during dispatch is still billed after rollback: 800 reserved, 600 returned.
+        order.verify(tokenServiceApi).transferFromTo(PAYER_ID, CONNECTOR_CONTRACT_ACCOUNT, 600L);
+        verify(applicationStack, never()).commit();
+        verify(handleContext).refundHandlerCharge(PAYER_ID, 1800L);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1).payloadOrThrow())
+                .isEqualTo(replyPayloadWithStatus(1, ClprMessageReplyStatus.APPLICATION_ERROR));
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isEqualTo(1);
+    }
+
+    @Nested
+    @DisplayName("reply size limit")
+    class ReplySizeLimit {
+
+        private static final int PEER_MAX_PAYLOAD_BYTES = 8;
+        // The channel starts with receivedMessageId 0, so the bundle's single data message has id 1
+        private static final long INBOUND_DATA_MESSAGE_ID = 1L;
+
+        @ParameterizedTest
+        @ValueSource(strings = {"SUCCESS", "CONTRACT_REVERT_EXECUTED"})
+        @DisplayName(
+                "given a reply over the peer's payload limit, then it is enqueued as APPLICATION_ERROR with no data")
+        void givenReplyOverPeerLimit_thenEnqueuedAsApplicationErrorWithNoData(final ResponseCodeEnum dispatchStatus) {
+            givenChannelWithPeerPayloadLimit(PEER_MAX_PAYLOAD_BYTES);
+            setupHandleContext(validSingleDataBundle(), true);
+            putConnector();
+            given(dispatchResult.status()).willReturn(dispatchStatus);
+            given(dispatchResult.getEvmCallResult()).willReturn(abiEncodeBytes(new byte[PEER_MAX_PAYLOAD_BYTES + 1]));
+
+            subject.handle(handleContext);
+
+            assertApplicationErrorResponse();
+        }
+
+        @Test
+        @DisplayName("given no peer throttles, when the reply exceeds the local payload limit, "
+                + "then it is enqueued as APPLICATION_ERROR with no data")
+        void givenNoPeerThrottles_whenReplyExceedsLocalLimit_thenEnqueuedAsApplicationErrorWithNoData() {
+            // Smallest local limit that still accepts the inbound data message, which is measured serialized
+            final int localMaxPayloadBytes = ClprMessagePayload.PROTOBUF.measureRecord(dataPayload());
+            putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
+            setupHandleContext(validSingleDataBundle(), true, 100, localMaxPayloadBytes, 1_048_576L);
+            putConnector();
+            given(dispatchResult.getEvmCallResult()).willReturn(abiEncodeBytes(new byte[localMaxPayloadBytes + 1]));
+
+            subject.handle(handleContext);
+
+            assertApplicationErrorResponse();
+        }
+
+        @Test
+        void legacyLedgerLimitsCannotQueueAnUnsendableReply() {
+            givenChannelWithPeerPayloadLimit(1_048_576);
+            setupHandleContext(validSingleDataBundle(), true, 100, 1_048_576, 8_388_608L);
+            putConnector();
+            given(dispatchResult.getEvmCallResult()).willReturn(abiEncodeBytes(new byte[65_536]));
+            subject.handle(handleContext);
+            assertApplicationErrorResponse();
+        }
+
+        @ParameterizedTest
+        @CsvSource({"64,0", "64,1", "32768,0", "32768,1"})
+        void reducedCalldataLimitBoundsTheSerializedApplicationReply(final int anchorSize, final int extraByte) {
+            givenChannelWithPeerPayloadLimit(65_536);
+            final var channel = channelStore
+                    .getChannel(CHANNEL_ID)
+                    .copyBuilder()
+                    .trustAnchor(Bytes.wrap(new byte[anchorSize]))
+                    .build();
+            channelStore.put(channel);
+            setupHandleContext(validSingleDataBundle(), true, 100, 65_536, 1_048_576L);
+            given(handleContext.configuration())
+                    .willReturn(HederaTestConfigBuilder.create()
+                            .withValue("clpr.enabled", true)
+                            .withValue("jumboTransactions.ethereumMaxCallDataSize", 64 * 1024)
+                            .getOrCreateConfig());
+            putConnector();
+            final int budget = anchorSize == 64 ? 22 * 1024 : (62 - 23) * 1024 - channel.protobufSize();
+            final int overhead = serializedReplySize(Bytes.wrap(new byte[budget])) - budget;
+            final var replyData = Bytes.wrap(new byte[budget - overhead + extraByte]);
+            assertThat(serializedReplySize(replyData)).isEqualTo(budget + extraByte);
+            given(dispatchResult.getEvmCallResult()).willReturn(abiEncodeBytes(replyData.toByteArray()));
+
+            subject.handle(handleContext);
+
+            if (extraByte == 0) {
+                final var reply =
+                        messageQueueStore.getMessage(CHANNEL_ID, 0).payload().messageReplyOrThrow();
+                assertThat(reply.status()).isEqualTo(ClprMessageReplyStatus.SUCCESS);
+                assertThat(reply.messageReplyData()).isEqualTo(replyData);
+                verify(applicationStack).commit();
+            } else {
+                assertApplicationErrorResponse();
+                verify(applicationStack).rollbackPreservingThrottleUsage();
+            }
+        }
+
+        @Test
+        @DisplayName("given a reply with size of the peer's payload limit then enqueue with SUCCESS")
+        void givenReplySerializedAtPeerLimit_thenEnqueuedWithSuccessAndData() {
+            final var replyData = Bytes.wrap(new byte[] {1, 2, 3, 4, 5, 6, 7, 8});
+            givenChannelWithPeerPayloadLimit(serializedReplySize(replyData));
+            setupHandleContext(validSingleDataBundle(), true);
+            putConnector();
+            given(dispatchResult.getEvmCallResult()).willReturn(abiEncodeBytes(replyData.toByteArray()));
+
+            subject.handle(handleContext);
+
+            final var reply = messageQueueStore.getMessage(CHANNEL_ID, 0);
+            assertThat(reply).isNotNull();
+            assertThat(reply.payload().messageReplyOrThrow().status()).isEqualTo(ClprMessageReplyStatus.SUCCESS);
+            assertThat(reply.payload().messageReplyOrThrow().messageReplyData()).isEqualTo(replyData);
+        }
+
+        @Test
+        @DisplayName(
+                "given reply fits the peer's payload limit but framing exceeds it, then it enqueue as APPLICATION_ERROR")
+        void givenReplyDataAtPeerLimit_whenFramingExceedsIt_thenEnqueuedAsApplicationErrorWithNoData() {
+            givenChannelWithPeerPayloadLimit(PEER_MAX_PAYLOAD_BYTES);
+            setupHandleContext(validSingleDataBundle(), true);
+            putConnector();
+            given(dispatchResult.getEvmCallResult()).willReturn(abiEncodeBytes(new byte[PEER_MAX_PAYLOAD_BYTES]));
+
+            subject.handle(handleContext);
+
+            assertApplicationErrorResponse();
+        }
+
+        /**
+         * Serialized size of the SUCCESS reply the handler builds for the bundle's single data message.
+         */
+        private int serializedReplySize(@NonNull final Bytes replyData) {
+            return ClprMessagePayload.PROTOBUF.measureRecord(ClprMessagePayload.newBuilder()
+                    .messageReply(ClprMessageReply.newBuilder()
+                            .messageId(INBOUND_DATA_MESSAGE_ID)
+                            .status(ClprMessageReplyStatus.SUCCESS)
+                            .messageReplyData(replyData)
+                            .build())
+                    .build());
+        }
+
+        private void givenChannelWithPeerPayloadLimit(final int peerMaxPayloadBytes) {
+            putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
+            channelStore.put(channelStore
+                    .getChannel(CHANNEL_ID)
+                    .copyBuilder()
+                    .peerThrottles(peerThrottlesWithPayloadLimit(peerMaxPayloadBytes))
+                    .build());
+        }
+
+        private ClprThrottles peerThrottlesWithPayloadLimit(final int peerMaxPayloadBytes) {
+            return defaultTestThrottles()
+                    .copyBuilder()
+                    .maxMessagePayloadBytes(peerMaxPayloadBytes)
+                    .build();
+        }
+
+        private void assertApplicationErrorResponse() {
+            final var reply = messageQueueStore.getMessage(CHANNEL_ID, 0);
+            assertThat(reply).isNotNull();
+            assertThat(reply.payload()).isNotNull();
+            assertThat(reply.payload().messageReplyOrThrow().status())
+                    .isEqualTo(ClprMessageReplyStatus.APPLICATION_ERROR);
+            assertThat(reply.payload().messageReplyOrThrow().messageReplyData()).isEqualTo(Bytes.EMPTY);
+        }
     }
 
     @Test
@@ -786,6 +1913,27 @@ class ClprSubmitBundleHandlerTest {
         verify(tokenServiceApi).transferFromTo(CONNECTOR_CONTRACT_ACCOUNT, PAYER_ID, WORST_CASE_CHARGE);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void minimumReplyPreservesConnectorFault(final boolean missing) {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .peerThrottles(defaultTestThrottles().copyBuilder().maxMessagePayloadBytes(1))
+                .build());
+        setupHandleContext(validSingleDataBundle(), true);
+        if (!missing) putConnectorWithStakeAndBalance(100_000_000L, 0, 0L);
+        subject.handle(handleContext);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1).payloadOrThrow())
+                .isEqualTo(replyPayloadWithStatus(
+                        1,
+                        missing
+                                ? ClprMessageReplyStatus.CONNECTOR_NOT_FOUND
+                                : ClprMessageReplyStatus.CONNECTOR_UNDERFUNDED));
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+    }
+
     @Test
     @DisplayName("connector underfunded when balance insufficient — no dispatch, slashing triggered")
     void connectorUnderfundedWhenBalanceInsufficient() {
@@ -804,6 +1952,177 @@ class ClprSubmitBundleHandlerTest {
         assertThat(response).isNotNull();
         assertThat(response.payload().messageReplyOrThrow().status())
                 .isEqualTo(ClprMessageReplyStatus.CONNECTOR_UNDERFUNDED);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, SUCCESS", "true, SUCCESS", "false, CONTRACT_REVERT_EXECUTED", "true, CONTRACT_REVERT_EXECUTED"})
+    void dataAndResponseExecutionPayActualNetworkGas(final boolean response, final ResponseCodeEnum status) {
+        putChannel(ClprChannelStatus.ACTIVE, response ? 2 : 0, 0, ZERO_HASH);
+        if (response) putOutboundDataMessage(1);
+        final var messages = response ? List.of(replyPayload(1)) : List.of(dataPayload());
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, response ? 1 : 0, ZERO_HASH, messages), true);
+        putConnector();
+        pricedGasContext();
+        // Response delivery is best-effort and consumes its gas report without inspecting status.
+        lenient().when(dispatchResult.status()).thenReturn(status);
+
+        subject.handle(handleContext);
+
+        verify(handleContext).tryToCharge(PAYER_ID, 2000L);
+        verify(handleContext).refundHandlerCharge(PAYER_ID, 1800L);
+        verify(tokenServiceApi)
+                .transferFromTo(CONNECTOR_CONTRACT_ACCOUNT, PAYER_ID, (response ? 0 : WORST_CASE_CHARGE) + 800);
+        verify(tokenServiceApi).transferFromTo(PAYER_ID, CONNECTOR_CONTRACT_ACCOUNT, 600L);
+        final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(handleContext).dispatch(captor.capture());
+        assertThat(captor.getValue().payerId()).isEqualTo(CONNECTOR_CONTRACT_ACCOUNT);
+        assertThat(captor.getValue().throttling()).isEqualTo(HandleContext.ConsensusThrottling.ON);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "false, THROTTLED_AT_CONSENSUS",
+        "true, THROTTLED_AT_CONSENSUS",
+        "false, CONSENSUS_GAS_EXHAUSTED",
+        "true, CONSENSUS_GAS_EXHAUSTED"
+    })
+    void preExecutionThrottleRefundsAllCallbackGas(final boolean response, final ResponseCodeEnum status) {
+        putChannel(ClprChannelStatus.ACTIVE, response ? 2 : 0, 0, ZERO_HASH);
+        if (response) putOutboundDataMessage(1);
+        final var messages = response ? List.of(replyPayload(1)) : List.of(dataPayload());
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, response ? 1 : 0, ZERO_HASH, messages), true);
+        putConnector();
+        pricedGasContext();
+        // Response delivery is best-effort and consumes its gas report without inspecting status.
+        lenient().when(dispatchResult.status()).thenReturn(status);
+        given(dispatchResult.hasContractResult()).willReturn(false);
+
+        final long initialBalance = 10_000_000L;
+        final var balances = new HashMap<AccountID, Long>();
+        balances.put(PAYER_ID, initialBalance);
+        balances.put(CONNECTOR_CONTRACT_ACCOUNT, initialBalance);
+        given(handleContext.tryToCharge(any(), anyLong())).willAnswer(invocation -> {
+            balances.merge(invocation.getArgument(0), -invocation.getArgument(1, Long.class), Long::sum);
+            return true;
+        });
+        doAnswer(invocation -> {
+                    balances.merge(invocation.getArgument(0), invocation.getArgument(1), Long::sum);
+                    return null;
+                })
+                .when(handleContext)
+                .refundHandlerCharge(any(), anyLong());
+        doAnswer(invocation -> {
+                    final long amount = invocation.getArgument(2);
+                    balances.merge(invocation.getArgument(0), -amount, Long::sum);
+                    balances.merge(invocation.getArgument(1), amount, Long::sum);
+                    return null;
+                })
+                .when(tokenServiceApi)
+                .transferFromTo(any(), any(), anyLong());
+
+        subject.handle(handleContext);
+
+        verify(handleContext).dispatch(any(DispatchOptions.class));
+        verify(handleContext).tryToCharge(PAYER_ID, 2000L);
+        verify(handleContext).refundHandlerCharge(PAYER_ID, 2000L);
+        final long nonGasCharge = response ? 0 : WORST_CASE_CHARGE;
+        verify(tokenServiceApi).transferFromTo(CONNECTOR_CONTRACT_ACCOUNT, PAYER_ID, nonGasCharge + 800);
+        verify(tokenServiceApi).transferFromTo(PAYER_ID, CONNECTOR_CONTRACT_ACCOUNT, 800L);
+        // DATA keeps its flat endpoint compensation; neither party has any net gas charge.
+        assertThat(balances.get(PAYER_ID)).isEqualTo(initialBalance + nonGasCharge);
+        assertThat(balances.get(CONNECTOR_CONTRACT_ACCOUNT)).isEqualTo(initialBalance - nonGasCharge);
+    }
+
+    @Test
+    void sharesTotalGasAcrossBothCallbacksEvenWhenBilledGasIsRefunded() {
+        putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(dataPayload(), dataPayload())), true);
+        putConnector();
+        pricedGasContext();
+        given(configStore.getConfiguration())
+                .willReturn(createLedgerConfig()
+                        .copyBuilder()
+                        .throttles(createLedgerConfig()
+                                .throttlesOrThrow()
+                                .copyBuilder()
+                                .maxGasPerMessage(1000))
+                        .build());
+
+        subject.handle(handleContext);
+
+        final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(handleContext, times(2)).dispatch(captor.capture());
+        assertThat(captor.getAllValues().stream()
+                        .mapToLong(o -> o.body().contractCallOrThrow().gas())
+                        .toArray())
+                .containsExactly(450, 450);
+        verify(handleContext).refundHandlerCharge(PAYER_ID, 1600L);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void fundedConnectorCannotFinanceAnUnderfundedParentsGasEscrow(final boolean response) {
+        putChannel(ClprChannelStatus.ACTIVE, response ? 2 : 0, 0, ZERO_HASH);
+        if (response) putOutboundDataMessage(1);
+        final var messages = response ? List.of(replyPayload(1)) : List.of(dataPayload());
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, response ? 1 : 0, ZERO_HASH, messages), true);
+        putConnector();
+        pricedGasContext();
+        given(handleContext.tryToCharge(PAYER_ID, 2000L)).willReturn(false);
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(INSUFFICIENT_PAYER_BALANCE));
+
+        verify(handleContext).tryToCharge(PAYER_ID, 2000L);
+        verify(tokenServiceApi, never()).transferFromTo(any(), any(), anyLong());
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+        verify(handleContext, never()).refundHandlerCharge(any(), anyLong());
+    }
+
+    private void pricedGasContext() {
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("clpr.enabled", true)
+                .withValue("contracts.maxGasPerTransaction", 1000L)
+                .withValue("clpr.verifierGasLimit", 100L)
+                .withValue("clpr.messageExecutionCost", MESSAGE_EXECUTION_COST)
+                .withValue("clpr.endpointMarginPercent", ENDPOINT_MARGIN_PERCENT)
+                .getOrCreateConfig();
+        given(handleContext.configuration()).willReturn(config);
+        given(configStore.getConfiguration())
+                .willReturn(createLedgerConfig()
+                        .copyBuilder()
+                        .throttles(createLedgerConfig()
+                                .throttlesOrThrow()
+                                .copyBuilder()
+                                .maxGasPerMessage(400))
+                        .build());
+        given(handleContext.getGasPriceInTinycents()).willReturn(2L);
+        given(handleContext.tryToCharge(any(), anyLong())).willReturn(true);
+        final var prices = org.mockito.Mockito.mock(com.hedera.node.app.spi.fees.ResourcePriceCalculator.class);
+        given(handleContext.resourcePriceCalculator()).willReturn(prices);
+        given(prices.resourcePricesFor(any(), any()))
+                .willReturn(new com.hedera.node.app.spi.workflows.FunctionalityResourcePrices(
+                        com.hedera.hapi.node.base.FeeData.DEFAULT, 1));
+        final var rates = org.mockito.Mockito.mock(com.hedera.node.app.spi.fees.ExchangeRateInfo.class);
+        given(handleContext.exchangeRateInfo()).willReturn(rates);
+        given(rates.activeRate(any()))
+                .willReturn(com.hedera.hapi.node.transaction.ExchangeRate.newBuilder()
+                        .hbarEquiv(1)
+                        .centEquiv(1)
+                        .build());
+        lenient().when(dispatchResult.getGasUsedForContractTxn()).thenReturn(100L);
+        lenient().when(handleContext.dispatch(any(DispatchOptions.class))).thenAnswer(invocation -> {
+            final DispatchOptions<?> options = invocation.getArgument(0);
+            if (dispatchResult.hasContractResult()) {
+                options.dispatchMetadata()
+                        .getMetadata(CONTRACT_GAS_USAGE, ContractGasUsage.class)
+                        .orElseThrow()
+                        .recordGasUsed(dispatchResult.getGasUsedForContractTxn());
+            }
+            return dispatchResult;
+        });
     }
 
     @Nested
@@ -845,6 +2164,7 @@ class ClprSubmitBundleHandlerTest {
             putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
             final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(replyPayload(1)));
             setupHandleContext(bundle, true);
+            putConnector();
 
             subject.handle(handleContext);
 
@@ -856,7 +2176,7 @@ class ClprSubmitBundleHandlerTest {
         @Test
         @DisplayName("3.10.3 — dispatched gas tracks the configured throttle value (not hard-coded)")
         void dispatchGasTracksConfiguredThrottle() {
-            final long customGas = 7_777_777L;
+            final long customGas = 6_777_777L;
             setUpSingleDataDispatch();
             // An updateLedgerConfiguration change is honored on the next dispatch: throttles are
             // re-read from LEDGER_CONFIGURATION each handle.
@@ -1041,6 +2361,23 @@ class ClprSubmitBundleHandlerTest {
     }
 
     @Test
+    @DisplayName("rejects a bundle acknowledging outbound slots missing from the queue as local corruption")
+    void rejectsAckOfMissingOutboundSlotsAsLocalCorruption() {
+        // nextMessageId=4, ackedMessageId=0 → slots 1–3 must still be queued, but the queue is empty
+        putChannel(ClprChannelStatus.ACTIVE, 4, 0, ZERO_HASH);
+        // Bundle claims the peer received all three outbound messages
+        final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 3, ZERO_HASH, List.of(dataPayload()));
+        setupHandleContext(bundle, true);
+        putConnector();
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_INTERNAL_STATE_CORRUPTION));
+        // The channel is left unchanged
+        assertThat(channelStore.getChannel(CHANNEL_ID).ackedMessageId()).isZero();
+    }
+
+    @Test
     @DisplayName("peer CLOSING transitions local ACTIVE to CLOSING; inbound Data Message is dispatched normally")
     void peerClosingTransitionsLocalToClosing() {
         // putOutboundDataMessage(1) places a Data Message at slot 1; with ackedMessageId=0 the peer
@@ -1086,7 +2423,6 @@ class ClprSubmitBundleHandlerTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertNotNull(updated);
         assertThat(updated.status()).isEqualTo(ClprChannelStatus.CLOSED);
-        verify(channelLifecycle).onChannelClosed(CHANNEL_ID);
     }
 
     @Test
@@ -1155,7 +2491,6 @@ class ClprSubmitBundleHandlerTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertNotNull(updated);
         assertThat(updated.status()).isEqualTo(ClprChannelStatus.CLOSED);
-        verify(channelLifecycle).onChannelClosed(CHANNEL_ID);
     }
 
     @Test
@@ -1194,7 +2529,6 @@ class ClprSubmitBundleHandlerTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertNotNull(updated);
         assertThat(updated.status()).isEqualTo(ClprChannelStatus.CLOSED);
-        verify(channelLifecycle).onChannelClosed(CHANNEL_ID);
     }
 
     @Test
@@ -1218,6 +2552,13 @@ class ClprSubmitBundleHandlerTest {
         putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
         final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(replyPayload(1)));
         setupHandleContext(bundle, true);
+        putConnector();
+
+        given(handleContext.dispatch(any(DispatchOptions.class))).willAnswer(invocation -> {
+            // A send from this callback scans this same queue for peer DATA credit.
+            assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNull();
+            return dispatchResult;
+        });
 
         subject.handle(handleContext);
 
@@ -1232,6 +2573,7 @@ class ClprSubmitBundleHandlerTest {
         putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
         final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(replyPayload(1)));
         setupHandleContext(bundle, true);
+        putConnector();
 
         // Make dispatch throw — callback is best-effort
         given(handleContext.dispatch(any(DispatchOptions.class)))
@@ -1263,6 +2605,62 @@ class ClprSubmitBundleHandlerTest {
         // Neither data message should be deleted
         assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNotNull();
         assertThat(messageQueueStore.getMessage(CHANNEL_ID, 3)).isNotNull();
+    }
+
+    @Test
+    void insufficientPenaltyHeadroomRejectsTheBundleBeforeVerifierExecution() {
+        final long alreadyCharged = 300;
+        final long penalty = 5_000_000;
+        putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
+        setupHandleContext(
+                validSingleDataBundle()
+                        .copyBuilder()
+                        .transactionFee(alreadyCharged + penalty - 1)
+                        .build(),
+                true);
+        final var builder = handleContext.savepointStack().getBaseBuilder(StreamBuilder.class);
+        given(builder.isUserDispatch()).willReturn(true);
+        given(builder.transactionFee()).willReturn(alreadyCharged);
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(INSUFFICIENT_TX_FEE));
+
+        verify(verifierFactory, never()).getVerifier(any());
+        verify(handleContext, never()).tryToCharge(any(), anyLong());
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+        verify(tokenServiceApi, never()).transferFromTo(any(), any(), anyLong());
+    }
+
+    @Test
+    void orderingViolationChargesTheFullPenaltyWithinTheSignedOffer() {
+        final long alreadyCharged = 300;
+        final long penalty = 5_000_000;
+        final long offered = alreadyCharged + penalty;
+        putOutboundDataMessage(1);
+        putOutboundDataMessage(3);
+        putChannel(ClprChannelStatus.ACTIVE, 4, 0, ZERO_HASH);
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(replyPayload(3)))
+                        .copyBuilder()
+                        .transactionFee(offered)
+                        .build(),
+                true);
+        final var recordedFee = new java.util.concurrent.atomic.AtomicLong(alreadyCharged);
+        final var builder = handleContext.savepointStack().getBaseBuilder(StreamBuilder.class);
+        given(builder.isUserDispatch()).willReturn(true);
+        given(builder.transactionFee()).willAnswer(_ -> recordedFee.get());
+        given(handleContext.tryToCharge(PAYER_ID, penalty)).willAnswer(_ -> {
+            recordedFee.addAndGet(penalty);
+            return true;
+        });
+
+        subject.handle(handleContext);
+
+        assertThat(recordedFee).hasValue(offered);
+        verify(handleContext).tryToCharge(PAYER_ID, penalty);
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+        assertThat(channelStore.getChannel(CHANNEL_ID).status()).isEqualTo(ClprChannelStatus.PAUSED);
     }
 
     @Test
@@ -1625,6 +3023,44 @@ class ClprSubmitBundleHandlerTest {
         assertThat(updated.trustAnchorId()).isEqualTo(Bytes.wrap(new byte[] {5, 6, 7, 8}));
     }
 
+    @ParameterizedTest
+    @CsvSource({"1024, 0, true", "12288, 0, false", "12288, 1, true"})
+    void largerAnchorMustFitTheUnreceivedQueue(final int replyBytes, final long received, final boolean fits) {
+        putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
+        final var previous = channelStore.getChannel(CHANNEL_ID);
+        final var queued = ClprMessagePayload.newBuilder()
+                .messageReply(
+                        ClprMessageReply.newBuilder().messageId(1).messageReplyData(Bytes.wrap(new byte[replyBytes])))
+                .build();
+        putOutboundSlot(1, queued);
+        final var rotation = ClprBundleContent.newBuilder()
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(1)
+                        .sentRunningHash(ZERO_HASH)
+                        .receivedMessageId(received)
+                        .status(ClprChannelStatus.ACTIVE))
+                .newTrustAnchor(Bytes.wrap(new byte[32 * 1024]))
+                .newTrustAnchorId(Bytes.fromHex("02"))
+                .build();
+        setupHandleContext(bundleTxn(rotation), true);
+        given(handleContext.configuration())
+                .willReturn(HederaTestConfigBuilder.create()
+                        .withValue("clpr.enabled", true)
+                        .withValue("jumboTransactions.ethereumMaxCallDataSize", 64 * 1024)
+                        .getOrCreateConfig());
+
+        if (fits) {
+            subject.handle(handleContext);
+            final var updated = channelStore.getChannel(CHANNEL_ID);
+            assertThat(updated.trustAnchor()).isEqualTo(rotation.newTrustAnchor());
+            assertThat(updated.ackedMessageId()).isEqualTo(received);
+        } else {
+            assertThatThrownBy(() -> subject.handle(handleContext)).has(responseCode(CLPR_QUEUE_FULL));
+            assertThat(channelStore.getChannel(CHANNEL_ID)).isEqualTo(previous);
+            assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1).payload()).isEqualTo(queued);
+        }
+    }
+
     @Test
     @DisplayName("rejects bundle when verifier returns same trust_anchor_id as stored (spec §2.1.2 Criterion 2)")
     void rejectsBundleWithSameTrustAnchorIdAsStored() {
@@ -1810,6 +3246,158 @@ class ClprSubmitBundleHandlerTest {
     }
 
     @Test
+    void recoveryReplacesExpectedManifestWithoutAdvancingQueue() {
+        putChannelWithManifestVersion(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH, 5L);
+        final var replacement = buildManifest(3L, "10.0.0.5");
+        final var proofTimestamp = new Timestamp(100L, 0);
+        final var content = ClprBundleContent.newBuilder()
+                .newEndpointManifest(replacement)
+                .manifestProofTimestamp(proofTimestamp)
+                .build();
+        final var txn = bundleTxn(content);
+        setupHandleContext(
+                txn.copyBuilder()
+                        .clprSubmitBundle(
+                                txn.clprSubmitBundleOrThrow().copyBuilder().expectedCachedManifestVersion(5L))
+                        .build(),
+                true);
+
+        given(handleContext.hasPrivilegedAuthorization()).willReturn(AUTHORIZED);
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.endpointManifestOrThrow()).isEqualTo(replacement);
+        assertThat(channel.endpointManifestVersion()).isEqualTo(3L);
+        assertThat(channel.endpointManifestProofTimestamp()).isEqualTo(proofTimestamp);
+        assertThat(channel.peerManifestRecovered()).isTrue();
+        assertThat(channel.receivedMessageId()).isZero();
+        assertThat(channel.ackedMessageId()).isZero();
+    }
+
+    @Test
+    void recoveredManifestAcceptsOnlyHigherVersionsFromLaterSourceBlocks() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        final var historical = ClprBundleContent.newBuilder()
+                .newEndpointManifest(buildManifest(5L, "10.0.0.5"))
+                .manifestProofTimestamp(new Timestamp(99L, 999_999_999))
+                .build();
+        setupHandleContext(bundleTxn(historical), true);
+        subject.handle(handleContext);
+        assertThat(channelStore.getChannel(CHANNEL_ID).endpointManifestVersion())
+                .isEqualTo(5L);
+
+        final var cutoff = new Timestamp(100L, 50);
+        final var recovery = bundleTxn(ClprBundleContent.newBuilder()
+                .newEndpointManifest(buildManifest(3L, "10.0.0.6"))
+                .manifestProofTimestamp(cutoff)
+                .build());
+        setupHandleContext(
+                recovery.copyBuilder()
+                        .clprSubmitBundle(
+                                recovery.clprSubmitBundleOrThrow().copyBuilder().expectedCachedManifestVersion(5L))
+                        .build(),
+                true);
+        given(handleContext.hasPrivilegedAuthorization()).willReturn(AUTHORIZED);
+        subject.handle(handleContext);
+        final var recovered = channelStore.getChannel(CHANNEL_ID);
+        assertThat(recovered.endpointManifestVersion()).isEqualTo(3L);
+
+        final var ordinaryUpdate = ClprBundleContent.newBuilder()
+                .newEndpointManifest(buildManifest(4L, "10.0.0.8"))
+                .build();
+        for (final var content : List.of(
+                historical,
+                ordinaryUpdate,
+                ordinaryUpdate.copyBuilder().manifestProofTimestamp(cutoff).build())) {
+            setupHandleContext(bundleTxn(content), true);
+            assertThatThrownBy(() -> subject.handle(handleContext))
+                    .isInstanceOf(HandleException.class)
+                    .has(responseCode(CLPR_NO_PROGRESS));
+            assertThat(channelStore.getChannel(CHANNEL_ID)).isEqualTo(recovered);
+        }
+
+        final var later = new Timestamp(100L, 51);
+        setupHandleContext(
+                bundleTxn(ordinaryUpdate
+                        .copyBuilder()
+                        .manifestProofTimestamp(later)
+                        .build()),
+                true);
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.endpointManifestOrThrow()).isEqualTo(ordinaryUpdate.newEndpointManifestOrThrow());
+        assertThat(channel.endpointManifestProofTimestamp()).isEqualTo(later);
+    }
+
+    @Test
+    void recoveryRequiresProofNewerThanPreviouslyInstalledManifest() {
+        putChannelWithManifestVersion(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH, 5L);
+        final var cutoff = new Timestamp(100L, 50);
+        final var before = channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .endpointManifestProofTimestamp(cutoff)
+                .build();
+        channelStore.put(before);
+        final var txn = bundleTxn(ClprBundleContent.newBuilder()
+                .newEndpointManifest(buildManifest(3L, "10.0.0.5"))
+                .manifestProofTimestamp(cutoff)
+                .build());
+        setupHandleContext(
+                txn.copyBuilder()
+                        .clprSubmitBundle(
+                                txn.clprSubmitBundleOrThrow().copyBuilder().expectedCachedManifestVersion(5L))
+                        .build(),
+                true);
+        given(handleContext.hasPrivilegedAuthorization()).willReturn(AUTHORIZED);
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+        assertThat(channelStore.getChannel(CHANNEL_ID)).isEqualTo(before);
+    }
+
+    @Test
+    void recoveryRejectsAChangedCachedVersion() {
+        putChannelWithManifestVersion(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH, 6L);
+        final var before = channelStore.getChannel(CHANNEL_ID);
+        final var content = ClprBundleContent.newBuilder()
+                .newEndpointManifest(buildManifest(3L, "10.0.0.5"))
+                .build();
+        final var txn = bundleTxn(content);
+        setupHandleContext(
+                txn.copyBuilder()
+                        .clprSubmitBundle(
+                                txn.clprSubmitBundleOrThrow().copyBuilder().expectedCachedManifestVersion(5L))
+                        .build(),
+                true);
+
+        given(handleContext.hasPrivilegedAuthorization()).willReturn(AUTHORIZED);
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+        assertThat(channelStore.getChannel(CHANNEL_ID)).isEqualTo(before);
+    }
+
+    @Test
+    void recoveryRequiresAdminEvenWhenSubmittedByANode() {
+        final var txn = validSingleDataBundle();
+        setupHandleContext(
+                txn.copyBuilder()
+                        .clprSubmitBundle(
+                                txn.clprSubmitBundleOrThrow().copyBuilder().expectedCachedManifestVersion(5L))
+                        .build(),
+                true);
+        given(handleContext.hasPrivilegedAuthorization()).willReturn(UNAUTHORIZED);
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(AUTHORIZATION_FAILED));
+        verifyNoInteractions(verifierFactory, channelLifecycle);
+    }
+
+    @Test
     @DisplayName("manifest advance in a bundle rejected by a later check does not reseed peer endpoint cache")
     void rejectedBundleDoesNotReseedPeerEndpointCache() {
         // The Step 1b channel write is rolled back with the failed transaction, so the node-local cache must not pick
@@ -1828,12 +3416,11 @@ class ClprSubmitBundleHandlerTest {
         assertThatThrownBy(() -> subject.handle(handleContext))
                 .isInstanceOf(HandleException.class)
                 .has(responseCode(CLPR_RUNNING_HASH_MISMATCH));
-        verify(channelLifecycle, never()).seedPeerEndpoints(any(), any());
     }
 
     @Test
-    @DisplayName("manifest advancement reseeds peer endpoint cache")
-    void manifestAdvancementReseedsPeerEndpointCache() {
+    @DisplayName("manifest advancement stores the new peer manifest")
+    void manifestAdvancementStoresNewPeerManifest() {
         putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
         final var newManifest = buildManifest(3L, "10.0.0.5");
         final var bundleContent = buildBundleWithManifest(newManifest, List.of(dataPayload()));
@@ -1841,12 +3428,14 @@ class ClprSubmitBundleHandlerTest {
 
         subject.handle(handleContext);
 
-        verify(channelLifecycle).seedPeerEndpoints(CHANNEL_ID, newManifest.endpoints());
+        final var stored = requireNonNull(channelStore.getChannel(CHANNEL_ID));
+        assertThat(stored.endpointManifestOrThrow().endpoints()).isEqualTo(newManifest.endpoints());
+        assertThat(stored.endpointManifestVersion()).isEqualTo(3L);
     }
 
     @Test
-    @DisplayName("stale manifest does not reseed peer endpoint cache")
-    void staleManifestDoesNotReseedPeerEndpointCache() {
+    @DisplayName("stale manifest does not replace the stored peer manifest")
+    void staleManifestDoesNotReplaceStoredPeerManifest() {
         putChannelWithManifestVersion(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH, 5L);
         final var staleManifest = buildManifest(3L, "10.0.0.3");
         final var bundleContent = buildBundleWithManifest(staleManifest, List.of(dataPayload()));
@@ -1854,7 +3443,8 @@ class ClprSubmitBundleHandlerTest {
 
         subject.handle(handleContext);
 
-        verify(channelLifecycle, never()).seedPeerEndpoints(any(), any());
+        assertThat(requireNonNull(channelStore.getChannel(CHANNEL_ID)).endpointManifestVersion())
+                .isEqualTo(5L);
     }
 
     @Test
@@ -1868,7 +3458,10 @@ class ClprSubmitBundleHandlerTest {
                 .control(buildControlMessage(peerTimestamp))
                 .build();
         final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(configUpdatePayload));
-        setupHandleContext(bundle, true);
+        // Control messages are exempt from the Data-message payload ceiling.
+        assertThat(ClprMessagePayload.PROTOBUF.toBytes(configUpdatePayload).length())
+                .isGreaterThan(1);
+        setupHandleContext(bundle, true, 1000, 1, 1_048_576L);
 
         subject.handle(handleContext);
 
@@ -1944,6 +3537,19 @@ class ClprSubmitBundleHandlerTest {
     }
 
     @Test
+    void reducedPeerSyncLimitRejectsTheWholeBundleBeforeCallbacksOrQueueChanges() {
+        final var reduced =
+                defaultTestThrottles().copyBuilder().maxSyncBytes(512 * 1024).build();
+        final var control = ClprMessagePayload.newBuilder()
+                .control(ClprControlMessage.newBuilder()
+                        .configUpdate(ClprConfigUpdate.newBuilder()
+                                .configuration(
+                                        createLedgerConfig().copyBuilder().throttles(reduced))))
+                .build();
+        assertLaterInvalidControlRejectsBeforeDispatchOrStateChanges(control);
+    }
+
+    @Test
     @DisplayName("invalid ConfigUpdate after data rejects before dispatch or state changes")
     void invalidConfigUpdateAfterDataRejectsBeforeDispatchOrStateChanges() {
         final var invalidConfig = ClprMessagePayload.newBuilder()
@@ -1973,6 +3579,11 @@ class ClprSubmitBundleHandlerTest {
     private void assertLaterInvalidControlRejectsBeforeDispatchOrStateChanges(
             @NonNull final ClprMessagePayload invalidControl) {
         putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .peerThrottles(defaultTestThrottles())
+                .build());
         putOutboundSlot(1, replyPayload(9));
         putConnector();
         final var originalChannel = channelStore.getChannel(CHANNEL_ID);
@@ -2004,7 +3615,6 @@ class ClprSubmitBundleHandlerTest {
         assertThat(connectorStore.getConnector(connectorKey)).isEqualTo(originalConnector);
         assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isEqualTo(originalOutbound);
         assertThat(writableMessages.size()).isEqualTo(1L);
-        verify(channelLifecycle, never()).seedPeerEndpoints(any(), any());
 
         exception.maybeReplay(feeChargingContext, handleContext);
         verify(feeChargingContext).charge(PAYER_ID, new Fees(0, 5_000_000L, 0), null);
@@ -2217,6 +3827,156 @@ class ClprSubmitBundleHandlerTest {
         verify(tokenServiceApi, never()).transferFromTo(any(), any(), anyLong());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void oversizedInFlightReplyUsesUnavailableHookWithAttestedOutcomeAndSlashing(final boolean pricedGas) {
+        putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
+        putOutboundDataMessage(1);
+        putConnectorWithStake(100_000_000L, 0);
+        final var connectorKey = new ClprConnectorKey(CHANNEL_ID, CONNECTOR_ADDRESS);
+        connectorStore.put(connectorStore
+                .getConnector(connectorKey)
+                .copyBuilder()
+                .inFlightMessageCount(1)
+                .build());
+        final var reply = ClprMessagePayload.newBuilder()
+                .messageReply(ClprMessageReply.newBuilder()
+                        .messageId(1)
+                        .status(ClprMessageReplyStatus.CONNECTOR_UNDERFUNDED)
+                        .messageReplyData(Bytes.wrap(new byte[32])))
+                .build();
+        final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(reply));
+        setupHandleContext(bundle, true);
+        if (pricedGas) {
+            pricedGasContext();
+        }
+        final var ledgerConfig = configStore.getConfiguration();
+        given(configStore.getConfiguration())
+                .willReturn(ledgerConfig
+                        .copyBuilder()
+                        .throttles(ledgerConfig.throttlesOrThrow().copyBuilder().maxMessagePayloadBytes(15))
+                        .build());
+
+        subject.handle(handleContext);
+
+        final var updated = channelStore.getChannel(CHANNEL_ID);
+        assertThat(updated.status()).isEqualTo(ClprChannelStatus.ACTIVE);
+        assertThat(updated.ackedMessageId()).isEqualTo(1);
+        assertThat(updated.receivedMessageId()).isEqualTo(1);
+        assertThat(updated.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, List.of(reply)));
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNull();
+        final var connector = connectorStore.getConnector(connectorKey);
+        assertThat(connector.inFlightMessageCount()).isZero();
+        assertThat(connector.lockedStake()).isEqualTo(90_000_000L);
+        assertThat(connector.slashCount()).isEqualTo(1);
+        if (pricedGas) {
+            verify(handleContext).tryToCharge(PAYER_ID, 2000L);
+            verify(handleContext).refundHandlerCharge(PAYER_ID, 1800L);
+            verify(tokenServiceApi).transferFromTo(CONNECTOR_CONTRACT_ACCOUNT, PAYER_ID, 800L);
+            verify(tokenServiceApi).transferFromTo(PAYER_ID, CONNECTOR_CONTRACT_ACCOUNT, 600L);
+
+        } else {
+            verify(handleContext, never()).tryToCharge(any(), anyLong());
+        }
+
+        verify(tokenServiceApi).transferFromTo(STAKING_ACCOUNT, PAYER_ID, 10_000_000L);
+
+        final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(handleContext).dispatch(captor.capture());
+        assertThat(captor.getValue().payerId()).isEqualTo(CONNECTOR_CONTRACT_ACCOUNT);
+        assertThat(captor.getValue().throttling()).isEqualTo(HandleContext.ConsensusThrottling.ON);
+        final var calldata = captor.getValue().body().contractCallOrThrow().functionParameters();
+        assertThat(calldata.slice(0, 4))
+                .isEqualTo(Bytes.wrap(new Function("onClprResponseUnavailable(bytes32,uint64,uint8)").selector()));
+        assertThat(calldata.getByte(4 + 3 * 32 - 1))
+                .isEqualTo((byte) ClprMessageReplyStatus.CONNECTOR_UNDERFUNDED.protoOrdinal());
+        assertThat(calldata.length()).isEqualTo(4 + 3 * 32);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,true", "-1,false"})
+    void inFlightReplyHonorsSerializedLocalPayloadBoundary(final int limitOffset, final boolean fits) {
+        putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
+        putOutboundDataMessage(1);
+        putConnectorWithStake(100_000_000L, 0);
+        final var reply = ClprMessagePayload.newBuilder()
+                .messageReply(ClprMessageReply.newBuilder()
+                        .messageId(1)
+                        .status(ClprMessageReplyStatus.SUCCESS)
+                        .messageReplyData(Bytes.wrap(new byte[32])))
+                .build();
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(reply)), true);
+        final var ledgerConfig = configStore.getConfiguration();
+        given(configStore.getConfiguration())
+                .willReturn(ledgerConfig
+                        .copyBuilder()
+                        .throttles(ledgerConfig
+                                .throttlesOrThrow()
+                                .copyBuilder()
+                                .maxMessagePayloadBytes(ClprMessagePayload.PROTOBUF.measureRecord(reply) + limitOffset))
+                        .build());
+
+        subject.handle(handleContext);
+
+        final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(handleContext).dispatch(captor.capture());
+        final var calldata = captor.getValue().body().contractCallOrThrow().functionParameters();
+        assertThat(calldata.getByte(4 + 3 * 32 - 1)).isEqualTo((byte) ClprMessageReplyStatus.SUCCESS.protoOrdinal());
+        assertThat(calldata.length()).isEqualTo(4 + (fits ? 6 : 3) * 32);
+        assertThat(calldata.slice(0, 4))
+                .isEqualTo(Bytes.wrap(new Function(
+                                fits
+                                        ? "onClprResponse(bytes32,uint64,uint8,bytes)"
+                                        : "onClprResponseUnavailable(bytes32,uint64,uint8)")
+                        .selector()));
+        if (fits) {
+            assertThat(calldata.getByte(4 + 5 * 32 - 1)).isEqualTo((byte) 32);
+            assertThat(calldata.slice(4 + 5 * 32, 32)).isEqualTo(Bytes.wrap(new byte[32]));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void unavailableHookFailureIsTerminalWithoutOrdinaryCallbackFallback(final boolean throwsException) {
+        putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
+        putOutboundDataMessage(1);
+        putConnector();
+        final var reply = ClprMessagePayload.newBuilder()
+                .messageReply(ClprMessageReply.newBuilder()
+                        .messageId(1)
+                        .status(ClprMessageReplyStatus.SUCCESS)
+                        .messageReplyData(Bytes.wrap(new byte[32])))
+                .build();
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(reply)), true);
+        given(configStore.getConfiguration())
+                .willReturn(createLedgerConfig()
+                        .copyBuilder()
+                        .throttles(defaultTestThrottles().copyBuilder().maxMessagePayloadBytes(15))
+                        .build());
+        if (throwsException) {
+            given(handleContext.dispatch(any(DispatchOptions.class)))
+                    .willThrow(new HandleException(ResponseCodeEnum.CONTRACT_REVERT_EXECUTED));
+        } else {
+            given(dispatchResult.status()).willReturn(ResponseCodeEnum.CONTRACT_REVERT_EXECUTED);
+        }
+
+        subject.handle(handleContext);
+
+        final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(handleContext, times(1)).dispatch(captor.capture());
+        final var callData = captor.getValue().body().contractCallOrThrow().functionParameters();
+        assertThat(callData.slice(0, 4))
+                .isEqualTo(Bytes.wrap(new Function("onClprResponseUnavailable(bytes32,uint64,uint8)").selector()));
+        assertThat(callData.length()).isEqualTo(100);
+        assertThat(callData.getByte(99)).isEqualTo((byte) ClprMessageReplyStatus.SUCCESS.protoOrdinal());
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.status()).isEqualTo(ClprChannelStatus.ACTIVE);
+        assertThat(channel.ackedMessageId()).isEqualTo(1);
+        assertThat(channel.receivedMessageId()).isEqualTo(1);
+        assertThat(channel.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, List.of(reply)));
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNull();
+    }
+
     @Test
     @DisplayName("source-side: ban after threshold slashes removes connector")
     void sourceSlashBanRemovesConnector() {
@@ -2354,9 +4114,15 @@ class ClprSubmitBundleHandlerTest {
         final var bundle = buildBundle(
                 ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(dataPayload(), configPayload, dataPayload()));
         setupHandleContext(bundle, true);
+        final var callbackConfigTimestamps = new java.util.ArrayList<Timestamp>();
+        given(handleContext.dispatch(any(DispatchOptions.class))).willAnswer(ignored -> {
+            callbackConfigTimestamps.add(channelStore.getChannel(CHANNEL_ID).peerConfigTimestamp());
+            return dispatchResult;
+        });
 
         subject.handle(handleContext);
 
+        assertThat(callbackConfigTimestamps.get(1)).isEqualTo(newTimestamp);
         // After the bundle, peerConfigTimestamp must reflect C2's timestamp
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertThat(updated.peerConfigTimestamp()).isEqualTo(newTimestamp);
@@ -2400,9 +4166,12 @@ class ClprSubmitBundleHandlerTest {
         putChannel(ClprChannelStatus.ACTIVE, 3, 0, ZERO_HASH);
 
         // Bundle acks both DATA messages with in-order replies: #1 then #2
-        final var bundle =
-                buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, List.of(replyPayload(1), replyPayload(2)));
-        setupHandleContext(bundle, true);
+        final var replies = List.of(replyPayload(1), replyPayload(2));
+        final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, replies);
+        // Replies are exempt from the Data-message payload ceiling.
+        replies.forEach(reply ->
+                assertThat(ClprMessagePayload.PROTOBUF.toBytes(reply).length()).isGreaterThan(1));
+        setupHandleContext(bundle, true, 1000, 1, 1_048_576L);
 
         subject.handle(handleContext);
 
@@ -2632,6 +4401,89 @@ class ClprSubmitBundleHandlerTest {
         assertThat(conn.status()).isEqualTo(ClprChannelStatus.ACTIVE);
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "targetApplication, 0",
+        "targetApplication, 1",
+        "sender, 0",
+        "sender, 1",
+        "connectorId, 0",
+        "connectorId, 1"
+    })
+    @DisplayName("message metadata counts toward the serialized payload limit even with empty or small data")
+    void oversizedMessageMetadataRejectsBundle(final String field, final int dataBytes) {
+        putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
+        final var oversized = Bytes.wrap(new byte[128]);
+        final var message = ClprMessage.newBuilder()
+                .connectorId(CONNECTOR_ADDRESS)
+                .targetApplication(TARGET_APP)
+                .sender(SENDER)
+                .messageData(Bytes.wrap(new byte[dataBytes]));
+        switch (field) {
+            case "targetApplication" -> message.targetApplication(oversized);
+            case "sender" -> message.sender(oversized);
+            case "connectorId" -> message.connectorId(oversized);
+            default -> throw new IllegalArgumentException(field);
+        }
+        final var payload =
+                ClprMessagePayload.newBuilder().message(message.build()).build();
+        assertThat(payload.messageOrThrow().messageData().length()).isLessThan(64);
+        assertThat(ClprMessagePayload.PROTOBUF.toBytes(payload).length()).isGreaterThan(64);
+        final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(payload));
+        setupHandleContext(bundle, true, 1000, 64, 1_048_576L);
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_PAYLOAD_TOO_LARGE));
+
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isZero();
+        assertThat(channelStore.getChannel(CHANNEL_ID).status()).isEqualTo(ClprChannelStatus.ACTIVE);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 0)).isNull();
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    @DisplayName("a Data message exactly at the serialized payload limit is accepted")
+    void exactSerializedPayloadBoundaryIsAccepted() {
+        putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
+        putConnector();
+        final var payload = dataPayload();
+        final int serializedSize =
+                Math.toIntExact(ClprMessagePayload.PROTOBUF.toBytes(payload).length());
+        final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(payload));
+        setupHandleContext(bundle, true, 1000, serializedSize, 1_048_576L);
+
+        subject.handle(handleContext);
+
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isEqualTo(1);
+        assertThat(messageQueueStore
+                        .getMessage(CHANNEL_ID, 0)
+                        .payload()
+                        .messageReplyOrThrow()
+                        .status())
+                .isEqualTo(ClprMessageReplyStatus.SUCCESS);
+        verify(handleContext).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    @DisplayName("a Data message one serialized byte over the payload limit is rejected")
+    void serializedPayloadBoundaryMinusOneIsRejected() {
+        putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
+        final var payload = dataPayload();
+        final int serializedSize =
+                Math.toIntExact(ClprMessagePayload.PROTOBUF.toBytes(payload).length());
+        final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(payload));
+        setupHandleContext(bundle, true, 1000, serializedSize - 1, 1_048_576L);
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_PAYLOAD_TOO_LARGE));
+
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isZero();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 0)).isNull();
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+    }
+
     /**
      * Spec 5.2.6: bundle whose metadata claims more message IDs than messages present
      * (i.e., non-contiguous / gap) is rejected. Channel state must not advance.
@@ -2729,6 +4581,19 @@ class ClprSubmitBundleHandlerTest {
         }
 
         @Test
+        void internalFailureBeforeEvmWorkKeepsItsOriginalExceptionAndDoesNotChargeGas() {
+            putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
+            setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(dataPayload())), true);
+            final var failure = new IllegalStateException("Before verifier execution");
+            given(mockVerifier.verifyBundle(any(), any(), any(), any())).willThrow(failure);
+
+            assertThatThrownBy(() -> subject.handle(handleContext)).isSameAs(failure);
+
+            verify(handleContext, never()).tryToCharge(any(), anyLong());
+            verify(handleContext, never()).refundHandlerCharge(any(), anyLong());
+        }
+
+        @Test
         @DisplayName("verifyBundle() reverts — bundle rejected, channel state unchanged")
         void verifyBundleRevertsRejectsBundle() {
             putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
@@ -2768,6 +4633,40 @@ class ClprSubmitBundleHandlerTest {
             assertThat(updated.nextMessageId()).isEqualTo(1L);
             assertThat(updated.receivedMessageId()).isZero();
             verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+        }
+
+        @Test
+        void anchorUpdatePreservesDataEnqueuedByVerifier() {
+            putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+            setupHandleContext(validSingleDataBundle(), true);
+            final var anchorUpdate = ClprBundleContent.newBuilder()
+                    .newTrustAnchor(Bytes.wrap(new byte[] {1}))
+                    .newTrustAnchorId(Bytes.wrap(new byte[] {2}))
+                    .build();
+            final var sentHash = ClprHashUtils.computeRunningHash(ZERO_HASH, dataPayload());
+            given(mockVerifier.verifyBundle(any(), any(), any(), any())).willAnswer(ignored -> {
+                messageQueueStore.put(
+                        CHANNEL_ID,
+                        1,
+                        ClprMessageValue.newBuilder()
+                                .payload(dataPayload())
+                                .runningHashAfterProcessing(sentHash)
+                                .build());
+                channelStore.put(channelStore
+                        .getChannel(CHANNEL_ID)
+                        .copyBuilder()
+                        .nextMessageId(2)
+                        .sentRunningHash(sentHash)
+                        .build());
+                return anchorUpdate;
+            });
+
+            subject.handle(handleContext);
+
+            final var channel = channelStore.getChannel(CHANNEL_ID);
+            assertThat(channel.trustAnchor()).isEqualTo(anchorUpdate.newTrustAnchor());
+            assertThat(channel.nextMessageId()).isEqualTo(2);
+            assertThat(channel.sentRunningHash()).isEqualTo(sentHash);
         }
 
         @Test
@@ -2812,7 +4711,7 @@ class ClprSubmitBundleHandlerTest {
 
             assertThatThrownBy(() -> subject.handle(handleContext))
                     .isInstanceOf(HandleException.class)
-                    .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+                    .has(responseCode(CLPR_NO_PROGRESS));
         }
 
         @Test
@@ -3163,8 +5062,14 @@ class ClprSubmitBundleHandlerTest {
                 .getOrCreateConfig();
         lenient().when(handleContext.body()).thenReturn(txn);
         lenient().when(handleContext.payer()).thenReturn(PAYER_ID);
+        lenient()
+                .when(handleContext.dispatchMetadata())
+                .thenReturn(new HandleContext.DispatchMetadata(new java.util.HashMap<>()));
         lenient().when(handleContext.configuration()).thenReturn(config);
         lenient().when(handleContext.storeFactory()).thenReturn(storeFactory);
+        // One stack serves both the application savepoint and the fee-headroom checks on its base builder.
+        lenient().when(handleContext.savepointStack()).thenReturn(applicationStack);
+        lenient().when(applicationStack.getBaseBuilder(StreamBuilder.class)).thenReturn(mock(StreamBuilder.class));
         lenient().when(handleContext.creatorInfo()).thenReturn(creatorInfo);
         // Default to self-submitted (creatorNodeId == endpointNodeId): the handler skips
         // endpoint-signature verification for self-submitted bundles. Tests that need to
@@ -3193,7 +5098,8 @@ class ClprSubmitBundleHandlerTest {
         // Mock dispatch for application calls — default to SUCCESS
         lenient().when(handleContext.dispatch(any(DispatchOptions.class))).thenReturn(dispatchResult);
         lenient().when(dispatchResult.status()).thenReturn(ResponseCodeEnum.SUCCESS);
-        lenient().when(dispatchResult.getEvmCallResult()).thenReturn(Bytes.EMPTY);
+        lenient().when(dispatchResult.hasContractResult()).thenReturn(true);
+        lenient().when(dispatchResult.getEvmCallResult()).thenReturn(abiEncodeBytes(new byte[0]));
         // Mock entity factory for staking account
         lenient().when(entityIdFactory.newAccountId(803L)).thenReturn(STAKING_ACCOUNT);
         // Staking account is escrowed with ample stake by default so slash reimbursements pay out in

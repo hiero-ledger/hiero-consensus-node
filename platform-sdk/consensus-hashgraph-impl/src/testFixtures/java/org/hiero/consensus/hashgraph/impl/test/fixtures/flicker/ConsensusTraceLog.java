@@ -13,6 +13,7 @@ import java.util.stream.Stream;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.flicker.Change.MetadataCleared;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.flicker.Change.RoundCreatedSet;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.flicker.Change.WitnessFound;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 
 /**
@@ -47,11 +48,6 @@ public class ConsensusTraceLog implements ChangeSink {
 
     /**
      * Mark the start of a {@link FlickerIntake#add} call, so {@link #during} can find the changes that call caused.
-     * <p>
-     * Called at the top of {@code add}, not just before {@code ConsensusImpl#addEvent}, for two reasons. Nothing
-     * {@code add} does is missed, although today only {@code addEvent} produces changes. And an event that {@code add}
-     * rejects before it reaches consensus still leaves its mark, so {@link #during} returns an empty scope for it
-     * rather than reporting that no event of that name was added.
      *
      * @param name the name of the event being added
      */
@@ -217,7 +213,7 @@ public class ConsensusTraceLog implements ChangeSink {
         if (round == ConsensusConstants.ROUND_NEGATIVE_INFINITY) {
             return "-inf";
         }
-        if (round == ConsensusConstants.ROUND_UNDEFINED) {
+        if (round == ConsensusLayerConstants.ROUND_UNDEFINED) {
             return "undef";
         }
         return String.valueOf(round);

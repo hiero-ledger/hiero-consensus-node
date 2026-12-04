@@ -3,8 +3,8 @@ package org.hiero.consensus.event.creator.impl.tipset;
 
 import static org.hiero.base.utility.Threshold.SUPER_MAJORITY;
 import static org.hiero.consensus.event.creator.impl.tipset.TipsetAdvancementWeight.ZERO_ADVANCEMENT_WEIGHT;
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.ROUND_FIRST;
 import static org.hiero.consensus.model.event.NonDeterministicGeneration.FIRST_GENERATION;
-import static org.hiero.consensus.model.hashgraph.ConsensusConstants.ROUND_FIRST;
 import static org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory.randomRoster;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -24,11 +24,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
-import org.hiero.consensus.model.event.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
+import org.hiero.consensus.main.model.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.NonDeterministicGeneration;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.model.roster.RosterEntryWrapper;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.model.test.fixtures.event.TestingEventBuilder;
@@ -48,7 +49,7 @@ class TipsetWeightCalculatorTests {
 
     /**
      * Create a new event descriptor with the given parameters
-     * and {@link org.hiero.consensus.model.hashgraph.ConsensusConstants#ROUND_FIRST} for the birth round.
+     * and {@link ConsensusLayerConstants#ROUND_FIRST} for the birth round.
      * Given that the event has no parents, the generation assigned will be 0.
      *
      * @param random the random instance to use
@@ -67,7 +68,7 @@ class TipsetWeightCalculatorTests {
 
     /**
      * Create a new event descriptor with the given parameters
-     * and {@link org.hiero.consensus.model.hashgraph.ConsensusConstants#ROUND_FIRST} for the birth round.
+     * and {@link ConsensusLayerConstants#ROUND_FIRST} for the birth round.
      * The generation given to the events will be max(selfparent#generation, otherParents#generation) + 1.
      *
      * @param random the random instance to use

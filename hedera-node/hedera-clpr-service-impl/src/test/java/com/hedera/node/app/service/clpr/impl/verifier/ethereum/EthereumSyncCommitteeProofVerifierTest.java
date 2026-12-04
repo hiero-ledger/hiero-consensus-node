@@ -6,6 +6,7 @@ import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBu
 import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.CHANNEL_CONTEXT;
 import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.CHANNEL_ID;
 import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.EMPTY_TRIE_ROOT;
+import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.FORK_VERSION;
 import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.SERVICE_ADDRESS;
 import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.accountLeafProof;
 import static com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.anchor;
@@ -35,7 +36,6 @@ import com.hedera.hapi.node.state.clpr.EthereumPosSyncCommittee;
 import com.hedera.hapi.node.state.clpr.EthereumPosTrustAnchor;
 import com.hedera.node.app.hapi.utils.MiscCryptoUtils;
 import com.hedera.node.app.service.clpr.impl.verifier.ProofException;
-import com.hedera.node.app.service.clpr.impl.verifier.ProvenQueueMetadata;
 import com.hedera.node.app.service.clpr.impl.verifier.Rlp;
 import com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.Committee;
 import com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumBundleFixtures.ConfigBuilder;
@@ -46,6 +46,7 @@ import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.IntStream;
 import org.jspecify.annotations.NonNull;
@@ -81,6 +82,10 @@ class EthereumSyncCommitteeProofVerifierTest {
      */
     private static final int DELIVERY_INDEX_SIGNATURE_SLOT = 1;
 
+    private final RecordingBls bls = new RecordingBls();
+
+    private final EthereumSyncCommitteeProofVerifier verifier = new EthereumSyncCommitteeProofVerifier(bls);
+
     /**
      * A {@link BlsSignatureVerifier} that records its inputs and returns a configurable result.
      */
@@ -92,6 +97,16 @@ class EthereumSyncCommitteeProofVerifierTest {
         byte[] lastMessage;
         byte[] lastSignature;
 
+        /** The key {@link #validatePubkeys} rejects; every other key is valid. */
+        byte[] invalidPubkey;
+
+        /**
+         * The signature {@link #verifySyncAggregate} rejects; every other one verifies when {@link #result} holds.
+         */
+        byte[] invalidSignature;
+
+        final List<byte[]> validatedPubkeys = new ArrayList<>();
+
         @Override
         public boolean verifySyncAggregate(
                 final byte @NonNull [] aggregatePubkey,
@@ -102,7 +117,13 @@ class EthereumSyncCommitteeProofVerifierTest {
             lastNonSignerPubkeys = nonSignerPubkeys;
             lastMessage = message;
             lastSignature = signature;
-            return result;
+            return result && !Arrays.equals(signature, invalidSignature);
+        }
+
+        @Override
+        public boolean validatePubkeys(final @NonNull List<byte[]> pubkeys) {
+            validatedPubkeys.addAll(pubkeys);
+            return pubkeys.stream().noneMatch(pubkey -> Arrays.equals(pubkey, invalidPubkey));
         }
     }
 
@@ -110,19 +131,41 @@ class EthereumSyncCommitteeProofVerifierTest {
         return new DeliveryBuilder(MAINNET, ANCHOR_PERIOD, COMMITTEE);
     }
 
-    private static VerifiedBundle verify(final byte[] bundlePayload) {
+    private VerifiedBundle verify(final byte[] bundlePayload) {
         return verify(bundlePayload, TRUST_ANCHOR);
     }
 
-    private static VerifiedBundle verify(final byte[] bundlePayload, final byte[] trustAnchor) {
-        return new EthereumSyncCommitteeProofVerifier(new RecordingBls())
-                .verifyBundle(bundlePayload, trustAnchor, CHANNEL_CONTEXT);
+    private VerifiedBundle verify(final byte[] bundlePayload, final byte[] trustAnchor) {
+        return verifier.verifyBundle(bundlePayload, trustAnchor, CHANNEL_CONTEXT);
     }
 
-    private static void assertRejected(final byte[] bundlePayload, final String message) {
+    private void assertRejected(final byte[] bundlePayload, final String message) {
         assertThatThrownBy(() -> verify(bundlePayload))
                 .isInstanceOf(ProofException.class)
                 .hasMessageContaining(message);
+    }
+
+    /**
+     * Verifies {@code configPayload} with no endpoint-manifest proof.
+     */
+    private VerifiedConfig verifyConfig(final byte[] configPayload) {
+        return verifier.verifyConfigPayload(configPayload, new byte[0]);
+    }
+
+    @Test
+    void contextualProofRejectsAnotherChannelsGenuineStorageKeys() {
+        // A genuine proof of CHANNEL_ID's slots verifies under CHANNEL_CONTEXT.
+        final byte[] payload = bundle(delivery().build());
+        assertThat(verifier.verifyBundle(payload, TRUST_ANCHOR, CHANNEL_CONTEXT)
+                        .queueMetadata()
+                        .nextMessageId())
+                .isZero();
+        // Changing one channel-ID byte keeps the service address valid, so only the slot-key binding can reject it.
+        final byte[] otherContext = CHANNEL_CONTEXT.clone();
+        otherContext[0] ^= 1;
+        assertThatThrownBy(() -> verifier.verifyBundle(payload, TRUST_ANCHOR, otherContext))
+                .isInstanceOf(ProofException.class)
+                .hasMessageContaining("storage slot");
     }
 
     @Nested
@@ -132,7 +175,6 @@ class EthereumSyncCommitteeProofVerifierTest {
         @Test
         @DisplayName("given a null argument, then verifyBundle throws NullPointerException")
         void givenNullArgument_thenThrowsNullPointerException() {
-            final var verifier = new EthereumSyncCommitteeProofVerifier(new RecordingBls());
             final byte[] payload = bundle(delivery().build());
             assertThatThrownBy(() -> verifier.verifyBundle(null, TRUST_ANCHOR, CHANNEL_CONTEXT))
                     .isInstanceOf(NullPointerException.class);
@@ -279,7 +321,6 @@ class EthereumSyncCommitteeProofVerifierTest {
         @Test
         @DisplayName("given a channel context without the service address, then verifyBundle rejects it")
         void givenChannelContextWithoutServiceAddress_thenThrowsProofException() {
-            final var verifier = new EthereumSyncCommitteeProofVerifier(new RecordingBls());
             assertThatThrownBy(() -> verifier.verifyBundle(bundle(delivery().build()), TRUST_ANCHOR, CHANNEL_ID))
                     .isInstanceOf(ProofException.class)
                     .hasMessageContaining("channelContext must be 52 bytes");
@@ -326,14 +367,19 @@ class EthereumSyncCommitteeProofVerifierTest {
         }
 
         @Test
-        @DisplayName("given the BLS check fails, then verifyBundle rejects the signature")
+        @DisplayName("given the BLS check fails, then verifyBundle rejects the signature naming the header, the"
+                + " participation and the fork version")
         void givenBlsRejects_thenThrowsProofException() {
-            final RecordingBls bls = new RecordingBls();
             bls.result = false;
-            final var verifier = new EthereumSyncCommitteeProofVerifier(bls);
-            assertThatThrownBy(() -> verifier.verifyBundle(bundle(delivery().build()), TRUST_ANCHOR, CHANNEL_CONTEXT))
-                    .isInstanceOf(ProofException.class)
-                    .hasMessageContaining("sync aggregate BLS signature verification failed");
+            final DeliveryBuilder builder = delivery();
+
+            assertRejected(
+                    bundle(builder.build()),
+                    "sync aggregate BLS signature verification failed: headerSlot="
+                            + builder.attestedSlot + ", headerRoot=0x"
+                            + HexFormat.of().formatHex(builder.attestedRoot())
+                            + ", participants=510/512, nonSigners=2, forkVersion=0x"
+                            + HexFormat.of().formatHex(FORK_VERSION));
         }
 
         @Test
@@ -342,12 +388,10 @@ class EthereumSyncCommitteeProofVerifierTest {
         void givenValidDelivery_thenBlsReceivesAggregateNonSignersSigningRootAndSignature() {
             final DeliveryBuilder builder = delivery();
             builder.signature = deterministicBytes(256, 0x5A);
-            final RecordingBls bls = new RecordingBls();
 
-            new EthereumSyncCommitteeProofVerifier(bls)
-                    .verifyBundle(bundle(builder.build()), TRUST_ANCHOR, CHANNEL_CONTEXT);
+            verify(bundle(builder.build()));
 
-            assertThat(bls.lastAggregatePubkey).isEqualTo(COMMITTEE.compressedAggregate);
+            assertThat(bls.lastAggregatePubkey).isEqualTo(COMMITTEE.uncompressedAggregate);
             assertThat(bls.lastNonSignerPubkeys)
                     .containsExactly(COMMITTEE.uncompressedKeys[1], COMMITTEE.uncompressedKeys[2]);
             assertThat(bls.lastMessage).isEqualTo(signingRoot(builder.attestedRoot()));
@@ -359,10 +403,8 @@ class EthereumSyncCommitteeProofVerifierTest {
         void givenFullParticipation_thenBlsReceivesNoNonSigners() {
             final DeliveryBuilder builder = delivery();
             builder.bits = bitsWithout(MAINNET);
-            final RecordingBls bls = new RecordingBls();
 
-            new EthereumSyncCommitteeProofVerifier(bls)
-                    .verifyBundle(bundle(builder.build()), TRUST_ANCHOR, CHANNEL_CONTEXT);
+            verify(bundle(builder.build()));
 
             assertThat(bls.lastNonSignerPubkeys).isEmpty();
         }
@@ -387,18 +429,29 @@ class EthereumSyncCommitteeProofVerifierTest {
         }
 
         @Test
+        @DisplayName("given a header attested two periods before its signature, then verifyBundle rejects it")
+        void givenHeaderAttestedTwoPeriodsBeforeSignature_thenThrowsProofException() {
+            final DeliveryBuilder builder = new DeliveryBuilder(MAINNET, ANCHOR_PERIOD + 1, NEXT_COMMITTEE);
+            builder.signatureSlot = firstSlotOf(MAINNET, ANCHOR_PERIOD + 1);
+            builder.attestedSlot = firstSlotOf(MAINNET, ANCHOR_PERIOD) - 1;
+            builder.finalizedSlot = builder.attestedSlot - 10;
+            assertRejected(
+                    bundle(builder.build()),
+                    "signature slot " + builder.signatureSlot + " is in period 1001, more than one period after the"
+                            + " attested header slot " + builder.attestedSlot + " in period 999");
+        }
+
+        @Test
         @DisplayName("given a header signed in the next period by the next committee, then verifyBundle verifies it"
                 + " without a rotation")
         void givenHeaderSignedInNextPeriodByNextCommittee_thenVerifiesWithoutRotation() {
             final DeliveryBuilder builder = new DeliveryBuilder(MAINNET, ANCHOR_PERIOD + 1, NEXT_COMMITTEE);
-            final RecordingBls bls = new RecordingBls();
 
-            final VerifiedBundle verified = new EthereumSyncCommitteeProofVerifier(bls)
-                    .verifyBundle(bundle(builder.build()), TRUST_ANCHOR, CHANNEL_CONTEXT);
+            final VerifiedBundle verified = verify(bundle(builder.build()));
 
             assertThat(verified.beaconBlockRoot32()).isEqualTo(builder.attestedRoot());
             assertThat(verified.nextTrustAnchor()).isNull();
-            assertThat(bls.lastAggregatePubkey).isEqualTo(NEXT_COMMITTEE.compressedAggregate);
+            assertThat(bls.lastAggregatePubkey).isEqualTo(NEXT_COMMITTEE.uncompressedAggregate);
         }
 
         @Test
@@ -408,12 +461,10 @@ class EthereumSyncCommitteeProofVerifierTest {
             final DeliveryBuilder builder = new DeliveryBuilder(MAINNET, ANCHOR_PERIOD, NEXT_COMMITTEE);
             builder.signatureSlot = firstSlotOf(MAINNET, ANCHOR_PERIOD + 1);
             builder.attestedSlot = builder.signatureSlot - 1;
-            final RecordingBls bls = new RecordingBls();
 
-            new EthereumSyncCommitteeProofVerifier(bls)
-                    .verifyBundle(bundle(builder.build()), TRUST_ANCHOR, CHANNEL_CONTEXT);
+            verify(bundle(builder.build()));
 
-            assertThat(bls.lastAggregatePubkey).isEqualTo(NEXT_COMMITTEE.compressedAggregate);
+            assertThat(bls.lastAggregatePubkey).isEqualTo(NEXT_COMMITTEE.uncompressedAggregate);
         }
 
         @Test
@@ -626,8 +677,7 @@ class EthereumSyncCommitteeProofVerifierTest {
         void givenSlotsOfAnotherChannel_thenThrowsProofException() {
             final DeliveryBuilder builder =
                     delivery().withStorage(EMPTY_TRIE_ROOT, new byte[0][], channelSlots(deterministicBytes(32, 0x01)));
-            assertRejected(
-                    bundle(builder.build()), "proven storage is missing the channel's STATUS_AND_NEXT_MESSAGE_ID slot");
+            assertRejected(bundle(builder.build()), "queue proof contains an unexpected storage slot for this channel");
         }
 
         @Test
@@ -640,16 +690,17 @@ class EthereumSyncCommitteeProofVerifierTest {
         }
 
         @Test
-        @DisplayName("given a sixth slot, then its proven value is the last message running hash")
-        void givenSixthSlot_thenItsValueIsTheLastMessageRunningHash() {
-            final byte[] runningHash = deterministicBytes(32, 0xAB);
-            final DeliveryBuilder builder = delivery()
-                    .withSingleSlotStorage(slotKey(0x50), runningHash, channelSlotsAnd(CHANNEL_ID, slotKey(0x50)));
+        @DisplayName("given an unrelated sixth slot, then verifyBundle rejects the storage proof")
+        void givenUnrelatedSixthSlot_thenThrowsProofException() {
+            // nextMessageId 42 gets past the counter check, so the failure is the slot-key mismatch: slot
+            // 0x50 is not message 41's running-hash slot.
+            final byte[][] slots = channelSlots(CHANNEL_ID);
+            final byte[] statusSlot = new byte[32];
+            ByteBuffer.wrap(statusSlot, 3, 8).putLong(42L);
+            final DeliveryBuilder builder =
+                    delivery().withSingleSlotStorage(slots[0], statusSlot, channelSlotsAnd(CHANNEL_ID, slotKey(0x50)));
 
-            final ProvenQueueMetadata metadata = verify(bundle(builder.build())).queueMetadata();
-
-            assertThat(metadata.lastMessageRunningHash()).isEqualTo(runningHash);
-            assertThat(metadata.sentRunningHash()).isEqualTo(new byte[32]);
+            assertRejected(bundle(builder.build()), "last-message running-hash slot does not belong to this channel");
         }
 
         @Test
@@ -812,6 +863,29 @@ class EthereumSyncCommitteeProofVerifierTest {
         }
 
         @Test
+        @DisplayName("given one rotation, then verifyBundle validates the aggregate of the committee it proves")
+        void givenOneRotation_thenValidatesProvenCommitteeAggregate() {
+            final byte[] delivery = new DeliveryBuilder(MAINNET, ANCHOR_PERIOD + 2, COMMITTEE_AFTER_NEXT).build();
+
+            verify(bundle(List.of(rotation().build()), delivery));
+
+            assertThat(bls.validatedPubkeys).containsExactly(COMMITTEE_AFTER_NEXT.uncompressedAggregate);
+        }
+
+        @Test
+        @DisplayName("given a next committee whose aggregate is not a valid public key, then verifyBundle rejects it")
+        void givenNextAggregateNotValidPubkey_thenThrowsProofException() {
+            bls.invalidPubkey = COMMITTEE_AFTER_NEXT.uncompressedAggregate;
+            final byte[] delivery = new DeliveryBuilder(MAINNET, ANCHOR_PERIOD + 2, COMMITTEE_AFTER_NEXT).build();
+
+            assertRejected(
+                    bundle(List.of(rotation().build()), delivery),
+                    "next sync committee aggregate pubkey 0x"
+                            + HexFormat.of().formatHex(COMMITTEE_AFTER_NEXT.compressedAggregate)
+                            + " is not a valid BLS public key");
+        }
+
+        @Test
         @DisplayName("given a delivery after a rotation still in the rotated-out period, then verifyBundle rejects it")
         void givenDeliveryInRotatedOutPeriod_thenThrowsProofException() {
             assertRejected(
@@ -936,17 +1010,13 @@ class EthereumSyncCommitteeProofVerifierTest {
     @DisplayName("verifyConfigPayload(...)")
     class VerifyConfigPayload {
 
-        private final RecordingBls bls = new RecordingBls();
-
-        private final EthereumSyncCommitteeProofVerifier verifier = new EthereumSyncCommitteeProofVerifier(bls);
-
         /** A config of ANCHOR_PERIOD: COMMITTEE signs the update proving NEXT_COMMITTEE. */
         private static ConfigBuilder config() {
             return new ConfigBuilder(MAINNET, ANCHOR_PERIOD, COMMITTEE, NEXT_COMMITTEE);
         }
 
         private void assertConfigRejected(final byte[] payload, final String message) {
-            assertThatThrownBy(() -> verifier.verifyConfigPayload(payload))
+            assertThatThrownBy(() -> verifyConfig(payload))
                     .isInstanceOf(ProofException.class)
                     .hasMessageContaining(message);
         }
@@ -1132,13 +1202,46 @@ class EthereumSyncCommitteeProofVerifierTest {
             final ConfigBuilder builder = config();
             builder.signature = deterministicBytes(256, 0x5B);
 
-            verifier.verifyConfigPayload(builder.serialize());
+            verifyConfig(builder.serialize());
 
-            assertThat(bls.lastAggregatePubkey).isEqualTo(COMMITTEE.compressedAggregate);
+            assertThat(bls.lastAggregatePubkey).isEqualTo(COMMITTEE.uncompressedAggregate);
             assertThat(bls.lastNonSignerPubkeys)
                     .containsExactly(COMMITTEE.uncompressedKeys[3], COMMITTEE.uncompressedKeys[17]);
             assertThat(bls.lastMessage).isEqualTo(signingRoot(builder.updateRoot()));
             assertThat(bls.lastSignature).isEqualTo(builder.signature);
+        }
+
+        @Test
+        @DisplayName("given a valid config, then verifyConfigPayload validates both committees' aggregates")
+        void givenValidConfig_thenValidatesBothAggregates() {
+            verifyConfig(config().serialize());
+
+            assertThat(bls.validatedPubkeys)
+                    .containsExactly(COMMITTEE.uncompressedAggregate, NEXT_COMMITTEE.uncompressedAggregate);
+        }
+
+        @Test
+        @DisplayName("given a current committee whose aggregate is not a valid public key, then verifyConfigPayload"
+                + " rejects the payload")
+        void givenCurrentAggregateNotValidPubkey_thenThrowsProofException() {
+            bls.invalidPubkey = COMMITTEE.uncompressedAggregate;
+            assertConfigRejected(
+                    config().serialize(),
+                    "current sync committee aggregate pubkey 0x"
+                            + HexFormat.of().formatHex(COMMITTEE.compressedAggregate)
+                            + " is not a valid BLS public key");
+        }
+
+        @Test
+        @DisplayName("given a next committee whose aggregate is not a valid public key, then verifyConfigPayload"
+                + " rejects the payload")
+        void givenNextAggregateNotValidPubkey_thenThrowsProofException() {
+            bls.invalidPubkey = NEXT_COMMITTEE.uncompressedAggregate;
+            assertConfigRejected(
+                    config().serialize(),
+                    "next sync committee aggregate pubkey 0x"
+                            + HexFormat.of().formatHex(NEXT_COMMITTEE.compressedAggregate)
+                            + " is not a valid BLS public key");
         }
 
         @Test
@@ -1154,7 +1257,7 @@ class EthereumSyncCommitteeProofVerifierTest {
         void givenMainnetConfig_thenDerivesAnchorOfBothCommittees() {
             final ConfigBuilder builder = config();
 
-            final VerifiedConfig verified = verifier.verifyConfigPayload(builder.serialize());
+            final VerifiedConfig verified = verifyConfig(builder.serialize());
 
             final ClprLedgerConfiguration ledger = verified.ledgerConfiguration();
             assertThat(ledger.initialTrustAnchor().toByteArray())
@@ -1172,7 +1275,7 @@ class EthereumSyncCommitteeProofVerifierTest {
             final ConfigBuilder builder =
                     new ConfigBuilder(MINIMAL, ANCHOR_PERIOD, MINIMAL_COMMITTEE, MINIMAL_NEXT_COMMITTEE);
 
-            final VerifiedConfig verified = verifier.verifyConfigPayload(builder.serialize());
+            final VerifiedConfig verified = verifyConfig(builder.serialize());
 
             assertThat(verified.ledgerConfiguration().initialTrustAnchor().toByteArray())
                     .isEqualTo(MINIMAL_TRUST_ANCHOR);
@@ -1182,6 +1285,225 @@ class EthereumSyncCommitteeProofVerifierTest {
             return EthereumPosLedgerConfigurationPayload.PROTOBUF
                     .toBytes(payload)
                     .toByteArray();
+        }
+
+        @Nested
+        @DisplayName("endpoint-manifest proof")
+        class ConfigEndpointManifest {
+
+            /**
+             * A delivery of ANCHOR_PERIOD, signed by COMMITTEE, whose CLPR service storage commits {@code manifest}.
+             */
+            private static DeliveryBuilder manifestDelivery(final ClprEndpointManifest manifest) {
+                return withCommitted(delivery(), manifest);
+            }
+
+            private static DeliveryBuilder withCommitted(
+                    final DeliveryBuilder builder, final ClprEndpointManifest manifest) {
+                final byte[] preimage = EthereumSyncCommitteeProofVerifierTest.serialize(manifest);
+                return builder.withManifest(
+                        preimage, MiscCryptoUtils.keccak256DigestOf(preimage), manifestCommitmentSlot());
+            }
+
+            private VerifiedConfig verifyWithProof(final byte[] endpointManifestProof) {
+                return verifier.verifyConfigPayload(config().serialize(), endpointManifestProof);
+            }
+
+            private void assertProofRejected(final byte[] endpointManifestProof, final String message) {
+                assertThatThrownBy(() -> verifyWithProof(endpointManifestProof))
+                        .isInstanceOf(ProofException.class)
+                        .hasMessageContaining(message);
+            }
+
+            @Test
+            @DisplayName("given no proof, then returns the uninitialized manifest of the configured service address")
+            void givenNoProof_thenReturnsUninitializedManifest() {
+                assertThat(verifyWithProof(new byte[0]).endpointManifest())
+                        .isEqualTo(ClprEndpointManifest.newBuilder()
+                                .serviceAddress(Bytes.wrap(SERVICE_ADDRESS))
+                                .build());
+            }
+
+            @ParameterizedTest(name = "{0} endpoints")
+            @ValueSource(ints = {0, 1, 3})
+            @DisplayName("given a proof signed by the current committee, then returns the proven manifest")
+            void givenProofSignedByCurrentCommittee_thenReturnsProvenManifest(final int endpointCount) {
+                final ClprEndpointManifest manifest = manifest(1L, endpointCount, SERVICE_ADDRESS);
+
+                final VerifiedConfig verified =
+                        verifyWithProof(manifestDelivery(manifest).buildConfigManifestProof());
+
+                assertThat(verified.endpointManifest()).isEqualTo(manifest);
+            }
+
+            @Test
+            @DisplayName("given a valid proof, then BLS receives all the required data")
+            void givenValidProof_thenBlsReceivesCurrentCommitteeProofSignature() {
+                final DeliveryBuilder builder = manifestDelivery(manifest(1L, 1, SERVICE_ADDRESS));
+                builder.signature = deterministicBytes(256, 0x5C);
+
+                verifyWithProof(builder.buildConfigManifestProof());
+
+                assertThat(bls.lastAggregatePubkey).isEqualTo(COMMITTEE.uncompressedAggregate);
+                assertThat(bls.lastNonSignerPubkeys)
+                        .containsExactly(COMMITTEE.uncompressedKeys[1], COMMITTEE.uncompressedKeys[2]);
+                assertThat(bls.lastMessage).isEqualTo(signingRoot(builder.attestedRoot()));
+                assertThat(bls.lastSignature).isEqualTo(builder.signature);
+            }
+
+            @Test
+            @DisplayName("given a proof signed in the next period, then checks it under the next committee")
+            void givenProofSignedInNextPeriod_thenChecksNextCommittee() {
+                final ClprEndpointManifest manifest = manifest(1L, 1, SERVICE_ADDRESS);
+                final DeliveryBuilder builder =
+                        withCommitted(new DeliveryBuilder(MAINNET, ANCHOR_PERIOD + 1, NEXT_COMMITTEE), manifest);
+
+                final VerifiedConfig verified = verifyWithProof(builder.buildConfigManifestProof());
+
+                assertThat(verified.endpointManifest()).isEqualTo(manifest);
+                assertThat(bls.lastAggregatePubkey).isEqualTo(NEXT_COMMITTEE.uncompressedAggregate);
+            }
+
+            @Test
+            @DisplayName("given a header attested in the previous period and signed in the config's, then accepts it")
+            void givenHeaderAttestedInPreviousPeriod_thenReturnsProvenManifest() {
+                final ClprEndpointManifest manifest = manifest(1L, 1, SERVICE_ADDRESS);
+                final DeliveryBuilder builder = manifestDelivery(manifest);
+                builder.signatureSlot = firstSlotOf(MAINNET, ANCHOR_PERIOD);
+                builder.attestedSlot = builder.signatureSlot - 1;
+                builder.finalizedSlot = builder.attestedSlot - 10;
+
+                final VerifiedConfig verified = verifyWithProof(builder.buildConfigManifestProof());
+
+                assertThat(verified.endpointManifest()).isEqualTo(manifest);
+            }
+
+            @Test
+            @DisplayName("given a header attested two periods before its signature, then rejects the proof")
+            void givenHeaderAttestedTwoPeriodsBeforeSignature_thenThrowsProofException() {
+                final DeliveryBuilder builder = withCommitted(
+                        new DeliveryBuilder(MAINNET, ANCHOR_PERIOD + 1, NEXT_COMMITTEE),
+                        manifest(1L, 1, SERVICE_ADDRESS));
+                builder.signatureSlot = firstSlotOf(MAINNET, ANCHOR_PERIOD + 1);
+                builder.attestedSlot = firstSlotOf(MAINNET, ANCHOR_PERIOD) - 1;
+                builder.finalizedSlot = builder.attestedSlot - 10;
+                assertProofRejected(
+                        builder.buildConfigManifestProof(),
+                        "signature slot " + builder.signatureSlot + " is in period 1001, more than one period after"
+                                + " the attested header slot " + builder.attestedSlot + " in period 999");
+            }
+
+            @Test
+            @DisplayName("given a signature slot two periods after the config's, then rejects the proof")
+            void givenSignatureSlotTwoPeriodsAhead_thenThrowsProofException() {
+                final DeliveryBuilder builder = manifestDelivery(manifest(1L, 1, SERVICE_ADDRESS));
+                builder.signatureSlot = firstSlotOf(MAINNET, ANCHOR_PERIOD + 2);
+                assertProofRejected(
+                        builder.buildConfigManifestProof(),
+                        "the trust anchor trusts committees for periods 1000 and 1001, not for period 1002");
+            }
+
+            @Test
+            @DisplayName("given the BLS check of the proof fails, then rejects the proof's slots")
+            void givenProofBlsRejects_thenThrowsProofExceptionWithProofContext() {
+                final DeliveryBuilder builder = manifestDelivery(manifest(1L, 1, SERVICE_ADDRESS));
+                builder.signature = deterministicBytes(256, 0x5D);
+                bls.invalidSignature = builder.signature;
+                assertProofRejected(
+                        builder.buildConfigManifestProof(),
+                        "endpoint-manifest proof rejected (anchorPeriod=" + ANCHOR_PERIOD
+                                + ", signatureSlot=" + (builder.attestedSlot + 1)
+                                + ", attestedSlot=" + builder.attestedSlot
+                                + ", finalizedSlot=" + builder.finalizedSlot
+                                + "): sync aggregate BLS signature verification failed");
+            }
+
+            @Test
+            @DisplayName(
+                    "given a finality branch that does not fold to the attested state root, then rejects the proof")
+            void givenWrongFinalityBranch_thenThrowsProofException() {
+                final DeliveryBuilder builder = manifestDelivery(manifest(1L, 1, SERVICE_ADDRESS));
+                builder.finalityBranchOverride = zeroBranch(9);
+                builder.finalityBranchOverride[0] = deterministicBytes(32, 0x99);
+                assertProofRejected(
+                        builder.buildConfigManifestProof(),
+                        "finality branch does not verify against the attested header stateRoot");
+            }
+
+            @Test
+            @DisplayName("given a block header the finalized body does not commit to, then rejects the proof")
+            void givenUncommittedBlockHeader_thenThrowsProofException() {
+                final DeliveryBuilder builder = manifestDelivery(manifest(1L, 1, SERVICE_ADDRESS));
+                builder.finalizedBodyRootOverride = deterministicBytes(32, 0x77);
+                assertProofRejected(builder.buildConfigManifestProof(), "execution block hash branch does not verify");
+            }
+
+            @Test
+            @DisplayName("given a config of another service address, then does not find the proven account")
+            void givenConfigOfAnotherServiceAddress_thenThrowsProofException() {
+                final EthereumPosLedgerConfigurationPayload config = config().build();
+                final byte[] otherConfig = EthereumPosLedgerConfigurationPayload.PROTOBUF
+                        .toBytes(config.copyBuilder()
+                                .ledgerConfiguration(config.ledgerConfigurationOrThrow()
+                                        .copyBuilder()
+                                        .serviceAddress(Bytes.wrap(deterministicBytes(20, 0x11)))
+                                        .build())
+                                .build())
+                        .toByteArray();
+                final byte[] proof =
+                        manifestDelivery(manifest(1L, 1, SERVICE_ADDRESS)).buildConfigManifestProof();
+
+                assertThatThrownBy(() -> verifier.verifyConfigPayload(otherConfig, proof))
+                        .isInstanceOf(ProofException.class)
+                        .hasMessageContaining("contract account is absent from state trie");
+            }
+
+            @Test
+            @DisplayName("given an account whose code hash is not the config's, then rejects the proof")
+            void givenAccountWithAnotherCodeHash_thenThrowsProofException() {
+                final DeliveryBuilder builder = manifestDelivery(manifest(1L, 1, SERVICE_ADDRESS))
+                        .withAccountCodeHash(deterministicBytes(32, 0xC1));
+                assertProofRejected(
+                        builder.buildConfigManifestProof(),
+                        "contract account code hash does not match the code hash pinned in the trust anchor");
+            }
+
+            @Test
+            @DisplayName("given a preimage that does not hash to the proven commitment, then rejects the proof")
+            void givenCommitmentMismatch_thenThrowsProofException() {
+                final byte[] preimage =
+                        EthereumSyncCommitteeProofVerifierTest.serialize(manifest(1L, 1, SERVICE_ADDRESS));
+                final DeliveryBuilder builder =
+                        delivery().withManifest(preimage, deterministicBytes(32, 0x42), manifestCommitmentSlot());
+                assertProofRejected(
+                        builder.buildConfigManifestProof(),
+                        "endpoint-manifest preimage does not match the proven commitment");
+            }
+
+            @Test
+            @DisplayName("given a manifest of version 0, then verifyConfigPayload rejects the proof")
+            void givenVersionZero_thenThrowsProofException() {
+                assertProofRejected(
+                        manifestDelivery(manifest(0L, 1, SERVICE_ADDRESS)).buildConfigManifestProof(),
+                        "endpoint-manifest version is 0");
+            }
+
+            @Test
+            @DisplayName("given a manifest for another service address, then rejects the proof")
+            void givenManifestOfAnotherServiceAddress_thenThrowsProofException() {
+                assertProofRejected(
+                        manifestDelivery(manifest(1L, 1, deterministicBytes(20, 0x12)))
+                                .buildConfigManifestProof(),
+                        "endpoint-manifest service_address does not match the channel's service address");
+            }
+
+            @Test
+            @DisplayName("given raw manifest bytes instead of a proof, then verifyConfigPayload rejects them")
+            void givenRawManifestBytes_thenThrowsProofException() {
+                assertProofRejected(
+                        EthereumSyncCommitteeProofVerifierTest.serialize(manifest(1L, 1, SERVICE_ADDRESS)),
+                        "endpointManifestProof");
+            }
         }
     }
 

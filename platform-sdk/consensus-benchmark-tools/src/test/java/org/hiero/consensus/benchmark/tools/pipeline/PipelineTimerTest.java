@@ -3,12 +3,16 @@ package org.hiero.consensus.benchmark.tools.pipeline;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 
+import com.swirlds.base.test.fixtures.time.FakeTime;
 import com.swirlds.base.time.Time;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +24,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongUnaryOperator;
 import java.util.stream.Collectors;
 import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
@@ -37,8 +42,22 @@ import org.openjdk.jmh.results.Result;
 
 class PipelineTimerTest {
 
-    /** 1,000 items, 10 µs apart. */
-    private static final List<Item> ITEMS = Item.evenlySpaced(1_000, 100_000);
+    public static final int ITEMS_PER_SECOND = 5_000;
+
+    /** 1,000 items, 200 µs apart. */
+    private static final List<Item> ITEMS = Item.evenlySpaced(1_000, ITEMS_PER_SECOND);
+
+    /** How far {@link #tickingClock()} moves each time it is read. */
+    private static final long READ_NANOS = 1_000;
+
+    /** How late an input may enter on {@link #tickingClock()}: the few clock reads between its due time and entry. */
+    private static final long ENTRY_TOLERANCE_NANOS = 10 * READ_NANOS;
+
+    /** The time between two of {@link #ITEMS}. */
+    private static final long SPACING_NANOS = 1_000_000_000L / ITEMS_PER_SECOND;
+
+    /** How long a pipeline on a fake clock holds each item. */
+    private static final long HOLD_NANOS = 50_000;
 
     private LatencyProfiler profiler;
 
@@ -61,6 +80,7 @@ class PipelineTimerTest {
     @Test
     void everyInputOfADirectPipelineArrives() {
         final PipelineTimer timer = builder(ITEMS)
+                .time(tickingClock())
                 .entryPoint(Item.class, item -> item, item -> output.accept(item))
                 .build();
 
@@ -68,12 +88,44 @@ class PipelineTimerTest {
         timer.replay();
 
         assertThat(timer.arrivals()).isEqualTo(ITEMS.size());
-        assertThat(results()).containsEntry("latency.samples", (double) ITEMS.size());
+        assertThat(timer.saturated()).isFalse();
+        assertThat(results())
+                .containsEntry("latency.samples", (double) ITEMS.size())
+                .containsEntry("measured.saturation.discardedInvocations", 0.0);
     }
 
     @Test
-    void latenciesFromSeveralThreadsContainTheirDelay() {
-        final long delayNanos = 200_000;
+    void latenciesFromOtherThreadsContainTheirDelay() {
+        final FakeTime time = tickingClock();
+        final ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            final PipelineTimer timer = builder(ITEMS)
+                    .time(time)
+                    .entryPoint(
+                            Item.class,
+                            item -> item,
+                            item -> CompletableFuture.runAsync(
+                                            () -> {
+                                                time.tick(HOLD_NANOS);
+                                                output.accept(item);
+                                            },
+                                            pool)
+                                    .join())
+                    .build();
+
+            timer.prepare();
+            timer.replay();
+
+            assertThat(timer.arrivals()).isEqualTo(ITEMS.size());
+            assertThat(results().get("latency.min")).isGreaterThanOrEqualTo((double) HOLD_NANOS);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void valuesFromSeveralThreadsAtOnceAllArrive() {
+        // In real time, so that the threads hand values to the output at the same time.
         final ExecutorService pool = Executors.newFixedThreadPool(4);
         try {
             final List<CompletableFuture<?>> tasks = new ArrayList<>();
@@ -83,7 +135,7 @@ class PipelineTimerTest {
                             item -> item,
                             item -> tasks.add(CompletableFuture.runAsync(
                                     () -> {
-                                        spin(delayNanos);
+                                        spin(SPACING_NANOS);
                                         output.accept(item);
                                     },
                                     pool)))
@@ -96,7 +148,6 @@ class PipelineTimerTest {
             timer.replay();
 
             assertThat(timer.arrivals()).isEqualTo(ITEMS.size());
-            assertThat(results().get("latency.min")).isGreaterThanOrEqualTo((double) delayNanos);
         } finally {
             pool.shutdownNow();
         }
@@ -124,6 +175,7 @@ class PipelineTimerTest {
     void valuesThatNeverArriveAreSkipped() {
         final AtomicInteger entered = new AtomicInteger();
         final PipelineTimer timer = builder(ITEMS)
+                .time(tickingClock())
                 .entryPoint(Item.class, item -> item, item -> {
                     if (entered.getAndIncrement() % 2 == 0) {
                         output.accept(item);
@@ -139,7 +191,7 @@ class PipelineTimerTest {
     }
 
     @Test
-    void onlyTheValuesOfTheSelectedInputsCount() {
+    void onlyTheLatenciesOfTheSelectedInputsAreRecorded() {
         final Set<Item> selected = new HashSet<>(ITEMS.subList(0, 100));
         final PipelineTimer timer = PipelineTimer.builder(ITEMS)
                 .entryPoint(Item.class, item -> item, item -> {
@@ -176,12 +228,12 @@ class PipelineTimerTest {
     }
 
     @Test
-    void aValueThatDidNotEnterInThisPassFails() {
+    void aValueThatDidNotEnterInThisInvocationFails() {
         final List<Fresh> inputs = Fresh.evenlySpaced(10);
-        final List<Fresh> firstPass = new ArrayList<>();
+        final List<Fresh> firstInvocation = new ArrayList<>();
         final PipelineTimer timer = PipelineTimer.builder(inputs)
                 .entryPoint(Fresh.class, fresh -> fresh, fresh -> {
-                    firstPass.add(fresh);
+                    firstInvocation.add(fresh);
                     output.accept(fresh);
                 })
                 .exitPoint(this::attach)
@@ -191,20 +243,20 @@ class PipelineTimerTest {
         timer.replay();
         assertThat(timer.arrivals()).isEqualTo(10);
 
-        // in the second pass, the output sees the copies of the first pass
+        // in the second invocation, the output sees the copies of the first invocation
         final PipelineTimer stale = PipelineTimer.builder(inputs)
-                .entryPoint(Fresh.class, fresh -> fresh, _ -> output.accept(firstPass.removeFirst()))
+                .entryPoint(Fresh.class, fresh -> fresh, _ -> output.accept(firstInvocation.removeFirst()))
                 .exitPoint(this::attach)
                 .drain(() -> {})
                 .build();
         stale.prepare();
         assertThatThrownBy(stale::replay)
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("did not enter the pipeline in this pass");
+                .hasMessageContaining("did not enter the pipeline in this invocation");
     }
 
     @Test
-    void aValueThatArrivesOutsideAPassFails() {
+    void aValueThatArrivesOutsideAReplayFails() {
         final PipelineTimer timer = builder(ITEMS)
                 .entryPoint(Item.class, item -> item, item -> output.accept(item))
                 .build();
@@ -215,17 +267,17 @@ class PipelineTimerTest {
         timer.prepare();
         assertThatThrownBy(timer::replay)
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("outside a pass");
+                .hasMessageContaining("outside a replay");
     }
 
     @Test
-    void eachPassNeedsItsOwnPreparation() {
+    void eachInvocationNeedsItsOwnPreparation() {
         final PipelineTimer timer = builder(ITEMS)
                 .entryPoint(Item.class, item -> item, item -> output.accept(item))
                 .build();
 
         assertThatThrownBy(timer::replay).hasMessageContaining("prepare()");
-        assertThatThrownBy(timer::arrivals).hasMessageContaining("No pass");
+        assertThatThrownBy(timer::arrivals).hasMessageContaining("No invocation");
         timer.prepare();
         timer.replay();
         assertThatThrownBy(timer::replay).hasMessageContaining("prepare()");
@@ -286,10 +338,12 @@ class PipelineTimerTest {
     void theSpeedupDividesTheTimes() {
         // 101 items over 100 ms, replayed in 25 ms
         final List<Item> items = Item.evenlySpaced(101, 1_000);
+        final FakeTime time = tickingClock();
         final List<Long> entries = new ArrayList<>();
         final PipelineTimer timer = PipelineTimer.builder(items)
+                .time(time)
                 .entryPoint(Item.class, item -> item, item -> {
-                    entries.add(System.nanoTime());
+                    entries.add(time.nanoTime());
                     output.accept(item);
                 })
                 .exitPoint(this::attach)
@@ -298,12 +352,14 @@ class PipelineTimerTest {
                 .build();
 
         timer.prepare();
-        // the pass starts after this clock read, and the last item is due 25 ms after the start
-        final long beforePass = System.nanoTime();
+        // the replay starts after this clock read, and the items are due 250 µs apart
+        final long beforeReplay = time.nanoTime();
         timer.replay();
 
-        assertThat(entries.getLast() - beforePass).isGreaterThanOrEqualTo(25_000_000L);
-        assertThat(entries.getLast() - entries.getFirst()).isLessThan(100_000_000L);
+        for (int i = 0; i < items.size(); i++) {
+            final long due = i * 250_000L;
+            assertThat(entries.get(i) - beforeReplay).as("item " + i).isBetween(due, due + ENTRY_TOLERANCE_NANOS);
+        }
     }
 
     @Test
@@ -351,6 +407,308 @@ class PipelineTimerTest {
     }
 
     @Test
+    void anInvocationWithAGarbageCollectionIsDiscarded() {
+        final AtomicInteger entered = new AtomicInteger();
+        final PipelineTimer timer = builder(ITEMS)
+                .time(tickingClock())
+                .entryPoint(Item.class, item -> item, item -> {
+                    if (entered.getAndIncrement() == 0) {
+                        System.gc();
+                    }
+                    output.accept(item);
+                })
+                .build();
+
+        timer.prepare();
+        timer.replay();
+
+        assertThat(timer.arrivals()).isEqualTo(ITEMS.size());
+        assertThat(results())
+                .doesNotContainKey("latency.samples")
+                .containsEntry("measured.gc.discardedInvocations", 1.0)
+                .containsEntry("measured.saturation.discardedInvocations", 0.0);
+    }
+
+    @Test
+    void aPipelineThatFallsBehindIsDiscardedAndCounted() {
+        // a pipeline that needs 300 µs per item gets one every 200 µs: the latency grows by half the elapsed time
+        final FakeTime time = tickingClock();
+        final PipelineTimer timer = builder(ITEMS)
+                .time(time)
+                .entryPoint(Item.class, item -> item, item -> {
+                    time.tick(300_000);
+                    output.accept(item);
+                })
+                .build();
+
+        timer.prepare();
+        timer.replay();
+
+        assertThat(timer.saturated()).isTrue();
+        assertThat(timer.arrivals()).isEqualTo(ITEMS.size());
+        assertThat(results())
+                .doesNotContainKey("latency.samples")
+                .containsEntry("measured.saturation.discardedInvocations", 1.0);
+    }
+
+    @Test
+    void theInputsBeforeTheFirstMeasuredOneFillThePipelineAtTheirDueTimes() {
+        final Item firstMeasured = ITEMS.get(400);
+        final FakeTime time = tickingClock();
+        final List<Long> entries = new ArrayList<>();
+        final PipelineTimer timer = builder(ITEMS)
+                .time(time)
+                .entryPoint(Item.class, item -> item, item -> {
+                    entries.add(time.nanoTime());
+                    output.accept(item);
+                })
+                .measureFrom(firstMeasured::equals)
+                .build();
+
+        timer.prepare();
+        // the replay starts after this clock read
+        final long beforeReplay = time.nanoTime();
+        timer.replay();
+
+        assertThat(entries).hasSize(ITEMS.size());
+        for (int i = 0; i < 400; i++) {
+            final long due = i * SPACING_NANOS;
+            assertThat(entries.get(i) - beforeReplay).as("input " + i).isBetween(due, due + ENTRY_TOLERANCE_NANOS);
+        }
+        assertThat(timer.arrivals()).isEqualTo(600);
+        assertThat(results()).containsEntry("latency.samples", 600.0);
+    }
+
+    @Test
+    void whatTheFillAllocatesIsNotMeasured() {
+        // 4 MB in arrays of 1 KB: small enough not to start a garbage collection after the one before the replay
+        final int fillArrays = 4_000;
+        final List<byte[]> kept = new ArrayList<>();
+        final PipelineTimer timer = builder(ITEMS)
+                .time(tickingClock())
+                .entryPoint(Item.class, item -> item, item -> {
+                    if (item.equals(ITEMS.getFirst())) {
+                        for (int i = 0; i < fillArrays; i++) {
+                            kept.add(new byte[1_000]);
+                        }
+                    }
+                    output.accept(item);
+                })
+                .measureFrom(ITEMS.get(500)::equals)
+                .build();
+
+        timer.prepare();
+        System.gc();
+        timer.replay();
+
+        assertThat(kept).hasSize(fillArrays);
+        final Map<String, Double> results = results();
+        assertThat(results).containsEntry("measured.gc.discardedInvocations", 0.0);
+        assertThat(results.get("alloc.norm") * results.get("latency.samples")).isLessThan(fillArrays * 1_000 / 2.0);
+    }
+
+    @Test
+    void anInvocationWithAGarbageCollectionDuringTheFillIsKept() {
+        final PipelineTimer timer = builder(ITEMS)
+                .time(tickingClock())
+                .entryPoint(Item.class, item -> item, item -> {
+                    if (item.equals(ITEMS.getFirst())) {
+                        System.gc();
+                    }
+                    output.accept(item);
+                })
+                .measureFrom(ITEMS.get(500)::equals)
+                .build();
+
+        timer.prepare();
+        timer.replay();
+
+        assertThat(results())
+                .containsEntry("latency.samples", 500.0)
+                .containsEntry("measured.gc.discardedInvocations", 0.0);
+    }
+
+    @Test
+    void aFillValueThatLeavesDuringTheMeasuredPartIsIgnored() {
+        final Item firstMeasured = ITEMS.get(500);
+        final Queue<Item> held = new ArrayDeque<>();
+        final PipelineTimer timer = builder(ITEMS)
+                .entryPoint(Item.class, item -> item, item -> {
+                    if (item.equals(ITEMS.getFirst())) {
+                        // held until the first measured input arrives
+                        held.add(item);
+                        return;
+                    }
+                    if (item.equals(firstMeasured)) {
+                        held.forEach(output);
+                    }
+                    output.accept(item);
+                })
+                .measureFrom(firstMeasured::equals)
+                .build();
+
+        timer.prepare();
+        timer.replay();
+
+        assertThat(held).hasSize(1);
+        assertThat(timer.arrivals()).isEqualTo(500);
+    }
+
+    @Test
+    void theLatencyIsMeasuredFromTheDueTime() {
+        final FakeTime time = new FakeTime(Instant.EPOCH, Duration.ZERO);
+        final PipelineTimer timer = builder(ITEMS)
+                .time(time)
+                .entryPoint(Item.class, item -> item, heldFor(time, HOLD_NANOS, new ArrayList<>()))
+                .build();
+
+        timer.prepare();
+        timer.replay();
+
+        assertThat(results())
+                .containsEntry("latency.samples", (double) ITEMS.size())
+                .containsEntry("latency.min", (double) HOLD_NANOS)
+                .containsEntry("latency.max", (double) HOLD_NANOS);
+    }
+
+    @Test
+    void aFillKeepsTheRecordedTimesOfTheMeasuredPart() {
+        final FakeTime time = new FakeTime(Instant.EPOCH, Duration.ZERO);
+        final List<Long> entries = new ArrayList<>();
+        final PipelineTimer timer = builder(ITEMS)
+                .time(time)
+                .entryPoint(Item.class, item -> item, heldFor(time, HOLD_NANOS, entries))
+                .measureFrom(ITEMS.get(500)::equals)
+                .build();
+
+        timer.prepare();
+        timer.replay();
+
+        // input 500 is due 500 spacings after the start of the replay, which is at 0 on the fake clock
+        assertThat(entries.get(500)).isEqualTo(500 * SPACING_NANOS);
+        assertThat(results())
+                .containsEntry("latency.samples", 500.0)
+                .containsEntry("latency.min", (double) HOLD_NANOS)
+                .containsEntry("latency.max", (double) HOLD_NANOS);
+    }
+
+    @Test
+    void aMeasurementThatStartsLateShiftsTheMeasuredPart() {
+        final FakeTime time = new FakeTime(Instant.EPOCH, Duration.ZERO);
+        final long late = 1_000_000;
+        final List<Long> entries = new ArrayList<>();
+        final Consumer<Item> held = heldFor(time, HOLD_NANOS, entries);
+        final PipelineTimer timer = builder(ITEMS)
+                .time(time)
+                .entryPoint(Item.class, item -> item, item -> {
+                    held.accept(item);
+                    if (item.equals(ITEMS.get(499))) {
+                        // the clock passes the first measured input's due time, as a slow startMeasurement() would
+                        time.tick(late);
+                    }
+                })
+                .measureFrom(ITEMS.get(500)::equals)
+                .build();
+
+        timer.prepare();
+        timer.replay();
+
+        assertThat(entries.get(500)).isEqualTo(500 * SPACING_NANOS + late);
+        assertThat(results())
+                .containsEntry("latency.samples", 500.0)
+                .containsEntry("latency.min", (double) HOLD_NANOS)
+                .containsEntry("latency.max", (double) HOLD_NANOS);
+    }
+
+    /**
+     * A clock that moves on by {@link #READ_NANOS} each time it is read. The timer reads it while it waits for an input's
+     * due time, so the wait ends without real time passing, and a stall of the machine cannot delay an input and make
+     * the replay look saturated.
+     */
+    @NonNull
+    private static FakeTime tickingClock() {
+        return new FakeTime(Instant.EPOCH, Duration.ofNanos(READ_NANOS));
+    }
+
+    /**
+     * A pipeline on a fake clock: notes the time each item enters, holds it for the given time, hands it to the output,
+     * and then moves the clock on to the next item's due time.
+     */
+    @NonNull
+    private Consumer<Item> heldFor(
+            @NonNull final FakeTime time, final long holdNanos, @NonNull final List<Long> entries) {
+        return item -> {
+            entries.add(time.nanoTime());
+            time.tick(holdNanos);
+            output.accept(item);
+            time.tick(SPACING_NANOS - holdNanos);
+        };
+    }
+
+    @Test
+    void theLatencyGrowthIsTheRateAtWhichTheLatencyGrows() {
+        // 1,001 inputs over 1 s: 250 in the first quarter, 251 in the last
+        final long[] due = new long[1_001];
+        for (int i = 0; i < due.length; i++) {
+            due[i] = i * 1_000_000L;
+        }
+
+        assertThat(PipelineTimer.latencyGrowth(due, latencies(due, t -> 50_000), 0))
+                .isZero();
+        // within the growth over one input's spacing: a quarter with an even count takes the upper of its middle values
+        assertThat(PipelineTimer.latencyGrowth(due, latencies(due, t -> 50_000 + t / 20), 0))
+                .isCloseTo(0.05, within(1e-4));
+        assertThat(PipelineTimer.latencyGrowth(due, latencies(due, t -> 50_000_000 - t / 50), 0))
+                .isCloseTo(-0.02, within(1e-4));
+        // a burst in the middle of the measured part is no growth
+        assertThat(PipelineTimer.latencyGrowth(
+                        due, latencies(due, t -> t > 400_000_000 && t < 600_000_000 ? 10_000_000 : 50_000), 0))
+                .isZero();
+    }
+
+    @Test
+    void theLatencyGrowthIsThatOfTheMeasuredPart() {
+        // 2,001 inputs over 2 s; the first 1,000 fill the pipeline and have no latency
+        final long[] due = new long[2_001];
+        for (int i = 0; i < due.length; i++) {
+            due[i] = i * 1_000_000L;
+        }
+        final long[] latencies = latencies(due, t -> t < 1_000_000_000 ? -1 : 50_000 + (t - 1_000_000_000) / 20);
+
+        assertThat(PipelineTimer.latencyGrowth(due, latencies, 1_000)).isCloseTo(0.05, within(1e-4));
+        // over the whole replay, the first quarter has no latencies
+        assertThat(PipelineTimer.latencyGrowth(due, latencies, 0)).isNaN();
+    }
+
+    @Test
+    void theLatencyGrowthNeedsAMeasuredPartWithEnoughLatenciesInBothQuarters() {
+        final long[] due = new long[1_001];
+        for (int i = 0; i < due.length; i++) {
+            due[i] = i * 1_000_000L;
+        }
+        // only the inputs of the first 150 ms have a latency: 150 in the first quarter, none in the last
+        assertThat(PipelineTimer.latencyGrowth(due, latencies(due, t -> t < 150_000_000 ? 50_000 : -1), 0))
+                .isNaN();
+        // 101 inputs: 25 in the first quarter
+        assertThat(PipelineTimer.latencyGrowth(Arrays.copyOf(due, 101), new long[101], 0))
+                .isNaN();
+        // no length
+        assertThat(PipelineTimer.latencyGrowth(new long[1_000], new long[1_000], 0))
+                .isNaN();
+        assertThat(PipelineTimer.latencyGrowth(new long[0], new long[0], 0)).isNaN();
+    }
+
+    /** Computes a latency for every due time. */
+    @NonNull
+    private static long[] latencies(@NonNull final long[] due, @NonNull final LongUnaryOperator latencyAt) {
+        final long[] latencies = new long[due.length];
+        for (int i = 0; i < due.length; i++) {
+            latencies[i] = latencyAt.applyAsLong(due[i]);
+        }
+        return latencies;
+    }
+
+    @Test
     void theBuilderChecksItsConfiguration() {
         assertThatThrownBy(() -> PipelineTimer.builder(ITEMS)
                         .entryPoint(Item.class, item -> item, _ -> {})
@@ -372,6 +730,19 @@ class PipelineTimerTest {
         assertThatThrownBy(() -> builder(ITEMS).speedup(Double.POSITIVE_INFINITY))
                 .hasMessageContaining("finite");
         assertThatThrownBy(() -> builder(ITEMS).build()).hasMessageContaining("No input");
+        assertThatThrownBy(() -> builder(ITEMS)
+                        .entryPoint(Item.class, item -> item, _ -> {})
+                        .measureFrom(_ -> false)
+                        .build())
+                .hasMessageContaining("accepts none of the replayed inputs");
+        final Set<Item> firstHalf = new HashSet<>(ITEMS.subList(0, 500));
+        assertThatThrownBy(() -> PipelineTimer.builder(ITEMS)
+                        .entryPoint(Item.class, item -> item, _ -> {})
+                        .exitPoint(this::attach, firstHalf::contains)
+                        .measureFrom(ITEMS.get(500)::equals)
+                        .drain(() -> {})
+                        .build())
+                .hasMessageContaining("No recorded input follows");
         assertThatThrownBy(() -> builder(List.of(ITEMS.get(1), ITEMS.get(0)))
                         .entryPoint(Item.class, item -> item, _ -> {})
                         .build())

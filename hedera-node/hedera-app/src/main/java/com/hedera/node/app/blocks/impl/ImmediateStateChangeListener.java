@@ -5,6 +5,7 @@ import static com.hedera.node.app.blocks.impl.BoundaryStateChangeListener.single
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.ENDPOINT_MANIFEST_CONSTRUCTION_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.ENDPOINT_MANIFEST_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.LEDGER_CONFIGURATION_STATE_ID;
+import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHANNEL_SEQUENCE_STATE_ID;
 import static com.swirlds.state.StateChangeListener.StateType.MAP;
 import static com.swirlds.state.StateChangeListener.StateType.QUEUE;
 import static com.swirlds.state.StateChangeListener.StateType.SINGLETON;
@@ -49,6 +50,7 @@ import com.hedera.hapi.node.state.hints.PreprocessingVote;
 import com.hedera.hapi.node.state.hints.PreprocessingVoteId;
 import com.hedera.hapi.node.state.history.ConstructionNodeId;
 import com.hedera.hapi.node.state.history.HintsKeyProvenance;
+import com.hedera.hapi.node.state.history.HintsKeyWitnessRecord;
 import com.hedera.hapi.node.state.history.HistoryProofVote;
 import com.hedera.hapi.node.state.history.ProofKeySet;
 import com.hedera.hapi.node.state.history.RecordedHistorySignature;
@@ -110,7 +112,8 @@ public class ImmediateStateChangeListener implements StateChangeListener {
     public static boolean isImmediateSingleton(final int stateId) {
         return stateId == LEDGER_CONFIGURATION_STATE_ID
                 || stateId == ENDPOINT_MANIFEST_STATE_ID
-                || stateId == ENDPOINT_MANIFEST_CONSTRUCTION_STATE_ID;
+                || stateId == ENDPOINT_MANIFEST_CONSTRUCTION_STATE_ID
+                || stateId == CHANNEL_SEQUENCE_STATE_ID;
     }
 
     @Override
@@ -298,6 +301,9 @@ public class ImmediateStateChangeListener implements StateChangeListener {
 
     private static <V> MapChangeValue mapChangeValueFor(@NonNull final V value) {
         return switch (value) {
+            case HintsKeyWitnessRecord witnessRecord ->
+                new MapChangeValue(
+                        new OneOf<>(MapChangeValue.ValueChoiceOneOfType.HINTS_KEY_WITNESS_RECORD_VALUE, witnessRecord));
             case Node node -> new MapChangeValue(new OneOf<>(MapChangeValue.ValueChoiceOneOfType.NODE_VALUE, node));
             case NodeId nodeId ->
                 new MapChangeValue(new OneOf<>(MapChangeValue.ValueChoiceOneOfType.NODE_ID_VALUE, nodeId));
@@ -382,6 +388,9 @@ public class ImmediateStateChangeListener implements StateChangeListener {
             case ProtoBytes protoBytes ->
                 new MapChangeValue(
                         new OneOf<>(MapChangeValue.ValueChoiceOneOfType.PROTO_BYTES_VALUE, protoBytes.value()));
+            case ProtoLong protoLong ->
+                new MapChangeValue(
+                        new OneOf<>(MapChangeValue.ValueChoiceOneOfType.PROTO_LONG_VALUE, protoLong.value()));
             default ->
                 throw new IllegalStateException(
                         "Unexpected value: " + value.getClass().getSimpleName());

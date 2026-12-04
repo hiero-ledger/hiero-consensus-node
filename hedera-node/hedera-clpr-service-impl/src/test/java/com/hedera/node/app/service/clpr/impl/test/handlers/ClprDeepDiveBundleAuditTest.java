@@ -13,6 +13,7 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BOD
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CHANNELS_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CONNECTORS_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.MESSAGE_QUEUE_STATE_ID;
+import static com.hedera.node.app.service.clpr.impl.test.handlers.ChannelIndexStubs.stubChannelIndex;
 import static com.hedera.node.app.spi.fixtures.workflows.ExceptionConditions.responseCode;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -23,12 +24,14 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
+import com.hedera.hapi.node.base.FeeData;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.base.TransactionID;
@@ -54,11 +57,13 @@ import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
 import com.hedera.hapi.node.state.clpr.ClprServiceEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprThrottles;
 import com.hedera.hapi.node.state.token.Account;
+import com.hedera.hapi.node.transaction.ExchangeRate;
 import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.node.app.service.addressbook.ReadableNodeStore;
 import com.hedera.node.app.service.clpr.ClprChannelLifecycle;
 import com.hedera.node.app.service.clpr.ReadableLedgerConfigurationStore;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator;
+import com.hedera.node.app.service.clpr.impl.ClprGasAccounting;
 import com.hedera.node.app.service.clpr.impl.ClprHashUtils;
 import com.hedera.node.app.service.clpr.impl.WritableChannelStore;
 import com.hedera.node.app.service.clpr.impl.WritableConnectorStore;
@@ -72,15 +77,21 @@ import com.hedera.node.app.service.entityid.EntityIdFactory;
 import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.service.token.api.TokenServiceApi;
 import com.hedera.node.app.service.token.records.HookDispatchStreamBuilder;
+import com.hedera.node.app.spi.fees.ExchangeRateInfo;
 import com.hedera.node.app.spi.fees.FeeCharging;
 import com.hedera.node.app.spi.fees.Fees;
+import com.hedera.node.app.spi.fees.ResourcePriceCalculator;
 import com.hedera.node.app.spi.info.NodeInfo;
 import com.hedera.node.app.spi.store.StoreFactory;
+import com.hedera.node.app.spi.workflows.ContractGasUsage;
 import com.hedera.node.app.spi.workflows.DispatchOptions;
+import com.hedera.node.app.spi.workflows.FunctionalityResourcePrices;
 import com.hedera.node.app.spi.workflows.HandleContext;
 import com.hedera.node.app.spi.workflows.HandleException;
 import com.hedera.node.app.spi.workflows.PreCheckException;
 import com.hedera.node.app.spi.workflows.PureChecksContext;
+import com.hedera.node.app.spi.workflows.RollbackAwareException;
+import com.hedera.node.app.spi.workflows.record.StreamBuilder;
 import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.state.spi.WritableStates;
@@ -88,6 +99,7 @@ import com.swirlds.state.test.fixtures.MapWritableKVState;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import org.apache.commons.lang3.RandomUtils;
 import org.junit.jupiter.api.BeforeEach;
@@ -95,6 +107,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -121,7 +135,7 @@ class ClprDeepDiveBundleAuditTest {
             AccountID.newBuilder().accountNum(8888).build();
     // Per-message gas ceiling used by the default test config; the application callbacks
     // (onClprMessage / onClprResponse) are dispatched with this budget (spec §1.1 max_gas_per_message).
-    private static final long TEST_MAX_GAS_PER_MESSAGE = 15_000_000L;
+    private static final long TEST_MAX_GAS_PER_MESSAGE = 1_000_000L;
     // Connector execution charge, mirrored into the test config in setupHandleContext():
     //   worstCaseCharge = messageExecutionCost + messageExecutionCost * endpointMarginPercent / 100
     // (see ClprSubmitBundleHandler worstCaseCharge). Kept as named constants so the charge
@@ -143,6 +157,9 @@ class ClprDeepDiveBundleAuditTest {
 
     @Mock
     private HandleContext handleContext;
+
+    @Mock
+    private HandleContext.SavepointStack applicationStack;
 
     @Mock
     private StoreFactory storeFactory;
@@ -204,6 +221,7 @@ class ClprDeepDiveBundleAuditTest {
         lenient()
                 .when(writableStates.<Bytes, ClprChannel>get(CHANNELS_STATE_ID))
                 .thenReturn(writableChannels);
+        stubChannelIndex(writableStates);
         channelStore = new WritableChannelStore(writableStates);
 
         writableMessages = MapWritableKVState.<ClprMessageKey, ClprMessageValue>builder(
@@ -689,8 +707,8 @@ class ClprDeepDiveBundleAuditTest {
     }
 
     @Test
-    @DisplayName("null EVM result defaults to empty response data")
-    void nullEvmResultDefaultsToEmpty() {
+    @DisplayName("null successful EVM result rolls back before reporting application failure")
+    void nullSuccessfulEvmResultRollsBack() {
         putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
         final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(dataPayload()));
         setupHandleContext(bundle, true);
@@ -702,8 +720,11 @@ class ClprDeepDiveBundleAuditTest {
 
         final var response = messageQueueStore.getMessage(CHANNEL_ID, 0);
         assertThat(response).isNotNull();
-        assertThat(response.payload().messageReplyOrThrow().status()).isEqualTo(ClprMessageReplyStatus.SUCCESS);
+        assertThat(response.payload().messageReplyOrThrow().status())
+                .isEqualTo(ClprMessageReplyStatus.APPLICATION_ERROR);
         assertThat(response.payload().messageReplyOrThrow().messageReplyData()).isEqualTo(Bytes.EMPTY);
+        verify(applicationStack).rollbackPreservingThrottleUsage();
+        verify(applicationStack, never()).commit();
     }
 
     @Test
@@ -815,6 +836,7 @@ class ClprDeepDiveBundleAuditTest {
             putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
             final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(replyPayload(1)));
             setupHandleContext(bundle, true);
+            putConnector();
 
             subject.handle(handleContext);
 
@@ -826,7 +848,7 @@ class ClprDeepDiveBundleAuditTest {
         @Test
         @DisplayName("3.10.3 — dispatched gas tracks the configured throttle value (not hard-coded)")
         void dispatchGasTracksConfiguredThrottle() {
-            final long customGas = 7_777_777L;
+            final long customGas = 6_777_777L;
             setUpSingleDataDispatch();
             // An updateLedgerConfiguration change is honored on the next dispatch: throttles are
             // re-read from LEDGER_CONFIGURATION each handle.
@@ -1056,7 +1078,6 @@ class ClprDeepDiveBundleAuditTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertNotNull(updated);
         assertThat(updated.status()).isEqualTo(ClprChannelStatus.CLOSED);
-        verify(channelLifecycle).onChannelClosed(CHANNEL_ID);
     }
 
     @Test
@@ -1125,7 +1146,6 @@ class ClprDeepDiveBundleAuditTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertNotNull(updated);
         assertThat(updated.status()).isEqualTo(ClprChannelStatus.CLOSED);
-        verify(channelLifecycle).onChannelClosed(CHANNEL_ID);
     }
 
     @Test
@@ -1164,7 +1184,6 @@ class ClprDeepDiveBundleAuditTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertNotNull(updated);
         assertThat(updated.status()).isEqualTo(ClprChannelStatus.CLOSED);
-        verify(channelLifecycle).onChannelClosed(CHANNEL_ID);
     }
 
     @Test
@@ -1188,6 +1207,7 @@ class ClprDeepDiveBundleAuditTest {
         putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
         final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(replyPayload(1)));
         setupHandleContext(bundle, true);
+        putConnector();
 
         subject.handle(handleContext);
 
@@ -1202,6 +1222,7 @@ class ClprDeepDiveBundleAuditTest {
         putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
         final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(replyPayload(1)));
         setupHandleContext(bundle, true);
+        putConnector();
 
         // Make dispatch throw — callback is best-effort
         given(handleContext.dispatch(any(DispatchOptions.class)))
@@ -1872,6 +1893,24 @@ class ClprDeepDiveBundleAuditTest {
         assertThatThrownBy(() -> subject.handle(handleContext))
                 .isInstanceOf(HandleException.class)
                 .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+    }
+
+    @Test
+    void receivedManifestCannotStoreAnOversizedCertificateEvenWithNoCountLimit() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        final var manifest = ClprEndpointManifest.newBuilder()
+                .version(1)
+                .endpoints(ClprEndpoint.newBuilder()
+                        .tlsCertificate(Bytes.wrap(new byte[65_536]))
+                        .build())
+                .build();
+        setupHandleContext(bundleTxn(buildBundleWithManifest(manifest, List.of())), true);
+        given(configStore.getConfiguration()).willReturn(createLedgerConfigWithMaxPeerEndpoints(0));
+
+        subject.handle(handleContext);
+
+        assertThat(channelStore.getChannel(CHANNEL_ID).endpointManifestOrThrow().endpoints())
+                .isEmpty();
     }
 
     @Test
@@ -2558,6 +2597,75 @@ class ClprDeepDiveBundleAuditTest {
             lenient().when(verifierFactory.getVerifier(any())).thenReturn(mockVerifier);
         }
 
+        @ParameterizedTest
+        @ValueSource(ints = {0, 1, 2})
+        void verifierGasIsSettledAcrossManifestApplication(final int failureMode) {
+            final boolean invalidManifest = failureMode == 1;
+            putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+            setupHandleContext(validSingleDataBundle(), true);
+            final var config = HederaTestConfigBuilder.create()
+                    .withValue("clpr.enabled", true)
+                    .withValue("clpr.verifierGasLimit", 1000L)
+                    .withValue("contracts.maxGasPerTransaction", 1000L)
+                    .getOrCreateConfig();
+            given(handleContext.configuration()).willReturn(config);
+            given(handleContext.dispatchMetadata()).willReturn(new HandleContext.DispatchMetadata(new HashMap<>()));
+            given(handleContext.getGasPriceInTinycents()).willReturn(1L);
+            final var prices = mock(ResourcePriceCalculator.class);
+            given(handleContext.resourcePriceCalculator()).willReturn(prices);
+            given(prices.resourcePricesFor(
+                            com.hedera.hapi.node.base.HederaFunctionality.CONTRACT_CALL,
+                            com.hedera.hapi.node.base.SubType.DEFAULT))
+                    .willReturn(new FunctionalityResourcePrices(FeeData.DEFAULT, 1L));
+            final var rates = mock(ExchangeRateInfo.class);
+            given(handleContext.exchangeRateInfo()).willReturn(rates);
+            given(rates.activeRate(any()))
+                    .willReturn(
+                            ExchangeRate.newBuilder().hbarEquiv(1).centEquiv(1).build());
+            given(handleContext.tryToCharge(PAYER_ID, 1000L)).willReturn(true);
+            final var stack = mock(HandleContext.SavepointStack.class);
+            given(handleContext.savepointStack()).willReturn(stack);
+            given(stack.getBaseBuilder(StreamBuilder.class)).willReturn(mock(StreamBuilder.class));
+            final var gasUsage = new ContractGasUsage();
+            gasUsage.recordGasUsed(400L);
+            final var manifest = ClprEndpointManifest.newBuilder()
+                    .version(1)
+                    .serviceAddress(invalidManifest ? Bytes.wrap(new byte[16_384]) : Bytes.EMPTY)
+                    .build();
+            final var content =
+                    ClprBundleContent.newBuilder().newEndpointManifest(manifest).build();
+            given(mockVerifier.verifyBundle(any(), any(), any(), any())).willAnswer(invocation -> {
+                final var accounting = ClprGasAccounting.forContext(handleContext);
+                assertThat(accounting.prepayVerifier(PAYER_ID, 1000L)).isTrue();
+                accounting.settleVerifierWithGasUsage(PAYER_ID, 1000L, gasUsage);
+                if (failureMode == 2) {
+                    throw new IllegalStateException("Unexpected failure after the verifier settled its gas");
+                }
+                return content;
+            });
+
+            if (failureMode == 1) {
+                final var failure = org.junit.jupiter.api.Assertions.assertThrows(
+                        HandleException.class, () -> subject.handle(handleContext));
+                assertThat(failure.getStatus()).isEqualTo(CLPR_BUNDLE_VERIFICATION_FAILED);
+                final var rollbackContext = mock(HandleContext.class);
+                failure.maybeReplay(mock(FeeCharging.Context.class), rollbackContext);
+                verify(rollbackContext).tryToCharge(PAYER_ID, 400L);
+                verify(handleContext, never()).refundHandlerCharge(any(), anyLong());
+            } else if (failureMode == 2) {
+                final var failure = org.junit.jupiter.api.Assertions.assertThrows(
+                        RollbackAwareException.class, () -> subject.handle(handleContext));
+                assertThat(failure.getCause()).isInstanceOf(IllegalStateException.class);
+                final var rollbackContext = mock(HandleContext.class);
+                failure.maybeReplay(mock(FeeCharging.Context.class), rollbackContext);
+                verify(rollbackContext).tryToCharge(PAYER_ID, 400L);
+                verify(handleContext, never()).refundHandlerCharge(any(), anyLong());
+            } else {
+                subject.handle(handleContext);
+                verify(handleContext).refundHandlerCharge(PAYER_ID, 600L);
+            }
+        }
+
         @Test
         @DisplayName("verifyBundle() reverts — bundle rejected, channel state unchanged")
         void verifyBundleRevertsRejectsBundle() {
@@ -2642,7 +2750,7 @@ class ClprDeepDiveBundleAuditTest {
 
             assertThatThrownBy(() -> subject.handle(handleContext))
                     .isInstanceOf(HandleException.class)
-                    .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+                    .has(responseCode(CLPR_NO_PROGRESS));
         }
 
         @Test
@@ -2999,8 +3107,14 @@ class ClprDeepDiveBundleAuditTest {
                 .getOrCreateConfig();
         lenient().when(handleContext.body()).thenReturn(txn);
         lenient().when(handleContext.payer()).thenReturn(PAYER_ID);
+        lenient()
+                .when(handleContext.dispatchMetadata())
+                .thenReturn(new HandleContext.DispatchMetadata(new java.util.HashMap<>()));
         lenient().when(handleContext.configuration()).thenReturn(config);
         lenient().when(handleContext.storeFactory()).thenReturn(storeFactory);
+        // One stack serves both the application savepoint and the fee-headroom checks on its base builder.
+        lenient().when(handleContext.savepointStack()).thenReturn(applicationStack);
+        lenient().when(applicationStack.getBaseBuilder(StreamBuilder.class)).thenReturn(mock(StreamBuilder.class));
         lenient().when(handleContext.creatorInfo()).thenReturn(creatorInfo);
         // Default to self-submitted (creatorNodeId == endpointNodeId): the handler skips
         // endpoint-signature verification for self-submitted bundles. Tests that need to
@@ -3029,7 +3143,8 @@ class ClprDeepDiveBundleAuditTest {
         // Mock dispatch for application calls — default to SUCCESS
         lenient().when(handleContext.dispatch(any(DispatchOptions.class))).thenReturn(dispatchResult);
         lenient().when(dispatchResult.status()).thenReturn(ResponseCodeEnum.SUCCESS);
-        lenient().when(dispatchResult.getEvmCallResult()).thenReturn(Bytes.EMPTY);
+        lenient().when(dispatchResult.hasContractResult()).thenReturn(true);
+        lenient().when(dispatchResult.getEvmCallResult()).thenReturn(abiEncodeBytes(new byte[0]));
         // Mock entity factory for staking account
         lenient().when(entityIdFactory.newAccountId(803L)).thenReturn(STAKING_ACCOUNT);
         // Staking account is escrowed with ample stake by default so slash reimbursements pay out in

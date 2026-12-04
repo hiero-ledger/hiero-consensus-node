@@ -206,6 +206,8 @@ public interface HandleContext {
              * Metadata for a contract child dispatch executed by the native CLPR service.
              */
             CLPR_DISPATCH,
+            /** Parent-owned network gas payments and remaining execution budget for CLPR. */
+            CLPR_GAS_ACCOUNTING,
             /**
              * Boolean marker identifying the verifier call within a native CLPR transaction.
              */
@@ -215,6 +217,8 @@ public interface HandleContext {
              * Set by the app after capacity screening and passed only to the direct verifier child.
              */
             CLPR_GAS_RESERVATION,
+            /** Caller-owned billed-gas report that remains available after child-dispatch rollback. */
+            CONTRACT_GAS_USAGE,
             /**
              * Boolean marker set by the app when dispatching a trusted internal system transaction.
              * Never populate this from a submitted transaction or propagate it to child dispatches.
@@ -286,6 +290,9 @@ public interface HandleContext {
      * @param amount the amount to refund.
      */
     void refundBestEffort(AccountID accountId, long amount);
+
+    /** Refunds an extra handler charge through the same fee component and strategy as {@link #tryToCharge}. */
+    void refundHandlerCharge(@NonNull AccountID accountId, long amount);
 
     /**
      * Refunds the requested account in this context the given amount of service fee.
@@ -492,6 +499,9 @@ public interface HandleContext {
          * @throws IllegalStateException if the savepoint stack is empty
          */
         void rollback();
+
+        /** Rolls back application effects while retaining finalized child resource usage in the enclosing savepoint. */
+        void rollbackPreservingThrottleUsage();
 
         /**
          * Returns the depth of the savepoint stack.

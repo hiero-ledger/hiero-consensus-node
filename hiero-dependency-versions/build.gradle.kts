@@ -13,16 +13,34 @@ val bouncycastle = "1.85"
 val dagger = "2.59.2"
 val eclipseCollections = "13.0.0"
 val grpc = "1.81.0"
-val hederaCryptography = "3.26.0"
-val helidon = "4.5.4"
+val hederaCryptography = "3.29.1"
+val helidon = "4.5.6"
 val jackson = "2.22.2"
 val junit5 = "6.1.3"
 val log4j = "2.26.0"
 val mockito = "5.23.0"
 val pbj = pluginVersions.version("com.hedera.pbj.pbj-compiler")
-val protobuf = "4.34.1"
+
+// protobuf-java-util 4.36.0 exports a package that is already exported by protobuf-java 4.36.0,
+// which is unsupported by Java Modules. Since we use the -utils for JsonFormat only,
+// it's okay to pin an older version:
+val protobuf = "4.36.0"
+val protobufUtil = "4.35.1"
+
 val prometheusSimpleclient = "0.16.0"
-val blockNodeProtobufSources = "0.44.2"
+// The one Block Node pin is block-node-version in .citr-env; Maven versions lack its v
+val blockNodeProtobufSources =
+    providers
+        .fileContents(layout.settingsDirectory.file(".github/workflows/support/citr/.citr-env"))
+        .asText
+        .get()
+        .lines()
+        .firstOrNull { it.startsWith("block-node-version=") }
+        ?.substringAfter("=")
+        ?.trim()
+        ?.removePrefix("v")
+        ?.takeIf { it.isNotEmpty() }
+        ?: throw GradleException("block-node-version is missing from .citr-env")
 val testContainers = "2.0.5"
 val tuweni = "2.7.2"
 val vertx = "4.5.30"
@@ -47,14 +65,16 @@ dependencies.constraints {
     }
     api("com.github.ben-manes.caffeine:caffeine:3.2.4") { because("com.github.benmanes.caffeine") }
     api("com.github.docker-java:docker-java-api:3.7.1") { because("com.github.dockerjava.api") }
-    api("com.github.luben:zstd-jni:1.5.7-22") { because("com.github.luben.zstd_jni") }
+    api("com.github.luben:zstd-jni:1.5.7-28") { because("com.github.luben.zstd_jni") }
     api("com.github.spotbugs:spotbugs-annotations:4.9.8") {
         because("com.github.spotbugs.annotations")
     }
     api("com.google.guava:guava:33.6.0-jre") { because("com.google.common") }
     api("com.google.jimfs:jimfs:1.3.1") { because("com.google.common.jimfs") }
     api("com.google.protobuf:protobuf-java:$protobuf") { because("com.google.protobuf") }
-    api("com.google.protobuf:protobuf-java-util:$protobuf") { because("com.google.protobuf.util") }
+    api("com.google.protobuf:protobuf-java-util:$protobufUtil") {
+        because("com.google.protobuf.util")
+    }
     api("com.hedera.pbj:pbj-grpc-client-helidon:$pbj") {
         because("com.hedera.pbj.grpc.client.helidon")
     }
@@ -67,7 +87,6 @@ dependencies.constraints {
     api("io.grpc:grpc-netty:$grpc") { because("io.grpc.netty") }
     api("io.grpc:grpc-protobuf:$grpc") { because("io.grpc.protobuf") }
     api("io.grpc:grpc-stub:$grpc") { because("io.grpc.stub") }
-    api("io.grpc:grpc-netty-shaded:$grpc") { because("io.grpc.netty.shaded") }
     api("com.esaulpaugh:headlong:13.3.1") { because("com.esaulpaugh.headlong") }
     api("info.picocli:picocli:4.7.7") { because("info.picocli") }
     api("io.github.classgraph:classgraph:4.8.184") { because("io.github.classgraph") }

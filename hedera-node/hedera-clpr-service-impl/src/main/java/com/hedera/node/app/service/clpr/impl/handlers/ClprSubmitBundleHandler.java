@@ -1,19 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.service.clpr.impl.handlers;
 
+import static com.hedera.hapi.node.base.ResponseCodeEnum.AUTHORIZATION_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_DECODE_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_VERIFICATION_FAILED;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INTERNAL_STATE_CORRUPTION;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_QUEUE_FULL;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.INSUFFICIENT_PAYER_BALANCE;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BODY;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
 import static com.hedera.node.app.service.clpr.ClprServiceConstants.CLPR_EVM_ADDRESS_BYTES;
 import static com.hedera.node.app.service.clpr.ClprServiceConstants.CLPR_SERVICE_ACCOUNT_ID;
+import static com.hedera.node.app.service.clpr.impl.ClprBundleValidator.hasNewerManifestProof;
+import static com.hedera.node.app.service.clpr.impl.ClprThrottlesValidator.MIN_PROOF_OVERHEAD_BYTES;
+import static com.hedera.node.app.service.clpr.impl.ClprThrottlesValidator.VERIFIABLE_SYNC_BYTES;
+import static com.hedera.node.app.service.clpr.impl.ClprThrottlesValidator.senderPayloadBudget;
+import static com.hedera.node.app.spi.authorization.SystemPrivilege.AUTHORIZED;
 import static com.hedera.node.app.spi.workflows.DispatchOptions.stepDispatch;
+import static com.hedera.node.app.spi.workflows.HandleContext.ConsensusThrottling.ON;
 import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.CLPR_DISPATCH;
+import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.CONTRACT_GAS_USAGE;
 import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.EXPLICIT_WRITE_TRACING;
+import static com.hedera.node.app.spi.workflows.HandleException.validateTrue;
 import static com.hedera.node.app.spi.workflows.PreCheckException.validateTruePreCheck;
 import static com.hedera.node.app.spi.workflows.record.StreamBuilder.SignedTxCustomizer.NOOP_SIGNED_TX_CUSTOMIZER;
 import static java.util.Objects.requireNonNull;
 
+import com.esaulpaugh.headlong.abi.Function;
 import com.esaulpaugh.headlong.abi.TupleType;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.Timestamp;
@@ -23,21 +36,23 @@ import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
 import com.hedera.hapi.node.state.clpr.ClprConfigUpdate;
 import com.hedera.hapi.node.state.clpr.ClprConnectorKey;
 import com.hedera.hapi.node.state.clpr.ClprControlMessage;
-import com.hedera.hapi.node.state.clpr.ClprEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
 import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprMessageReply;
 import com.hedera.hapi.node.state.clpr.ClprMessageReplyStatus;
 import com.hedera.hapi.node.state.clpr.ClprMessageValue;
+import com.hedera.hapi.node.state.clpr.ClprThrottles;
 import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.node.app.service.clpr.ClprChannelLifecycle;
 import com.hedera.node.app.service.clpr.ReadableLedgerConfigurationStore;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator.ReplyValidation;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator.ValidatedBundle;
+import com.hedera.node.app.service.clpr.impl.ClprGasAccounting;
 import com.hedera.node.app.service.clpr.impl.ClprHashUtils;
 import com.hedera.node.app.service.clpr.impl.ClprServiceApiImpl;
 import com.hedera.node.app.service.clpr.impl.ClprSlashingUtils;
+import com.hedera.node.app.service.clpr.impl.ClprThrottlesUtils;
 import com.hedera.node.app.service.clpr.impl.WritableChannelStore;
 import com.hedera.node.app.service.clpr.impl.WritableConnectorStore;
 import com.hedera.node.app.service.clpr.impl.WritableMessageQueueStore;
@@ -48,25 +63,30 @@ import com.hedera.node.app.service.token.api.TokenServiceApi;
 import com.hedera.node.app.service.token.records.HookDispatchStreamBuilder;
 import com.hedera.node.app.spi.fees.Fees;
 import com.hedera.node.app.spi.workflows.ClprDispatchMetadata;
+import com.hedera.node.app.spi.workflows.ContractGasUsage;
 import com.hedera.node.app.spi.workflows.HandleContext;
 import com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata;
 import com.hedera.node.app.spi.workflows.HandleException;
 import com.hedera.node.app.spi.workflows.PreCheckException;
 import com.hedera.node.app.spi.workflows.PreHandleContext;
 import com.hedera.node.app.spi.workflows.PureChecksContext;
-import com.hedera.node.config.data.AccountsConfig;
 import com.hedera.node.config.data.ClprConfig;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
+import com.swirlds.base.time.Time;
+import com.swirlds.config.api.Configuration;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.Marker;
+import org.apache.logging.log4j.MarkerManager;
+import org.hiero.base.concurrent.throttle.RateLimitedLogger;
 
 /**
  * Handles {@link com.hedera.hapi.node.base.HederaFunctionality#CLPR_SUBMIT_BUNDLE} transactions.
@@ -80,8 +100,15 @@ import org.apache.logging.log4j.Logger;
 public class ClprSubmitBundleHandler extends AbstractClprHandler {
 
     private static final Logger log = LogManager.getLogger(ClprSubmitBundleHandler.class);
+    private static final Marker CLPR_MARKER = MarkerManager.getMarker("CLPR");
 
     private static final Bytes ZERO_HASH = Bytes.wrap(new byte[32]);
+
+    private static final int ABI_WORD_BYTES = 32;
+    private static final Bytes APPLICATION_RESPONSE_OFFSET = Bytes.wrap(ByteBuffer.allocate(ABI_WORD_BYTES)
+            .putInt(ABI_WORD_BYTES - Integer.BYTES, ABI_WORD_BYTES)
+            .array());
+    private static final TupleType<?> APPLICATION_RESPONSE_TYPE = TupleType.parse("(bytes)");
 
     /**
      * Function selector for onClprMessage(bytes32,bytes,bytes) = 0x2ab00809
@@ -90,6 +117,15 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
 
     /** Function selector for onClprResponse(bytes32,uint64,uint8,bytes) = 0x3b74550e */
     private static final byte[] ON_CLPR_RESPONSE_SELECTOR = new byte[] {0x3b, 0x74, 0x55, 0x0e};
+
+    private static final byte[] ON_CLPR_RESPONSE_UNAVAILABLE_SELECTOR =
+            new Function("onClprResponseUnavailable(bytes32,uint64,uint8)").selector();
+
+    private static DispatchMetadata callbackMetadata(final ContractGasUsage usage) {
+        final var metadata = new DispatchMetadata(CLPR_DISPATCH_METADATA);
+        metadata.putMetadata(CONTRACT_GAS_USAGE, usage);
+        return metadata;
+    }
 
     // A CLPR transaction may dispatch several EVM calls in one transactional unit, so their written storage
     // slots must be traced explicitly for the block stream to say which call wrote which value
@@ -103,6 +139,9 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
     private final EntityIdFactory entityIdFactory;
     private final ClprChannelLifecycle channelLifecycle;
     private final ClprBundleValidator bundleValidator;
+    // One bounded logger for the handler, shared across channels and bundles. The next emitted
+    // warning reports how many fallback events were suppressed during the previous interval.
+    private final RateLimitedLogger minimumReplyLogger;
 
     @Inject
     public ClprSubmitBundleHandler(
@@ -110,10 +149,21 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             @NonNull final EntityIdFactory entityIdFactory,
             @NonNull final ClprChannelLifecycle channelLifecycle,
             @NonNull final ClprBundleValidator bundleValidator) {
+        this(verifierFactory, entityIdFactory, channelLifecycle, bundleValidator, Time.getCurrent());
+    }
+
+    /** Allows a controlled clock for diagnostics; the clock does not affect protocol behavior. */
+    public ClprSubmitBundleHandler(
+            @NonNull final ClprVerifierFactory verifierFactory,
+            @NonNull final EntityIdFactory entityIdFactory,
+            @NonNull final ClprChannelLifecycle channelLifecycle,
+            @NonNull final ClprBundleValidator bundleValidator,
+            @NonNull final Time time) {
         this.verifierFactory = requireNonNull(verifierFactory);
         this.entityIdFactory = requireNonNull(entityIdFactory);
         this.channelLifecycle = requireNonNull(channelLifecycle);
         this.bundleValidator = requireNonNull(bundleValidator);
+        minimumReplyLogger = new RateLimitedLogger(log, requireNonNull(time), Duration.ofMinutes(1));
     }
 
     @Override
@@ -129,16 +179,28 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
 
     @Override
     protected void doHandle(@NonNull final HandleContext context) throws HandleException {
-        // Step 1b refreshes the node-local peer endpoint cache. That cache is in-memory, so the full-stack rollback
-        // of a later penalizing HandleException would not undo it; the refresh is therefore applied only once the
-        // bundle has been handled without an exception.
-        final var deferredPeerEndpoints = new DeferredPeerEndpoints();
-        handleBundle(context, deferredPeerEndpoints);
-        deferredPeerEndpoints.seedInto(channelLifecycle);
+        final boolean recoveringManifest =
+                context.body().clprSubmitBundleOrThrow().hasExpectedCachedManifestVersion();
+        if (recoveringManifest) {
+            // Node transactions on the allowlist can bypass the ordinary API permission check.
+            validateTrue(context.hasPrivilegedAuthorization() == AUTHORIZED, AUTHORIZATION_FAILED);
+        }
+        final var gasAccounting = ClprGasAccounting.forContext(context);
+        try {
+            if (!recoveringManifest) {
+                gasAccounting.reserveRollbackFee(
+                        context.configuration().getConfigData(ClprConfig.class).endpointMisbehaviorPenaltyTinybars());
+            }
+            handleBundle(context, gasAccounting);
+            gasAccounting.refundUnusedGas();
+        } catch (final HandleException failure) {
+            throw gasAccounting.preservingChargesOnRollback(failure);
+        } catch (final RuntimeException failure) {
+            throw ClprGasAccounting.preservingChargesOnRollback(context, failure);
+        }
     }
 
-    private void handleBundle(
-            @NonNull final HandleContext context, @NonNull final DeferredPeerEndpoints deferredPeerEndpoints)
+    private void handleBundle(@NonNull final HandleContext context, @NonNull final ClprGasAccounting gasAccounting)
             throws HandleException {
         final var op = context.body().clprSubmitBundleOrThrow();
         final var nodeAccountId = context.body().transactionIDOrThrow().accountIDOrThrow();
@@ -150,9 +212,6 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                 context.payer());
         final var configuration = context.configuration();
         final var clprConfig = configuration.getConfigData(ClprConfig.class);
-        // Use EntityIdFactory so shard/realm match this network
-        final var systemAdminAccountId = entityIdFactory.newAccountId(
-                configuration.getConfigData(AccountsConfig.class).systemAdmin());
         final var penaltyAmount = clprConfig.endpointMisbehaviorPenaltyTinybars();
         final var storeFactory = context.storeFactory();
 
@@ -164,6 +223,10 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         // Reject any handling if this channel is CLOSED or PENDING. In any other state, this channel will attempt
         // to handle and respond to transactions to help the remote peer also achieve a CLOSED state.
         var channel = requireNonClosedChannel(channelStore, op.channelId());
+        final var expectedManifestVersion = op.expectedCachedManifestVersion();
+        if (expectedManifestVersion != null) {
+            validateTrue(channel.endpointManifestVersion() == expectedManifestVersion, CLPR_BUNDLE_VERIFICATION_FAILED);
+        }
         final var channelId = channel.channelId();
         log.debug(
                 "[ClprSubmitBundle] loaded channel conn={} status={} nextMsgId={} ackedMsgId={} receivedMsgId={} "
@@ -194,70 +257,33 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
 
         // Complete node validation before any state mutation or application dispatch. The
         // validator is independent of handling so endpoints can reuse it with locally verified content.
-        final var validated = verifyAndValidateBundle(context, channel, ledgerConfig, nodeAccountId, penaltyAmount);
+        final var validated = verifyAndValidateBundle(
+                context,
+                channel,
+                ledgerConfig,
+                nodeAccountId,
+                expectedManifestVersion == null ? penaltyAmount : 0L,
+                expectedManifestVersion != null);
+        // An EVM verifier can send DATA in a nested dispatch. Preserve any outbound queue advances.
+        channel = requireNonNull(channelStore.getChannel(channelId));
         final var bundleContent = validated.content();
         final var metadata = bundleContent.metadata();
-        final var newTrustAnchor = bundleContent.newTrustAnchor();
-        final var newTrustAnchorId = bundleContent.newTrustAnchorId();
-
-        // Spec §4.2 Step 1b: apply new_endpoint_manifest, and Step 1c: install successor
-        // trust anchor. Applied together in a single copyBuilder / put so a manifest update
-        // and a trust-anchor rotation carried by the same bundle are atomic (they're already
-        // covered by the same verifyBundle call). All node checks have passed before this write.
-        //
-        // Step 1b guard rules (per ADR "Propagating Updates Through Bundle Payloads"):
-        // - Applied only when newEndpointManifest.version() strictly advances the current
-        //   cached version. Absent or stale manifest → silent skip; the bundle is NOT
-        //   rejected for this reason alone. Manifest updates are allowed on CLOSING /
-        //   DRAINED channels (harmless, keeps the cache current for admin purposes).
-        // - Entire manifest replacement; no partial merge.
-        final var newEndpointManifest = bundleContent.newEndpointManifest();
-        final boolean shouldUpdateManifest = validated.shouldUpdateManifest();
-        final boolean shouldUpdateTrustAnchor = newTrustAnchor.length() > 0;
-        if (shouldUpdateManifest || shouldUpdateTrustAnchor) {
-            var updatedBuilder = channel.copyBuilder();
-            if (shouldUpdateManifest) {
-                log.debug(
-                        "[ClprSubmitBundle] applying new endpoint manifest conn={} version={}->{} entries={} endpoints={}",
-                        channelId,
-                        channel.endpointManifestVersion(),
-                        newEndpointManifest.version(),
-                        newEndpointManifest.endpoints().size(),
-                        newEndpointManifest.endpoints().stream()
-                                .map(e -> {
-                                    final var svc = e.serviceEndpoint();
-                                    return svc == null ? "?" : svc.ipAddress() + ":" + svc.port();
-                                })
-                                .collect(Collectors.joining(", ", "[", "]")));
-                // Apply this ledger's max_peer_endpoints policy before storing, mirroring
-                // ClprCompleteChannel — the peer's declared list must not override our storage
-                // bound (spec §3.10.5). Zero means no limit; entries beyond it are dropped in order.
-                final int rawPeerLimit = throttles.maxPeerEndpoints();
-                final var incomingEndpoints = newEndpointManifest.endpoints();
-                final var truncatedEndpoints = rawPeerLimit > 0 && incomingEndpoints.size() > rawPeerLimit
-                        ? incomingEndpoints.subList(0, rawPeerLimit)
-                        : incomingEndpoints;
-                final var storedManifest = newEndpointManifest
-                        .copyBuilder()
-                        .endpoints(truncatedEndpoints)
-                        .build();
-                updatedBuilder = updatedBuilder
-                        .endpointManifest(storedManifest)
-                        .endpointManifestVersion(storedManifest.version());
-                // Refresh the orchestrator's node-local peer endpoint cache — deferred until the bundle is
-                // handled without an exception (see doHandle).
-                deferredPeerEndpoints.set(channelId, truncatedEndpoints);
-            }
-            if (shouldUpdateTrustAnchor) {
-                log.debug(
-                        "[ClprSubmitBundle] installing successor trust anchor conn={} trustAnchorLen={} trustAnchorId={}",
-                        channelId,
-                        newTrustAnchor.length(),
-                        shortHex(newTrustAnchorId));
-                updatedBuilder = updatedBuilder.trustAnchor(newTrustAnchor).trustAnchorId(newTrustAnchorId);
-            }
-            channel = updatedBuilder.build();
+        // Apply verified anchor and manifest updates atomically before dispatching any messages.
+        final ClprChannel updated;
+        try {
+            updated = bundleValidator.channelAfterStateUpdates(
+                    channel, validated, throttles, configuration, messageQueueStore, expectedManifestVersion != null);
+        } catch (final PreCheckException e) {
+            throw new HandleException(e.responseCode());
+        }
+        if (updated != channel) {
+            channel = updated;
             channelStore.put(channel);
+            log.debug(
+                    "[ClprSubmitBundle] updated verified channel state conn={} manifestVersion={} trustAnchorId={}",
+                    channelId,
+                    channel.endpointManifestVersion(),
+                    shortHex(channel.trustAnchorId()));
         }
 
         // A metadata-less bundle carries only a state-proven update with no queue metadata or
@@ -269,13 +295,11 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             log.debug(
                     "[ClprSubmitBundle] state-update-only bundle accepted conn={} trustAnchorLen={} manifestUpdated={}",
                     channelId,
-                    newTrustAnchor.length(),
-                    shouldUpdateManifest);
+                    bundleContent.newTrustAnchor().length(),
+                    validated.shouldUpdateManifest());
             return;
         }
 
-        final var newMessages = validated.newMessages();
-        final var computedHash = validated.receivedRunningHash();
         final var expectedFirstId = channel.receivedMessageId() + 1;
         final var peerReceivedMessageId = metadata.receivedMessageId();
         final var oldAckedMessageId = channel.ackedMessageId();
@@ -296,17 +320,32 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                 channelId,
                 oldAckedMessageId,
                 peerReceivedMessageId,
-                newMessages.size());
+                validated.newMessages().size());
+        // The local limit is expand-only, so credit advertised under this rule cannot be revoked.
+        final int queueCapacity = throttles.maxQueueDepth();
         final ReplyValidation replyValidation;
         try {
-            replyValidation = bundleValidator.validateReplies(channel, validated, messageQueueStore);
+            replyValidation = bundleValidator.validateReplies(channel, validated, messageQueueStore, queueCapacity);
         } catch (final PreCheckException e) {
-            // Ineffective acknowledgement progress and local corruption do not incur a node penalty.
+            // Ineffective acknowledgement progress, local corruption and queue backpressure incur no node penalty.
+            if (e.responseCode() == CLPR_INTERNAL_STATE_CORRUPTION) {
+                // Consensus reads consistent state, so unlike before gossip, a missing slot here is real
+                log.error(
+                        "[ClprSubmitBundle] step8 outbound queue is missing a slot the peer has received conn={} "
+                                + "ackedMsgId={} peerReceivedMsgId={}",
+                        channelId,
+                        oldAckedMessageId,
+                        peerReceivedMessageId);
+            }
             throw new HandleException(e.responseCode());
         }
         final long newAckedMessageId;
+        final int acceptedMessageCount;
         switch (replyValidation) {
-            case ReplyValidation.AckedThrough(final long lastAckedMessageId) -> newAckedMessageId = lastAckedMessageId;
+            case ReplyValidation.AckedThrough(final long lastAckedMessageId, final int count) -> {
+                newAckedMessageId = lastAckedMessageId;
+                acceptedMessageCount = count;
+            }
             case ReplyValidation.OrderingViolated(final long expectedMessageId, final long repliedMessageId) -> {
                 // A protocol violation by the submitting node, handled by pausing the channel and penalizing it
                 log.info(
@@ -324,6 +363,19 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                 }
                 return;
             }
+        }
+        final boolean hasDeferredMessages =
+                acceptedMessageCount < validated.newMessages().size();
+        final var newMessages = validated.newMessages().subList(0, acceptedMessageCount);
+        final var computedHash = hasDeferredMessages
+                ? receivedHashAfterPrefix(channel.receivedRunningHash(), newMessages)
+                : validated.receivedRunningHash();
+        if (hasDeferredMessages) {
+            log.debug(
+                    "[ClprSubmitBundle] queue backpressure conn={} acceptedMessages={} deferredMessages={}",
+                    channelId,
+                    acceptedMessageCount,
+                    validated.newMessages().size() - acceptedMessageCount);
         }
         if (newAckedMessageId < peerReceivedMessageId) {
             log.debug(
@@ -360,8 +412,10 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         // enqueue a new config via a control message.
         final var configTimestamp = ledgerConfig.timestamp();
         var lastConfigTimestamp = channel.lastConfigTimestamp();
-        final var outbound = new OutboundQueue(messageQueueStore, channelStore, channelId);
-        if (isTimestampBefore(lastConfigTimestamp, configTimestamp)) {
+        final var outbound =
+                new OutboundQueue(messageQueueStore, channelStore, channelId, newAckedMessageId, 2L * queueCapacity);
+        // Controls use the ordinary half; the other half remains reserved for replies.
+        if (isTimestampBefore(lastConfigTimestamp, configTimestamp) && outbound.depth() < queueCapacity) {
             log.debug(
                     "[ClprSubmitBundle] enqueueing config update conn={} lastConfigTimestamp={} newConfigTimestamp={}",
                     channelId,
@@ -403,12 +457,38 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
 
         var peerConfigTimestamp = channel.peerConfigTimestamp();
         var peerThrottles = channel.peerThrottles();
+        // A later control message can lower the budget used to build proofs for these replies.
+        var finalReplyPayloadLimit =
+                maxSerializedReplyBytesAfterBundle(configuration, channel, throttles, peerThrottles, newMessages);
+        if (hasDeferredMessages) {
+            finalReplyPayloadLimit = Math.min(
+                    finalReplyPayloadLimit,
+                    maxSerializedReplyBytesAfterBundle(
+                            configuration, channel, throttles, peerThrottles, validated.newMessages()));
+        }
         var receivedMessageId = channel.receivedMessageId();
         boolean bundleDecodeFailure = false;
         // Iterate the new tail only — replayed slots were dispatched in a prior bundle, so we
         // must not re-dispatch onClprMessage / re-enqueue a Reply for them.
+        long pendingCallbacks = newMessages.stream()
+                .filter(payload -> payload.hasMessage() || payload.hasMessageReply())
+                .count();
+        // Reserve before reversible connector reimbursements or slashing payouts can fund the payer.
+        // The EVM verifier already reserves this same escrow when verification executes contract code.
+        if (pendingCallbacks > 0 && !gasAccounting.reserveParentGas()) {
+            throw new HandleException(INSUFFICIENT_PAYER_BALANCE);
+        }
         for (int i = 0; i < newMessages.size(); i++) {
             final var payload = newMessages.get(i);
+            final long callbackGasLimit;
+            if (payload.hasMessage() || payload.hasMessageReply()) {
+                callbackGasLimit = Math.min(
+                        throttles.maxGasPerMessage(),
+                        gasAccounting.availableApplicationGas(Long.MAX_VALUE) / pendingCallbacks);
+                pendingCallbacks--;
+            } else {
+                callbackGasLimit = 0;
+            }
             receivedMessageId = expectedFirstId + i;
             log.debug(
                     "[ClprSubmitBundle] step10 slot ENTER conn={} newIndex={} receivedMsgId={} kind={} summary={}",
@@ -433,6 +513,12 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                         if (peerConfig.throttles() != null) {
                             peerThrottles = peerConfig.throttles();
                         }
+                        // Subsequent nested sends must see the config already accepted in this prefix.
+                        channelStore.put(requireNonNull(channelStore.getChannel(channelId))
+                                .copyBuilder()
+                                .peerConfigTimestamp(peerConfigTimestamp)
+                                .peerThrottles(peerThrottles)
+                                .build());
                     }
                 } else if (payload.hasMessage()) {
                     // We must be ACTIVE, CLOSING, or DRAINED (CLOSED channels are rejected at the top of the
@@ -467,10 +553,19 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                         outbound.enqueueReply(
                                 receivedMessageId, ClprMessageReplyStatus.CONNECTOR_NOT_FOUND, Bytes.EMPTY);
                     } else {
-                        // Compute worst-case charge: execution cost + endpoint margin
+                        final long gasLimit = callbackGasLimit;
+                        if (gasLimit == 0) {
+                            // The bundle has spent its transaction-wide gas budget. A later callback
+                            // must not consume more shared EVM capacity, even when its connector can pay.
+                            outbound.enqueueReply(
+                                    receivedMessageId, ClprMessageReplyStatus.APPLICATION_ERROR, Bytes.EMPTY);
+                            continue;
+                        }
+                        // Endpoint compensation remains separate from the network fee for EVM work.
                         final var executionCost = clprConfig.messageExecutionCost();
-                        final var margin = executionCost * clprConfig.endpointMarginPercent() / 100;
-                        final var worstCaseCharge = executionCost + margin;
+                        final var margin = Math.multiplyExact(executionCost, clprConfig.endpointMarginPercent()) / 100;
+                        final var endpointCharge = Math.addExact(executionCost, margin);
+                        final var worstCaseCharge = Math.addExact(endpointCharge, gasAccounting.costForGas(gasLimit));
 
                         // Validate the connector has sufficient balance before dispatching.
                         // Use getContractById to handle both contractNum and evmAddress forms.
@@ -519,6 +614,32 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                             continue;
                         }
 
+                        final long replyPayloadLimit = Math.min(
+                                finalReplyPayloadLimit,
+                                maxSerializedReplyBytes(configuration, channel, throttles, peerThrottles));
+                        final var emptyError =
+                                replyPayload(receivedMessageId, ClprMessageReplyStatus.APPLICATION_ERROR, Bytes.EMPTY);
+                        final int minimumReplyBytes = ClprMessagePayload.PROTOBUF.measureRecord(emptyError);
+                        if (minimumReplyBytes > replyPayloadLimit) {
+                            // The proof allowance is conservative, and a peer may advertise invalid limits.
+                            // Keep the hash-chained queue moving with the minimum protocol response, without
+                            // dispatching or charging for application work. The proof builder still checks
+                            // the actual serialized bundle size before transmission.
+                            minimumReplyLogger.warn(
+                                    CLPR_MARKER,
+                                    "[ClprSubmitBundle] minimum error reply exceeds conservative allowance "
+                                            + "(sample across channels) conn={} "
+                                            + "receivedMsgId={} minimumReplyBytes={} maxSerializedReplyBytes={}; "
+                                            + "skipping application dispatch and enqueueing an empty application error reply",
+                                    channelId,
+                                    receivedMessageId,
+                                    minimumReplyBytes,
+                                    replyPayloadLimit);
+                            outbound.enqueueReply(
+                                    receivedMessageId, ClprMessageReplyStatus.APPLICATION_ERROR, Bytes.EMPTY);
+                            continue;
+                        }
+
                         // CEI: debit the connector BEFORE dispatching so that a reentering call
                         // cannot observe unspent balance and dispatch again before the charge lands.
                         log.debug(
@@ -549,7 +670,7 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                         // Delivery). On overrun the dispatch returns
                                         // non-SUCCESS → APPLICATION_ERROR below, with no
                                         // Connector slash (§4.6).
-                                        .gas(throttles.maxGasPerMessage())
+                                        .gas(gasLimit)
                                         .functionParameters(Bytes.wrap(callData))
                                         .build())
                                 .build();
@@ -559,13 +680,22 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                 channelId,
                                 receivedMessageId,
                                 appContractId,
-                                throttles.maxGasPerMessage(),
+                                gasLimit,
                                 callData.length,
                                 shortHex(Bytes.wrap(ON_CLPR_MESSAGE_SELECTOR)),
                                 shortHex(Bytes.wrap(callData)));
 
                         ClprMessageReplyStatus replyStatus;
                         Bytes responseData = Bytes.EMPTY;
+                        final var gasPayer = connectorAccount.accountIdOrThrow();
+                        if (!gasAccounting.prepay(gasPayer, gasLimit)) {
+                            throw new HandleException(CLPR_BUNDLE_VERIFICATION_FAILED);
+                        }
+                        final var gasUsage = new ContractGasUsage();
+                        final var applicationStack = context.savepointStack();
+                        applicationStack.createSavepoint();
+                        boolean commitApplication = false;
+                        boolean childFinalized = false;
                         try {
                             log.debug(
                                     "[ClprSubmitBundle] step10 DATA dispatch ENTER conn={} receivedMsgId={} "
@@ -573,13 +703,15 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                     channelId,
                                     receivedMessageId,
                                     appContractId,
-                                    systemAdminAccountId);
+                                    gasPayer);
                             final var result = context.dispatch(stepDispatch(
-                                    systemAdminAccountId,
+                                    gasPayer,
                                     syntheticBody,
                                     HookDispatchStreamBuilder.class,
                                     NOOP_SIGNED_TX_CUSTOMIZER,
-                                    CLPR_DISPATCH_METADATA));
+                                    callbackMetadata(gasUsage),
+                                    ON));
+                            childFinalized = true;
                             log.debug(
                                     "[ClprSubmitBundle] step10 DATA dispatch RETURNED conn={} receivedMsgId={} "
                                             + "target={} status={}",
@@ -593,7 +725,8 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                             } catch (final Exception ignored) {
                                 // getEvmCallResult() throws when the child dispatch did not produce
                                 // an EVM result record (e.g. the target address has no bytecode).
-                                // Treat as empty return data — the reply status is set by result.status().
+                                // A successful call without the required bytes-return ABI is invalid and
+                                // must be rolled back before reporting application failure.
                                 log.debug(
                                         "[ClprSubmitBundle] step10 DATA dispatch produced no EVM result conn={} "
                                                 + "receivedMsgId={} target={} reason={}: {}",
@@ -625,16 +758,31 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                             // `responseData.length == 0`) misfire.
                             if (rawEvmResult != null && rawEvmResult.length() > 0) {
                                 try {
-                                    final var decoded =
-                                            TupleType.parse("(bytes)").decode(rawEvmResult.toByteArray());
-                                    responseData = Bytes.wrap((byte[]) decoded.get(0));
-                                    log.debug(
-                                            "[ClprSubmitBundle] step10 DATA ABI unwrap OK conn={} receivedMsgId={} "
-                                                    + "responseDataLen={} responseData={}",
-                                            channelId,
-                                            receivedMessageId,
-                                            responseData.length(),
-                                            shortHex(responseData));
+                                    final var decoded = decodeApplicationResponse(rawEvmResult, replyPayloadLimit);
+                                    if (decoded == null
+                                            || ClprMessagePayload.PROTOBUF.measureRecord(
+                                                            replyPayload(receivedMessageId, replyStatus, decoded))
+                                                    > replyPayloadLimit) {
+                                        log.debug(
+                                                "[ClprSubmitBundle] oversized application response conn={} "
+                                                        + "receivedMsgId={} target={} encodedResponseBytes={} "
+                                                        + "maxSerializedReplyBytes={}",
+                                                channelId,
+                                                receivedMessageId,
+                                                appContractId,
+                                                rawEvmResult.length(),
+                                                replyPayloadLimit);
+                                        replyStatus = ClprMessageReplyStatus.APPLICATION_ERROR;
+                                    } else {
+                                        responseData = decoded;
+                                        log.debug(
+                                                "[ClprSubmitBundle] step10 DATA ABI unwrap OK conn={} receivedMsgId={} "
+                                                        + "responseDataLen={} responseData={}",
+                                                channelId,
+                                                receivedMessageId,
+                                                responseData.length(),
+                                                shortHex(responseData));
+                                    }
                                 } catch (final Exception e) {
                                     log.warn(
                                             "[ClprSubmitBundle] step10 DATA ABI unwrap FAILED conn={} "
@@ -649,7 +797,20 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                     responseData = Bytes.EMPTY;
                                     replyStatus = ClprMessageReplyStatus.APPLICATION_ERROR;
                                 }
+                            } else if (result.status() == SUCCESS) {
+                                log.debug(
+                                        "[ClprSubmitBundle] successful onClprMessage returned no ABI-encoded bytes conn={} receivedMsgId={} target={}",
+                                        channelId,
+                                        receivedMessageId,
+                                        appContractId);
+                                replyStatus = ClprMessageReplyStatus.APPLICATION_ERROR;
                             }
+                            // The child has committed into this parent savepoint. Keep successful
+                            // application effects only if their response can be delivered; otherwise
+                            // revert the whole child subtree, including nested CLPR sends. Failed
+                            // dispatches already reverted their effects, so no additional parent rollback is needed.
+                            commitApplication =
+                                    result.status() != SUCCESS || replyStatus == ClprMessageReplyStatus.SUCCESS;
                         } catch (final HandleException e) {
                             log.warn(
                                     "[ClprSubmitBundle] step10 DATA dispatch HandleException conn={} "
@@ -660,6 +821,26 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                     e.getStatus(),
                                     e.getMessage());
                             replyStatus = ClprMessageReplyStatus.APPLICATION_ERROR;
+                        } finally {
+                            try {
+                                if (commitApplication) {
+                                    applicationStack.commit();
+                                } else if (childFinalized) {
+                                    applicationStack.rollbackPreservingThrottleUsage();
+                                } else {
+                                    applicationStack.rollback();
+                                }
+                            } finally {
+                                // Prepayment and settlement stay outside the application savepoint.
+                                // The contract handler reports gas before rollback can clear its stream
+                                // builder, so reverted application work still pays for the gas it executed.
+                                final long actualGasFee =
+                                        gasAccounting.settleWithGasUsage(gasPayer, gasLimit, gasUsage);
+                                final long unusedReimbursement = gasAccounting.costForGas(gasLimit) - actualGasFee;
+                                if (unusedReimbursement > 0) {
+                                    tokenServiceApi.transferFromTo(context.payer(), gasPayer, unusedReimbursement);
+                                }
+                            }
                         }
 
                         // OutboundQueue reads/writes channel state directly from the
@@ -699,7 +880,6 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                             shortHex(reply.messageReplyData()));
 
                     final var originalMsg = messageQueueStore.getMessage(channelId, replyTargetId);
-                    messageQueueStore.remove(channelId, replyTargetId);
                     log.debug(
                             "[ClprSubmitBundle] step10 MESSAGE_REPLY original lookup conn={} replyTargetId={} "
                                     + "originalPresent={}",
@@ -725,13 +905,50 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                         continue;
                     }
 
+                    // One-way slots are removed only when acknowledged in Pass 2.
+                    messageQueueStore.remove(channelId, replyTargetId);
+
+                    // A peer can have already queued this reply under an older advertised limit. Keep the
+                    // attested payload in the running hash and ACK, but bound what the application receives.
+                    final long replyPayloadLimit = throttles.maxMessagePayloadBytes();
+                    final var attestedReplyData = reply.messageReplyData();
+                    final long serializedReplyBytes = ClprMessagePayload.PROTOBUF.measureRecord(payload);
+                    final boolean oversized = replyPayloadLimit > 0 && serializedReplyBytes > replyPayloadLimit;
+                    final var replyStatus = reply.status();
+                    final var replyData = oversized ? Bytes.EMPTY : attestedReplyData;
+                    final var callbackName = oversized ? "onClprResponseUnavailable" : "onClprResponse";
+                    if (oversized) {
+                        log.debug(
+                                "[ClprSubmitBundle] oversized incoming reply conn={} receivedMsgId={} "
+                                        + "replyTargetId={} serializedReplyBytes={} maxSerializedReplyBytes={}",
+                                channelId,
+                                receivedMessageId,
+                                replyTargetId,
+                                serializedReplyBytes,
+                                replyPayloadLimit);
+                    }
+
                     // Deliver response to the originating application (best-effort). The response might even be
                     // CONNECTOR_NOT_FOUND or some other error, or that the remote side is CLOSED. Whatever it is,
                     // we must inform the originating application so it can do proper bookkeeping.
                     final var senderAddress = origDataMsg.sender();
-                    if (senderAddress.length() > 0) {
-                        final var callData = encodeOnClprResponse(
-                                channelId, replyTargetId, reply.status(), reply.messageReplyData());
+                    final var callbackConnector =
+                            connectorStore.getConnector(new ClprConnectorKey(channelId, origDataMsg.connectorId()));
+                    final var callbackAccounts = storeFactory.readableStore(ReadableAccountStore.class);
+                    final var callbackAccount = callbackConnector == null
+                            ? null
+                            : callbackAccounts.getContractById(callbackConnector.connectorContractOrThrow());
+                    final long gasLimit = callbackGasLimit;
+                    if (senderAddress.length() > 0
+                            && callbackAccount != null
+                            && gasLimit > 0
+                            && callbackAccount.tinybarBalance() >= gasAccounting.costForGas(gasLimit)) {
+                        // An old application may not implement the unavailable-result hook. Its
+                        // failure is best-effort; never retry the ordinary callback with a false
+                        // execution-failure status or an indistinguishable empty success result.
+                        final var callData = oversized
+                                ? encodeOnClprResponseUnavailable(channelId, replyTargetId, replyStatus)
+                                : encodeOnClprResponse(channelId, replyTargetId, replyStatus, replyData);
                         // Use EntityIdFactory so shard/realm match this network
                         final var senderContractId = entityIdFactory.newContractIdWithEvmAddress(senderAddress);
                         final var syntheticBody = TransactionBody.newBuilder()
@@ -740,39 +957,61 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                         // Response delivery is also an application dispatch (§6.0),
                                         // so it shares the same per-message gas ceiling
                                         // (spec §1.1 max_gas_per_message).
-                                        .gas(throttles.maxGasPerMessage())
+                                        .gas(gasLimit)
                                         .functionParameters(Bytes.wrap(callData))
                                         .build())
                                 .build();
                         log.debug(
-                                "[ClprSubmitBundle] dispatching onClprResponse to sender={} replyTargetId={} "
+                                "[ClprSubmitBundle] dispatching {} to sender={} replyTargetId={} "
                                         + "status={} replyDataLen={} callDataLen={} gas={} callData={}",
+                                callbackName,
                                 senderAddress,
                                 replyTargetId,
-                                reply.status(),
-                                reply.messageReplyData().length(),
+                                replyStatus,
+                                replyData.length(),
                                 callData.length,
-                                throttles.maxGasPerMessage(),
+                                gasLimit,
                                 shortHex(Bytes.wrap(callData)));
+                        final var callbackGasPayer = callbackAccount.accountIdOrThrow();
+                        final var callbackTokenApi = storeFactory.serviceApi(TokenServiceApi.class);
+                        final long callbackGasFee = gasAccounting.costForGas(gasLimit);
+                        if (callbackGasFee > 0) {
+                            callbackTokenApi.transferFromTo(callbackGasPayer, context.payer(), callbackGasFee);
+                        }
+                        if (!gasAccounting.prepay(callbackGasPayer, gasLimit)) {
+                            throw new HandleException(CLPR_BUNDLE_VERIFICATION_FAILED);
+                        }
+                        final var gasUsage = new ContractGasUsage();
                         try {
-                            context.dispatch(stepDispatch(
-                                    systemAdminAccountId,
+                            final var callbackResult = context.dispatch(stepDispatch(
+                                    callbackAccount.accountIdOrThrow(),
                                     syntheticBody,
                                     HookDispatchStreamBuilder.class,
                                     NOOP_SIGNED_TX_CUSTOMIZER,
-                                    CLPR_DISPATCH_METADATA));
+                                    callbackMetadata(gasUsage),
+                                    ON));
                             log.debug(
-                                    "[ClprSubmitBundle] onClprResponse dispatch SUCCESS to sender={} replyTargetId={}",
+                                    "[ClprSubmitBundle] {} dispatch returned to sender={} replyTargetId={} status={}",
+                                    callbackName,
                                     senderAddress,
-                                    replyTargetId);
+                                    replyTargetId,
+                                    callbackResult.status());
                         } catch (final HandleException e) {
                             // Best-effort: callback failure does not stop bundle processing. Log so we can
                             // see when an application's onClprResponse rejected or reverted.
                             log.warn(
-                                    "[ClprSubmitBundle] onClprResponse dispatch FAILED to sender={} replyTargetId={}: {}",
+                                    "[ClprSubmitBundle] {} dispatch FAILED to sender={} replyTargetId={}: {}",
+                                    callbackName,
                                     senderAddress,
                                     replyTargetId,
                                     e.getMessage());
+                        } finally {
+                            final long actualGasFee =
+                                    gasAccounting.settleWithGasUsage(callbackGasPayer, gasLimit, gasUsage);
+                            final long unusedReimbursement = callbackGasFee - actualGasFee;
+                            if (unusedReimbursement > 0) {
+                                callbackTokenApi.transferFromTo(context.payer(), callbackGasPayer, unusedReimbursement);
+                            }
                         }
                         // OutboundQueue reads/writes channel state directly from the store,
                         // so any precompile-side bumps from the dispatched onClprResponse
@@ -782,13 +1021,12 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                 "[ClprSubmitBundle] skipping onClprResponse dispatch — originating msg has no sender "
                                         + "(replyTargetId={} status={})",
                                 replyTargetId,
-                                reply.status());
+                                replyStatus);
                     }
 
                     // Source-side slashing on failure responses. That is, if we sent a message to the remote ledger
                     // and it replied indicating the connector on our side was at fault, then we will punish the
                     // connector on our side accordingly.
-                    final var replyStatus = reply.status();
                     final var sourceConnectorKey = new ClprConnectorKey(channelId, origDataMsg.connectorId());
                     var sourceConnector = connectorStore.getConnector(sourceConnectorKey);
                     if (sourceConnector != null) {
@@ -809,8 +1047,10 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                     current - 1);
                         }
 
-                        if (replyStatus == ClprMessageReplyStatus.CONNECTOR_NOT_FOUND
-                                || replyStatus == ClprMessageReplyStatus.CONNECTOR_UNDERFUNDED) {
+                        // The authenticated peer status determines connector fault even when the local
+                        // payload limit requires sanitizing the application callback.
+                        if (reply.status() == ClprMessageReplyStatus.CONNECTOR_NOT_FOUND
+                                || reply.status() == ClprMessageReplyStatus.CONNECTOR_UNDERFUNDED) {
                             final var slashResult =
                                     ClprSlashingUtils.applySlash(sourceConnector, clprConfig, connectorStore);
                             final var tokenServiceApi = storeFactory.serviceApi(TokenServiceApi.class);
@@ -827,7 +1067,7 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                             + "connectorId={} replyStatus={} penalty={}",
                                     channelId,
                                     origDataMsg.connectorId(),
-                                    replyStatus,
+                                    reply.status(),
                                     slashResult.penaltyAmount());
                         }
                     } else {
@@ -917,8 +1157,9 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         // required to be acknowledged for this transition — they may still be in flight and drain
         // through the DRAINED state.
         boolean dataMessagesDrained = true;
-        if (outbound.nextMessageId() > 0) {
-            for (long id = newAckedMessageId + 1; id < outbound.nextMessageId(); id++) {
+        if (currentStatus == ClprChannelStatus.CLOSING) {
+            final long nextMessageId = outbound.nextMessageId();
+            for (long id = newAckedMessageId + 1; id < nextMessageId; id++) {
                 final var msg = messageQueueStore.getMessage(channelId, id);
                 if (msg == null) {
                     continue;
@@ -956,7 +1197,8 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         // Response Messages generated during CLOSING are still unacknowledged.
         if (currentStatus == ClprChannelStatus.DRAINED
                 && (peerStatus == ClprChannelStatus.DRAINED || peerStatus == ClprChannelStatus.CLOSED)
-                && outboundDrained) {
+                && outboundDrained
+                && !hasDeferredMessages) {
             currentStatus = ClprChannelStatus.CLOSED;
         }
 
@@ -989,17 +1231,19 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                 updatedChannel.lastConfigTimestamp(),
                 updatedChannel.peerConfigTimestamp());
         channelStore.put(updatedChannel);
+    }
 
-        // Fast-path notify: drop this id from the orchestrator's in-memory
-        // registry now that the channel is terminal. This is a best-effort
-        // optimization — if the surrounding transaction rolls back, the registry
-        // entry is stranded, but the orchestrator's syncTick observes-and-drops
-        // any committed-CLOSED channel on its next pass, so the worst case
-        // is one extra state lookup per tick until that pass runs.
-        if (currentStatus == ClprChannelStatus.CLOSED) {
-            log.debug("[ClprSubmitBundle] notifying lifecycle channel closed conn={}", channelId);
-            channelLifecycle.onChannelClosed(channelId);
+    @NonNull
+    private static Bytes receivedHashAfterPrefix(
+            @NonNull final Bytes priorHash, @NonNull final List<ClprMessagePayload> messages) {
+        if (messages.isEmpty()) {
+            return priorHash;
         }
+        var hash = priorHash.length() == 0 ? ZERO_HASH : priorHash;
+        for (final var message : messages) {
+            hash = ClprHashUtils.computeRunningHash(hash, message);
+        }
+        return hash;
     }
 
     /**
@@ -1119,11 +1363,70 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         if (bytes == null) {
             return "<null>";
         }
-        final var hex = bytes.toHex();
-        if (hex.length() <= 64) {
-            return hex;
+        return bytes.length() <= 32 ? bytes.toHex() : bytes.slice(0, 32).toHex() + "...";
+    }
+
+    /** Budget for the entire serialized reply payload, including message id, status, and protobuf framing. */
+    private static long maxSerializedReplyBytes(
+            @NonNull final Configuration configuration,
+            @NonNull final ClprChannel channel,
+            @NonNull final ClprThrottles localThrottles,
+            @Nullable final ClprThrottles peerThrottles) {
+        final var destination = peerThrottles == null ? localThrottles : peerThrottles;
+        // A peer can advertise a higher cap, but it cannot raise the local state limit.
+        final long payloadLimit = Math.min(
+                localThrottles.maxMessagePayloadBytes(),
+                ClprThrottlesUtils.effectiveMaxPayloadBytes(peerThrottles, localThrottles));
+        final long syncLimit = Math.clamp(destination.maxSyncBytes(), MIN_PROOF_OVERHEAD_BYTES, VERIFIABLE_SYNC_BYTES);
+        final long proofLimit = senderPayloadBudget(configuration, channel, destination.maxSyncBytes());
+        return Math.min(proofLimit, Math.min(payloadLimit, syncLimit - MIN_PROOF_OVERHEAD_BYTES));
+    }
+
+    private static long maxSerializedReplyBytesAfterBundle(
+            @NonNull final Configuration configuration,
+            @NonNull final ClprChannel channel,
+            @NonNull final ClprThrottles localThrottles,
+            @Nullable final ClprThrottles peerThrottles,
+            @NonNull final List<ClprMessagePayload> newMessages) {
+        for (final var payload : newMessages.reversed()) {
+            if (payload.hasControl()) {
+                final var config =
+                        payload.controlOrThrow().configUpdateOrThrow().configuration();
+                if (config != null && config.hasThrottles()) {
+                    return maxSerializedReplyBytes(configuration, channel, localThrottles, config.throttlesOrThrow());
+                }
+            }
         }
-        return hex.substring(0, 64) + "...";
+        return maxSerializedReplyBytes(configuration, channel, localThrottles, peerThrottles);
+    }
+
+    @Nullable
+    private static Bytes decodeApplicationResponse(@NonNull final Bytes abiResponse, final long maxPayloadBytes) {
+        // A single dynamic bytes value starts immediately after its offset word. Headlong
+        // accepts gaps before the tail, but checks its length, padding and full consumption.
+        if (abiResponse.length() < 2 * ABI_WORD_BYTES || !abiResponse.matchesPrefix(APPLICATION_RESPONSE_OFFSET)) {
+            return null;
+        }
+        // Bound the input before copying it for Headlong. ABI pads the payload to a whole word, so
+        // also check the decoded length to distinguish sizes that have the same encoded length.
+        // The caller then measures the complete serialized reply with its actual message id and status.
+        final long maxPaddedPayloadBytes = ((maxPayloadBytes + ABI_WORD_BYTES - 1) / ABI_WORD_BYTES) * ABI_WORD_BYTES;
+        if (abiResponse.length() > 2 * ABI_WORD_BYTES + maxPaddedPayloadBytes) {
+            return null;
+        }
+        final byte[] response =
+                APPLICATION_RESPONSE_TYPE.decode(abiResponse.toByteArray()).get(0);
+        return response.length > maxPayloadBytes ? null : Bytes.wrap(response);
+    }
+
+    private static ClprMessagePayload replyPayload(
+            final long messageId, @NonNull final ClprMessageReplyStatus status, @NonNull final Bytes data) {
+        return ClprMessagePayload.newBuilder()
+                .messageReply(ClprMessageReply.newBuilder()
+                        .messageId(messageId)
+                        .status(status)
+                        .messageReplyData(data))
+                .build();
     }
 
     /**
@@ -1173,6 +1476,19 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         return buf.array();
     }
 
+    /** Preserves the attested outcome while explicitly notifying that its result data is unavailable. */
+    private static byte[] encodeOnClprResponseUnavailable(
+            @NonNull final Bytes channelId, final long messageId, @NonNull final ClprMessageReplyStatus status) {
+        final var buf = ByteBuffer.allocate(4 + 3 * 32);
+        buf.put(ON_CLPR_RESPONSE_UNAVAILABLE_SELECTOR);
+        buf.put(channelId.toByteArray());
+        buf.put(new byte[24]);
+        buf.putLong(messageId);
+        buf.put(new byte[31]);
+        buf.put((byte) status.protoOrdinal());
+        return buf.array();
+    }
+
     /**
      * Checks whether timestamp a is strictly before timestamp b.
      */
@@ -1198,12 +1514,15 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
      *
      * <p>Once the proof and the trust-anchor invariant pass, the peer's proven view of this ledger's
      * endpoint-manifest version (spec §4.5) is recorded, even if a later check rejects the bundle.
+     * An authorized recovery can replace the expected cached version with a strictly lower verified
+     * manifest without queue metadata or messages.
      *
      * @param context the handle context
      * @param channel the channel before this bundle is applied
      * @param ledgerConfig this ledger's configuration
      * @param nodeAccountId the submitting node's account, which pays the penalty
      * @param penaltyAmount the endpoint misbehavior penalty in tinybars; zero disables it
+     * @param recoveringManifest whether the authorized payer requested a manifest version recovery
      * @return the validated bundle
      * @throws HandleException if the proof cannot be verified or a node-level check fails
      */
@@ -1212,7 +1531,8 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             @NonNull final ClprChannel channel,
             @NonNull final ClprLedgerConfiguration ledgerConfig,
             @NonNull final AccountID nodeAccountId,
-            final long penaltyAmount) {
+            final long penaltyAmount,
+            final boolean recoveringManifest) {
         try {
             final var payload = context.body().clprSubmitBundleOrThrow().bundlePayload();
             bundleValidator.validatePayloadSize(payload, ledgerConfig.throttlesOrThrow());
@@ -1220,6 +1540,19 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             final var content =
                     verifier.verifyBundle(payload, channel.trustAnchor(), channel.channelContext(), context);
             bundleValidator.validateTrustAnchor(content);
+
+            if (recoveringManifest) {
+                final var manifest = content.newEndpointManifest();
+                validateTrue(
+                        content.metadata() == null
+                                && content.messages().isEmpty()
+                                && manifest != null
+                                && manifest.version() > 0
+                                && Long.compareUnsigned(manifest.version(), channel.endpointManifestVersion()) < 0
+                                && hasNewerManifestProof(channel, content),
+                        CLPR_BUNDLE_VERIFICATION_FAILED);
+                return new ValidatedBundle(content, List.of(), channel.receivedRunningHash(), true, true);
+            }
 
             // Spec §4.5: this node-local signal must survive even a later NoProgress rejection.
             // Idle peers send pure acks containing our manifest version, so recording this only
@@ -1245,29 +1578,6 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
     }
 
     /**
-     * A Step 1b peer endpoint cache refresh, held until the bundle has been handled without an exception so the
-     * node-local cache only ever mirrors a manifest that is actually committed (see {@link #doHandle}).
-     */
-    private static final class DeferredPeerEndpoints {
-        @Nullable
-        private Bytes channelId;
-
-        @Nullable
-        private List<ClprEndpoint> endpoints;
-
-        void set(@NonNull final Bytes channelId, @NonNull final List<ClprEndpoint> endpoints) {
-            this.channelId = requireNonNull(channelId);
-            this.endpoints = requireNonNull(endpoints);
-        }
-
-        void seedInto(@NonNull final ClprChannelLifecycle channelLifecycle) {
-            if (channelId != null && endpoints != null) {
-                channelLifecycle.seedPeerEndpoints(channelId, endpoints);
-            }
-        }
-    }
-
-    /**
      * Outbound message-queue accumulator backed by the {@link WritableChannelStore} as the
      * source of truth for {@code nextMessageId} and {@code sentRunningHash}. Each {@link #enqueue}
      * reads the latest channel, writes the message to the queue, and persists the advanced
@@ -1283,19 +1593,30 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         private final WritableMessageQueueStore msgStore;
         private final WritableChannelStore connStore;
         private final Bytes channelId;
+        private final long ackedMessageId;
+        private final long maxDepth;
 
         OutboundQueue(
                 @NonNull final WritableMessageQueueStore msgStore,
                 @NonNull final WritableChannelStore connStore,
-                @NonNull final Bytes channelId) {
+                @NonNull final Bytes channelId,
+                final long ackedMessageId,
+                final long maxDepth) {
             this.msgStore = msgStore;
             this.connStore = connStore;
             this.channelId = channelId;
+            this.ackedMessageId = ackedMessageId;
+            this.maxDepth = maxDepth;
+        }
+
+        long depth() {
+            return Math.max(0, nextMessageId() - ackedMessageId - 1);
         }
 
         /** Enqueues an arbitrary payload and advances the channel's nextMessageId/sentRunningHash. */
         void enqueue(@NonNull final ClprMessagePayload payload) {
             final var conn = requireNonNull(connStore.getChannel(channelId));
+            HandleException.validateTrue(conn.nextMessageId() - ackedMessageId - 1 < maxDepth, CLPR_QUEUE_FULL);
             final var prevHash = conn.sentRunningHash();
             final var base = prevHash.length() == 0 ? ZERO_HASH : prevHash;
             final var newHash = ClprHashUtils.computeRunningHash(base, payload);
@@ -1332,13 +1653,7 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                     status,
                     data.length(),
                     shortHex(data));
-            enqueue(ClprMessagePayload.newBuilder()
-                    .messageReply(ClprMessageReply.newBuilder()
-                            .messageId(inboundMessageId)
-                            .status(status)
-                            .messageReplyData(data)
-                            .build())
-                    .build());
+            enqueue(replyPayload(inboundMessageId, status, data));
         }
 
         long nextMessageId() {

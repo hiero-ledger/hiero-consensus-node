@@ -61,6 +61,7 @@ import "services/state/tss/tss_vote_map_key.proto";
 import "services/state/clpr/clpr_channel.proto";
 import "services/state/clpr/clpr_endpoint_manifest.proto";
 import "services/state/clpr/clpr_endpoint_manifest_construction.proto";
+import "services/state/clpr/clpr_channel_sequence.proto";
 import "services/state/clpr/clpr_ledger_configuration.proto";
 import "services/state/clpr/clpr_message.proto";
 import "services/state/clpr/clpr_connector.proto";
@@ -466,6 +467,9 @@ enum StateIdentifier {
     /** A queue of explicit authorization links between adopted hinTS generations. */
     STATE_ID_HINTS_KEY_PROVENANCE = 69;
 
+    /** Durable pending or completed block-signing witnesses for adopted hinTS keys. */
+    STATE_ID_HINTS_KEY_WITNESSES = 70;
+
     /**
      * A state identifier for the CRS publications. Key/value state.
      */
@@ -542,9 +546,9 @@ enum StateIdentifier {
     STATE_ID_CLPR_CONNECTORS = 63;
 
     /**
-     * A state identifier for CLPR pending connector commitments. Key/value state.
+     * A state identifier for CLPR connector registration history and legacy commitments.
      */
-    STATE_ID_CLPR_PENDING_CONNECTOR_COMMITMENTS = 64;
+    STATE_ID_CLPR_CONNECTOR_REGISTRATION_HISTORY = 64;
 
     /**
      * A state identifier for the CLPR endpoint manifest. Singleton state.
@@ -555,6 +559,21 @@ enum StateIdentifier {
      * A state identifier for the CLPR endpoint manifest construction. Singleton state.
      */
     STATE_ID_CLPR_ENDPOINT_MANIFEST_CONSTRUCTION = 67;
+
+    /**
+     * A state identifier for the CLPR channel sequence. Singleton state.
+     */
+    STATE_ID_CLPR_CHANNEL_SEQUENCE = 71;
+
+    /**
+     * A state identifier for the CLPR indexed channels. Key/value state.
+     */
+    STATE_ID_CLPR_INDEXED_CHANNELS = 72;
+
+    /**
+     * A state identifier for the CLPR channel index numbers. Key/value state.
+     */
+    STATE_ID_CLPR_CHANNEL_INDEX_NUMS = 73;
 
     /**
      * A state identifier for the round receipts queue. Queue state.
@@ -835,6 +854,11 @@ message SingletonUpdateChange {
          * absent between constructions (deleted on close).
          */
         com.hedera.hapi.node.state.clpr.ClprEndpointManifestConstruction clpr_endpoint_manifest_construction_value = 23;
+
+        /**
+         * A change to the CLPR channel sequence singleton.
+         */
+        com.hedera.hapi.node.state.clpr.ClprChannelSequence clpr_channel_sequence_value = 24;
     }
 }
 
@@ -1286,6 +1310,14 @@ message MapChangeValue {
          * A CLPR connector value.
          */
         com.hedera.hapi.node.state.clpr.ClprConnector clpr_connector_value = 36;
+
+        /** A pending or completed block-signing witness for an adopted hinTS key. */
+        com.hedera.hapi.node.state.history.HintsKeyWitnessRecord hints_key_witness_record_value = 37;
+
+        /**
+         * An int64 value.
+         */
+        google.protobuf.Int64Value proto_long_value = 38;
     }
 }
 

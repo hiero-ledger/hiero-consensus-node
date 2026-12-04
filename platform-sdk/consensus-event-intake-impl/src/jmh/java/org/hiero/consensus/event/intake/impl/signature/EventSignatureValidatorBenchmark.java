@@ -3,7 +3,7 @@ package org.hiero.consensus.event.intake.impl.signature;
 
 import static org.hiero.consensus.benchmark.tools.event.EmpiricalDistribution.constant;
 import static org.hiero.consensus.benchmark.tools.event.EventShape.MAINNET;
-import static org.hiero.consensus.model.hashgraph.ConsensusConstants.ROUND_FIRST;
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.ROUND_FIRST;
 import static org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory.randomRosterWithKeys;
 import static org.hiero.consensus.model.test.fixtures.roster.RosterWrapperHistoryFactory.createRosterWrapperHistory;
 import static org.hiero.consensus.test.fixtures.WeightGenerators.GAUSSIAN;
@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 import org.hiero.base.crypto.CryptoUtils;
+import org.hiero.base.crypto.SignatureVerifier;
 import org.hiero.base.crypto.SigningSchema;
 import org.hiero.consensus.benchmark.tools.event.EventShape;
 import org.hiero.consensus.benchmark.tools.event.EventStreamGenerator;
@@ -23,7 +24,6 @@ import org.hiero.consensus.benchmark.tools.histogram.LatencyRecorder;
 import org.hiero.consensus.event.DefaultIntakeEventCounter;
 import org.hiero.consensus.metrics.config.MetricsConfig_;
 import org.hiero.consensus.metrics.platform.DefaultMetricsProvider;
-import org.hiero.consensus.model.event.EventHashFactory;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.model.test.fixtures.roster.RosterWithKeys;
@@ -132,6 +132,9 @@ public class EventSignatureValidatorBenchmark {
     /** The number of events the validator accepted in the current invocation. */
     private int acceptedEvents;
 
+    /** The number of signatures the verifier verified in the current invocation. */
+    private int verifiedSignatures;
+
     /** The latency recorder for the benchmark. */
     private LatencyRecorder recorder;
 
@@ -140,8 +143,6 @@ public class EventSignatureValidatorBenchmark {
      */
     @Setup(Level.Trial)
     public void generateEvents() {
-        // Every event birth round is past the cutover, so every event is hashed with SHA-256.
-        EventHashFactory.initialize(0);
         final RosterWithKeys rosterWithKeys =
                 randomRosterWithKeys(new Random(SEED), NUMBER_OF_NODES, GAUSSIAN, signingSchema);
         final RosterWrapper roster = rosterWithKeys.roster();
@@ -152,10 +153,14 @@ public class EventSignatureValidatorBenchmark {
                 .withValue(MetricsConfig_.DISABLE_METRICS_OUTPUT, true)
                 .getOrCreateConfig();
         metricsProvider = new DefaultMetricsProvider(configuration);
+        final SignatureVerifier countingSignatureVerifier = (data, signature, publicKey) -> {
+            verifiedSignatures++;
+            return CryptoUtils.verifySignature(data, signature, publicKey);
+        };
         validator = new DefaultEventSignatureValidator(
                 metricsProvider.createPlatformMetrics(roster.nodeIdAtIndex(0)),
                 Time.getCurrent(),
-                CryptoUtils::verifySignature,
+                countingSignatureVerifier,
                 createRosterWrapperHistory(ROUND_FIRST, roster),
                 new DefaultIntakeEventCounter(roster));
         metricsProvider.start();
@@ -176,6 +181,7 @@ public class EventSignatureValidatorBenchmark {
     public void prepareInvocation() {
         events = EventStreamGenerator.receive(generatedEvents);
         acceptedEvents = 0;
+        verifiedSignatures = 0;
         recorder = LatencyProfiler.recorder();
 
         // Collect the garbage of the setup and of the previous invocation now, so that it is not collected during the
@@ -184,13 +190,18 @@ public class EventSignatureValidatorBenchmark {
     }
 
     /**
-     * Verifies that the validator accepted every event. This method is called once per invocation.
+     * Verifies that the validator accepted every event and verified every signature. This method is called once per
+     * invocation.
      */
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
         if (acceptedEvents != NUMBER_OF_EVENTS) {
             throw new IllegalStateException(
                     "Expected " + NUMBER_OF_EVENTS + " accepted events, but got " + acceptedEvents);
+        }
+        if (verifiedSignatures != NUMBER_OF_EVENTS) {
+            throw new IllegalStateException(
+                    "Expected " + NUMBER_OF_EVENTS + " verified signatures, but got " + verifiedSignatures);
         }
         events = null;
         recorder = null;

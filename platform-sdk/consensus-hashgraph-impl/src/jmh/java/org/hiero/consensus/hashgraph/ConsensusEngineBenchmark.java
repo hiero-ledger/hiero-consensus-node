@@ -14,12 +14,12 @@ import org.hiero.consensus.hashgraph.impl.ConsensusEngine;
 import org.hiero.consensus.hashgraph.impl.ConsensusEngineOutput;
 import org.hiero.consensus.hashgraph.impl.DefaultConsensusEngine;
 import org.hiero.consensus.hashgraph.impl.consensus.ConsensusImpl;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.metrics.config.MetricsConfig;
 import org.hiero.consensus.metrics.platform.DefaultPlatformMetrics;
 import org.hiero.consensus.metrics.platform.MetricKeyRegistry;
 import org.hiero.consensus.metrics.platform.PlatformMetricsFactoryImpl;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.otter.fixtures.falcon.recording.FalconRecorder;
 import org.hiero.otter.fixtures.falcon.recording.NodeRecording;
@@ -229,21 +229,15 @@ public class ConsensusEngineBenchmark {
      */
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
-        // disabled for now (2026-11-10), as it requires re-pinning after major network changes are done
-        /*
-        if (decidedRounds != expectedRounds
-                || preConsensusEvents != NUMBER_OF_EVENTS
-                || staleEvents != expectedStaleEvents) {
+        if (preConsensusEvents != NUMBER_OF_EVENTS) {
             throw new IllegalStateException(
-                    ("Expected %d consensus rounds, %d pre-consensus events, and %d stale events,"
-                                    + " but got %d, %d, and %d")
-                            .formatted(
-                                    expectedRounds,
-                                    NUMBER_OF_EVENTS,
-                                    expectedStaleEvents,
-                                    decidedRounds,
-                                    preConsensusEvents,
-                                    staleEvents));
+                    "Expected %d pre-consensus events, but got %d".formatted(NUMBER_OF_EVENTS, preConsensusEvents));
+        }
+        // Disabled until the work on the simulated network is done, then pin the expected values again
+        /*
+        if (decidedRounds != expectedRounds || staleEvents != expectedStaleEvents) {
+            throw new IllegalStateException("Expected %d consensus rounds and %d stale events, but got %d and %d"
+                    .formatted(expectedRounds, expectedStaleEvents, decidedRounds, staleEvents));
         }
          */
         events = null;

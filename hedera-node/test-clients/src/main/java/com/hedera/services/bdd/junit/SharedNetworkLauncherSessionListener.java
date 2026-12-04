@@ -11,7 +11,6 @@ import static com.hedera.services.bdd.spec.HapiPropertySource.getConfigShard;
 import static com.hedera.services.bdd.spec.HapiSpecSetup.getDefaultInstance;
 import static java.util.Objects.requireNonNull;
 
-import com.hedera.node.config.data.BlockBufferConfig;
 import com.hedera.node.config.data.BlockStreamConfig;
 import com.hedera.node.config.types.BlockStreamWriterMode;
 import com.hedera.node.config.types.StreamMode;
@@ -33,7 +32,6 @@ import com.hedera.services.bdd.spec.remote.RemoteNetworkFactory;
 import com.hedera.services.bdd.suites.validation.ConcurrentSubprocessValidationTest;
 import com.swirlds.config.api.ConfigurationBuilder;
 import edu.umd.cs.findbugs.annotations.NonNull;
-import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -46,8 +44,8 @@ import java.util.function.Consumer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.core.config.Configurator;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.support.descriptor.ClassSource;
 import org.junit.platform.launcher.LauncherSession;
@@ -158,18 +156,8 @@ public class SharedNetworkLauncherSessionListener implements LauncherSessionList
                 case PER_CLASS, CONCURRENT, REPEATABLE -> null;
             };
             if (network != null) {
-                final var blockNodeNetwork = maybeStartBlockNodeStreaming(network);
+                maybeStartBlockNodeStreaming(network);
                 network.start();
-                if (blockNodeNetwork != null) {
-                    try {
-                        // Its containers may still be starting alongside the consensus nodes
-                        blockNodeNetwork.awaitStarted();
-                    } catch (final RuntimeException e) {
-                        // Leave no consensus nodes running, as when a block node failed before they started
-                        network.terminate();
-                        throw e;
-                    }
-                }
                 SHARED_NETWORK.set(network);
                 if (network instanceof SubProcessNetwork subProcessNetwork) {
                     reconfigureSharedSubProcessLogging(subProcessNetwork);
@@ -273,7 +261,7 @@ public class SharedNetworkLauncherSessionListener implements LauncherSessionList
                             .map(Integer::parseInt)
                             .orElse(CLASSIC_HAPI_TEST_NETWORK_SIZE);
             final var initialPortProperty = System.getProperty("hapi.spec.initial.port");
-            if (!initialPortProperty.isBlank()) {
+            if (initialPortProperty != null && !initialPortProperty.isBlank()) {
                 final var initialPort = Integer.parseInt(initialPortProperty);
                 SubProcessNetwork.initializeNextPortsForNetwork(networkSize, initialPort);
             }
@@ -384,14 +372,12 @@ public class SharedNetworkLauncherSessionListener implements LauncherSessionList
 
     /**
      * Starts a {@link BlockNodeNetwork} for the shared subprocess network whenever its effective writer streams over
-     * gRPC, whether a per-task override or the production default sets it. Never for a {@code FILE} writer, a
-     * {@code RECORDS}-only stream, or {@code -Dhapi.spec.blocknode.mode=NONE}.
-     *
-     * @return the block node network, whose real containers may still be starting; or null if there is none
+     * gRPC, whether a per-task override or the production default sets it, and waits until it serves. Never for a
+     * {@code FILE} writer, a {@code RECORDS}-only stream, or {@code -Dhapi.spec.blocknode.mode=NONE}.
      */
-    private static @Nullable BlockNodeNetwork maybeStartBlockNodeStreaming(HederaNetwork network) {
+    private static void maybeStartBlockNodeStreaming(HederaNetwork network) {
         if (!(network instanceof SubProcessNetwork subProcessNetwork)) {
-            return null;
+            return;
         }
         final Map<String, String> prCheckOverrides = ProcessUtils.prCheckOverrides();
         // Fall back to the production defaults, which count the same as an override
@@ -411,7 +397,7 @@ public class SharedNetworkLauncherSessionListener implements LauncherSessionList
         final boolean streamsToBlockNodes =
                 writerMode != BlockStreamWriterMode.FILE && streamMode != StreamMode.RECORDS;
         if (!streamsToBlockNodes || blockNodeMode == BlockNodeMode.NONE) {
-            return null;
+            return;
         }
         log.info(
                 "Block streaming active (effective writerMode={}, streamMode={}); configuring a Block Node network with mode {}",
@@ -427,30 +413,14 @@ public class SharedNetworkLauncherSessionListener implements LauncherSessionList
         if (blockNodeMode == BlockNodeMode.REAL) {
             blockNodeNetwork.setRsaBootstrapJson(buildRsaBootstrapJson(subProcessNetwork.getNodeKeys()));
         }
-        blockNodeNetwork.startInBackground();
+        // Start it before the nodes: one that comes up after they have a backlog loses block 0 and verifies nothing
+        blockNodeNetwork.start();
         SHARED_BLOCK_NODE_NETWORK.set(blockNodeNetwork);
-        if (!persistsBlockBuffer(prCheckOverrides)) {
-            // Nodes back off 15 s from a block node not yet up, and a restart in that window loses the
-            // blocks they hold in memory only; so without buffer persistence the block node starts first
-            blockNodeNetwork.awaitStarted();
-        }
         subProcessNetwork.setBlockNodeMode(blockNodeMode);
         subProcessNetwork.getPostInitWorkingDirActions().add(blockNodeNetwork::configureBlockNodeConnectionInformation);
         subProcessNetwork
                 .getPostInitWorkingDirActions()
                 .add(node -> subProcessNetwork.configureBlockNodeCommunicationLogLevel(node, "DEBUG"));
-        return blockNodeNetwork;
-    }
-
-    // Persistence saves a node's unacknowledged blocks across a restart
-    private static boolean persistsBlockBuffer(@NonNull final Map<String, String> prCheckOverrides) {
-        return Optional.ofNullable(prCheckOverrides.get("blockStream.buffer.isBufferPersistenceEnabled"))
-                .map(Boolean::parseBoolean)
-                .orElseGet(() -> ConfigurationBuilder.create()
-                        .withConfigDataType(BlockBufferConfig.class)
-                        .build()
-                        .getConfigData(BlockBufferConfig.class)
-                        .isBufferPersistenceEnabled());
     }
 
     public static String buildRsaBootstrapJson(final Map<NodeId, KeysAndCerts> nodeKeys) {

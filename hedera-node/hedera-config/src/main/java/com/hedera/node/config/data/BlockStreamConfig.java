@@ -21,10 +21,10 @@ import org.hiero.base.crypto.DigestType;
  * @param maxBlockSizeBytes the maximum serialized preview block size in bytes before savepoint output is suppressed;
  *                          zero disables the circuit breaker in {@code StreamMode.BOTH}
  * @param maxBlockExecutionSizeBytes the maximum serialized canonical block size in bytes before subsequent
- *                                   non-exempt submitted transactions are rejected with {@code THROTTLED_AT_CONSENSUS}
- *                                   and charged normal consensus throttle fees in {@code StreamMode.BLOCKS};
- *                                   zero disables the budget. Scheduled executions, network protocol transactions and
- *                                   payers in {@code 1..accounts.lastThrottleExempt} are exempt
+ *                                   non-exempt submitted transactions and scheduled executions are rejected with
+ *                                   {@code THROTTLED_AT_CONSENSUS} and charged normal consensus throttle fees in
+ *                                   {@code StreamMode.BLOCKS}; zero disables the budget. Network protocol transactions
+ *                                   and payers in {@code 1..accounts.lastThrottleExempt} are exempt
  * @param maxBlockSizeLimitEnabled feature flag for the canonical block execution budget, refreshed at each block start;
  *                                 does not affect
  *                                 the preview-mode savepoint-output circuit breaker
@@ -56,7 +56,7 @@ public record BlockStreamConfig(
         @ConfigProperty(defaultValue = "20971520") @Min(0) @NetworkProperty
         long maxBlockSizeBytes,
 
-        @ConfigProperty(defaultValue = "104857600") @Min(0) @NetworkProperty
+        @ConfigProperty(defaultValue = "41943040") @Min(0) @NetworkProperty
         long maxBlockExecutionSizeBytes,
 
         @ConfigProperty(defaultValue = "true") @NetworkProperty
@@ -64,9 +64,6 @@ public record BlockStreamConfig(
 
         @ConfigProperty(defaultValue = "8192") @Min(1) @NetworkProperty
         int receiptEntriesBatchSize,
-
-        @ConfigProperty(defaultValue = "10ms") @Min(1) @NodeProperty
-        Duration workerLoopSleepDuration,
 
         @ConfigProperty(defaultValue = "100") @Min(1) @NodeProperty
         int maxConsecutiveScheduleSecondsToProbe,
