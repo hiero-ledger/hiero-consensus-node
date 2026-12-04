@@ -21,7 +21,7 @@ import static com.hedera.services.bdd.spec.utilops.UtilVerbs.withOpContext;
 import static com.hedera.services.bdd.suites.HapiSuite.DEFAULT_PAYER;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_MILLION_HBARS;
 import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.GRPC_PROXY_ENDPOINT_FQDN;
-import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.generateX509Certificates;
+import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.uniqueGossipCertificate;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.GRPC_WEB_PROXY_NOT_SUPPORTED;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INNER_TRANSACTION_FAILED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,7 +37,6 @@ import com.hedera.services.bdd.junit.TargetEmbeddedMode;
 import com.hedera.services.bdd.junit.support.TestLifecycle;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.security.cert.CertificateEncodingException;
-import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
@@ -52,14 +51,11 @@ import org.junit.jupiter.api.Tag;
 @HapiTestLifecycle
 class AtomicNodeUpdateTestEmbedded {
 
-    private static List<X509Certificate> gossipCertificates;
     private static final String BATCH_OPERATOR = "batchOperator";
 
     @BeforeAll
     static void beforeAll(@NonNull final TestLifecycle testLifecycle) {
         testLifecycle.doAdhoc(cryptoCreate(BATCH_OPERATOR).balance(ONE_MILLION_HBARS));
-
-        gossipCertificates = generateX509Certificates(2);
     }
 
     @LeakyEmbeddedHapiTest(
@@ -73,7 +69,7 @@ class AtomicNodeUpdateTestEmbedded {
                 cryptoCreate(nodeAccount),
                 nodeCreate("testNode", nodeAccount)
                         .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .withNoWebProxyEndpoint()
                         .description("newNode"),
                 viewNode("testNode", node -> assertNull(node.grpcProxyEndpoint())),
@@ -89,6 +85,7 @@ class AtomicNodeUpdateTestEmbedded {
 
     @EmbeddedHapiTest(NEEDS_STATE_ACCESS)
     final Stream<DynamicTest> updateMultipleFieldsWork() throws CertificateEncodingException {
+        final var updatedCertificate = uniqueGossipCertificate();
         final var proxyWebEndpoint = toPbj(endpointFor("grpc.web.proxy.com", 123));
         final var updateOp = nodeUpdate("testNode")
                 .adminKey("adminKey2")
@@ -100,7 +97,7 @@ class AtomicNodeUpdateTestEmbedded {
                         asServiceEndpoint("127.0.0.3:60")))
                 .grpcProxyEndpoint(proxyWebEndpoint)
                 .serviceEndpoint(List.of(asServiceEndpoint("127.0.1.1:60"), asServiceEndpoint("127.0.1.2:60")))
-                .gossipCaCertificate(gossipCertificates.getLast().getEncoded())
+                .gossipCaCertificate(updatedCertificate)
                 .grpcCertificateHash("grpcCert".getBytes());
         final var nodeAccount = "nodeAccount";
         return hapiTest(
@@ -110,7 +107,7 @@ class AtomicNodeUpdateTestEmbedded {
                 nodeCreate("testNode", nodeAccount)
                         .description("description to be changed")
                         .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                        .gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(updateOp.batchKey(BATCH_OPERATOR)).payingWith(BATCH_OPERATOR),
                 viewNode("testNode", node -> {
                     assertEquals("updated description", node.description(), "Node description should be updated");
@@ -126,14 +123,10 @@ class AtomicNodeUpdateTestEmbedded {
                             node.serviceEndpoint(),
                             "Node serviceEndpoint should be updated");
                     assertEquals(proxyWebEndpoint, node.grpcProxyEndpoint());
-                    try {
-                        assertEquals(
-                                Bytes.wrap(gossipCertificates.getLast().getEncoded()),
-                                node.gossipCaCertificate(),
-                                "Node gossipCaCertificate should be updated");
-                    } catch (CertificateEncodingException e) {
-                        throw new RuntimeException(e);
-                    }
+                    assertEquals(
+                            Bytes.wrap(updatedCertificate),
+                            node.gossipCaCertificate(),
+                            "Node gossipCaCertificate should be updated");
                     assertEquals(
                             Bytes.wrap("grpcCert"),
                             node.grpcCertificateHash(),
@@ -146,6 +139,7 @@ class AtomicNodeUpdateTestEmbedded {
             reason = NEEDS_STATE_ACCESS,
             overrides = {"nodes.updateAccountIdAllowed"})
     final Stream<DynamicTest> updateAccountIdWork() throws CertificateEncodingException {
+        final var updatedCertificate = uniqueGossipCertificate();
         final var nodeAccount = "nodeAccount";
         final var nodeUpdateAccount = "nodeUpdateAccount";
         final var updateOp = nodeUpdate("testNode")
@@ -158,7 +152,7 @@ class AtomicNodeUpdateTestEmbedded {
                         asServiceEndpoint("127.0.0.2:60"),
                         asServiceEndpoint("127.0.0.3:60")))
                 .serviceEndpoint(List.of(asServiceEndpoint("127.0.1.1:60"), asServiceEndpoint("127.0.1.2:60")))
-                .gossipCaCertificate(gossipCertificates.getLast().getEncoded())
+                .gossipCaCertificate(updatedCertificate)
                 .grpcCertificateHash("grpcCert".getBytes())
                 .signedByPayerAnd("adminKey", "adminKey2", nodeUpdateAccount);
         return hapiTest(
@@ -170,7 +164,7 @@ class AtomicNodeUpdateTestEmbedded {
                 nodeCreate("testNode", nodeAccount)
                         .description("description to be changed")
                         .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                        .gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(updateOp.batchKey(BATCH_OPERATOR)).payingWith(BATCH_OPERATOR),
                 withOpContext((spec, log) -> allRunFor(spec, viewNode("testNode", node -> {
                     assertEquals("updated description", node.description(), "Node description should be updated");
@@ -185,14 +179,10 @@ class AtomicNodeUpdateTestEmbedded {
                             List.of(asServiceEndpoint("127.0.1.1:60"), asServiceEndpoint("127.0.1.2:60")),
                             node.serviceEndpoint(),
                             "Node serviceEndpoint should be updated");
-                    try {
-                        assertEquals(
-                                Bytes.wrap(gossipCertificates.getLast().getEncoded()),
-                                node.gossipCaCertificate(),
-                                "Node gossipCaCertificate should be updated");
-                    } catch (CertificateEncodingException e) {
-                        throw new RuntimeException(e);
-                    }
+                    assertEquals(
+                            Bytes.wrap(updatedCertificate),
+                            node.gossipCaCertificate(),
+                            "Node gossipCaCertificate should be updated");
                     assertEquals(
                             Bytes.wrap("grpcCert"),
                             node.grpcCertificateHash(),
@@ -213,7 +203,7 @@ class AtomicNodeUpdateTestEmbedded {
                 cryptoCreate(nodeAccount),
                 nodeCreate("testNode", nodeAccount)
                         .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .grpcWebProxyEndpoint(GRPC_PROXY_ENDPOINT_FQDN)
                         .description("newNode"),
                 viewNode("testNode", node -> assertNotNull(node.grpcProxyEndpoint())),
@@ -234,7 +224,7 @@ class AtomicNodeUpdateTestEmbedded {
                 cryptoCreate(nodeAccount),
                 nodeCreate("testNode", nodeAccount)
                         .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .grpcWebProxyEndpoint(GRPC_PROXY_ENDPOINT_FQDN)
                         .description("newNode"),
                 viewNode("testNode", node -> assertNotNull(node.grpcProxyEndpoint())),

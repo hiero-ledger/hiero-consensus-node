@@ -9,6 +9,7 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_NODE_ID;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_SERVICE_ENDPOINT;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_SIGNATURE;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.MAX_NODES_CREATED;
+import static com.hedera.node.app.service.addressbook.impl.validators.AddressBookValidator.isInternalSystemTransaction;
 import static com.hedera.node.app.service.addressbook.impl.validators.AddressBookValidator.parseX509Certificate;
 import static com.hedera.node.app.service.addressbook.impl.validators.AddressBookValidator.validateX509Certificate;
 import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.SYSTEM_TXN_CREATION_ENTITY_NUM;
@@ -113,6 +114,11 @@ public class NodeCreateHandler implements TransactionHandler {
         addressBookValidator.validateServiceEndpoint(op.serviceEndpoint(), nodeConfig);
         if (!op.gossipCaCertificate().equals(Bytes.EMPTY)) {
             validateX509Certificate(op.gossipCaCertificate(), handleContext.consensusNow());
+            // System-dispatched creations apply a trusted network definition and are not checked here
+            if (!isInternalSystemTransaction(handleContext)) {
+                addressBookValidator.validateGossipCaCertificateSubjectIsUnique(
+                        op.gossipCaCertificate(), nodeStore, -1L);
+            }
         }
         if (op.hasGrpcProxyEndpoint()) {
             validateTrue(nodeConfig.webProxyEndpointsEnabled(), GRPC_WEB_PROXY_NOT_SUPPORTED);
