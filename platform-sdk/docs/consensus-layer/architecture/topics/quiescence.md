@@ -18,7 +18,7 @@ to quiesce — counting outstanding user transactions, ignoring block- and
 state-signature transactions, and tracking deadlines in consensus time —
 happens entirely on the Execution side. The consensus layer never makes
 that decision. Execution reduces the whole question to a single
-[`QuiescenceCommand`](../../../../consensus-model/src/main/java/org/hiero/consensus/model/quiescence/QuiescenceCommand.java)
+[`QuiescenceCommand`](../../../../consensus-main-model/src/main/java/org/hiero/consensus/main/model/QuiescenceCommand.java)
 (`QUIESCE`, `BREAK_QUIESCENCE`, `DONT_QUIESCE`) and pushes it across the
 boundary; the consensus layer's job is to **obey** the latest command —
 pause or resume event creation, and handle the one edge case where a lone

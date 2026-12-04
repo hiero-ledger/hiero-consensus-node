@@ -165,12 +165,13 @@ General properties that don't belong to a specific subsystem. Keys are bare prop
 
 Module: `consensus-event-stream`. Source: [EventConfig.java](../../consensus-event-stream/src/main/java/org/hiero/consensus/event/stream/config/EventConfig.java).
 
-|   ID    |               Key                |  Type   |           Default           |                                            Effect                                            | Range | Fragility |
-|---------|----------------------------------|---------|-----------------------------|----------------------------------------------------------------------------------------------|-------|-----------|
-| TUN-055 | `event.eventStreamQueueCapacity` | int     | `5000`                      | Capacity of the blocking queue from which events are taken and written to EventStream files. |       | —         |
-| TUN-056 | `event.eventsLogPeriod`          | long    | `5`                         | Period (seconds) for generating eventStream files.                                           |       | —         |
-| TUN-057 | `event.eventsLogDir`             | String  | `/opt/hgcapp/eventsStreams` | Directory where eventStream files are written.                                               |       | —         |
-| TUN-058 | `event.enableEventStreaming`     | boolean | `true`                      | Enable streaming of events to the event-stream server.                                       |       | —         |
+|   ID    |               Key                |  Type   |           Default           |                                                                                               Effect                                                                                                | Range | Fragility |
+|---------|----------------------------------|---------|-----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------|-----------|
+| TUN-055 | `event.eventStreamQueueCapacity` | int     | `5000`                      | Capacity of the blocking queue from which events are taken and written to EventStream files.                                                                                                        |       | —         |
+| TUN-056 | `event.eventsLogPeriod`          | long    | `5`                         | Period (seconds) for generating eventStream files.                                                                                                                                                  |       | —         |
+| TUN-057 | `event.eventsLogDir`             | String  | `/opt/hgcapp/eventsStreams` | Directory where eventStream files are written.                                                                                                                                                      |       | —         |
+| TUN-058 | `event.enableEventStreaming`     | boolean | `true`                      | Enable streaming of events to the event-stream server.                                                                                                                                              |       | —         |
+| TUN-234 | `event.enableEventCutover`       | boolean | `false`                     | Enable event cutover: events at or above a cutover birth round are treated differently from older events (hashing or structural change). Read by `PlatformBuilder` and `DefaultTransactionHandler`. |       | —         |
 
 ## `fallen.behind.*` — FallenBehindConfig
 
@@ -242,10 +243,11 @@ The keys below come from `StateConfig` (SignedStateManager / SignedStateFileMana
 | TUN-095 | `state.stateHistoryEnabled`           | boolean  | `false` | Keep a history of operations that modify signed-state reference counts (debug).                                                               |       | —         |
 | TUN-096 | `state.debugStackTracesEnabled`       | boolean  | `false` | With `stateHistoryEnabled`, capture stack traces on each refcount change; logged if a refcount bug is detected.                               |       | —         |
 | TUN-097 | `state.deleteInvalidStateFiles`       | boolean  | `false` | At startup, delete state files that can't be deserialized and try the next one; be very careful enabling network-wide.                        |       | —         |
-| TUN-098 | `state.validateInitialState`          | boolean  | `true`  | If false, skip ISS validation on the state loaded from disk at startup (test-only).                                                           |       | —         |
 | TUN-099 | `state.periodicSnapshotsEnabled`      | boolean  | `true`  | Create periodic snapshots of the signed state.                                                                                                |       | —         |
 
 **Retired.** `state.roundsToKeepAfterSigning` (TUN-092) was removed from the record as unread — no production code read it, and its only references were test-side. No successor key. How long a signed state is kept in memory is governed by `state.roundsToKeepForSigning` (TUN-091); how many are kept on disk by `state.signedStateDisk` (TUN-083). ID retired, not reused.
+
+**Retired.** `state.validateInitialState` (TUN-098) was removed from the record together with the ISS detector's ignored-round parameter (#27164). No successor key. ID retired, not reused.
 
 ## `state.wiring.*` — StateWiringConfig
 

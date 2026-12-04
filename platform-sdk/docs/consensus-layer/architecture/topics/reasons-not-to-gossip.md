@@ -196,8 +196,10 @@ ranges are accurate at last review and may shift with refactors.
 
 ### Sync cooldown after last sync
 
-- Trigger: less than `rpcSleepAfterSync()` has elapsed since
-  `lastSyncFinishedTime` for this peer.
+- Trigger: less than the cooldown has elapsed since `lastSyncFinishedTime`
+  for this peer — `BroadcastConfig.rpcSleepAfterSyncWhileBroadcasting` while
+  broadcast is running for the peer, else `SyncConfig.rpcSleepAfterSync`
+  (`RpcPeerHandler.java#isSyncCooldownComplete`; defaults in [tunables](../../tunables.md)).
 - Suppresses: starting a new sync with this peer (acceptance still
   works).
 - Code anchor:

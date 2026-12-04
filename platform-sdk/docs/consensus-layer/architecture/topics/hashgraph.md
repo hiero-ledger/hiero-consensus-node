@@ -67,7 +67,7 @@ state at runtime:
   `parentDescriptorMap: SequenceMap<EventDescriptorWrapper, EventImpl>`
   keyed by `birthRound` for windowed retention, and
   `parentHashMap: Map<Hash, EventImpl>` for hash lookup
-  (`ConsensusLinker.java#L45,L53`).
+  (`ConsensusLinker.java#parentDescriptorMap`, `#parentHashMap`).
 - `EventImpl` (extending `LinkedEvent<EventImpl>`) holds parent pointers
   plus the per-event memoized round, witness flag, judge flag,
   `DeGen`, `lastSee`, and `stronglySeeP` slots used by the algorithm.
@@ -136,8 +136,8 @@ The hashgraph runs the algorithm one event at a time, driven by
 `DefaultConsensusEngine.addEvent`. A single call may release several
 buffered future events and emit several decided rounds.
 
-**Per-event lifecycle.** `DefaultConsensusEngine.addEvent` (lines
-~102–194) pushes the incoming event through this pipeline:
+**Per-event lifecycle.** `DefaultConsensusEngine.addEvent` pushes the
+incoming event through this pipeline:
 
 1. `freezeRoundController.isFrozen()` — once the freeze round has
    emitted, the event bypasses the consensus algorithm: it is run
@@ -304,11 +304,10 @@ gates).
 configured with `FutureEventBufferingOption.PENDING_CONSENSUS_ROUND`,
 holds events whose birth round exceeds
 `EventWindow.getPendingConsensusRound()`. `addEvent` returns `null`
-for such events; `updateLatestRoundNum` releases events whose birth round
+for such events; `updateEventWindow` releases events whose birth round
 has become eligible after the window advanced. The buffer is
 constructed in `DefaultConsensusEngine`'s constructor and exercised
-on every event and every advanced round (`DefaultConsensusEngine.java`
-lines ~81–82, ~110–115, ~186).
+on every event and every advanced round (`DefaultConsensusEngine.java#addEvent`).
 
 **Ancient drop.** `ConsensusLinker.linkEvent` short-circuits to `null`
 when `EventWindow.isAncient(event)` is true — the event's birth round

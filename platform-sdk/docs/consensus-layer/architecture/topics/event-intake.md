@@ -34,19 +34,19 @@ the `EventIntakeModule` interface; the wiring is built by
 Intake exposes its inputs and outputs through `EventIntakeModule`
 ([EventIntakeModule.java#EventIntakeModule](../../../../consensus-event-intake/src/main/java/org/hiero/consensus/event/intake/EventIntakeModule.java#EventIntakeModule)).
 Component soldering happens in
-[`AdapterWiring.wire`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java#wire).
+[`AdapterWiring.wire`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterWiring.java#wire).
 
 **Inputs**
 
 - `unhashedEventsInputWire()` → `EventHasher::hashEvent`. Two upstream
   sources solder here:
   - Peer events from gossip
-    ([ConsensusLayerWiring.java#wireGossipOutputs](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java#wireGossipOutputs)).
+    ([AdapterWiring.java#wireGossipOutputs](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterWiring.java#wireGossipOutputs)).
   - PCES replay on startup
-    ([ConsensusLayerWiring.java#wirePcesOutputs](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java#wirePcesOutputs)).
+    ([AdapterWiring.java#wirePcesOutputs](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterWiring.java#wirePcesOutputs)).
 - `nonValidatedEventsInputWire()` → `InternalEventValidator::validateEvent`,
   bypassing the hasher. Self-events from the event creator solder here
-  ([ConsensusLayerWiring.java#wireEventCreatorOutputs](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java#wireEventCreatorOutputs));
+  ([AdapterWiring.java#wireEventCreatorOutputs](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterWiring.java#wireEventCreatorOutputs));
   the creator pre-hashes its outputs, so a second hash would be
   wasteful.
 - `consensusRoundInputWire()` → the event window is extracted from each
@@ -56,7 +56,7 @@ Component soldering happens in
   ([DefaultEventIntakeModule.java#initialize](../../../../consensus-event-intake-impl/src/main/java/org/hiero/consensus/event/intake/impl/DefaultEventIntakeModule.java#initialize)).
 - `initialEventWindowInputWire()` → the same broadcast, for the window a
   restart or reconnect starts from
-  ([ConsensusLayerWiring.java#wireInitialEventWindowDispatcher](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java#wireInitialEventWindowDispatcher)).
+  ([AdapterWiring.java#wireInitialEventWindowDispatcher](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterWiring.java#wireInitialEventWindowDispatcher)).
 - `rosterHistoryInputWire()` → routes only to the signature validator.
 - `clearComponentsInputWire()` → broadcast `clear()` to the deduplicator,
   orphan buffer, branch detector, and branch reporter.
@@ -72,7 +72,7 @@ Component soldering happens in
   output of the orphan buffer
   ([DefaultEventIntakeModule.java#initialize](../../../../consensus-event-intake-impl/src/main/java/org/hiero/consensus/event/intake/impl/DefaultEventIntakeModule.java#initialize)).
   It solders to the PCES writer
-  ([ConsensusLayerWiring.java#wireEventIntakeOutputs](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java#wireEventIntakeOutputs)).
+  ([AdapterWiring.java#wireEventIntakeOutputs](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterWiring.java#wireEventIntakeOutputs)).
 
 > **Delta vs. orphan-buffer.md / sync-protocol.md:** the older docs
 > imply a single hand-off path "intake → hashgraph". Today the path is
@@ -109,7 +109,7 @@ with five components soldered in series. Schedulers are configured in
 - **What it does**: delegates to
   [`DefaultEventFieldValidator.isValid`](../../../../consensus-utility/src/main/java/org/hiero/consensus/event/validation/DefaultEventFieldValidator.java)
   to check field non-null, field length, transaction byte limits,
-  parent descriptor uniqueness, and birth-round consistency.
+  parents from unique creators, and birth-round consistency.
 - **Failure outcome**: returns `null` (drop). Calls
   `intakeEventCounter.eventExitedIntakePipeline(senderId)` and updates
   per-failure metrics inside `DefaultEventFieldValidator`.
@@ -367,7 +367,7 @@ legitimately stop gossip — live in
 The intake module's output is **not** the consensus engine input. The
 PCES writer sits between them, enforcing the durability rule that an
 event must be persisted before it is gossiped or fed into consensus.
-The wiring is in [ConsensusLayerWiring.java#wirePcesOutputs](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java#wirePcesOutputs):
+The wiring is in [AdapterWiring.java#wirePcesOutputs](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterWiring.java#wirePcesOutputs):
 
 1. `eventIntakeModule().validatedEventsOutputWire()` →
    `pcesModule().eventsToWriteInputWire()`.
@@ -407,7 +407,8 @@ Valid values, from
 
 Each intake stage runs on a bounded scheduler defined in
 [`EventIntakeWiringConfig`](../../../../consensus-event-intake/src/main/java/org/hiero/consensus/event/intake/config/EventIntakeWiringConfig.java);
-the orphan buffer is the narrowest at sequential, capacity 500. When
+the sequential stages (orphan buffer, branch detector, branch reporter) are
+the narrowest — see [tunables](../../tunables.md) for capacities. When
 queues fill, the wiring framework propagates backpressure upstream to
 gossip and the event creator. The platform health monitor observes
 queue saturation and feeds upstream throttling decisions; details live

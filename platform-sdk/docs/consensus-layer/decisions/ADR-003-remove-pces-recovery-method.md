@@ -34,7 +34,7 @@ Historically, `SwirldsPlatform` carried two methods intended to support this flo
 
 Neither method had automated test coverage. The replay entry point was effectively superseded by
 `PcesModule.replayPcesEvents(pcesReplayLowerBound, startingRound)`
-(`platform-sdk/swirlds-platform-core/src/main/java/com/swirlds/platform/SwirldsPlatform.java:357`), which is exercised
+(`platform-sdk/swirlds-platform-core/src/main/java/com/swirlds/platform/SwirldsPlatform.java#start`), which is exercised
 by every normal startup. The recovery bootstrap was not exercised by anything: it sat in `SwirldsPlatform` as code that
 might or might not still work, and any regression in it would only surface during an emergency, at which point
 operators have no margin to diagnose and fix it.
@@ -69,13 +69,14 @@ easiest path — using artifacts from one node sidesteps any cross-node-consiste
 ### Steps
 
 1. **Bring up the platform without gossip.** Perform the same construction-time work as a normal start, then run only
-   the first three lines of `SwirldsPlatform.start()` (`SwirldsPlatform.java:118-120`: recycle bin, metrics, wiring
-   model). Do **not** start gossip — the `gossipModule().startInputWire().inject(...)` call at line 123.
+   the first four calls of `SwirldsPlatform.start()` (`SwirldsPlatform.java#start`: recycle bin, metrics provider,
+   metrics, wiring model). Do **not** start gossip — the `gossipModule().startInputWire().inject(...)` call that ends
+   `start()`.
 2. **Run replay.** Call `PcesModule.replayPcesEvents(pcesReplayLowerBound, startingRound)`
-   (`SwirldsPlatform.java:122`). The replayer drains the PCES iterator into the intake pipeline; consensus is reached
+   (`SwirldsPlatform.java#start`). The replayer drains the PCES iterator into the intake pipeline; consensus is reached
    and transactions handle as during normal startup.
 3. **Capture the resulting state.** Acquire the latest immutable state via the `latestImmutableStateNexus`
-   (`SwirldsPlatform.java:114`; interface `SignedStateNexus.getState(reason)` at
+   (created in `swirlds-platform-core/.../org/hiero/consensus/AdapterFactory.java#createLatestImmutableStateNexus`; interface `SignedStateNexus.getState(reason)` at
    `platform-sdk/consensus-state/src/main/java/org/hiero/consensus/state/nexus/SignedStateNexus.java#getState`). The
    result is a `ReservedSignedState`
    (`platform-sdk/consensus-state/src/main/java/org/hiero/consensus/state/signed/ReservedSignedState.java#ReservedSignedState`) that
@@ -84,9 +85,8 @@ easiest path — using artifacts from one node sidesteps any cross-node-consiste
    (`platform-sdk/consensus-state/src/main/java/org/hiero/consensus/state/snapshot/StateToDiskReason.java#PCES_RECOVERY_COMPLETE`);
    construct a `StateDumpRequest` via `StateDumpRequest.create(...)`
    (`platform-sdk/consensus-state/src/main/java/org/hiero/consensus/state/saved/StateDumpRequest.java#create`);
-   submit it to the state snapshot manager's dump task via the state module's dump input wire
-   (`platform-sdk/consensus-state/src/main/java/org/hiero/consensus/state/StateModule.java:203`), handled by
-   `StateSnapshotManager::dumpStateTask`
+   submit it to the state snapshot manager's dump task, `StateSnapshotManager::dumpStateTask` — note: no `StateModule`
+   input wire currently routes a `StateDumpRequest` to it, so the driver must invoke it directly
    (`platform-sdk/consensus-state/src/main/java/org/hiero/consensus/state/persistence/DefaultStateSnapshotManager.java#dumpStateTask`); block
    on `request.waitForFinished()` so the process does not exit before the on-disk write completes.
 5. **Close the last record or block file with the execution team.** Coordinate so that the execution-side block stream aligns
@@ -96,8 +96,9 @@ easiest path — using artifacts from one node sidesteps any cross-node-consiste
 ### Implementation notes
 
 - `pcesReplayLowerBound` is the initial ancient threshold from the loaded state, or 0 for genesis
-  (`SwirldsPlatform.java:285`).
-- `startingRound` is the last consensus round in the loaded state (`SwirldsPlatform.java:257`).
+  (computed in `swirlds-platform-core/.../builder/PlatformBuilder.java#PlatformBuilder` and passed to the
+  `SwirldsPlatform` constructor).
+- `startingRound` is the last consensus round in the loaded state (computed in `PlatformBuilder.java#PlatformBuilder`).
 - After injecting the PCES iterator, the replay code flushes pipeline events to ensure all replayed transactions are
   processed before signaling that replay is complete.
 - The blocking `StateDumpRequest.waitForFinished()` is essential — without it the JVM may exit before the on-disk

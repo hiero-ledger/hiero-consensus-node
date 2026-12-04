@@ -130,7 +130,7 @@ heartbeat) into the corresponding action.
 | `SelfEventReachedConsensusAction` | `consensus-status-monitor/.../status/monitor/internal/DefaultPlatformMonitor.java` (from a `ConsensusRound`)               | A self event **created in the current runtime** reached consensus (replayed or gossiped self events do not produce this action). |
 | `FallenBehindAction`              | `consensus-reconnect-impl/.../ReconnectController.java`                                                                    | The node determined it is behind the network.                                                                                    |
 | `ReconnectCompleteAction`         | `consensus-reconnect-impl/.../ReconnectController.java`                                                                    | A reconnect finished.                                                                                                            |
-| `StateWrittenToDiskAction`        | `consensus-status-monitor/.../status/monitor/internal/DefaultPlatformMonitor.java` (from a state-saving result)            | A signed state was written to disk (carries the freeze flag).                                                                    |
+| `StateWrittenToDiskAction`        | `consensus-main/.../internal/ConsensusLayerImpl.java#stateWrittenToDisk` (from a state-saving result, via `AdapterWiring`) | A signed state was written to disk (carries the freeze flag).                                                                    |
 | `FreezePeriodEnteredAction`       | `consensus-transaction-handling/.../DefaultTransactionHandler.java`                                                        | A round crossed the freeze boundary (carries the freeze round).                                                                  |
 | `CatastrophicFailureAction`       | `consensus-status-monitor/.../status/monitor/internal/DefaultPlatformMonitor.java` (from a catastrophic `IssNotification`) | An unrecoverable failure occurred.                                                                                               |
 | `TimeElapsedAction`               | `consensus-status-monitor/.../status/monitor/internal/DefaultPlatformMonitor.java` (heartbeat)                             | Wall-clock tick; carries the current instant and quiescing flag.                                                                 |
@@ -166,7 +166,7 @@ A full transition diagram is maintained (outside this KB) at
 
 The state machine's output — a new `PlatformStatus` on each change, emitted on
 the module's `platformStatusOutputWire()` — is soldered by
-[`AdapterWiring`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java)`#wirePlatformMonitorOutputs`
+[`AdapterWiring`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterWiring.java)`#wirePlatformMonitorOutputs`
 to every component that gates on it:
 
 - **Event creator** — the
@@ -179,8 +179,10 @@ to every component that gates on it:
   signing work left, not only while the transaction pool holds a signature
   transaction. This is the single largest consumer; see
   [event-creator.md](event-creator.md).
-- **Hashgraph**, **gossip**, and the **state module** each receive the status
-  on their `consensusLayerStatusInputWire`. Gossip uses it to decide whether to sync;
+- **Hashgraph** and **gossip** each receive the status on their
+  `platformStatusInputWire`; the **state module** receives it converted by
+  `PlatformStatus::toConsensusLayerStatus` on its `consensusLayerStatusInputWire`
+  (`AdapterWiring.java#wirePlatformMonitorOutputs`). Gossip uses it to decide whether to sync;
   the allow-list and its rationale live in
   [`reasons-not-to-gossip.md`](reasons-not-to-gossip.md).
 - **Execution** — delivered directly via `ExecutionLayer.newPlatformStatus`

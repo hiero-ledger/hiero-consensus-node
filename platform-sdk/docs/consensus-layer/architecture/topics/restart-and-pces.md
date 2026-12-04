@@ -31,15 +31,18 @@ PCES exists so that consensus can recover its in-memory state after a crash. Eve
 every node in the network crashes simultaneously, every node loses every non-ancient event it has not yet written down.
 Replaying PCES at startup is what rebuilds the hashgraph so consensus can resume. For this to work, PCES must persist
 every validated, deduplicated event in topological order — not only self-events. The writer's input is the event-intake
-module's validated-events output (`ConsensusLayerWiring.java#wireEventIntakeOutputs`), so every event that survives intake validation is
-written.
+module's validated-events output (`AdapterWiring.java#wireEventIntakeOutputs`), so every event that survives intake validation is
+written once streaming has begun (see the skip cases below).
 
 The writer is synchronous: it accepts a `PlatformEvent` on its input wire and emits the same event on its output wire
 only after the write completes. The interface is `InlinePcesWriter` (
 `platform-sdk/consensus-pces-impl/src/main/java/org/hiero/consensus/pces/impl/writer/InlinePcesWriter.java`); the
 default implementation is `DefaultInlinePcesWriter` (
 `platform-sdk/consensus-pces-impl/src/main/java/org/hiero/consensus/pces/impl/writer/DefaultInlinePcesWriter.java#writeEvent`).
-`writeEvent` writes the event to the current mutable file unconditionally; the
+`writeEvent` writes the event to the current mutable file, except that it passes the
+event through unwritten when streaming has not begun (the event is assumed already
+durable), when the event is ancient (birth round below the non-ancient boundary), or
+while the writer is being destroyed; the
 underlying file writer is either a `PcesFileChannelWriter` (Linux default) or `PcesOutputStreamFileWriter` (macOS
 default, where `FileChannel` is ~150× slower).
 
@@ -49,7 +52,7 @@ No downstream component sees an event before the writer has written it. The writ
 consensus, gossip, and the event creator's parent-selection input:
 
 ```text
-// platform-sdk/swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java#wirePcesOutputs
+// platform-sdk/swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterWiring.java#wirePcesOutputs
 // Make sure that an event is persisted before being sent to consensus. This avoids the situation where we
 // reach consensus with events that might be lost due to a crash
 writtenEventOutputWire.solderTo(buildingBlocks.hashgraphModule().eventInputWire());

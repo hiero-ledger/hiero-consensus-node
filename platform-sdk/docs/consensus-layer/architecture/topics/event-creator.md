@@ -41,7 +41,7 @@ holds four collaborating objects:
   `DefaultTipsetTracker`
   (`consensus-event-creator-impl/.../tipset/DefaultTipsetTracker.java`),
   keeps a `SequenceMap<EventDescriptorWrapper, Tipset>` of every non-ancient
-  event's tipset, plus a `latestGenerations` tipset summarising the
+  event's tipset, plus a `latestSequenceNumbers` tipset summarising the
   highest sequence number observed per node.
 - **Snapshot and score accumulators** — `TipsetWeightCalculator`
   (`consensus-event-creator-impl/.../tipset/TipsetWeightCalculator.java`)
@@ -77,15 +77,15 @@ input and output wires plus an `EventTransactionSupplier` passed at
   `DefaultEventCreationManager#registerEvent` and reach
   `TipsetEventCreator#registerEvent`, which routes peer events to
   `DefaultTipsetTracker#addPeerEvent` (advancing both the per-event tipset and
-  `latestGenerations` using the event's sequence number) and adopted
+  `latestSequenceNumbers` using the event's sequence number) and adopted
   self-events to `DefaultTipsetTracker#addSelfEvent` — self-events are adopted
   selectively, see [Latest self event](#latest-self-event). See
   [event-intake.md](event-intake.md).
-- **Event window from hashgraph** — `roundInputWire` delivers each
+- **Event window from hashgraph** — `consensusRoundInputWire` delivers each
   `ConsensusRound`, whose `EventWindow` (`ConsensusRound::getEventWindow`)
   feeds `TipsetEventCreator#setEventWindow` — pruning ancient tipsets and
   childless events and carrying the birth round. A separate
-  `initialRoundNumInputWire` supplies the initial window. See
+  `initialEventWindowInputWire` supplies the initial window. See
   [hashgraph.md](hashgraph.md).
 - **Health duration from health monitor** —
   `healthStatusInputWire` calls
@@ -93,14 +93,14 @@ input and output wires plus an `EventTransactionSupplier` passed at
   `PlatformHealthRule`
   (`consensus-event-creator-impl/.../rules/PlatformHealthRule.java`).
   See [Permission gates](#permission-gates).
-- **Platform status, sync progress, quiescence** — `consensusLayerStatusInputWire`,
+- **Platform status, sync progress, quiescence** — `platformStatusInputWire`,
   `syncProgressInputWire`, and `quiescenceCommandInputWire` feed the
   `PlatformStatusRule`, `SyncLagRule`, and `QuiescenceRule` respectively. The
   status feeding `PlatformStatusRule` comes from the state machine documented in
   [`platform-status.md`](platform-status.md), the primary consumer of status.
 - **Transactions from execution** — `EventTransactionSupplier` is a
   functional interface
-  (`consensus-model/.../transaction/EventTransactionSupplier.java`)
+  (`consensus-main-model/.../legacy/EventTransactionSupplier.java`)
   whose single method is `getTransactionsForEvent()`. It is invoked
   synchronously inside `TipsetEventCreator#assembleEventObject` when a
   new event is being built.
