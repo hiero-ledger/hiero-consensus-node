@@ -77,6 +77,34 @@ class BlockNodeStatsTest {
     }
 
     @Test
+    void test_observerEndOfStream_independentOfEndOfStream() {
+        final Instant now = Instant.now();
+        assertThat(blockNodeStats.addObserverEndOfStreamAndCheckLimit(now.minusSeconds(3), 2, Duration.ofSeconds(10L)))
+                .isFalse();
+        assertThat(blockNodeStats.addObserverEndOfStreamAndCheckLimit(now.minusSeconds(2), 2, Duration.ofSeconds(10L)))
+                .isFalse();
+        assertThat(blockNodeStats.addObserverEndOfStreamAndCheckLimit(now.minusSeconds(1), 2, Duration.ofSeconds(10L)))
+                .isTrue();
+
+        // the streaming connection's limit is not affected by the observing connections
+        assertThat(blockNodeStats.addEndOfStreamAndCheckLimit(now, 2, Duration.ofSeconds(10L)))
+                .isFalse();
+        assertThat(blockNodeStats.getObserverEndOfStreamCount()).isEqualTo(3);
+        assertThat(blockNodeStats.getEndOfStreamCount()).isEqualTo(1);
+    }
+
+    @Test
+    void test_observerEndOfStream_prunesExpiredEvents() {
+        final Instant now = Instant.now();
+        assertThat(blockNodeStats.addObserverEndOfStreamAndCheckLimit(now.minusSeconds(15), 1, Duration.ofSeconds(10L)))
+                .isFalse();
+        assertThat(blockNodeStats.addObserverEndOfStreamAndCheckLimit(now.minusSeconds(1), 1, Duration.ofSeconds(10L)))
+                .isFalse();
+
+        assertThat(blockNodeStats.getObserverEndOfStreamCount()).isEqualTo(1);
+    }
+
+    @Test
     void test_behindPublisher_independentOfEndOfStream() {
         final Instant now = Instant.now();
         // Add EndOfStream events

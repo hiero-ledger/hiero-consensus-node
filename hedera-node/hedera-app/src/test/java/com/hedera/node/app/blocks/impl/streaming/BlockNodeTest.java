@@ -8,8 +8,10 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
@@ -28,9 +30,12 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodHandles.Lookup;
 import java.lang.invoke.VarHandle;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -45,6 +50,7 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
 
     private static final VarHandle configurationRefHandle;
     private static final VarHandle nodeCoolDownTimestampRefHandle;
+    private static final VarHandle observerCoolDownTimestampRefHandle;
     private static final VarHandle connectionHistoriesHandle;
     private static final VarHandle activeStreamingConnectionRefHandle;
     private static final VarHandle activeObservingConnectionRefHandle;
@@ -61,6 +67,8 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
             configurationRefHandle = lookup.findVarHandle(cls, "configurationRef", AtomicReference.class);
             nodeCoolDownTimestampRefHandle =
                     lookup.findVarHandle(cls, "nodeCoolDownTimestampRef", AtomicReference.class);
+            observerCoolDownTimestampRefHandle =
+                    lookup.findVarHandle(cls, "observerCoolDownTimestampRef", AtomicReference.class);
             connectionHistoriesHandle = lookup.findVarHandle(cls, "connectionHistories", ConcurrentMap.class);
             activeStreamingConnectionRefHandle =
                     lookup.findVarHandle(cls, "activeStreamingConnectionRef", AtomicReference.class);
@@ -140,7 +148,7 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
         node.writeInformation(sb);
 
         final String expectedOutput = """
-                Block Node (host: localhost, port: 1234, priority: 1, isStreamingCandidate: true, isObservingCandidate: true, coolDownTimestamp: -, activeStreamingConnections: 0, activeObservingConnections: 0)
+                Block Node (host: localhost, port: 1234, priority: 1, isStreamingCandidate: true, isObservingCandidate: true, coolDownTimestamp: -, observerCoolDownTimestamp: -, activeStreamingConnections: 0, activeObservingConnections: 0)
                   Connection History
                     <none>""";
 
@@ -200,7 +208,7 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
 
         final String expectedOutput =
                 """
-                Block Node (host: localhost, port: 1234, priority: 1, isStreamingCandidate: false, isObservingCandidate: false, coolDownTimestamp: 2026-04-02T18:00:15Z, activeStreamingConnections: 1, activeObservingConnections: 0)
+                Block Node (host: localhost, port: 1234, priority: 1, isStreamingCandidate: false, isObservingCandidate: false, coolDownTimestamp: 2026-04-02T18:00:15Z, observerCoolDownTimestamp: -, activeStreamingConnections: 1, activeObservingConnections: 0)
                   Connection History
                     N0-STR3%s => created: 2026-04-02T12:00:00Z, activated: 2026-04-02T12:00:01Z, closed: *, duration: *, closeReason: *, reqSendAttempts: 100*, reqSendSuccesses: 100*, lastHeartbeat: 20000*, numBlocksAcked: 43*, lastBlockAcked: 92*, numBlocksSent: 44*, lastBlockSent: 93*
                     N0-OBS1%s => created: 2026-04-02T11:00:00Z, activated: 2026-04-02T11:00:01Z, closed: 2026-04-02T11:00:05Z, duration: PT4S, closeReason: CONNECTION_ERROR, reqSendAttempts: 5, reqSendSuccesses: 4, lastHeartbeat: 15000, numBlocksAcked: 3, lastBlockAcked: 9
@@ -420,7 +428,7 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
         when(connection.configuration()).thenReturn(configuration);
         when(connection.connectionId()).thenReturn(connId);
         when(connection.closeReason()).thenReturn(CloseReason.PERIODIC_RESET);
-        // the close lands once the history entry exists, so onClose() already undoes the registration
+        // the close lands before the registration, so onActive() must not register the connection afterwards
         when(connection.currentState()).thenAnswer(invocation -> {
             node.onClose(connection);
             return ConnectionState.CLOSED;
@@ -428,12 +436,11 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
 
         node.onActive(connection);
 
-        // onActive() must not undo it a second time, or the counters would go negative
+        // neither call may count the connection, or the counters would drift
         assertThat(activeStreamingConnectionRef()).hasNullValue();
         assertThat(globalActiveStreamingConnectionCount).hasValue(0);
         assertThat(localActiveStreamingConnectionCount()).hasValue(0);
-        assertThat(connectionHistories()).containsOnlyKeys(connId);
-        assertThat(connectionHistories().get(connId).closeReason).isEqualTo(CloseReason.PERIODIC_RESET);
+        assertThat(connectionHistories()).isEmpty();
     }
 
     @Test
@@ -443,7 +450,7 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
         when(connection.configuration()).thenReturn(configuration);
         when(connection.connectionId()).thenReturn(connId);
         when(connection.closeReason()).thenReturn(CloseReason.SHUTDOWN);
-        // the close lands once the history entry exists, so onClose() already undoes the registration
+        // the close lands before the registration, so onActive() must not register the connection afterwards
         when(connection.currentState()).thenAnswer(invocation -> {
             node.onClose(connection);
             return ConnectionState.CLOSED;
@@ -451,12 +458,11 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
 
         node.onActive(connection);
 
-        // onActive() must not undo it a second time, or the counters would go negative
+        // neither call may count the connection, or the counters would drift
         assertThat(activeObservingConnectionRef()).hasNullValue();
         assertThat(globalActiveObservingConnectionCount).hasValue(0);
         assertThat(localActiveObservingConnectionCount()).hasValue(0);
-        assertThat(connectionHistories()).containsOnlyKeys(connId);
-        assertThat(connectionHistories().get(connId).closeReason).isEqualTo(CloseReason.SHUTDOWN);
+        assertThat(connectionHistories()).isEmpty();
     }
 
     @Test
@@ -499,6 +505,239 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
         assertThat(globalActiveObservingConnectionCount).hasValue(0);
         assertThat(localActiveObservingConnectionCount()).hasValue(0);
         assertThat(connectionHistories().get(connId).closeReason).isEqualTo(CloseReason.CONNECTION_ERROR);
+    }
+
+    @Test
+    void recordsStreamerCloseDuringRetirementOfPreviousStreamer() {
+        final BlockNodeStreamingConnection previous = mock(BlockNodeStreamingConnection.class);
+        activeStreamingConnectionRef().set(previous);
+        final BlockNodeStreamingConnection candidate = mock(BlockNodeStreamingConnection.class);
+        final ConnectionId id = new ConnectionId(NODE_ID, ConnectionType.BLOCK_STREAMING, 1);
+        final AtomicReference<ConnectionState> state = new AtomicReference<>(ConnectionState.ACTIVE);
+        when(candidate.configuration()).thenReturn(configuration);
+        when(candidate.connectionId()).thenReturn(id);
+        when(candidate.currentState()).thenAnswer(_ -> state.get());
+        when(candidate.closeReason()).thenReturn(CloseReason.CONNECTION_ERROR);
+        doAnswer(_ -> {
+                    state.set(ConnectionState.CLOSED);
+                    node.onClose(candidate);
+                    return null;
+                })
+                .when(previous)
+                .closeAtBlockBoundary(CloseReason.NEW_CONNECTION);
+
+        node.onActive(candidate);
+
+        assertThat(activeStreamingConnectionRef()).hasNullValue();
+        assertThat(globalActiveStreamingConnectionCount).hasValue(0);
+        assertThat(localActiveStreamingConnectionCount()).hasValue(0);
+        assertThat(connectionHistories().get(id).closeReason).isEqualTo(CloseReason.CONNECTION_ERROR);
+    }
+
+    @Test
+    void recordsObserverCloseDuringRetirementOfPreviousObserver() {
+        final BlockNodeObservingConnection previous = mock(BlockNodeObservingConnection.class);
+        activeObservingConnectionRef().set(previous);
+        final BlockNodeObservingConnection candidate = mock(BlockNodeObservingConnection.class);
+        final ConnectionId id = new ConnectionId(NODE_ID, ConnectionType.ACK_OBSERVING, 1);
+        final AtomicReference<ConnectionState> state = new AtomicReference<>(ConnectionState.ACTIVE);
+        when(candidate.configuration()).thenReturn(configuration);
+        when(candidate.connectionId()).thenReturn(id);
+        when(candidate.currentState()).thenAnswer(_ -> state.get());
+        when(candidate.closeReason()).thenReturn(CloseReason.CONNECTION_ERROR);
+        doAnswer(_ -> {
+                    state.set(ConnectionState.CLOSED);
+                    node.onClose(candidate);
+                    return null;
+                })
+                .when(previous)
+                .close(CloseReason.NEW_CONNECTION, true, EndStream.Code.RESET);
+
+        node.onActive(candidate);
+
+        assertThat(activeObservingConnectionRef()).hasNullValue();
+        assertThat(globalActiveObservingConnectionCount).hasValue(0);
+        assertThat(localActiveObservingConnectionCount()).hasValue(0);
+        assertThat(connectionHistories().get(id).closeReason).isEqualTo(CloseReason.CONNECTION_ERROR);
+    }
+
+    @Test
+    void onActiveIgnoresClosedCandidateAndKeepsExistingStreamer() {
+        final BlockNodeStreamingConnection existing = mock(BlockNodeStreamingConnection.class);
+        activeStreamingConnectionRef().set(existing);
+        final BlockNodeStreamingConnection candidate = mock(BlockNodeStreamingConnection.class);
+        when(candidate.configuration()).thenReturn(configuration);
+        when(candidate.connectionId()).thenReturn(new ConnectionId(NODE_ID, ConnectionType.BLOCK_STREAMING, 2));
+        when(candidate.currentState()).thenReturn(ConnectionState.CLOSED);
+
+        node.onActive(candidate);
+
+        assertThat(activeStreamingConnectionRef()).hasValue(existing);
+        assertThat(connectionHistories()).isEmpty();
+        assertThat(globalActiveStreamingConnectionCount).hasValue(0);
+        assertThat(localActiveStreamingConnectionCount()).hasValue(0);
+        verify(existing, never()).closeAtBlockBoundary(any());
+    }
+
+    @Test
+    void onActiveIsIdempotent() {
+        final BlockNodeStreamingConnection connection = mock(BlockNodeStreamingConnection.class);
+        when(connection.configuration()).thenReturn(configuration);
+        when(connection.connectionId()).thenReturn(new ConnectionId(NODE_ID, ConnectionType.BLOCK_STREAMING, 1));
+        when(connection.currentState()).thenReturn(ConnectionState.ACTIVE);
+
+        node.onActive(connection);
+        node.onActive(connection);
+
+        assertThat(activeStreamingConnectionRef()).hasValue(connection);
+        assertThat(connectionHistories()).hasSize(1);
+        assertThat(globalActiveStreamingConnectionCount).hasValue(1);
+        assertThat(localActiveStreamingConnectionCount()).hasValue(1);
+        verify(connection, never()).closeAtBlockBoundary(any());
+    }
+
+    @Test
+    void closeFinishingOnAnotherThreadDuringRegistrationIsCounted() throws Exception {
+        final BlockNodeStreamingConnection candidate = mock(BlockNodeStreamingConnection.class);
+        final ConnectionId id = new ConnectionId(NODE_ID, ConnectionType.BLOCK_STREAMING, 1);
+        when(candidate.configuration()).thenReturn(configuration);
+        when(candidate.connectionId()).thenReturn(id);
+        when(candidate.closeReason()).thenReturn(CloseReason.CONNECTION_ERROR);
+        final CountDownLatch checking = new CountDownLatch(1);
+        final CountDownLatch closeFinished = new CountDownLatch(1);
+        // the registration checks the state while a close of the same connection is under way on another thread
+        when(candidate.currentState()).thenAnswer(_ -> {
+            checking.countDown();
+            // without the connection lock the close finishes here, before the connection is registered
+            closeFinished.await(500, TimeUnit.MILLISECONDS);
+            return ConnectionState.CLOSING;
+        });
+        final Thread closer = Thread.ofPlatform().start(() -> {
+            try {
+                checking.await();
+                node.onClose(candidate);
+                closeFinished.countDown();
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        node.onActive(candidate);
+        assertThat(closer.join(Duration.ofSeconds(5))).isTrue();
+
+        // the close is recorded against the registration, so nothing stays counted as active
+        assertThat(globalActiveStreamingConnectionCount).hasValue(0);
+        assertThat(localActiveStreamingConnectionCount()).hasValue(0);
+        assertThat(connectionHistories().get(id).closeReason).isEqualTo(CloseReason.CONNECTION_ERROR);
+    }
+
+    @Test
+    void lateCloseOfRetiredConnectionKeepsNewerRegistration() {
+        final BlockNodeStreamingConnection retired = mock(BlockNodeStreamingConnection.class);
+        final ConnectionId retiredId = new ConnectionId(NODE_ID, ConnectionType.BLOCK_STREAMING, 1);
+        when(retired.configuration()).thenReturn(configuration);
+        when(retired.connectionId()).thenReturn(retiredId);
+        when(retired.currentState()).thenReturn(ConnectionState.ACTIVE);
+        when(retired.closeReason()).thenReturn(CloseReason.NEW_CONNECTION);
+        final BlockNodeStreamingConnection newer = mock(BlockNodeStreamingConnection.class);
+        final ConnectionId newerId = new ConnectionId(NODE_ID, ConnectionType.BLOCK_STREAMING, 2);
+        when(newer.configuration()).thenReturn(configuration);
+        when(newer.connectionId()).thenReturn(newerId);
+        when(newer.currentState()).thenReturn(ConnectionState.ACTIVE);
+
+        node.onActive(retired);
+        node.onActive(newer);
+        node.onClose(retired);
+
+        assertThat(activeStreamingConnectionRef()).hasValue(newer);
+        assertThat(globalActiveStreamingConnectionCount).hasValue(1);
+        assertThat(localActiveStreamingConnectionCount()).hasValue(1);
+        assertThat(connectionHistories().get(retiredId).closeReason).isEqualTo(CloseReason.NEW_CONNECTION);
+        assertThat(connectionHistories().get(newerId).closeTimestamp).isNull();
+        assertThat(nodeCoolDownTimestampRef()).hasNullValue();
+    }
+
+    @Test
+    void repeatedCloseOfRegisteredConnectionIsCountedOnce() {
+        final BlockNodeStreamingConnection connection = mock(BlockNodeStreamingConnection.class);
+        final ConnectionId id = new ConnectionId(NODE_ID, ConnectionType.BLOCK_STREAMING, 1);
+        when(connection.configuration()).thenReturn(configuration);
+        when(connection.connectionId()).thenReturn(id);
+        when(connection.currentState()).thenReturn(ConnectionState.ACTIVE);
+        when(connection.closeReason()).thenReturn(CloseReason.NEW_CONNECTION);
+        node.onActive(connection);
+
+        node.onClose(connection);
+        node.onClose(connection);
+
+        assertThat(activeStreamingConnectionRef()).hasNullValue();
+        assertThat(globalActiveStreamingConnectionCount).hasValue(0);
+        assertThat(localActiveStreamingConnectionCount()).hasValue(0);
+        assertThat(connectionHistories().get(id).closeReason).isEqualTo(CloseReason.NEW_CONNECTION);
+    }
+
+    @Test
+    void observerClosedBeforeActivationAppliesCoolDown() {
+        final BlockNodeObservingConnection connection = mock(BlockNodeObservingConnection.class);
+        when(connection.configuration()).thenReturn(configuration);
+        when(connection.connectionId()).thenReturn(new ConnectionId(NODE_ID, ConnectionType.ACK_OBSERVING, 7));
+        when(connection.closeReason()).thenReturn(CloseReason.INTERNAL_ERROR);
+
+        node.onClose(connection);
+
+        assertThat(nodeCoolDownTimestampRef()).hasValue(Instant.now(clock).plusSeconds(BASIC_COOL_DOWN_SECONDS));
+        assertThat(node.isObservingCandidate()).isFalse();
+        assertThat(globalActiveObservingConnectionCount).hasValue(0);
+        assertThat(localActiveObservingConnectionCount()).hasValue(0);
+    }
+
+    @Test
+    void longerCoolDownIsNotOverwritten() {
+        final BlockNodeConfiguration mockConfig = mock(BlockNodeConfiguration.class);
+        final AtomicBoolean armed = new AtomicBoolean(true);
+        final AtomicReference<BlockNode> nodeRef = new AtomicReference<>();
+        // The extended cool down lands between the basic one being installed and the end of applyCoolDown
+        when(mockConfig.streamingEndpoint()).thenAnswer(_ -> {
+            if (armed.compareAndSet(true, false)) {
+                nodeRef.get().applyCoolDown(new DeviantConnectionClose(CloseReason.TOO_MANY_END_STREAM_RESPONSES));
+            }
+            return configuration.streamingEndpoint();
+        });
+        nodeRef.set(new BlockNode(
+                configProvider,
+                mockConfig,
+                globalActiveStreamingConnectionCount,
+                globalActiveObservingConnectionCount,
+                nodeStats,
+                clock));
+
+        nodeRef.get().applyCoolDown(new DeviantConnectionClose(CloseReason.CONNECTION_ERROR));
+
+        assertThat(armed).isFalse();
+        node = nodeRef.get();
+        assertThat(nodeCoolDownTimestampRef()).hasValue(Instant.now(clock).plusSeconds(EXTENDED_COOL_DOWN_SECONDS));
+    }
+
+    @Test
+    void onReviveClearsTerminationAndCoolDownButKeepsConnections() {
+        final BlockNodeStreamingConnection streamingConnection = mock(BlockNodeStreamingConnection.class);
+        final BlockNodeObservingConnection observingConnection = mock(BlockNodeObservingConnection.class);
+        activeStreamingConnectionRef().set(streamingConnection);
+        activeObservingConnectionRef().set(observingConnection);
+        isTerminated().set(true);
+        nodeCoolDownTimestampRef().set(Instant.now(clock).plusSeconds(90));
+        observerCoolDownTimestampRef().set(Instant.now(clock).plusSeconds(90));
+        final BlockNodeConfiguration newConfig = newBlockNodeConfig("localhost", 1234, 3);
+
+        node.onRevive(newConfig);
+
+        assertThat(node.isTerminated()).isFalse();
+        assertThat(nodeCoolDownTimestampRef()).hasNullValue();
+        assertThat(observerCoolDownTimestampRef()).hasNullValue();
+        assertThat(node.configuration()).isSameAs(newConfig);
+        assertThat(activeStreamingConnectionRef()).hasValue(streamingConnection);
+        assertThat(activeObservingConnectionRef()).hasValue(observingConnection);
+        verifyNoInteractions(streamingConnection, observingConnection);
     }
 
     @Test
@@ -577,9 +816,12 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
         // since there is no matching history entry for the connection, the connection counters should not change
         assertThat(localActiveObservingConnectionCount()).hasValue(1);
         assertThat(globalActiveObservingConnectionCount).hasValue(1);
+        // no close reason was recorded, so there is nothing to cool down for
+        assertThat(nodeCoolDownTimestampRef()).hasNullValue();
 
         verify(connection).configuration();
         verify(connection, times(2)).connectionId();
+        verify(connection).closeReason();
         verifyNoMoreInteractions(connection);
     }
 
@@ -836,10 +1078,12 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
         final BlockNodeObservingConnection observingConnection = mock(BlockNodeObservingConnection.class);
         activeObservingConnectionRef().set(observingConnection);
         nodeCoolDownTimestampRef().set(Instant.now());
+        observerCoolDownTimestampRef().set(Instant.now(clock).plusSeconds(90));
 
         node.onConfigUpdate(newBlockNodeConfig("localhost", 1234, 1));
 
         assertThat(nodeCoolDownTimestampRef()).hasNullValue();
+        assertThat(observerCoolDownTimestampRef()).hasNullValue();
 
         verify(streamingConnection).closeAtBlockBoundary(CloseReason.CONFIG_UPDATE);
         verify(observingConnection).close(CloseReason.CONFIG_UPDATE, true, EndStream.Code.RESET);
@@ -936,6 +1180,45 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
         activeStreamingConnectionRef().set(null);
         activeObservingConnectionRef().set(null);
 
+        assertThat(node.isObservingCandidate()).isTrue();
+    }
+
+    @Test
+    void applyObserverCoolDownStopsObservingButNotStreaming() {
+        node.applyObserverCoolDown();
+
+        assertThat(observerCoolDownTimestampRef()).hasValue(Instant.now(clock).plusSeconds(EXTENDED_COOL_DOWN_SECONDS));
+        assertThat(nodeCoolDownTimestampRef()).hasNullValue();
+        assertThat(node.isObservingCandidate()).isFalse();
+        assertThat(node.isStreamingCandidate()).isTrue();
+    }
+
+    @Test
+    void observingResumesAfterObserverCoolDown() {
+        observerCoolDownTimestampRef().set(Instant.now(clock).minusSeconds(10));
+
+        assertThat(node.isObservingCandidate()).isTrue();
+    }
+
+    @Test
+    void applyObserverCoolDownKeepsLaterCoolDown() {
+        final Instant later = Instant.now(clock).plusSeconds(90);
+        observerCoolDownTimestampRef().set(later);
+
+        node.applyObserverCoolDown();
+
+        assertThat(observerCoolDownTimestampRef()).hasValue(later);
+    }
+
+    @Test
+    void applyObserverCoolDownDoesNothingWhenCoolDownIsZero() {
+        final BlockNodeConnectionConfig bncConfig =
+                configProvider.getConfiguration().getConfigData(BlockNodeConnectionConfig.class);
+        when(bncConfig.extendedNodeCoolDownSeconds()).thenReturn(0);
+
+        node.applyObserverCoolDown();
+
+        assertThat(observerCoolDownTimestampRef()).hasNullValue();
         assertThat(node.isObservingCandidate()).isTrue();
     }
 
@@ -1120,6 +1403,11 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
     @SuppressWarnings("unchecked")
     AtomicReference<Instant> nodeCoolDownTimestampRef() {
         return (AtomicReference<Instant>) nodeCoolDownTimestampRefHandle.get(node);
+    }
+
+    @SuppressWarnings("unchecked")
+    AtomicReference<Instant> observerCoolDownTimestampRef() {
+        return (AtomicReference<Instant>) observerCoolDownTimestampRefHandle.get(node);
     }
 
     @SuppressWarnings("unchecked")

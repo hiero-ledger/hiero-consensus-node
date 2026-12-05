@@ -48,6 +48,7 @@ with "conn" for identification.
 | `blockStream_conn_headerSentToAckLatency`                        | Running average | The average latency (µs) between streaming a BlockHeader and receiving its BlockAcknowledgement           |
 | `blockStream_conn_headerSentToBlockEndSentLatency`               | Running average | The average latency (µs) between streaming a BlockHeader and streaming the corresponding BlockEnd         |
 | `blockStream_conn_highLatencyEvents`                             | Counter         | Count of high latency events from the active block node connection                                        |
+| `blockStream_conn_observerEndOfStreamLimitExceeded`              | Counter         | Number of times the observing connections have exceeded the allowed number of EndOfStream responses       |
 | `blockStream_observingConn_closed`                               | Counter         | Number of block node observing connections closed                                                         |
 | `blockStream_observingConn_connClose_blockNodeBehind`            | Counter         | Number of observing connections closed with reason BLOCK_NODE_BEHIND                                      |
 | `blockStream_observingConn_connClose_blockNodeHighLatency`       | Counter         | Number of observing connections closed with reason BLOCK_NODE_HIGH_LATENCY                                |
@@ -60,6 +61,7 @@ with "conn" for identification.
 | `blockStream_observingConn_connClose_internalError`              | Counter         | Number of observing connections closed with reason INTERNAL_ERROR                                         |
 | `blockStream_observingConn_connClose_newConnection`              | Counter         | Number of observing connections closed with reason NEW_CONNECTION                                         |
 | `blockStream_observingConn_connClose_obsolete`                   | Counter         | Number of observing connections closed with reason OBSOLETE                                               |
+| `blockStream_observingConn_connClose_observerEndStreamLimit`     | Counter         | Number of observing connections closed with reason OBSERVER_END_STREAM_LIMIT                              |
 | `blockStream_observingConn_connClose_periodicReset`              | Counter         | Number of observing connections closed with reason PERIODIC_RESET                                         |
 | `blockStream_observingConn_connClose_shutdown`                   | Counter         | Number of observing connections closed with reason SHUTDOWN                                               |
 | `blockStream_observingConn_connClose_timeout`                    | Counter         | Number of observing connections closed with reason TIMEOUT                                                |
@@ -83,6 +85,7 @@ with "conn" for identification.
 | `blockStream_serviceConn_connClose_internalError`                | Counter         | Number of service connections closed with reason INTERNAL_ERROR                                           |
 | `blockStream_serviceConn_connClose_newConnection`                | Counter         | Number of service connections closed with reason NEW_CONNECTION                                           |
 | `blockStream_serviceConn_connClose_obsolete`                     | Counter         | Number of service connections closed with reason OBSOLETE                                                 |
+| `blockStream_serviceConn_connClose_observerEndStreamLimit`       | Counter         | Number of service connections closed with reason OBSERVER_END_STREAM_LIMIT                                |
 | `blockStream_serviceConn_connClose_periodicReset`                | Counter         | Number of service connections closed with reason PERIODIC_RESET                                           |
 | `blockStream_serviceConn_connClose_shutdown`                     | Counter         | Number of service connections closed with reason SHUTDOWN                                                 |
 | `blockStream_serviceConn_connClose_timeout`                      | Counter         | Number of service connections closed with reason TIMEOUT                                                  |
@@ -106,6 +109,7 @@ with "conn" for identification.
 | `blockStream_streamingConn_connClose_internalError`              | Counter         | Number of streaming connections closed with reason INTERNAL_ERROR                                         |
 | `blockStream_streamingConn_connClose_newConnection`              | Counter         | Number of streaming connections closed with reason NEW_CONNECTION                                         |
 | `blockStream_streamingConn_connClose_obsolete`                   | Counter         | Number of streaming connections closed with reason OBSOLETE                                               |
+| `blockStream_streamingConn_connClose_observerEndStreamLimit`     | Counter         | Number of streaming connections closed with reason OBSERVER_END_STREAM_LIMIT                              |
 | `blockStream_streamingConn_connClose_periodicReset`              | Counter         | Number of streaming connections closed with reason PERIODIC_RESET                                         |
 | `blockStream_streamingConn_connClose_shutdown`                   | Counter         | Number of streaming connections closed with reason SHUTDOWN                                               |
 | `blockStream_streamingConn_connClose_timeout`                    | Counter         | Number of streaming connections closed with reason TIMEOUT                                                |

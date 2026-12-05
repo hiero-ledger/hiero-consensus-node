@@ -8,10 +8,12 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
@@ -39,6 +41,7 @@ import com.hedera.node.app.blocks.impl.streaming.config.BlockNodeConfiguration;
 import com.hedera.node.app.blocks.impl.streaming.config.BlockNodeEndpoint;
 import com.hedera.node.app.blocks.impl.streaming.obs.BlockStreamingObs;
 import com.hedera.node.app.metrics.BlockStreamMetrics;
+import com.hedera.node.app.spi.fixtures.util.LogCaptor;
 import com.hedera.node.app.spi.info.NetworkInfo;
 import com.hedera.node.app.spi.info.NodeInfo;
 import com.hedera.node.config.ConfigProvider;
@@ -60,6 +63,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
@@ -71,12 +75,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import org.apache.logging.log4j.LogManager;
 import org.hiero.block.api.PublishStreamRequest.EndStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.InOrder;
 import org.mockito.MockedConstruction;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -93,6 +99,7 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
     private static final VarHandle connectionMonitorThreadRefHandle;
     private static final VarHandle activeObservingConnectionsHandle;
     private static final VarHandle idealObserversLastAttemptTimestampRefHandle;
+    private static final VarHandle activatingStreamersHandle;
 
     private static final VarHandle retrieveBlockNodeStatusTask_svcConnectionHandle;
 
@@ -137,6 +144,7 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
                     lookup.findVarHandle(cls, "activeObservingConnections", ConcurrentMap.class);
             idealObserversLastAttemptTimestampRefHandle =
                     lookup.findVarHandle(cls, "idealObserversLastAttemptTimestampRef", AtomicReference.class);
+            activatingStreamersHandle = lookup.findVarHandle(cls, "activatingStreamers", Set.class);
 
             retrieveBlockNodeStatusTask_svcConnectionHandle = lookup.findVarHandle(
                     RetrieveBlockNodeStatusTask.class, "svcConnection", BlockNodeServiceConnection.class);
@@ -658,6 +666,7 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
         assertThat(isUpdated).isTrue();
         assertThat(activeConfigRef()).hasValue(newConfig);
 
+        verify(node1).isTerminated();
         verify(node1).onConfigUpdate(node1NewConfig);
         verify(node2).onTerminate(CloseReason.CONFIG_UPDATE);
         verify(blockNodeConfigService).latestConfiguration();
@@ -2283,8 +2292,6 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
 
     @Test
     void testShutdown() {
-        final BlockNodeStreamingConnection connection = mock(BlockNodeStreamingConnection.class);
-        activeStreamingConnectionRef().set(connection);
         isConnectionManagerActive().set(true);
         final Thread monitorThread = mock(Thread.class);
         connectionMonitorThreadRef().set(monitorThread);
@@ -2293,13 +2300,15 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
 
         connectionManager.shutdown();
 
-        assertThat(activeStreamingConnectionRef()).hasNullValue();
         assertThat(isConnectionManagerActive()).isFalse();
+        assertThat(connectionManager.hasActiveStreamingConnection()).isFalse();
         assertThat(connectionMonitorThreadRef()).hasNullValue();
 
-        verify(node).onTerminate(CloseReason.SHUTDOWN);
-        verify(bufferService).shutdown();
-        verify(blockNodeConfigService).shutdown();
+        // the buffer is cleared last, after the block nodes closed their connections
+        final InOrder inOrder = inOrder(node, blockNodeConfigService, bufferService);
+        inOrder.verify(node).onTerminate(CloseReason.SHUTDOWN);
+        inOrder.verify(blockNodeConfigService).shutdown();
+        inOrder.verify(bufferService).shutdown();
     }
 
     @Test
@@ -2726,6 +2735,8 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
     @Test
     void testTryNewObservingConnection_activationFailure() throws Throwable {
         final BlockNode node = mockBlockNode("localhost", 8080, 1);
+        final BlockNodeConfiguration nodeConfig = node.configuration();
+        blockNodes().put(nodeConfig.streamingEndpoint(), node);
 
         assertThat(activeObservingConnections()).isEmpty();
 
@@ -2735,6 +2746,15 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
                             .when(mock)
                             .updateConnectionState(ConnectionState.ACTIVE);
                     when(mock.connectionType()).thenReturn(ConnectionType.ACK_OBSERVING);
+                    when(mock.blockNode()).thenReturn(node);
+                    when(mock.configuration()).thenReturn(nodeConfig);
+                    // like a real close, the close notifies the manager, which stops tracking the connection
+                    doAnswer(_ -> {
+                                connectionManager.notifyConnectionClosed(mock);
+                                return null;
+                            })
+                            .when(mock)
+                            .close(CloseReason.INTERNAL_ERROR, true, EndStream.Code.ERROR);
                 })) {
             final boolean success = invoke_tryNewObservingConnection(node);
 
@@ -2748,7 +2768,10 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
             verify(newConnection).updateConnectionState(ConnectionState.ACTIVE);
             verify(newConnection).close(CloseReason.INTERNAL_ERROR, true, EndStream.Code.ERROR);
             verify(newConnection).connectionType();
+            verify(newConnection).blockNode();
+            verify(newConnection).configuration();
             verifyNoMoreInteractions(newConnection);
+            verify(node).onClose(newConnection);
         }
 
         assertThat(activeObservingConnections()).isEmpty();
@@ -2756,7 +2779,63 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
         verify(metrics).recordConnectionCreateFailure(ConnectionType.ACK_OBSERVING);
         verifyNoMoreInteractions(metrics);
         verifyNoInteractions(blockingIoExecutor);
-        verifyNoInteractions(bufferService);
+        verify(bufferService).notifyBlockNodeDisconnected(nodeConfig.streamingEndpoint());
+        verifyNoMoreInteractions(bufferService);
+    }
+
+    @Test
+    void testTryNewObservingConnection_closedBeforeActivation() throws Throwable {
+        final BlockNode node = mockBlockNode("localhost", 8080, 1);
+        final LogCaptor logCaptor = new LogCaptor(LogManager.getLogger(BlockNodeConnectionManager.class));
+
+        try (final MockedConstruction<BlockNodeObservingConnection> obsConnection = mockConstruction(
+                BlockNodeObservingConnection.class,
+                (mock, _) -> doThrow(
+                                // e.g. shutdown or a stream error closed the observer before the monitor activated it
+                                new IllegalConnectionStateTransition(
+                                        ConnectionId.newConnectionId(NODE_ID, ConnectionType.ACK_OBSERVING),
+                                        ConnectionState.CLOSED,
+                                        ConnectionState.ACTIVE))
+                        .when(mock)
+                        .updateConnectionState(ConnectionState.ACTIVE))) {
+            final boolean success = invoke_tryNewObservingConnection(node);
+
+            assertThat(success).isFalse();
+            final BlockNodeObservingConnection newConnection =
+                    obsConnection.constructed().getFirst();
+            verify(newConnection).initialize();
+            verify(newConnection).updateConnectionState(ConnectionState.ACTIVE);
+            // the connection is already closed, so it is neither closed again nor counted as a failed creation
+            verifyNoMoreInteractions(newConnection);
+        } finally {
+            logCaptor.stopCapture();
+        }
+
+        verifyNoInteractions(metrics);
+        assertThat(logCaptor.warnLogs()).noneMatch(log -> log.contains("Failed to activate observer"));
+    }
+
+    @Test
+    void testTryNewObservingConnection_closeWinsRaceWithActivation() throws Throwable {
+        final BlockNode node = mockBlockNode("localhost", 8080, 1);
+
+        try (final MockedConstruction<BlockNodeObservingConnection> obsConnection =
+                mockConstruction(BlockNodeObservingConnection.class, (mock, _) -> {
+                    // the activation's update lost the race with a concurrent close
+                    when(mock.currentState()).thenReturn(ConnectionState.CLOSED);
+                })) {
+            final boolean success = invoke_tryNewObservingConnection(node);
+
+            assertThat(success).isFalse();
+            final BlockNodeObservingConnection newConnection =
+                    obsConnection.constructed().getFirst();
+            verify(newConnection).initialize();
+            verify(newConnection).updateConnectionState(ConnectionState.ACTIVE);
+            verify(newConnection).currentState();
+            verifyNoMoreInteractions(newConnection);
+        }
+
+        verifyNoInteractions(metrics);
     }
 
     @Test
@@ -2809,6 +2888,7 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
 
             verify(newConnection).initialize();
             verify(newConnection).updateConnectionState(ConnectionState.ACTIVE);
+            verify(newConnection).currentState();
             verifyNoMoreInteractions(newConnection);
         }
 
@@ -2878,6 +2958,7 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
 
             verify(newConnection).initialize();
             verify(newConnection).updateConnectionState(ConnectionState.ACTIVE);
+            verify(newConnection).currentState();
             verifyNoMoreInteractions(newConnection);
         }
 
@@ -3741,7 +3822,400 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
         assertThat(updateNeeded).isFalse();
     }
 
+    @Test
+    void retainsExistingStreamerWhenReplacementClosesDuringActivation() throws Throwable {
+        final BlockNode node = mockBlockNode("localhost", 8080, 1);
+        final BlockNodeConfiguration config = node.configuration();
+        final BlockNodeStreamingConnection existing = mock(BlockNodeStreamingConnection.class);
+        activeStreamingConnectionRef().set(existing);
+
+        try (final MockedConstruction<BlockNodeStreamingConnection> ignored =
+                mockConstruction(BlockNodeStreamingConnection.class, (candidate, _) -> {
+                    when(candidate.configuration()).thenReturn(config);
+                    doAnswer(_ -> {
+                                connectionManager.notifyConnectionClosed(candidate);
+                                return null;
+                            })
+                            .when(candidate)
+                            .updateConnectionState(ConnectionState.ACTIVE);
+                })) {
+            assertThat(invoke_tryUpdateNewStreamingConnection(node, CloseReason.CONFIG_UPDATE, existing))
+                    .isFalse();
+        }
+
+        assertThat(activeStreamingConnectionRef()).hasValue(existing);
+        verify(existing, never()).closeAtBlockBoundary(any());
+    }
+
+    @Test
+    void retainsExistingStreamerWhenReplacementIsClosingAfterActivation() throws Throwable {
+        final BlockNode node = mockBlockNode("localhost", 8080, 1);
+        final BlockNodeStreamingConnection existing = mock(BlockNodeStreamingConnection.class);
+        activeStreamingConnectionRef().set(existing);
+
+        try (final MockedConstruction<BlockNodeStreamingConnection> candidates = mockConstruction(
+                BlockNodeStreamingConnection.class,
+                // its worker has started closing it, but the close has not reached the manager yet
+                (candidate, _) -> when(candidate.currentState()).thenReturn(ConnectionState.CLOSING))) {
+            assertThat(invoke_tryUpdateNewStreamingConnection(node, CloseReason.CONFIG_UPDATE, existing))
+                    .isFalse();
+
+            final BlockNodeStreamingConnection candidate =
+                    candidates.constructed().getFirst();
+            verify(candidate).updateConnectionState(ConnectionState.ACTIVE);
+            // the close already in progress owns the candidate
+            verify(candidate, never()).close(any(), anyBoolean(), any());
+        }
+
+        assertThat(activeStreamingConnectionRef()).hasValue(existing);
+        verify(existing, never()).closeAtBlockBoundary(any());
+        assertThat(activatingStreamers()).isEmpty();
+    }
+
+    @Test
+    void shutsDownCandidateStreamerThatFinishesOpeningAfterManagerShutdown() throws Throwable {
+        final BlockNode node = mockBlockNode("localhost", 8080, 1);
+        isConnectionManagerActive().set(true);
+
+        try (final MockedConstruction<BlockNodeStreamingConnection> candidates = mockConstruction(
+                BlockNodeStreamingConnection.class,
+                (candidate, _) -> doAnswer(_ -> {
+                            connectionManager.shutdown();
+                            return null;
+                        })
+                        .when(candidate)
+                        .initialize())) {
+            final boolean opened = invoke_tryUpdateNewStreamingConnection(node, CloseReason.UNKNOWN, null);
+
+            assertThat(opened).isFalse();
+            final BlockNodeStreamingConnection candidate =
+                    candidates.constructed().getFirst();
+            verify(candidate, never()).updateConnectionState(ConnectionState.ACTIVE);
+            verify(candidate).close(eq(CloseReason.SHUTDOWN), anyBoolean(), any());
+        }
+        assertThat(activeStreamingConnectionRef()).hasNullValue();
+    }
+
+    @Test
+    void shutsDownCandidateObserverThatFinishesOpeningAfterManagerShutdown() throws Throwable {
+        final BlockNode node = mockBlockNode("localhost", 8080, 1);
+        isConnectionManagerActive().set(true);
+
+        try (final MockedConstruction<BlockNodeObservingConnection> candidates = mockConstruction(
+                BlockNodeObservingConnection.class,
+                (candidate, _) -> doAnswer(_ -> {
+                            connectionManager.shutdown();
+                            return null;
+                        })
+                        .when(candidate)
+                        .initialize())) {
+            final boolean opened = invoke_tryNewObservingConnection(node);
+
+            assertThat(opened).isFalse();
+            final BlockNodeObservingConnection candidate =
+                    candidates.constructed().getFirst();
+            verify(candidate, never()).updateConnectionState(ConnectionState.ACTIVE);
+            verify(candidate).close(eq(CloseReason.SHUTDOWN), anyBoolean(), any());
+        }
+        assertThat(activeObservingConnections()).isEmpty();
+    }
+
+    @Test
+    void stopsOpeningObserversOnceLifecycleEnds() throws Throwable {
+        final List<BlockNode> rankedNodes = List.of(
+                mockBlockNode("localhost", 8080, 1),
+                mockBlockNode("localhost", 8081, 1),
+                mockBlockNode("localhost", 8082, 1),
+                mockBlockNode("localhost", 8083, 1));
+        isConnectionManagerActive().set(true);
+
+        final LogCaptor logCaptor = new LogCaptor(LogManager.getLogger(BlockNodeConnectionManager.class));
+        try (final MockedConstruction<BlockNodeObservingConnection> candidates =
+                mockConstruction(BlockNodeObservingConnection.class, (candidate, context) -> {
+                    if (context.getCount() == 1) {
+                        doAnswer(_ -> {
+                                    connectionManager.shutdown();
+                                    return null;
+                                })
+                                .when(candidate)
+                                .initialize();
+                    }
+                })) {
+            final ObservingConnectionsUpdateResult result = invoke_maybeUpdateObservingConnection(rankedNodes, 3);
+
+            assertThat(candidates.constructed()).hasSize(1);
+            final BlockNodeObservingConnection candidate =
+                    candidates.constructed().getFirst();
+            verify(candidate, never()).updateConnectionState(ConnectionState.ACTIVE);
+            verify(candidate).close(eq(CloseReason.SHUTDOWN), anyBoolean(), any());
+            assertThat(result.updated()).isFalse();
+        } finally {
+            logCaptor.stopCapture();
+        }
+        assertThat(activeObservingConnections()).isEmpty();
+        assertThat(logCaptor.warnLogs()).noneMatch(log -> log.contains("Not enough observing connections"));
+    }
+
+    @Test
+    void revivesTerminatedNodeReAddedWithSameConfiguration() throws Throwable {
+        final BlockNodeConfiguration configA = newBlockNodeConfig("localhost", 8080, 1);
+        final BlockNodeConfiguration configB = newBlockNodeConfig("localhost", 8081, 1);
+        final BlockNode nodeA = newBlockNode(configA);
+        final BlockNodeStreamingConnection draining = activateStreamer(nodeA, configA);
+        nodeA.onTerminate(CloseReason.CONFIG_UPDATE);
+        blockNodes().put(configA.streamingEndpoint(), nodeA);
+        blockNodes().put(configB.streamingEndpoint(), newBlockNode(configB));
+        activeConfigRef().set(new VersionedBlockNodeConfigurationSet(2, List.of(configB)));
+        final VersionedBlockNodeConfigurationSet latest =
+                new VersionedBlockNodeConfigurationSet(3, List.of(configA, configB));
+        when(blockNodeConfigService.latestConfiguration()).thenReturn(latest);
+
+        final boolean isUpdated = invoke_isConfigUpdated();
+
+        assertThat(isUpdated).isTrue();
+        assertThat(activeConfigRef()).hasValue(latest);
+        assertThat(blockNodes().get(configA.streamingEndpoint())).isSameAs(nodeA);
+        // the draining connection still holds the node until it closes
+        assertThat(nodeA.isStreamingCandidate()).isFalse();
+        nodeA.onClose(draining);
+        assertThat(nodeA.isStreamingCandidate()).isTrue();
+    }
+
+    @Test
+    void revivesTerminatedNodeReAddedWithChangedConfiguration() throws Throwable {
+        final BlockNodeConfiguration configA = newBlockNodeConfig("localhost", 8080, 1);
+        final BlockNodeConfiguration changedConfigA = newBlockNodeConfig("localhost", 8080, 2);
+        final BlockNodeConfiguration configB = newBlockNodeConfig("localhost", 8081, 1);
+        final BlockNode nodeA = newBlockNode(configA);
+        final BlockNodeStreamingConnection draining = activateStreamer(nodeA, configA);
+        nodeA.onTerminate(CloseReason.CONFIG_UPDATE);
+        blockNodes().put(configA.streamingEndpoint(), nodeA);
+        blockNodes().put(configB.streamingEndpoint(), newBlockNode(configB));
+        activeConfigRef().set(new VersionedBlockNodeConfigurationSet(2, List.of(configB)));
+        final VersionedBlockNodeConfigurationSet latest =
+                new VersionedBlockNodeConfigurationSet(3, List.of(changedConfigA, configB));
+        when(blockNodeConfigService.latestConfiguration()).thenReturn(latest);
+
+        final boolean isUpdated = invoke_isConfigUpdated();
+
+        assertThat(isUpdated).isTrue();
+        assertThat(activeConfigRef()).hasValue(latest);
+        assertThat(blockNodes().get(configA.streamingEndpoint())).isSameAs(nodeA);
+        assertThat(nodeA.configuration()).isEqualTo(changedConfigA);
+        nodeA.onClose(draining);
+        assertThat(nodeA.isStreamingCandidate()).isTrue();
+    }
+
+    @Test
+    void rejectsCandidateWhenShutdownHappensDuringActivation() throws Throwable {
+        final BlockNode node = mockBlockNode("localhost", 8080, 1);
+        isConnectionManagerActive().set(true);
+        final BlockNodeStreamingConnection existing = mock(BlockNodeStreamingConnection.class);
+        activeStreamingConnectionRef().set(existing);
+
+        try (final MockedConstruction<BlockNodeStreamingConnection> candidates = mockConstruction(
+                BlockNodeStreamingConnection.class,
+                (candidate, _) -> doAnswer(_ -> {
+                            connectionManager.shutdown();
+                            return null;
+                        })
+                        .when(candidate)
+                        .updateConnectionState(ConnectionState.ACTIVE))) {
+            final boolean opened =
+                    invoke_tryUpdateNewStreamingConnection(node, CloseReason.HIGHER_PRIORITY_FOUND, existing);
+
+            assertThat(opened).isFalse();
+            final BlockNodeStreamingConnection candidate =
+                    candidates.constructed().getFirst();
+            verify(candidate).close(eq(CloseReason.SHUTDOWN), anyBoolean(), any());
+        }
+
+        // the candidate is not published; the existing streamer is closed by its block node, not retired here
+        assertThat(activeStreamingConnectionRef()).hasValue(existing);
+        assertThat(connectionManager.hasActiveStreamingConnection()).isFalse();
+        verifyNoInteractions(existing);
+    }
+
+    @Test
+    void shutdownAsksStreamerToCloseBeforeStoppingBuffer() {
+        isConnectionManagerActive().set(true);
+        final BlockNodeConfiguration config = newBlockNodeConfig("localhost", 8081, 1);
+        final BlockNode node =
+                new BlockNode(configProvider, config, new AtomicInteger(), new AtomicInteger(), new BlockNodeStats());
+        blockNodes().put(config.streamingEndpoint(), node);
+        final BlockNodeStreamingConnection streamer = mock(BlockNodeStreamingConnection.class);
+        when(streamer.configuration()).thenReturn(config);
+        when(streamer.connectionId()).thenReturn(new ConnectionId(NODE_ID, ConnectionType.BLOCK_STREAMING, 1));
+        node.onActive(streamer);
+        final BlockNodeObservingConnection observer = mock(BlockNodeObservingConnection.class);
+        when(observer.configuration()).thenReturn(config);
+        when(observer.connectionId()).thenReturn(new ConnectionId(NODE_ID, ConnectionType.ACK_OBSERVING, 2));
+        node.onActive(observer);
+
+        connectionManager.shutdown();
+
+        // each block node closes its own connections, before the buffer is cleared
+        final InOrder inOrder = inOrder(streamer, observer, bufferService);
+        inOrder.verify(streamer).closeAtBlockBoundary(CloseReason.SHUTDOWN);
+        inOrder.verify(observer).close(CloseReason.SHUTDOWN, true, EndStream.Code.RESET);
+        inOrder.verify(bufferService).shutdown();
+    }
+
+    @Test
+    void observerActivatedDuringShutdownIsClosed() throws Throwable {
+        final BlockNode node = mockBlockNode("localhost", 8080, 1);
+
+        try (final MockedConstruction<BlockNodeObservingConnection> observers = mockConstruction(
+                BlockNodeObservingConnection.class,
+                (observer, _) -> doAnswer(_ -> {
+                            // shutdown terminates the block nodes before this observer is registered with its node
+                            connectionManager.shutdown();
+                            return null;
+                        })
+                        .when(observer)
+                        .updateConnectionState(ConnectionState.ACTIVE))) {
+            assertThat(invoke_tryNewObservingConnection(node)).isFalse();
+
+            verify(observers.constructed().getFirst()).close(CloseReason.SHUTDOWN, true, EndStream.Code.RESET);
+        }
+    }
+
+    @Test
+    void activationFailureKeepsCurrentStreamer() throws Throwable {
+        final BlockNode node = mockBlockNode("localhost", 8080, 1);
+        final BlockNodeStreamingConnection existing = mock(BlockNodeStreamingConnection.class);
+        activeStreamingConnectionRef().set(existing);
+        final RuntimeException failure = new RuntimeException("activation failed");
+
+        try (final MockedConstruction<BlockNodeStreamingConnection> candidates =
+                mockConstruction(BlockNodeStreamingConnection.class, (candidate, _) -> {
+                    when(candidate.connectionType()).thenReturn(ConnectionType.BLOCK_STREAMING);
+                    doThrow(failure).when(candidate).updateConnectionState(ConnectionState.ACTIVE);
+                })) {
+            assertThat(invoke_tryUpdateNewStreamingConnection(node, CloseReason.HIGHER_PRIORITY_FOUND, existing))
+                    .isFalse();
+            verify(candidates.constructed().getFirst()).close(CloseReason.INTERNAL_ERROR, true, EndStream.Code.ERROR);
+        }
+
+        assertThat(activeStreamingConnectionRef()).hasValue(existing);
+        verify(existing, never()).closeAtBlockBoundary(any());
+        verify(metrics).recordConnectionCreateFailure(ConnectionType.BLOCK_STREAMING);
+        assertThat(activatingStreamers()).isEmpty();
+    }
+
+    @Test
+    void streamerClosedBeforeActivationIsNotACreateFailure() throws Throwable {
+        final BlockNode node = mockBlockNode("localhost", 8080, 1);
+        final BlockNodeStreamingConnection existing = mock(BlockNodeStreamingConnection.class);
+        activeStreamingConnectionRef().set(existing);
+        final IllegalConnectionStateTransition closed = new IllegalConnectionStateTransition(
+                new ConnectionId(NODE_ID, ConnectionType.BLOCK_STREAMING, 1),
+                ConnectionState.CLOSED,
+                ConnectionState.ACTIVE);
+
+        try (final MockedConstruction<BlockNodeStreamingConnection> candidates = mockConstruction(
+                BlockNodeStreamingConnection.class,
+                (candidate, _) -> doThrow(closed).when(candidate).updateConnectionState(ConnectionState.ACTIVE))) {
+            assertThat(invoke_tryUpdateNewStreamingConnection(node, CloseReason.HIGHER_PRIORITY_FOUND, existing))
+                    .isFalse();
+            verify(candidates.constructed().getFirst(), never()).close(any(), anyBoolean(), any());
+        }
+
+        assertThat(activeStreamingConnectionRef()).hasValue(existing);
+        verify(existing, never()).closeAtBlockBoundary(any());
+        verify(metrics, never()).recordConnectionCreateFailure(any());
+        assertThat(activatingStreamers()).isEmpty();
+    }
+
+    @Test
+    void overlappingActivationsLeaveNoCandidateUntracked() throws Throwable {
+        final BlockNode node1 = mockBlockNode("localhost", 8080, 1);
+        final BlockNode node2 = mockBlockNode("localhost", 8081, 1);
+        final AtomicBoolean nestedOpened = new AtomicBoolean(false);
+
+        try (final MockedConstruction<BlockNodeStreamingConnection> candidates =
+                mockConstruction(BlockNodeStreamingConnection.class, (candidate, context) -> {
+                    if (context.arguments().get(1) == node1) {
+                        // a second activation in the same lifecycle runs while the first one is still activating
+                        doAnswer(_ -> {
+                                    nestedOpened.set(
+                                            invoke_tryUpdateNewStreamingConnection(node2, CloseReason.UNKNOWN, null));
+                                    return null;
+                                })
+                                .when(candidate)
+                                .updateConnectionState(ConnectionState.ACTIVE);
+                    }
+                })) {
+            final boolean opened = invoke_tryUpdateNewStreamingConnection(node1, CloseReason.UNKNOWN, null);
+
+            assertThat(nestedOpened).isTrue();
+            assertThat(opened).isTrue();
+            final BlockNodeStreamingConnection first = candidates.constructed().get(0);
+            final BlockNodeStreamingConnection second = candidates.constructed().get(1);
+            // the later publication displaces the earlier one, which is retired instead of left running untracked
+            assertThat(activeStreamingConnectionRef()).hasValue(first);
+            verify(second).closeAtBlockBoundary(CloseReason.UNKNOWN);
+            verify(first, never()).closeAtBlockBoundary(any());
+            verify(first, never()).close(any(), anyBoolean(), any());
+        }
+        assertThat(activatingStreamers()).isEmpty();
+    }
+
+    @Test
+    void failedRetirementStillClosesPromotedObserver() throws Throwable {
+        final BlockNode node = mockBlockNode("localhost", 8080, 1);
+        final BlockNodeStreamingConnection existing = mock(BlockNodeStreamingConnection.class);
+        doThrow(new IllegalStateException("retire failed"))
+                .when(existing)
+                .closeAtBlockBoundary(CloseReason.HIGHER_PRIORITY_FOUND);
+        activeStreamingConnectionRef().set(existing);
+        final BlockNodeObservingConnection observer = mock(BlockNodeObservingConnection.class);
+        activeObservingConnections().put(node, observer);
+
+        try (final MockedConstruction<BlockNodeStreamingConnection> candidates =
+                mockConstruction(BlockNodeStreamingConnection.class)) {
+            assertThat(invoke_tryUpdateNewStreamingConnection(node, CloseReason.HIGHER_PRIORITY_FOUND, existing))
+                    .isTrue();
+            assertThat(activeStreamingConnectionRef())
+                    .hasValue(candidates.constructed().getFirst());
+        }
+
+        verify(observer).close(CloseReason.NEW_CONNECTION, true, EndStream.Code.RESET);
+        assertThat(activeObservingConnections()).isEmpty();
+        assertThat(globalCoolDownTimestampRef()).doesNotHaveNullValue();
+    }
+
+    @Test
+    void fetchBlockNodeStatusAfterShutdownReturnsNoResults() throws Throwable {
+        isConnectionManagerActive().set(true);
+        connectionManager.shutdown();
+        final BlockNode node = mockBlockNode("localhost", 8080, 1);
+
+        assertThat(invoke_fetchBlockNodeStatus(List.of(node))).isEmpty();
+        verifyNoInteractions(node);
+    }
+
     // Utilities
+
+    private BlockNode newBlockNode(final BlockNodeConfiguration config) {
+        return new BlockNode(
+                configProvider,
+                config,
+                globalActiveStreamingConnectionCount(),
+                new AtomicInteger(),
+                new BlockNodeStats());
+    }
+
+    private static BlockNodeStreamingConnection activateStreamer(
+            final BlockNode node, final BlockNodeConfiguration config) {
+        final BlockNodeStreamingConnection connection = mock(BlockNodeStreamingConnection.class);
+        when(connection.configuration()).thenReturn(config);
+        when(connection.connectionId()).thenReturn(new ConnectionId(NODE_ID, ConnectionType.BLOCK_STREAMING, 1));
+        when(connection.currentState()).thenReturn(ConnectionState.ACTIVE);
+        when(connection.closeReason()).thenReturn(CloseReason.CONFIG_UPDATE);
+        node.onActive(connection);
+        return connection;
+    }
 
     @SuppressWarnings("unchecked")
     AtomicReference<Instant> idealObserversLastAttemptTimestampRef() {
@@ -3757,6 +4231,7 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
     }
 
     boolean invoke_refreshObservingConnections() throws Throwable {
+        monitorRunning();
         return (boolean) refreshObservingConnectionsHandle.invoke(connectionManager);
     }
 
@@ -3775,6 +4250,7 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
 
     ObservingConnectionsUpdateResult invoke_maybeUpdateObservingConnection(
             final List<BlockNode> rankedNodes, final int numObserversWanted) throws Throwable {
+        monitorRunning();
         return (ObservingConnectionsUpdateResult)
                 maybeUpdateObservingConnectionsHandle.invoke(connectionManager, rankedNodes, numObserversWanted);
     }
@@ -3784,11 +4260,13 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
             final CloseReason closeReason,
             final BlockNodeStreamingConnection activeConnection)
             throws Throwable {
+        monitorRunning();
         return (boolean) tryUpdateNewStreamingConnectionHandle.invoke(
                 connectionManager, streamingNode, closeReason, activeConnection);
     }
 
     boolean invoke_tryNewObservingConnection(final BlockNode node) throws Throwable {
+        monitorRunning();
         return (boolean) tryNewObservingConnectionHandle.invoke(connectionManager, node);
     }
 
@@ -3822,6 +4300,7 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
     }
 
     void invoke_updateConnectionIfNeeded() throws Throwable {
+        monitorRunning();
         updateConnectionIfNeededHandle.invoke(connectionManager);
     }
 
@@ -3831,6 +4310,7 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
             final CloseReason closeReason,
             final BlockNodeStreamingConnection activeConnection)
             throws Throwable {
+        monitorRunning();
         selectNewStreamingBlockNodeHandle.invoke(connectionManager, force, criteria, closeReason, activeConnection);
     }
 
@@ -3902,8 +4382,20 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
         return (AtomicInteger) globalActiveStreamingConnectionCountHandle.get(connectionManager);
     }
 
+    /**
+     * The monitor's passes only run while the manager is active, and a pass closes what it opens after a shutdown.
+     */
+    void monitorRunning() {
+        isConnectionManagerActive().set(true);
+    }
+
     AtomicBoolean isConnectionManagerActive() {
         return (AtomicBoolean) isConnectionManagerActiveHandle.get(connectionManager);
+    }
+
+    @SuppressWarnings("unchecked")
+    Set<BlockNodeStreamingConnection> activatingStreamers() {
+        return (Set<BlockNodeStreamingConnection>) activatingStreamersHandle.get(connectionManager);
     }
 
     void resetMocks() {
