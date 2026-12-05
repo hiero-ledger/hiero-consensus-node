@@ -15,6 +15,9 @@ import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.pces.config.FileSyncOption;
 import org.hiero.consensus.pces.config.PcesConfig;
 import org.hiero.consensus.pces.impl.common.CommonPcesWriter;
+import org.hiero.consensus.tracing.Point;
+import org.hiero.consensus.tracing.TraceIds;
+import org.hiero.consensus.tracing.Tracer;
 
 public class DefaultInlinePcesWriter implements InlinePcesWriter {
 
@@ -85,6 +88,17 @@ public class DefaultInlinePcesWriter implements InlinePcesWriter {
             return event;
         }
 
+        if (Tracer.ENABLED) {
+            Tracer.event(
+                    TraceIds.eventTraceId(
+                            event.getCreatorId().id(),
+                            event.getBirthRound(),
+                            event.getTimeCreated().getEpochSecond(),
+                            event.getTimeCreated().getNano()),
+                    0L,
+                    Point.EVENT_PCES_START);
+        }
+
         try {
             pcesWriterPerEventMetrics.startWriteEvent();
             processingEvent = true;
@@ -105,6 +119,16 @@ public class DefaultInlinePcesWriter implements InlinePcesWriter {
                 pcesWriterPerEventMetrics.startFileSync();
                 commonPcesWriter.getCurrentMutableFile().sync();
                 pcesWriterPerEventMetrics.endFileSync();
+            }
+            if (Tracer.ENABLED) {
+                Tracer.event(
+                        TraceIds.eventTraceId(
+                                event.getCreatorId().id(),
+                                event.getBirthRound(),
+                                event.getTimeCreated().getEpochSecond(),
+                                event.getTimeCreated().getNano()),
+                        0L,
+                        Point.EVENT_PCES_WRITTEN);
             }
             return event;
         } catch (final IOException e) {

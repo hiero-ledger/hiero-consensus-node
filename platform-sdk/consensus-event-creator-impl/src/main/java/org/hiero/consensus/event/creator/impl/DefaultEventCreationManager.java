@@ -14,8 +14,10 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import org.hiero.consensus.event.FutureEventBuffer;
 import org.hiero.consensus.event.FutureEventBufferingOption;
 import org.hiero.consensus.event.creator.config.EventCreationConfig;
@@ -37,6 +39,9 @@ import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.model.transaction.SignatureTransactionCheck;
+import org.hiero.consensus.tracing.Point;
+import org.hiero.consensus.tracing.TraceIds;
+import org.hiero.consensus.tracing.Tracer;
 
 /**
  * Default implementation of the {@link EventCreationManager}.
@@ -61,6 +66,17 @@ public class DefaultEventCreationManager implements EventCreationManager {
      * Tracks the current phase of event creation.
      */
     private final PhaseTimer<EventCreationStatus> phase;
+
+    /**
+     * The last event-creation state written to the trace. Only used to emit a trace record on an
+     * actual state CHANGE: maybeCreateEvent() runs on every heartbeat (~10ms), so re-emitting an
+     * unchanged state would produce thousands of identical records per second and bury the
+     * transitions that explain a stall.
+     */
+    private EventCreationStatus lastTracedStatus = null;
+
+    /** States that mean event creation is permitted; see {@link #setPhase}. */
+    private static final Set<EventCreationStatus> PERMITTED_STATES = EnumSet.of(ATTEMPTING_CREATION, IDLE);
 
     /**
      * The duration that the system has been unhealthy.
@@ -126,30 +142,69 @@ public class DefaultEventCreationManager implements EventCreationManager {
     }
 
     /**
+     * Activates the metrics phase and, on an actual change, writes it to the latency trace.
+     *
+     * The PhaseTimer metric this wraps is already exported per state
+     * (platform_eventCreation_fraction_*), but only at the metrics scrape interval — 3s in the
+     * performance harness, which cannot place a state change inside a few-hundred-millisecond
+     * "queue wait: event creation" span. Tracing the transition puts the reason on the same
+     * timeline as the span it explains, so the trace answers the question by itself.
+     */
+    private void setPhase(@NonNull final EventCreationStatus status) {
+        phase.activatePhase(status);
+        if (!Tracer.ENABLED) {
+            return;
+        }
+        // ATTEMPTING_CREATION and IDLE both mean "event creation is permitted", and this method
+        // flips between them on every heartbeat. Tracing that churn measured 957,718 records over
+        // a 60-second window across four nodes -- ~4,000 a second per node -- which produced a
+        // 168 MB trace whose state track was an unreadable stripe, and buried the 1,248 records
+        // that carried the only refusal reason that actually occurred.
+        //
+        // Collapsing the permitted states to one canonical value means a record is written only
+        // when the node starts or stops refusing, which is the only transition the trace is for.
+        final EventCreationStatus traced = PERMITTED_STATES.contains(status) ? IDLE : status;
+        if (traced != lastTracedStatus) {
+            lastTracedStatus = traced;
+            Tracer.system(traced.ordinal(), Point.EVENT_CREATION_STATUS);
+        }
+    }
+
+    /**
      * {@inheritDoc}
      */
     @Override
     @Nullable
     public PlatformEvent maybeCreateEvent() {
         if (!eventCreationRules.isEventCreationPermitted()) {
-            phase.activatePhase(eventCreationRules.getEventCreationStatus());
+            setPhase(eventCreationRules.getEventCreationStatus());
             return null;
         }
 
-        phase.activatePhase(ATTEMPTING_CREATION);
+        setPhase(ATTEMPTING_CREATION);
 
         final PlatformEvent newEvent = creator.maybeCreateEvent();
         if (newEvent == null) {
             // The only reason why the event creator may choose not to create an event
             // is if there are no eligible parents.
-            phase.activatePhase(NO_ELIGIBLE_PARENTS);
+            setPhase(NO_ELIGIBLE_PARENTS);
         } else {
             eventCreationRules.eventWasCreated();
+            if (Tracer.ENABLED) {
+                Tracer.event(
+                        TraceIds.eventTraceId(
+                                newEvent.getCreatorId().id(),
+                                newEvent.getBirthRound(),
+                                newEvent.getTimeCreated().getEpochSecond(),
+                                newEvent.getTimeCreated().getNano()),
+                        0L,
+                        Point.EVENT_CREATED);
+            }
             // After an event was created we check the status to update the right phase
             if (!eventCreationRules.isEventCreationPermitted()) {
-                phase.activatePhase(eventCreationRules.getEventCreationStatus());
+                setPhase(eventCreationRules.getEventCreationStatus());
             } else {
-                phase.activatePhase(IDLE);
+                setPhase(IDLE);
             }
         }
 
@@ -192,7 +247,7 @@ public class DefaultEventCreationManager implements EventCreationManager {
     @Override
     public void clear() {
         creator.clear();
-        phase.activatePhase(IDLE);
+        setPhase(IDLE);
         futureEventBuffer.clear();
         final EventWindow eventWindow = EventWindow.getGenesisEventWindow();
         futureEventBuffer.updateEventWindow(eventWindow);

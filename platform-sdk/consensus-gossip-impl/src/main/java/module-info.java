@@ -48,6 +48,7 @@ module org.hiero.consensus.gossip.impl {
     requires com.hedera.pbj.runtime;
     requires com.swirlds.logging;
     requires org.hiero.consensus.metrics;
+    requires org.hiero.consensus.tracing;
     requires static transitive com.github.spotbugs.annotations;
 
     uses ReconnectProtocolFactory;

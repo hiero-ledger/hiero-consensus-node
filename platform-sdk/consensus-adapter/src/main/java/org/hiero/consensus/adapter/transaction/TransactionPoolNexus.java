@@ -177,7 +177,19 @@ public class TransactionPoolNexus implements EventTransactionSupplier {
      * @return true if the transaction passed all validity checks and was accepted by the consumer
      */
     public synchronized boolean submitApplicationTransaction(@NonNull final Bytes appTransaction) {
-        return submitApplicationTransaction(appTransaction, null);
+        return submitApplicationTransaction(appTransaction, 0L);
+    }
+
+    /**
+     * Attempt to submit an application transaction, tagging it with a latency-tracer ID. Similar to
+     * {@link #submitTransaction} but with extra safeguards.
+     *
+     * @param appTransaction the transaction to submit
+     * @param traceId an opaque latency-tracer ID for this transaction, or {@code 0} if untracked
+     * @return true if the transaction passed all validity checks and was accepted by the consumer
+     */
+    public synchronized boolean submitApplicationTransaction(@NonNull final Bytes appTransaction, final long traceId) {
+        return submitApplicationTransaction(appTransaction, traceId, null);
     }
 
     /**
@@ -190,6 +202,12 @@ public class TransactionPoolNexus implements EventTransactionSupplier {
      */
     public synchronized boolean submitApplicationTransaction(
             @NonNull final Bytes appTransaction, @Nullable final Instant dropAfter) {
+        return submitApplicationTransaction(appTransaction, 0L, dropAfter);
+    }
+
+    /** Submit an application transaction with its trace ID and optional expiry. */
+    public synchronized boolean submitApplicationTransaction(
+            @NonNull final Bytes appTransaction, final long traceId, @Nullable final Instant dropAfter) {
         if (!healthy || platformStatus != PlatformStatus.ACTIVE || applicationTransactionsDrained) {
             return false;
         }
@@ -203,7 +221,7 @@ public class TransactionPoolNexus implements EventTransactionSupplier {
             return false;
         }
 
-        return submitTransaction(appTransaction, false, dropAfter);
+        return submitTransaction(appTransaction, false, traceId, dropAfter);
     }
 
     /**
@@ -213,7 +231,17 @@ public class TransactionPoolNexus implements EventTransactionSupplier {
      * @param transaction the transaction to submit
      */
     public synchronized void submitPriorityTransaction(@NonNull final Bytes transaction) {
-        submitTransaction(transaction, true, null);
+        submitPriorityTransaction(transaction, 0L);
+    }
+
+    /**
+     * Submit a priority transaction, tagging it with a latency-tracer ID.
+     *
+     * @param transaction the transaction to submit
+     * @param traceId an opaque latency-tracer ID for this transaction, or {@code 0} if untracked
+     */
+    public synchronized void submitPriorityTransaction(@NonNull final Bytes transaction, final long traceId) {
+        submitTransaction(transaction, true, traceId, null);
     }
 
     /**
@@ -224,12 +252,16 @@ public class TransactionPoolNexus implements EventTransactionSupplier {
      *                    not marked with the priority flag. Use with moderation, adding too many priority transactions
      *                    (i.e. thousands per second) may disrupt the ability of the platform to perform some core
      *                    functionalities.
+     * @param traceId     an opaque latency-tracer ID for this transaction, or {@code 0} if untracked
      * @param dropAfter   for an application transaction, the time after which it is dropped instead of being put in an
      *                    event, or null to never drop it
      * @return true if successful
      */
     private synchronized boolean submitTransaction(
-            @NonNull final Bytes transaction, final boolean priority, @Nullable final Instant dropAfter) {
+            @NonNull final Bytes transaction,
+            final boolean priority,
+            final long traceId,
+            @Nullable final Instant dropAfter) {
         Objects.requireNonNull(transaction);
 
         // Always submit system transactions. If it's not a system transaction, then only submit it if we
@@ -248,7 +280,7 @@ public class TransactionPoolNexus implements EventTransactionSupplier {
         }
 
         final TimestampedTransaction timestampedTransaction =
-                new TimestampedTransaction(transaction, time.instant(), priority);
+                new TimestampedTransaction(transaction, time.instant(), priority, traceId);
 
         if (priority) {
             priorityBufferedTransactions.add(timestampedTransaction);

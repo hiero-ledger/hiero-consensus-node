@@ -21,6 +21,7 @@ module org.hiero.consensus.event.intake.impl {
     requires org.hiero.base.utility;
     requires org.hiero.consensus.main.model;
     requires org.hiero.consensus.metrics;
+    requires org.hiero.consensus.tracing;
     requires org.apache.logging.log4j;
     requires static transitive com.github.spotbugs.annotations;
 
