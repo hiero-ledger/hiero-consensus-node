@@ -12,8 +12,8 @@ import org.hiero.consensus.model.event.PlatformEvent;
  * The events submitted by each node since the previous tick, held until they can be scheduled for delivery.
  *
  * <p>Nodes submit while they are running concurrently, so the order submissions arrive in is decided by the thread
- * scheduler. Each node appends only to its own list, indexed by rank, and no node observes the submissions of another.
- * The lists are drained on a single thread, in an order drawn by {@link #shuffledOrder(Random)}.
+ * scheduler. Each node appends only to its own list, indexed by roster index, and no node observes the submissions of
+ * another. The lists are drained on a single thread, in an order drawn by {@link #shuffledOrder(Random)}.
  *
  * <p>Submitting is safe from several nodes in parallel, as long as each submits only its own events; everything else
  * is only safe from a single thread while no node is submitting.
@@ -21,12 +21,12 @@ import org.hiero.consensus.model.event.PlatformEvent;
 final class PendingSubmissions {
 
     /**
-     * The events submitted by each node, indexed by rank, in the order the node submitted them.
+     * The events submitted by each node, indexed by roster index, in the order the node submitted them.
      */
     private final List<List<PlatformEvent>> submissions;
 
     /**
-     * The order the submissions are drained in on the current tick. It starts in rank order, and every tick shuffles
+     * The order the submissions are drained in on the current tick. It starts in roster order, and every tick shuffles
      * the order of the previous tick in place, so that producing it does not allocate.
      */
     private final List<Integer> order;
@@ -38,20 +38,20 @@ final class PendingSubmissions {
      */
     PendingSubmissions(final int nodeCount) {
         submissions = new ArrayList<>(nodeCount);
-        for (int rank = 0; rank < nodeCount; rank++) {
+        for (int index = 0; index < nodeCount; index++) {
             submissions.add(new ArrayList<>());
         }
 
         order = new ArrayList<>(nodeCount);
-        for (int rank = 0; rank < nodeCount; rank++) {
-            order.add(rank);
+        for (int index = 0; index < nodeCount; index++) {
+            order.add(index);
         }
     }
 
     /**
      * Holds an event submitted by a node.
      *
-     * @param submitter the rank of the node
+     * @param submitter the roster index of the node
      * @param event     the event
      */
     void submit(final int submitter, @NonNull final PlatformEvent event) {
@@ -65,13 +65,13 @@ final class PendingSubmissions {
      * isolating it, or narrowing its bandwidth - is not always paired with the same position in the schedule. A fixed
      * order would let one node's events systematically precede another's for a whole run.
      *
-     * <p>Each order is a shuffle of the previous one, which is as uniformly random as a shuffle of the ranks in rank
-     * order. It still leaves the result reproducible, because it depends only on the random number generator, which
-     * every previous order was drawn from too, and on the rank order the first one starts from, neither of which is
-     * affected by how the nodes interleaved their submissions.
+     * <p>Each order is a shuffle of the previous one, which is as uniformly random as a shuffle of the roster indices
+     * in roster order. It still leaves the result reproducible, because it depends only on the random number generator,
+     * which every previous order was drawn from too, and on the roster order the first one starts from, neither of
+     * which is affected by how the nodes interleaved their submissions.
      *
      * @param random the random number generator to draw the order from
-     * @return the ranks of the nodes in the order to drain them in, which is only valid until the next call
+     * @return the roster indices of the nodes in the order to drain them in, which is only valid until the next call
      */
     @NonNull
     List<Integer> shuffledOrder(@NonNull final Random random) {
@@ -82,7 +82,7 @@ final class PendingSubmissions {
     /**
      * Takes the events a node has submitted since they were last taken, leaving none held for it.
      *
-     * @param submitter the rank of the node
+     * @param submitter the roster index of the node
      * @return the events, in the order the node submitted them
      */
     @NonNull

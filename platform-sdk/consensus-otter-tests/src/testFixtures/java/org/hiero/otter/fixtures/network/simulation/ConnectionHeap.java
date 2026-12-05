@@ -10,7 +10,7 @@ import java.util.Arrays;
  * the earliest item among many without looking at all of them.
  *
  * <p>It is written out by hand rather than being a {@link java.util.PriorityQueue}, because it is consulted for every
- * item delivered. The connections are kept in {@link #connections}, and the sender of each in {@link #senderRanks},
+ * item delivered. The connections are kept in {@link #connections}, and the sender of each in {@link #senderIndices},
  * slot for slot. Only the first {@link #size} slots are used.
  *
  * <p>The order is read from the head of each connection's queue, so a connection's queue must not change while the
@@ -33,7 +33,7 @@ final class ConnectionHeap<T extends InTransit> {
      * The position in roster order of the sender of each connection in {@link #connections}. It breaks ties between
      * connections whose heads arrive at the same instant.
      */
-    private int[] senderRanks = new int[INITIAL_CAPACITY];
+    private int[] senderIndices = new int[INITIAL_CAPACITY];
 
     /** The number of connections in the heap. */
     private int size;
@@ -65,25 +65,25 @@ final class ConnectionHeap<T extends InTransit> {
      * Adds a connection.
      *
      * @param connection the connection to add, which must not be empty
-     * @param senderRank the position of the connection's sender in roster order
+     * @param senderIndex the position of the connection's sender in roster order
      */
-    void add(@NonNull final InFlightQueue<T> connection, final int senderRank) {
+    void add(@NonNull final InFlightQueue<T> connection, final int senderIndex) {
         if (size == connections.length) {
             connections = Arrays.copyOf(connections, size * 2);
-            senderRanks = Arrays.copyOf(senderRanks, size * 2);
+            senderIndices = Arrays.copyOf(senderIndices, size * 2);
         }
         int hole = size++;
         while (hole > 0) {
             final int parent = (hole - 1) >>> 1;
-            if (!isEarlier(connection, senderRank, parent)) {
+            if (!isEarlier(connection, senderIndex, parent)) {
                 break;
             }
             connections[hole] = connections[parent];
-            senderRanks[hole] = senderRanks[parent];
+            senderIndices[hole] = senderIndices[parent];
             hole = parent;
         }
         connections[hole] = connection;
-        senderRanks[hole] = senderRank;
+        senderIndices[hole] = senderIndex;
     }
 
     /**
@@ -94,7 +94,7 @@ final class ConnectionHeap<T extends InTransit> {
         final InFlightQueue<T> lastConnection = connections[last];
         connections[last] = null;
         if (last > 0) {
-            siftDownFromTop(lastConnection, senderRanks[last]);
+            siftDownFromTop(lastConnection, senderIndices[last]);
         }
     }
 
@@ -103,16 +103,16 @@ final class ConnectionHeap<T extends InTransit> {
      * must not be empty.
      */
     void reorderTop() {
-        siftDownFromTop(connections[0], senderRanks[0]);
+        siftDownFromTop(connections[0], senderIndices[0]);
     }
 
     /**
      * Puts a connection at the top and moves it down to where it belongs.
      *
      * @param connection the connection to put at the top, replacing the one that was there
-     * @param senderRank the position of the connection's sender in roster order
+     * @param senderIndex the position of the connection's sender in roster order
      */
-    private void siftDownFromTop(@NonNull final InFlightQueue<T> connection, final int senderRank) {
+    private void siftDownFromTop(@NonNull final InFlightQueue<T> connection, final int senderIndex) {
         final InFlightQueue<T>[] heap = connections;
         final int heapSize = size;
         int hole = 0;
@@ -122,18 +122,18 @@ final class ConnectionHeap<T extends InTransit> {
                 break;
             }
             final int right = child + 1;
-            if (right < heapSize && isEarlier(heap[right], senderRanks[right], child)) {
+            if (right < heapSize && isEarlier(heap[right], senderIndices[right], child)) {
                 child = right;
             }
-            if (isEarlier(connection, senderRank, child)) {
+            if (isEarlier(connection, senderIndex, child)) {
                 break;
             }
             heap[hole] = heap[child];
-            senderRanks[hole] = senderRanks[child];
+            senderIndices[hole] = senderIndices[child];
             hole = child;
         }
         heap[hole] = connection;
-        senderRanks[hole] = senderRank;
+        senderIndices[hole] = senderIndex;
     }
 
     /**
@@ -141,15 +141,15 @@ final class ConnectionHeap<T extends InTransit> {
      * arrive at the same instant, if its sender has the lower node id.
      *
      * @param connection a connection that is not empty
-     * @param senderRank the position of that connection's sender in roster order
+     * @param senderIndex the position of that connection's sender in roster order
      * @param slot       a slot of the heap, holding a connection from a different sender
      * @return {@code true} if {@code connection} comes before the connection in {@code slot}
      */
-    private boolean isEarlier(@NonNull final InFlightQueue<T> connection, final int senderRank, final int slot) {
+    private boolean isEarlier(@NonNull final InFlightQueue<T> connection, final int senderIndex, final int slot) {
         final InFlightQueue<T> other = connections[slot];
         if (connection.headArrival() != other.headArrival()) {
             return connection.headArrival() < other.headArrival();
         }
-        return senderRank < senderRanks[slot];
+        return senderIndex < senderIndices[slot];
     }
 }
