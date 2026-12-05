@@ -45,15 +45,15 @@ public final class RecordingGate {
     }
 
     /**
-     * The gate the system properties ask for, or {@code null} when {@code entente.tracing.startFile} is not set, which
+     * The gate the system properties ask for, or {@code null} when {@code hiero.tracing.startFile} is not set, which
      * keeps every record as before.
      */
     public static RecordingGate fromSystemProperties() {
-        String startFile = System.getProperty("entente.tracing.startFile");
+        String startFile = System.getProperty("hiero.tracing.startFile");
         if (startFile == null || startFile.isBlank()) {
             return null;
         }
-        long seconds = Long.getLong("entente.tracing.recordSeconds", 60L);
+        long seconds = Long.getLong("hiero.tracing.recordSeconds", 60L);
         return new RecordingGate(Path.of(startFile), seconds, 100_000_000L, System::nanoTime);
     }
 

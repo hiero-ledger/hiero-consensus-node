@@ -26,7 +26,7 @@ testModuleInfo {
     requires("org.mockito")
 }
 
-tasks.test { systemProperty("entente.tracing.enabled", "true") }
+tasks.test { systemProperty("hiero.tracing", "BINARY") }
 
 jmhModuleInfo {
     requires("com.swirlds.config.extensions.test.fixtures")

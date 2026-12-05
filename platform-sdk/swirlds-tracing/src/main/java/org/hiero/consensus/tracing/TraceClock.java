@@ -8,7 +8,7 @@ import java.util.function.LongSupplier;
  * Converts {@link System#nanoTime()} into epoch nanoseconds using a single calibration pair
  * captured once at construction. {@code System.nanoTime()}'s own javadoc guarantees the origin is
  * fixed for the lifetime of one JVM instance, so a single calibration is sufficient — no periodic
- * resync is needed. All CN nodes and NLG are PTP-synced, so {@code epochNanos()} values from
+ * resync is needed. All CN nodes and clients are PTP-synced, so {@code epochNanos()} values from
  * different processes are directly comparable.
  */
 public final class TraceClock {

@@ -15,7 +15,7 @@ public final class TraceIds {
 
     /**
      * A transaction trace ID derived from the fields of its {@code TransactionID}, excluding the
-     * nonce (unused by Entente). Two transactions with the same payer account and valid-start time
+     * nonce. Two transactions with the same payer account and valid-start time
      * are legitimately the same real-world transaction (including duplicates resubmitted to the same
      * or another node) and are expected to collide onto the same ID.
      */

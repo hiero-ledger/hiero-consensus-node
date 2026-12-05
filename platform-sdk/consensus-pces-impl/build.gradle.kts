@@ -25,4 +25,4 @@ testModuleInfo {
     opensTo("org.hiero.junit.extensions")
 }
 
-tasks.test { systemProperty("entente.tracing.enabled", "true") }
+tasks.test { systemProperty("hiero.tracing", "BINARY") }

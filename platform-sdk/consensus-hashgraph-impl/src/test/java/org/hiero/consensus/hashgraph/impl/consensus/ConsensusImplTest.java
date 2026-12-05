@@ -60,7 +60,7 @@ class ConsensusImplTest {
      */
     @Test
     void reachingConsensusRecordsRoundFormedAndEventReachedConsensus() throws Exception {
-        assertTrue(Tracer.ENABLED, "test JVM must run with entente.tracing.enabled=true");
+        assertTrue(Tracer.ENABLED, "test JVM must run with hiero.tracing=BINARY");
 
         final long seed = 0;
         final int numNodes = 4;

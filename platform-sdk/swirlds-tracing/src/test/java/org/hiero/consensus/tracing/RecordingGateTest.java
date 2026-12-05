@@ -82,7 +82,7 @@ class RecordingGateTest {
 
     @Test
     void noStartFilePropertyMeansNoGate() {
-        System.clearProperty("entente.tracing.startFile");
+        System.clearProperty("hiero.tracing.startFile");
         assertNull(RecordingGate.fromSystemProperties());
     }
 
