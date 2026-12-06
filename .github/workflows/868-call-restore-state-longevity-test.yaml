@@ -192,7 +192,6 @@ jobs:
           token: ${{ secrets.github-token2 }}
 
       - name: Checkout target PBJ Code
-        if: false
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           path: pbj
@@ -344,11 +343,10 @@ jobs:
           echo "hederahash=${hederahash}" | tee -a "${GITHUB_STEP_SUMMARY}" "${{ github.workspace }}"/version_run.txt
 
       - name: Build PBJ
-        if: false
         run: |
           set +x
           cd "${{ github.workspace }}"/pbj/pbj-core
-          ./gradlew clean versionAsSpecified -PnewVersion=0.15.14
+          ./gradlew clean versionAsSpecified -PnewVersion=0.15.15
           ./gradlew assemble publishToMavenLocal
 
       - name: Compile
