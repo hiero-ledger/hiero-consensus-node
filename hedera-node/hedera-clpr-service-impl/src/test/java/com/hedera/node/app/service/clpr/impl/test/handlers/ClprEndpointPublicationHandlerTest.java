@@ -139,6 +139,20 @@ class ClprEndpointPublicationHandlerTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"\u0000", "10.0.0.1\u0000", "node_1.svc.cluster.local", "fe80::1%eth0"})
+    void handleDropsMalformedHostBeforeOpeningOrJoiningAConstruction(final String host) {
+        final var malformed = ENDPOINT.copyBuilder()
+                .serviceEndpoint(ENDPOINT.serviceEndpointOrThrow().copyBuilder().ipAddress(host))
+                .build();
+        // Dropped even when DNS publication is enabled, since peers reject the host either way.
+        setupHandleContext(bodyWithEndpoint(malformed), true, true);
+
+        subject.handle(handleContext);
+
+        verifyNoInteractions(constructionStore, manifestStore, rosterStore);
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {false, true})
     @DisplayName("C: admits into an active construction (no account_id cross-check)")
     void handleAdmitsIntoActiveConstruction(final boolean publishDns) {
