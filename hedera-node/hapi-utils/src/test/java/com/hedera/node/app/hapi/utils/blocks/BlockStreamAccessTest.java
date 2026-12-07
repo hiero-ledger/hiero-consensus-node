@@ -2,34 +2,51 @@
 package com.hedera.node.app.hapi.utils.blocks;
 
 import static com.hedera.hapi.block.stream.output.StateIdentifier.STATE_ID_BLOCKS;
+import static com.hedera.hapi.block.stream.output.StateIdentifier.STATE_ID_CLPR_CHANNELS;
 import static com.hedera.hapi.block.stream.output.StateIdentifier.STATE_ID_LEDGER_ID;
+import static com.hedera.node.app.hapi.utils.blocks.BlockStreamAccess.computeMapFromUpdates;
 import static com.hedera.node.app.hapi.utils.blocks.BlockStreamAccess.computeSingletonValueFromUpdates;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.hedera.hapi.block.stream.Block;
 import com.hedera.hapi.block.stream.BlockItem;
 import com.hedera.hapi.block.stream.output.BlockHeader;
+import com.hedera.hapi.block.stream.output.MapChangeKey;
+import com.hedera.hapi.block.stream.output.MapChangeValue;
+import com.hedera.hapi.block.stream.output.MapDeleteChange;
+import com.hedera.hapi.block.stream.output.MapUpdateChange;
 import com.hedera.hapi.block.stream.output.RemovedStateChange;
 import com.hedera.hapi.block.stream.output.SingletonUpdateChange;
 import com.hedera.hapi.block.stream.output.StateChange;
 import com.hedera.hapi.block.stream.output.StateChanges;
 import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.state.blockrecords.BlockInfo;
+import com.hedera.hapi.node.state.clpr.ClprChannel;
+import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.zip.GZIPOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class BlockStreamAccessTest {
     private static final int BLOCKS = STATE_ID_BLOCKS.protoOrdinal();
+    private static final int CHANNELS = STATE_ID_CLPR_CHANNELS.protoOrdinal();
+    private static final Bytes CHANNEL_ID = Bytes.wrap("channel");
+    private static final ClprChannel CHANNEL = ClprChannel.newBuilder()
+            .channelId(CHANNEL_ID)
+            .endpointManifest(ClprEndpointManifest.newBuilder().version(1).serviceAddress(Bytes.wrap("a".repeat(100))))
+            .endpointManifestVersion(1)
+            .build();
     private static final BlockInfo INITIAL = BlockInfo.newBuilder()
             .lastBlockNumber(10)
             .blockHashes(Bytes.wrap("h".repeat(200)))
@@ -191,6 +208,62 @@ class BlockStreamAccessTest {
 
         assertEquals(
                 Bytes.EMPTY, computeSingletonValueFromUpdates(changes, SingletonUpdateChange::bytesValue, ledgerId));
+    }
+
+    @Test
+    void mapLookupReplaysPartialsSoOmittedFieldsAreRetained() {
+        final var next = CHANNEL.copyBuilder().nextMessageId(7).build();
+        final var countersOnly = StateChangePartials.encodeMap(CHANNELS, CHANNEL, channelUpdate(next), 0);
+        assertTrue(countersOnly.partial());
+        assertFalse(countersOnly.valueOrThrow().clprChannelValueOrThrow().hasEndpointManifest());
+
+        final var channels =
+                channelsFrom(List.of(block(channel(channelUpdate(CHANNEL))), block(channel(countersOnly))));
+
+        assertEquals(Map.of(CHANNEL_ID, next), channels);
+    }
+
+    @Test
+    void mapLookupRejectsAPartialWithoutAnEarlierFullValue() {
+        final var countersOnly = StateChangePartials.encodeMap(
+                CHANNELS,
+                CHANNEL,
+                channelUpdate(CHANNEL.copyBuilder().nextMessageId(7).build()),
+                0);
+        final var deleted = StateChange.newBuilder()
+                .stateId(CHANNELS)
+                .mapDelete(MapDeleteChange.newBuilder().key(channelKey()))
+                .build();
+
+        assertThrows(IllegalArgumentException.class, () -> channelsFrom(List.of(block(channel(countersOnly)))));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> channelsFrom(List.of(block(channel(channelUpdate(CHANNEL)), deleted, channel(countersOnly)))));
+    }
+
+    private static Map<Bytes, ClprChannel> channelsFrom(final List<Block> blocks) {
+        return computeMapFromUpdates(
+                blocks,
+                MapChangeKey::protoBytesKeyOrThrow,
+                update -> Map.entry(
+                        update.keyOrThrow().protoBytesKeyOrThrow(),
+                        update.valueOrThrow().clprChannelValueOrThrow()),
+                CHANNELS);
+    }
+
+    private static MapChangeKey channelKey() {
+        return MapChangeKey.newBuilder().protoBytesKey(CHANNEL_ID).build();
+    }
+
+    private static MapUpdateChange channelUpdate(final ClprChannel value) {
+        return MapUpdateChange.newBuilder()
+                .key(channelKey())
+                .value(MapChangeValue.newBuilder().clprChannelValue(value))
+                .build();
+    }
+
+    private static StateChange channel(final MapUpdateChange update) {
+        return StateChange.newBuilder().stateId(CHANNELS).mapUpdate(update).build();
     }
 
     private static SingletonUpdateChange full(final BlockInfo value) {

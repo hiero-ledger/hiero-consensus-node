@@ -27,6 +27,7 @@ import static com.hedera.node.config.types.StreamMode.BOTH;
 import static com.hedera.node.config.types.StreamMode.RECORDS;
 import static java.util.Objects.requireNonNull;
 
+import com.hedera.hapi.block.stream.output.StateChange;
 import com.hedera.hapi.node.base.HederaFunctionality;
 import com.hedera.hapi.node.base.TransactionID;
 import com.hedera.hapi.node.state.congestion.CongestionLevelStarts;
@@ -326,6 +327,9 @@ public class SavepointStackImpl implements HandleContext.SavepointStack, State {
     /**
      * Commits all state changes captured in this stack; and captures the details for
      * the block stream, correlated to the given builder.
+     * <p>
+     * If the commit fails partway, the changes already written to state are still correlated to the builder before
+     * the failure propagates, since they cannot be rolled back; see {@link #committedStateChanges()}.
      *
      * @param builder the builder to correlate the state changes to
      */
@@ -334,16 +338,19 @@ public class SavepointStackImpl implements HandleContext.SavepointStack, State {
         if (streamMode != RECORDS && immediateStateChangeListener != null) {
             immediateStateChangeListener.reset(logicallyIdenticalValueTestFor(builder));
         }
-        while (!stack.isEmpty()) {
-            final var savepoint = stack.pop();
-            // If this is a root stack, track the collected node fees for the block
-            if (boundaryStateChangeListener != null && stack.isEmpty()) {
-                boundaryStateChangeListener.trackCollectedNodeFees(savepoint.getNodeFeesCollected());
+        try {
+            while (!stack.isEmpty()) {
+                final var savepoint = stack.pop();
+                // If this is a root stack, track the collected node fees for the block
+                if (boundaryStateChangeListener != null && stack.isEmpty()) {
+                    boundaryStateChangeListener.trackCollectedNodeFees(savepoint.getNodeFeesCollected());
+                }
+                savepoint.commit();
             }
-            savepoint.commit();
-        }
-        if (streamMode != RECORDS && immediateStateChangeListener != null) {
-            builder.stateChanges(immediateStateChangeListener.getStateChanges());
+        } finally {
+            if (streamMode != RECORDS && immediateStateChangeListener != null) {
+                builder.stateChanges(immediateStateChangeListener.getStateChanges());
+            }
         }
         setupFirstSavepoint(baseBuilder.category());
     }
@@ -394,6 +401,25 @@ public class SavepointStackImpl implements HandleContext.SavepointStack, State {
             baseBuilder.status(REVERTED_SUCCESS);
         }
         setupFirstSavepoint(baseBuilder.category());
+    }
+
+    /**
+     * Returns the block stream changes this root stack has already committed to state, in the order
+     * {@link #buildHandleOutput(Instant, ExchangeRateSet, Long)} would emit them. Rolling back cannot undo a commit,
+     * so output that replaces this stack's builders must still include these changes; a reader replaying partial
+     * updates can never rebuild later values of an entity once it misses one of its changes.
+     *
+     * @return the committed state changes, or an empty list if this stack does not stream state changes
+     */
+    public List<StateChange> committedStateChanges() {
+        if (streamMode == RECORDS || builderSink == null) {
+            return List.of();
+        }
+        final List<StateChange> changes = new ArrayList<>();
+        for (final var builder : builderSink.allBuilders()) {
+            changes.addAll(blockBuilderOf(builder).getStateChanges());
+        }
+        return changes;
     }
 
     /**

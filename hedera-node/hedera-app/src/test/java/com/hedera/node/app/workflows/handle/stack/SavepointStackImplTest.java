@@ -19,6 +19,7 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mock.Strictness.LENIENT;
 import static org.mockito.Mockito.when;
 
+import com.hedera.hapi.block.stream.output.StateChange;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.base.TransactionID;
@@ -315,6 +316,73 @@ class SavepointStackImplTest extends StateTestBase {
         final var subject = SavepointStackImpl.newChildStack(
                 parent, REVERSIBLE, SCHEDULED, NOOP_SIGNED_TX_CUSTOMIZER, StreamMode.BOTH);
         assertThat(subject.permitsStakingRewards()).isFalse();
+    }
+
+    @Test
+    @DisplayName("committed state changes survive a full rollback, in the order the output would stream them")
+    void committedStateChangesSurviveAFullRollback() {
+        final var precedingChange = StateChange.newBuilder().stateId(1).build();
+        final var baseChange = StateChange.newBuilder().stateId(2).build();
+        given(immediateStateChangeListener.getStateChanges()).willReturn(List.of(precedingChange), List.of(baseChange));
+        final var stack = SavepointStackImpl.newRootStack(
+                baseState,
+                3,
+                50,
+                roundStateChangeListener,
+                immediateStateChangeListener,
+                StreamMode.BLOCKS,
+                TraceDataSizeLimiter.NO_LIMIT);
+        // As at a stake period boundary: a preceding builder's changes, then the base builder's
+        stack.commitTransaction(stack.createIrreversiblePrecedingBuilder());
+        stack.commitFullStack();
+        // A later failure rolls back the stack, but cannot undo what was committed
+        stack.rollbackFullStack();
+
+        assertThat(stack.committedStateChanges()).containsExactly(precedingChange, baseChange);
+    }
+
+    @Test
+    @DisplayName("changes a commit wrote to state before failing are still correlated to its builder")
+    void changesWrittenBeforeACommitFailsAreStillCorrelatedToItsBuilder() {
+        final var failure = new IllegalStateException("commit failed partway");
+        final var fruit = new MapWritableKVState<>(FRUIT_STATE_ID, FRUIT_STATE_LABEL, new HashMap<>(BASE_DATA));
+        // The key/value write lands first, then the terminal commit fails
+        when(baseState.getWritableStates(FOOD_SERVICE))
+                .thenReturn(new MapWritableStates(Map.of(FRUIT_STATE_ID, fruit), () -> {
+                    throw failure;
+                }));
+        final var written = StateChange.newBuilder().stateId(FRUIT_STATE_ID).build();
+        given(immediateStateChangeListener.getStateChanges()).willReturn(List.of(written));
+        final var stack = SavepointStackImpl.newRootStack(
+                baseState,
+                3,
+                50,
+                roundStateChangeListener,
+                immediateStateChangeListener,
+                StreamMode.BLOCKS,
+                TraceDataSizeLimiter.NO_LIMIT);
+        stack.getWritableStates(FOOD_SERVICE).get(FRUIT_STATE_ID).put(A_KEY, ACAI);
+
+        assertThatThrownBy(stack::commitFullStack).isSameAs(failure);
+        stack.rollbackFullStack();
+
+        assertThat(fruit.get(A_KEY)).isEqualTo(ACAI);
+        assertThat(stack.committedStateChanges()).containsExactly(written);
+    }
+
+    @Test
+    void recordStreamStacksHaveNoCommittedStateChanges() {
+        final var stack = SavepointStackImpl.newRootStack(
+                baseState,
+                3,
+                50,
+                roundStateChangeListener,
+                immediateStateChangeListener,
+                StreamMode.RECORDS,
+                TraceDataSizeLimiter.NO_LIMIT);
+        stack.commitFullStack();
+
+        assertThat(stack.committedStateChanges()).isEmpty();
     }
 
     @Test

@@ -47,7 +47,8 @@ public record HandleOutput(
 
     /**
      * Returns a stream of a single {@link ResponseCodeEnum#FAIL_INVALID} record
-     * for the given user transaction.
+     * for the given user transaction. Its block stream output still includes any state changes the
+     * transaction's stack committed before the failure, since rolling back cannot undo them.
      *
      * @param parentTxn the user transaction to fail
      * @param exchangeRates the active exchange rate set
@@ -66,6 +67,9 @@ public record HandleOutput(
 
         // The stack for the user txn should never be committed
         parentTxn.stack().rollbackFullStack();
+        // But a failure can come after a commit (or after stake period updates were committed), and rolling back
+        // cannot undo that; so the stream must still carry those changes, or partial updates can no longer be replayed
+        final var committedStateChanges = parentTxn.stack().committedStateChanges();
 
         final RecordSource recordSource;
         if (streamMode != BLOCKS) {
@@ -89,6 +93,7 @@ public record HandleOutput(
             HandleWorkflow.initializeBuilderInfo(failInvalidBuilder, parentTxn.txnInfo(), exchangeRates)
                     .status(FAIL_INVALID)
                     .consensusTimestamp(parentTxn.consensusNow());
+            failInvalidBuilder.stateChanges(committedStateChanges);
             outputs.add(failInvalidBuilder.build(true, null));
             blockRecordSource = new BlockRecordSource(outputs);
         } else {

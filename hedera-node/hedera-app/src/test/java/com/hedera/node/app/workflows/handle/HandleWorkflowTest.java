@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -63,6 +64,7 @@ import static org.mockito.Mockito.withSettings;
 import com.hedera.hapi.block.stream.BlockItem;
 import com.hedera.hapi.block.stream.input.EventHeader;
 import com.hedera.hapi.block.stream.input.ParentEventReference;
+import com.hedera.hapi.block.stream.output.MapDeleteChange;
 import com.hedera.hapi.block.stream.output.SingletonUpdateChange;
 import com.hedera.hapi.block.stream.output.StateChange;
 import com.hedera.hapi.block.stream.output.StateChanges;
@@ -1724,6 +1726,36 @@ class HandleWorkflowTest {
         verify(boundaryStateChangeListener, never()).reset();
         assertEquals(
                 List.of(pendingChange),
+                itemCaptor.getValue().apply(BLOCK_TIME).stateChangesOrThrow().stateChanges());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void streamingChangesStillStreamsWhatAFailedCommitAlreadyWrote() throws Exception {
+        givenSubjectWith(BLOCKS, BlockStreamWriterMode.FILE, emptyList());
+        // The commit wrote (and the listener captured) this change before failing
+        final var written = StateChange.newBuilder()
+                .stateId(STAKING_INFOS_STATE_ID)
+                .mapDelete(MapDeleteChange.DEFAULT)
+                .build();
+        given(immediateStateChangeListener.getKvStateChanges()).willReturn(List.of(written));
+        final var writableStates =
+                mock(WritableStates.class, withSettings().extraInterfaces(CommittableWritableStates.class));
+        final var failure = new IllegalStateException("commit failed partway");
+        willThrow(failure).given((CommittableWritableStates) writableStates).commit();
+
+        final var method = HandleWorkflow.class.getDeclaredMethod(
+                "doStreamingAllChanges", WritableStates.class, WritableStates.class, Runnable.class);
+        method.setAccessible(true);
+        final var thrown = assertThrows(
+                java.lang.reflect.InvocationTargetException.class,
+                () -> method.invoke(subject, writableStates, null, (Runnable) () -> {}));
+
+        assertSame(failure, thrown.getCause());
+        final ArgumentCaptor<Function<Timestamp, BlockItem>> itemCaptor = ArgumentCaptor.forClass(Function.class);
+        verify(blockStreamManager).writeItem(itemCaptor.capture());
+        assertEquals(
+                List.of(written),
                 itemCaptor.getValue().apply(BLOCK_TIME).stateChangesOrThrow().stateChanges());
     }
 

@@ -48,51 +48,57 @@ public final class StateChangeReconstructor {
     public StateChanges reconstruct(final StateChanges changes) {
         final var output = new ArrayList<StateChange>(changes.stateChanges().size());
         for (final var change : changes.stateChanges()) {
-            StateChange full = change;
-            if (change.hasMapUpdate()) {
-                final var update = change.mapUpdateOrThrow();
-                final var choice = update.valueOrThrow().valueChoice();
-                final var entry = new Entry(change.stateId(), update.keyOrThrow());
-                if (update.partial()
-                        || StateChangePartials.mapType(choice.kind().protoOrdinal()) != null) {
-                    final var value = StateChangePartials.applyMap(change.stateId(), maps.get(entry), update);
-                    maps.put(entry, value);
-                    full = change.copyBuilder()
-                            .mapUpdate(update.copyBuilder()
-                                    .value(new MapChangeValue(new OneOf<>(
-                                            choice.kind(),
-                                            StateChangePartials.mapType(
-                                                            choice.kind().protoOrdinal())
-                                                    .wireValue(value))))
-                                    .partial(false)
-                                    .clearedFields(List.of()))
-                            .build();
-                } else {
-                    maps.remove(entry);
-                }
-            } else if (change.hasMapDelete()) {
-                maps.remove(
-                        new Entry(change.stateId(), change.mapDeleteOrThrow().keyOrThrow()));
-            } else if (change.hasSingletonUpdate()) {
-                final var update = change.singletonUpdateOrThrow();
-                if (update.partial()
-                        || StateChangePartials.singletonType(
-                                        update.newValue().kind().protoOrdinal())
-                                != null) {
-                    final var reconstructed =
-                            reconstructSingletonUpdate(change.stateId(), singletons.get(change.stateId()), update);
-                    singletons.put(change.stateId(), BlockStreamUtils.singletonPutFor(reconstructed));
-                    full = change.copyBuilder().singletonUpdate(reconstructed).build();
-                } else {
-                    singletons.remove(change.stateId());
-                }
-            } else if (change.hasStateRemove()) {
-                maps.keySet().removeIf(entry -> entry.stateId() == change.stateId());
-                singletons.remove(change.stateId());
-            }
-            output.add(full);
+            output.add(reconstruct(change));
         }
         return changes.copyBuilder().stateChanges(output).build();
+    }
+
+    /**
+     * Applies one change, which must be the next in stream order for its state, and returns its full-value
+     * equivalent. Changes to other states may be left out, since replay is tracked per state.
+     */
+    public StateChange reconstruct(final StateChange change) {
+        StateChange full = change;
+        if (change.hasMapUpdate()) {
+            final var update = change.mapUpdateOrThrow();
+            final var choice = update.valueOrThrow().valueChoice();
+            final var entry = new Entry(change.stateId(), update.keyOrThrow());
+            if (update.partial() || StateChangePartials.mapType(choice.kind().protoOrdinal()) != null) {
+                final var value = StateChangePartials.applyMap(change.stateId(), maps.get(entry), update);
+                maps.put(entry, value);
+                full = change.copyBuilder()
+                        .mapUpdate(update.copyBuilder()
+                                .value(new MapChangeValue(new OneOf<>(
+                                        choice.kind(),
+                                        StateChangePartials.mapType(
+                                                        choice.kind().protoOrdinal())
+                                                .wireValue(value))))
+                                .partial(false)
+                                .clearedFields(List.of()))
+                        .build();
+            } else {
+                maps.remove(entry);
+            }
+        } else if (change.hasMapDelete()) {
+            maps.remove(new Entry(change.stateId(), change.mapDeleteOrThrow().keyOrThrow()));
+        } else if (change.hasSingletonUpdate()) {
+            final var update = change.singletonUpdateOrThrow();
+            if (update.partial()
+                    || StateChangePartials.singletonType(
+                                    update.newValue().kind().protoOrdinal())
+                            != null) {
+                final var reconstructed =
+                        reconstructSingletonUpdate(change.stateId(), singletons.get(change.stateId()), update);
+                singletons.put(change.stateId(), BlockStreamUtils.singletonPutFor(reconstructed));
+                full = change.copyBuilder().singletonUpdate(reconstructed).build();
+            } else {
+                singletons.remove(change.stateId());
+            }
+        } else if (change.hasStateRemove()) {
+            maps.keySet().removeIf(entry -> entry.stateId() == change.stateId());
+            singletons.remove(change.stateId());
+        }
+        return full;
     }
 
     /** Applies PBJ replay and preserves the block-stream value kind for extraction or translation. */

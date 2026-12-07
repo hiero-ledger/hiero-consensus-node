@@ -1154,13 +1154,27 @@ public class HandleWorkflow {
             immediateStateChangeListener.resetKvStateChanges(null);
             immediateStateChangeListener.resetSingletonStateChanges();
         }
-        action.run();
-        if (writableStates instanceof CommittableWritableStates committableWritableStates) {
-            committableWritableStates.commit();
+        try {
+            action.run();
+            if (writableStates instanceof CommittableWritableStates committableWritableStates) {
+                committableWritableStates.commit();
+            }
+            if (entityIdWritableStates != null) {
+                ((CommittableWritableStates) entityIdWritableStates).commit();
+            }
+        } finally {
+            // Even if a commit fails partway, what it already wrote to state cannot be undone; so stream it
+            streamCapturedChanges(includeSingletons);
         }
-        if (entityIdWritableStates != null) {
-            ((CommittableWritableStates) entityIdWritableStates).commit();
-        }
+    }
+
+    /**
+     * Writes the key/value and transaction-owned singleton changes captured since the last reset to the block
+     * stream; and if requested, every boundary singleton change not yet externalized in this block.
+     *
+     * @param includeSingletons whether to also flush boundary singleton changes
+     */
+    private void streamCapturedChanges(final boolean includeSingletons) {
         if (streamMode != RECORDS) {
             final var kvStateChanges = new ArrayList<>(immediateStateChangeListener.getKvStateChanges());
             kvStateChanges.addAll(immediateStateChangeListener.getSingletonStateChanges());

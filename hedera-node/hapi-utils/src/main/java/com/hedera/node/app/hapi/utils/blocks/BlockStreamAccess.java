@@ -185,14 +185,17 @@ public enum BlockStreamAccess {
     /**
      * Given a list of blocks, computes a map of key-value pairs that reflects the state changes for a certain
      * key type and value type by applying the given functions to the {@link StateChanges} block items.
+     * Partial updates are replayed in stream order, so {@code updateFn} always receives a full value. A partial
+     * update requires an earlier full update for its key in the supplied blocks.
      *
      * @param <K> the key type
      * @param <V> the value type
      * @param blocks the list of blocks
      * @param deleteFn the function to apply to a {@link MapDeleteChange} to get the key to remove
-     * @param updateFn the function to apply to a {@link MapUpdateChange} to get the key-value pair to update
+     * @param updateFn the function to apply to a full {@link MapUpdateChange} to get the key-value pair to update
      * @param stateId the ID of the state
      * @return the map of key-value pairs
+     * @throws IllegalArgumentException if a partial update has no earlier full value for its key
      */
     public static <K, V> Map<K, V> computeMapFromUpdates(
             @NonNull final List<Block> blocks,
@@ -200,21 +203,15 @@ public enum BlockStreamAccess {
             @NonNull final Function<MapUpdateChange, Map.Entry<K, V>> updateFn,
             final int stateId) {
         final Map<K, V> upToDate = new HashMap<>();
-        blocks.forEach(block -> block.items().stream()
-                .filter(BlockItem::hasStateChanges)
-                .flatMap(item -> item.stateChangesOrThrow().stateChanges().stream())
-                .filter(change -> change.stateId() == stateId)
-                .forEach(change -> {
-                    if (change.hasMapDelete()) {
-                        final var removedKey =
-                                deleteFn.apply(change.mapDeleteOrThrow().keyOrThrow());
-                        upToDate.remove(removedKey);
-                    } else if (change.hasMapUpdate()) {
-                        final var mapUpdate = change.mapUpdateOrThrow();
-                        final var entry = updateFn.apply(mapUpdate);
-                        upToDate.put(entry.getKey(), entry.getValue());
-                    }
-                }));
+        final var reconstructor = new StateChangeReconstructor();
+        stateChangesForState(blocks, stateId).map(reconstructor::reconstruct).forEach(change -> {
+            if (change.hasMapDelete()) {
+                upToDate.remove(deleteFn.apply(change.mapDeleteOrThrow().keyOrThrow()));
+            } else if (change.hasMapUpdate()) {
+                final var entry = updateFn.apply(change.mapUpdateOrThrow());
+                upToDate.put(entry.getKey(), entry.getValue());
+            }
+        });
         return upToDate;
     }
 

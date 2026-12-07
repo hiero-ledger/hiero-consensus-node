@@ -1,12 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.workflows.handle;
 
+import static com.hedera.node.config.types.StreamMode.BLOCKS;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
+import com.hedera.hapi.block.stream.BlockItem;
+import com.hedera.hapi.block.stream.output.StateChange;
+import com.hedera.hapi.block.stream.output.StateChanges;
+import com.hedera.hapi.node.base.AccountID;
+import com.hedera.hapi.node.base.HederaFunctionality;
+import com.hedera.hapi.node.base.SignatureMap;
+import com.hedera.hapi.node.base.Timestamp;
+import com.hedera.hapi.node.base.TransactionID;
+import com.hedera.hapi.node.transaction.ExchangeRateSet;
+import com.hedera.hapi.node.transaction.SignedTransaction;
+import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.node.app.spi.records.RecordSource;
+import com.hedera.node.app.state.HederaRecordCache;
 import com.hedera.node.app.state.recordcache.BlockRecordSource;
+import com.hedera.node.app.workflows.TransactionInfo;
+import com.hedera.node.app.workflows.handle.steps.ParentTxn;
+import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -21,6 +41,9 @@ class HandleOutputTest {
 
     @Mock
     private RecordSource recordSource;
+
+    @Mock
+    private HederaRecordCache recordCache;
 
     @Test
     void throwsIfMissingRecordSourceWhenRequired() {
@@ -57,6 +80,45 @@ class HandleOutputTest {
     void fallsBackToRecordSourceWhenBlockSourceHasNoOutputs() {
         final var withSuppressedBlockOutput = new HandleOutput(blockRecordSource, recordSource, LAST_TIME);
         assertEquals(recordSource, withSuppressedBlockOutput.preferredRecordSource());
+    }
+
+    @Test
+    void failInvalidBlockOutputKeepsStateChangesCommittedBeforeTheFailure() {
+        final var committed = List.of(
+                StateChange.newBuilder().stateId(1).build(),
+                StateChange.newBuilder().stateId(2).build());
+        final var parentTxn = mock(ParentTxn.class, RETURNS_DEEP_STUBS);
+        given(parentTxn.txnInfo()).willReturn(txnInfo());
+        given(parentTxn.consensusNow()).willReturn(LAST_TIME);
+        given(parentTxn.stack().committedStateChanges()).willReturn(committed);
+
+        final var output = HandleOutput.failInvalidStreamItems(parentTxn, ExchangeRateSet.DEFAULT, BLOCKS, recordCache);
+
+        verify(parentTxn.stack()).rollbackFullStack();
+        final var streamed = output.blockRecordSourceOrThrow().blockItems().stream()
+                .filter(BlockItem::hasStateChanges)
+                .map(BlockItem::stateChangesOrThrow)
+                .map(StateChanges::stateChanges)
+                .toList();
+        assertEquals(List.of(committed), streamed);
+    }
+
+    private static TransactionInfo txnInfo() {
+        final var txBody = TransactionBody.newBuilder()
+                .transactionID(TransactionID.newBuilder()
+                        .accountID(AccountID.newBuilder().accountNum(2L))
+                        .transactionValidStart(new Timestamp(LAST_TIME.getEpochSecond(), 0)))
+                .build();
+        final var signedTx = SignedTransaction.newBuilder()
+                .bodyBytes(TransactionBody.PROTOBUF.toBytes(txBody))
+                .build();
+        return new TransactionInfo(
+                signedTx,
+                txBody,
+                SignatureMap.DEFAULT,
+                Bytes.EMPTY,
+                HederaFunctionality.CRYPTO_TRANSFER,
+                SignedTransaction.PROTOBUF.toBytes(signedTx));
     }
 
     @Test

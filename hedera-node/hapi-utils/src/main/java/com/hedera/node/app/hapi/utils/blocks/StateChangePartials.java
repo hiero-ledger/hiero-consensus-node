@@ -32,7 +32,7 @@ import org.apache.logging.log4j.Logger;
 public final class StateChangePartials {
     private static final Logger log = LogManager.getLogger(StateChangePartials.class);
 
-    public static final int DEFAULT_MIN_SAVING = 64;
+    public static final int DEFAULT_MIN_SAVING = 16;
 
     private StateChangePartials() {}
 
