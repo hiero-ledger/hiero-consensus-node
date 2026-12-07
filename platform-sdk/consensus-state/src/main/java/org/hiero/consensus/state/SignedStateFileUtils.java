@@ -42,7 +42,9 @@ public final class SignedStateFileUtils {
     public static ConsensusSnapshot getConsensusSnapshot(@NonNull final Path dir) throws IOException, ParseException {
         final Path consensusSnapshotFile = dir.resolve(CONSENSUS_SNAPSHOT_FILE_NAME);
         try (final FileInputStream fis = new FileInputStream(consensusSnapshotFile.toFile())) {
-            return ConsensusSnapshot.JSON.parse(new ReadableStreamingData(fis));
+            try (final ReadableStreamingData rsd = new ReadableStreamingData(fis)) {
+                return ConsensusSnapshot.JSON.parse(rsd);
+            }
         }
     }
 }
