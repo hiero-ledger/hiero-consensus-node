@@ -307,7 +307,7 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
     /**
      * Purge old states on the disk.
      *
-     * @return the minimum birth non-ancient of the oldest state that was not deleted
+     * @return the consensus snapshot of the oldest state still on disk.
      */
     @Nullable
     private ConsensusSnapshot deleteOldStates() {

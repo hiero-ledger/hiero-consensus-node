@@ -222,7 +222,7 @@ public class AdapterWiring {
                 .buildTransformer(
                         "oldestRestartableConsensusSnapshot",
                         "stateSavingResult",
-                        AdapterWiring::extractAncientThreshold)
+                        AdapterWiring::getMinimumNonAncientBirthRound)
                 .solderTo(buildingBlocks.pcesModule().minimumBirthRoundInputWire(), INJECT);
 
         final OutputWire<StateSavingResult> stateSavingResultOutputWire = state.stateSavingResultOutputWire();
@@ -248,7 +248,7 @@ public class AdapterWiring {
                 ssr -> buildingBlocks.consensusLayer().stateWrittenToDisk(ssr.round(), ssr.freezeState()));
     }
 
-    private static long extractAncientThreshold(@Nullable final StateSavingResult stateSavingResult) {
+    private static long getMinimumNonAncientBirthRound(@Nullable final StateSavingResult stateSavingResult) {
         if (stateSavingResult == null) {
             return ROUND_FIRST;
         }
