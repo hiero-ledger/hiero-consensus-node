@@ -205,15 +205,18 @@ public class ClprBundlePrevalidator {
                                 channel.channelId(), content.metadataOrThrow().endpointManifestVersion());
             }
             final var aligned = bundleValidator.prevalidate(channel, content, ledgerConfig);
-            if (aligned != null) {
-                bundleValidator.prevalidateCapacity(
-                        channel,
-                        aligned,
-                        ledgerConfig.throttlesOrThrow(),
-                        configuration,
-                        stores.readableStore(ReadableMessageQueueStore.class));
+            if (aligned == null) {
+                return new Prevalidation(channel, null);
             }
-            return new Prevalidation(channel, aligned);
+            final var queue = stores.readableStore(ReadableMessageQueueStore.class);
+            bundleValidator.prevalidateCapacity(
+                    channel, aligned, ledgerConfig.throttlesOrThrow(), configuration, queue);
+            final var metadata = content.metadata();
+            final boolean ackWaitsForReply = metadata != null
+                    && aligned.newMessages().isEmpty()
+                    && metadata.receivedMessageId() > channel.ackedMessageId()
+                    && ClprBundleValidator.acknowledgementNeedsReply(channel, queue);
+            return new Prevalidation(channel, aligned, ackWaitsForReply);
         } catch (final HandleException e) {
             throw new PreCheckException(e.getStatus());
         }
@@ -225,18 +228,28 @@ public class ClprBundlePrevalidator {
      * @param channel the channel as read for validation, possibly older than the state consensus applies the bundle to
      * @param aligned the bundle validated against {@code channel}, or {@code null} if it is ahead of that view, so
      *     only a later state can tell whether consensus will accept it
+     * @param ackWaitsForReply whether the bundle has no new messages and acknowledges past {@code acked_message_id},
+     *     while the next message to acknowledge is a DATA message, so consensus keeps the acknowledgement where it is
+     *     ({@link ClprBundleValidator#acknowledgementNeedsReply})
      */
     public record Prevalidation(
-            @NonNull ClprChannel channel, @Nullable ValidatedBundle aligned) {
+            @NonNull ClprChannel channel, @Nullable ValidatedBundle aligned, boolean ackWaitsForReply) {
         public Prevalidation {
             requireNonNull(channel);
         }
 
+        /** A result whose acknowledgement, if it has one, does not wait for a reply. */
+        public Prevalidation(@NonNull final ClprChannel channel, @Nullable final ValidatedBundle aligned) {
+            this(channel, aligned, false);
+        }
+
         /**
-         * Whether the bundle moves {@link #channel()} forward: new messages, an acknowledgement past
-         * {@code acked_message_id}, a new trust anchor, a newer endpoint manifest, or a status transition. A bundle that
-         * passes validation without any of these, such as a copy of the bundle last applied, changes nothing at
-         * consensus.
+         * Whether the bundle moves {@link #channel()} forward at consensus: new messages, an acknowledgement past
+         * {@code acked_message_id} that does not wait for a reply, a new trust anchor, a newer endpoint manifest, a
+         * status transition, or, for a {@code PAUSED} channel, any messages at all. Consensus resumes a paused channel
+         * with every bundle it accepts, including one whose messages the channel has all received. A bundle that passes
+         * validation without any of these, such as a copy of the bundle last applied to an active channel, changes
+         * nothing at consensus.
          *
          * @return whether the bundle is aligned with the channel and moves it forward
          */
@@ -250,8 +263,10 @@ public class ClprBundlePrevalidator {
                 return advancesTrustAnchor(content) || aligned.shouldUpdateManifest();
             }
             return !aligned.newMessages().isEmpty()
-                    || metadata.receivedMessageId() > channel.ackedMessageId()
-                    || aligned.hasStateProgress();
+                    || (metadata.receivedMessageId() > channel.ackedMessageId() && !ackWaitsForReply)
+                    || aligned.hasStateProgress()
+                    || (channel.status() == ClprChannelStatus.PAUSED
+                            && !content.messages().isEmpty());
         }
 
         private boolean advancesTrustAnchor(@NonNull final ClprBundleContent content) {

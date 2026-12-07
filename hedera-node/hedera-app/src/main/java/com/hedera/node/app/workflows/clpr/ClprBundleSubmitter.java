@@ -20,6 +20,7 @@ import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
 import com.hedera.hapi.node.state.clpr.ClprSyncPayload;
 import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.node.app.info.CurrentPlatformStatus;
+import com.hedera.node.app.service.clpr.impl.ClprBundleValidator;
 import com.hedera.node.app.spi.AppContext;
 import com.hedera.node.app.spi.workflows.PreCheckException;
 import com.hedera.node.app.workflows.clpr.ClprBundlePrevalidator.Prevalidation;
@@ -36,6 +37,7 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
@@ -78,10 +80,12 @@ import org.hiero.consensus.model.status.PlatformStatus;
  *   predecessor lands first, and its sender resends it from this node's next {@code received_message_id}.</li>
  *   <li>For {@code clpr.bundleSubmissionInFlightWindow} after a submission, a bundle for the same channel is
  *   submitted only if it goes beyond that submission. The hold ends sooner once this node's committed state shows the
- *   submission landed: its messages and acknowledgement reached, and any trust anchor, manifest or status update it
- *   carried applied.</li>
+ *   submission landed: its messages and acknowledgement reached, and every trust anchor, manifest or status change it
+ *   carried applied. A submission whose gossip fails holds nothing back; the latest earlier one still in flight
+ *   holds instead.</li>
  *   <li>Nothing is submitted while the platform is {@code FREEZING}. Gossip stays available then, for the node
- *   transactions a freeze depends on; a bundle is not one of them.</li>
+ *   transactions a freeze depends on; a bundle is not one of them. The status is checked again after verification,
+ *   since a freeze can begin meanwhile.</li>
  * </ol>
  */
 @Singleton
@@ -97,6 +101,10 @@ public class ClprBundleSubmitter {
     /** Most digests remembered, and most channels with a submission in flight; the least recent are dropped. */
     @VisibleForTesting
     static final int MAX_TRACKED = 1024;
+
+    /** Most submissions in flight kept for one channel; the oldest is forgotten first, which only ends its hold. */
+    @VisibleForTesting
+    static final int MAX_IN_FLIGHT_PER_CHANNEL = 16;
 
     /** Rejections that a later state, configuration or budget could turn into acceptance of the same bytes. */
     private static final Set<ResponseCodeEnum> RETRYABLE =
@@ -126,8 +134,8 @@ public class ClprBundleSubmitter {
     /** Digests of bundles verified recently or being verified now, with their outcomes; guarded by itself. */
     private final LinkedHashMap<Bytes, Recent> recentDigests = boundedMap();
 
-    /** The submission in flight for each channel; guarded by itself. */
-    private final LinkedHashMap<Bytes, InFlight> inFlight = boundedMap();
+    /** The submissions in flight for each channel, oldest first; guarded by the map. */
+    private final LinkedHashMap<Bytes, ArrayDeque<InFlight>> inFlight = boundedMap();
 
     private final Counter submissions;
     private final Map<Skip, Counter> skips = new EnumMap<>(Skip.class);
@@ -268,16 +276,21 @@ public class ClprBundleSubmitter {
             skip(Skip.NOT_ADVANCING, payload);
             return new Outcome(true, true);
         }
-        final var reservation =
+        if (platformStatus.get() == PlatformStatus.FREEZING) {
+            // A freeze can begin while the bundle is verified. Not repeatable, like any state-dependent skip.
+            skip(Skip.FREEZING, payload);
+            return new Outcome(true, false);
+        }
+        final var submission =
                 reserveInFlight(payload.channelId(), Progress.of(result), result.channel(), now, clprConfig);
-        if (reservation == null) {
+        if (submission == null) {
             // Not repeatable: if the submission in flight fails, the same bytes may be needed.
             skip(Skip.IN_FLIGHT, payload);
             return new Outcome(true, false);
         }
         final var submitted = gossip(payload, configuration, clprConfig);
         if (!submitted) {
-            cancelInFlight(payload.channelId(), reservation);
+            cancelInFlight(payload.channelId(), submission);
         }
         return new Outcome(submitted, submitted);
     }
@@ -413,45 +426,45 @@ public class ClprBundleSubmitter {
     }
 
     /**
-     * Records a submission of {@code progress} for {@code channelId}, unless a submission is in flight for the channel
-     * that this does not go beyond. A submission is no longer in flight once its window passes, or once
-     * {@code channel}, this node's committed view of the channel, shows that it landed.
+     * Records a submission of {@code progress} for {@code channelId}, unless it does not go beyond the latest
+     * submission in flight for the channel. A submission is no longer in flight once its window passes, once its gossip
+     * fails, or once {@code channel}, this node's committed view of the channel, shows that it landed.
      *
-     * @return the reservation, or {@code null} if the bundle should wait
+     * @return the submission now in flight, or {@code null} if the bundle should wait
      */
     @Nullable
-    private Reservation reserveInFlight(
+    private InFlight reserveInFlight(
             @NonNull final Bytes channelId,
             @NonNull final Progress progress,
             @NonNull final ClprChannel channel,
             @NonNull final Instant now,
             @NonNull final ClprConfig clprConfig) {
         synchronized (inFlight) {
-            final var current = inFlight.get(channelId);
-            final var live = current != null
-                            && now.isBefore(current.until())
-                            && !current.progress().landedIn(channel)
-                    ? current
-                    : null;
-            if (live != null && !progress.goesBeyond(live.progress())) {
+            final var held = inFlight.computeIfAbsent(channelId, ignored -> new ArrayDeque<>());
+            held.removeIf(f -> !now.isBefore(f.until()) || f.progress().landedIn(channel));
+            final var latest = held.peekLast();
+            if (latest != null && !progress.goesBeyond(latest.progress())) {
                 return null;
             }
+            if (held.size() == MAX_IN_FLIGHT_PER_CHANNEL) {
+                held.removeFirst();
+            }
             final var mine = new InFlight(progress, now.plus(clprConfig.bundleSubmissionInFlightWindow()));
-            inFlight.put(channelId, mine);
-            return new Reservation(mine, live);
+            held.addLast(mine);
+            return mine;
         }
     }
 
-    /** Withdraws a reservation whose submission failed, restoring the one it replaced. */
-    private void cancelInFlight(@NonNull final Bytes channelId, @NonNull final Reservation reservation) {
+    /**
+     * Forgets a submission whose gossip failed, even if a later one went beyond it, so it holds nothing back; the
+     * latest submission left in flight for the channel holds instead.
+     */
+    private void cancelInFlight(@NonNull final Bytes channelId, @NonNull final InFlight submission) {
         synchronized (inFlight) {
-            // A later reservation may have replaced this one; it stays.
-            if (inFlight.get(channelId) == reservation.mine()) {
-                if (reservation.replaced() == null) {
-                    inFlight.remove(channelId);
-                } else {
-                    inFlight.put(channelId, reservation.replaced());
-                }
+            final var held = inFlight.get(channelId);
+            // By identity: two submissions can carry equal progress and windows.
+            if (held != null && held.removeIf(f -> f == submission) && held.isEmpty()) {
+                inFlight.remove(channelId);
             }
         }
     }
@@ -491,10 +504,16 @@ public class ClprBundleSubmitter {
 
     /**
      * Where a submitted bundle would bring its channel: through which message it delivers, through which of this
-     * ledger's messages it acknowledges, and whether it also carries a trust anchor, manifest or status update. For such
-     * an update it also keeps what committed state will show once the update applies: the new trust anchor's id, the
-     * new manifest's version, or the status a transition starts from; {@code null}, or {@code 0} for the manifest
-     * version, where the bundle carries no such update.
+     * ledger's messages it acknowledges, and which other changes it makes. Each change is kept on its own, as what
+     * committed state will show once it applies, so a submission lands only once all of them have.
+     *
+     * @param receivedThrough the last message the bundle delivers
+     * @param ackedThrough the last of this ledger's messages the bundle acknowledges
+     * @param stateProgress whether the bundle changes the channel other than through message ids
+     * @param trustAnchorId the id of the trust anchor the bundle installs, or {@code null}
+     * @param manifestVersion the version of the endpoint manifest the bundle installs, or {@code 0}
+     * @param resumes whether the bundle resumes a {@code PAUSED} channel, as every bundle consensus accepts for one does
+     * @param closesFrom the status a closing transition the bundle makes starts from, or {@code null}
      */
     @VisibleForTesting
     record Progress(
@@ -503,7 +522,8 @@ public class ClprBundleSubmitter {
             boolean stateProgress,
             @Nullable Bytes trustAnchorId,
             long manifestVersion,
-            @Nullable ClprChannelStatus statusBefore) {
+            boolean resumes,
+            @Nullable ClprChannelStatus closesFrom) {
         @NonNull
         static Progress of(@NonNull final Prevalidation result) {
             final var aligned = requireNonNull(result.aligned());
@@ -524,19 +544,21 @@ public class ClprBundleSubmitter {
                         true,
                         trustAnchorId,
                         manifestVersion,
+                        false,
                         null);
             }
-            final boolean stateProgress = aligned.hasStateProgress();
-            // State progress that is neither a trust anchor nor a manifest is a status transition.
-            final var statusBefore =
-                    stateProgress && trustAnchorId == null && manifestVersion == 0L ? channel.status() : null;
+            final var status = channel.status();
+            final boolean resumes = status == ClprChannelStatus.PAUSED;
+            final var closesFrom =
+                    ClprBundleValidator.isStateTransitionProgress(metadata.status(), status) ? status : null;
             return new Progress(
                     metadata.nextMessageId() - 1,
                     metadata.receivedMessageId(),
-                    stateProgress,
+                    aligned.hasStateProgress() || resumes,
                     trustAnchorId,
                     manifestVersion,
-                    statusBefore);
+                    resumes,
+                    closesFrom);
         }
 
         /** Whether a submission of this progress would add something to one of {@code other}. */
@@ -548,25 +570,24 @@ public class ClprBundleSubmitter {
 
         /**
          * Whether {@code channel}, read from committed state, shows everything a submission of this progress applies:
-         * its messages and acknowledgement, and any trust anchor, manifest or status update it carries. If so, the
+         * its messages and acknowledgement, and every trust anchor, manifest or status change it carries. If so, the
          * submission has landed, or other submissions applied the same, and it need not hold anything back. A read
          * older than the submission's own cannot show this unless a trust anchor or manifest went back to an earlier
-         * value, since message ids only grow and a channel never leaves the closing statuses.
+         * value, or the read predates the pause a resuming submission ends, since message ids only grow and a channel
+         * never leaves the closing statuses.
          */
         boolean landedIn(@NonNull final ClprChannel channel) {
             if (channel.receivedMessageId() < receivedThrough || channel.ackedMessageId() < ackedThrough) {
                 return false;
             }
-            if (!stateProgress) {
-                return true;
-            }
-            if (trustAnchorId == null && manifestVersion == 0L && statusBefore == null) {
-                // Committed state would not show this update.
+            if (stateProgress && trustAnchorId == null && manifestVersion == 0L && !resumes && closesFrom == null) {
+                // Committed state would not show this change.
                 return false;
             }
             return (trustAnchorId == null || trustAnchorId.equals(channel.trustAnchorId()))
                     && (manifestVersion == 0L || channel.endpointManifestVersion() >= manifestVersion)
-                    && (statusBefore == null || closedPast(statusBefore, channel.status()));
+                    && (!resumes || channel.status() != ClprChannelStatus.PAUSED)
+                    && (closesFrom == null || closedPast(closesFrom, channel.status()));
         }
 
         /** Whether {@code status} is a closing status that comes after {@code before}. */
@@ -580,10 +601,6 @@ public class ClprBundleSubmitter {
     /** A submission in flight, and until when it holds back submissions for its channel that do not go beyond it. */
     private record InFlight(
             @NonNull Progress progress, @NonNull Instant until) {}
-
-    /** A new submission in flight, and the live one it replaced, if any. */
-    private record Reservation(
-            @NonNull InFlight mine, @Nullable InFlight replaced) {}
 
     /** A digest being verified or verified recently, until when the same bytes get {@code outcome} again. */
     private record Recent(@NonNull Instant until, boolean outcome) {}

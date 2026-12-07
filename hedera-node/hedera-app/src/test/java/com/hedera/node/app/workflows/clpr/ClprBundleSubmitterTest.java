@@ -38,6 +38,9 @@ import java.time.InstantSource;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
@@ -392,6 +395,67 @@ class ClprBundleSubmitterTest {
     }
 
     @Test
+    void aSubmissionWhoseGossipFailedHoldsNothingBackWhenALaterOneFailsToo() throws Exception {
+        final var first = payload(Bytes.wrap(new byte[] {1}));
+        final var beyondFirst = payload(Bytes.wrap(new byte[] {2}));
+        final var sameAsFirst = payload(Bytes.wrap(new byte[] {3}));
+        when(prevalidator.validate(eq(first), any(), any())).thenReturn(delivering(3));
+        when(prevalidator.validate(eq(beyondFirst), any(), any())).thenReturn(delivering(5));
+        when(prevalidator.validate(eq(sameAsFirst), any(), any())).thenReturn(delivering(3));
+        // The first gossip fails while the second, which went beyond it, is being gossiped; then the second one fails.
+        final var firstInGossip = new CountDownLatch(1);
+        final var secondInGossip = new CountDownLatch(1);
+        final var firstFailed = new CountDownLatch(1);
+        doAnswer(ignored -> {
+                    firstInGossip.countDown();
+                    assertThat(secondInGossip.await(10, TimeUnit.SECONDS)).isTrue();
+                    throw new IllegalStateException("Platform not active");
+                })
+                .doAnswer(ignored -> {
+                    secondInGossip.countDown();
+                    assertThat(firstFailed.await(10, TimeUnit.SECONDS)).isTrue();
+                    throw new IllegalStateException("Platform not active");
+                })
+                .doNothing()
+                .when(gossip)
+                .submit(any());
+        final var executor = Executors.newFixedThreadPool(2);
+        try {
+            final var firstResult = executor.submit(() -> subject.submitBundle(first));
+            assertThat(firstInGossip.await(10, TimeUnit.SECONDS)).isTrue();
+            final var secondResult = executor.submit(() -> subject.submitBundle(beyondFirst));
+            assertThat(firstResult.get(10, TimeUnit.SECONDS)).isFalse();
+            firstFailed.countDown();
+            assertThat(secondResult.get(10, TimeUnit.SECONDS)).isFalse();
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assertThat(subject.submitBundle(sameAsFirst)).isTrue();
+
+        verify(gossip, times(3)).submit(any());
+    }
+
+    @Test
+    void forgetsTheOldestSubmissionsInFlightBeyondTheLimitForAChannel() throws PreCheckException {
+        // The first submission holds back its channel for an hour, every later one for the usual window.
+        when(clprConfig.bundleSubmissionInFlightWindow()).thenReturn(Duration.ofHours(1), IN_FLIGHT_WINDOW);
+        for (int i = 1; i <= ClprBundleSubmitter.MAX_IN_FLIGHT_PER_CHANNEL + 1; i++) {
+            final var beyondPrevious = payload(Bytes.wrap(new byte[] {(byte) i}));
+            when(prevalidator.validate(eq(beyondPrevious), any(), any())).thenReturn(delivering(i));
+            assertThat(subject.submitBundle(beyondPrevious)).isTrue();
+        }
+        final var sameAsFirst = payload(Bytes.wrap(new byte[] {0}));
+        when(prevalidator.validate(eq(sameAsFirst), any(), any())).thenReturn(delivering(1));
+
+        // Only the first submission would still hold, but the limit made room by forgetting it.
+        clock.set(clock.get().plus(IN_FLIGHT_WINDOW));
+        assertThat(subject.submitBundle(sameAsFirst)).isTrue();
+
+        verify(gossip, times(ClprBundleSubmitter.MAX_IN_FLIGHT_PER_CHANNEL + 2)).submit(any());
+    }
+
+    @Test
     void keepsHoldingBackUntilCommittedStateReachesTheSubmissionInFlight() throws PreCheckException {
         final var first = payload(Bytes.wrap(new byte[] {1}));
         final var copy = payload(Bytes.wrap(new byte[] {2}));
@@ -434,8 +498,25 @@ class ClprBundleSubmitterTest {
     }
 
     @Test
+    void holdsBackBundlesForAPausedChannelUntilItResumes() throws PreCheckException {
+        assertNextUpdateWaitsOnlyUntilThePreviousLands(
+                allReceived(ClprChannelStatus.PAUSED, ClprChannelStatus.ACTIVE),
+                allReceived(ClprChannelStatus.PAUSED, ClprChannelStatus.CLOSING),
+                allReceived(ClprChannelStatus.ACTIVE, ClprChannelStatus.CLOSING));
+    }
+
+    @Test
+    void waitsForTheStatusTransitionOfASubmissionThatAlsoUpdatesTheManifest() throws PreCheckException {
+        assertNextUpdateWaitsOnlyUntilThePreviousLands(
+                updatingManifestWhileClosing(ClprChannelStatus.ACTIVE, 1, 2),
+                // A manual recovery installed the first one's manifest, but the channel is still active.
+                updatingManifestWhileClosing(ClprChannelStatus.ACTIVE, 2, 3),
+                updatingManifestWhileClosing(ClprChannelStatus.CLOSING, 2, 3));
+    }
+
+    @Test
     void stateProgressThatCommittedStateCannotShowNeverCountsAsLanded() {
-        final var progress = new ClprBundleSubmitter.Progress(0L, 0L, true, null, 0L, null);
+        final var progress = new ClprBundleSubmitter.Progress(0L, 0L, true, null, 0L, false, null);
 
         assertThat(progress.landedIn(CHANNEL)).isFalse();
     }
@@ -457,6 +538,22 @@ class ClprBundleSubmitterTest {
         assertThat(subject.submitBundle(payload(BUNDLE_PAYLOAD))).isTrue();
 
         verify(prevalidator, never()).validate(any(), any(), any());
+        verify(gossip, never()).submit(any());
+        verify(counter("bundleSubmissionsSkipped_freezing")).increment();
+    }
+
+    @Test
+    void submitsNothingIfAFreezeBeginsDuringVerification() throws PreCheckException {
+        final var status = new AtomicReference<>(PlatformStatus.ACTIVE);
+        when(platformStatus.get()).thenAnswer(ignored -> status.get());
+        when(prevalidator.validate(any(), any(), any())).thenAnswer(ignored -> {
+            status.set(PlatformStatus.FREEZING);
+            return delivering(1);
+        });
+
+        // Not the sender's fault, so the exchange still counts as a success.
+        assertThat(subject.submitBundle(payload(BUNDLE_PAYLOAD))).isTrue();
+
         verify(gossip, never()).submit(any());
         verify(counter("bundleSubmissionsSkipped_freezing")).increment();
     }
@@ -578,6 +675,47 @@ class ClprBundleSubmitterTest {
                         .build())
                 .build();
         return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, true, false));
+    }
+
+    /**
+     * A bundle from a peer at {@code peerStatus} whose one message a channel at {@code current} has received; consensus
+     * accepts it, and resumes the channel if it is paused.
+     */
+    private static Prevalidation allReceived(final ClprChannelStatus current, final ClprChannelStatus peerStatus) {
+        final var channel =
+                CHANNEL.copyBuilder().status(current).receivedMessageId(1L).build();
+        final var content = ClprBundleContent.newBuilder()
+                .messages(List.of(ClprMessagePayload.DEFAULT))
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(2L)
+                        .receivedMessageId(0L)
+                        .status(peerStatus)
+                        .build())
+                .build();
+        final boolean closing = peerStatus == ClprChannelStatus.CLOSING;
+        return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, closing, false));
+    }
+
+    /**
+     * A bundle with no new messages from a closing peer that also installs manifest {@code version}, on a channel at
+     * {@code current} and manifest {@code currentVersion}.
+     */
+    private static Prevalidation updatingManifestWhileClosing(
+            final ClprChannelStatus current, final long currentVersion, final long version) {
+        final var channel = CHANNEL.copyBuilder()
+                .status(current)
+                .endpointManifestVersion(currentVersion)
+                .build();
+        final var content = ClprBundleContent.newBuilder()
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(1L)
+                        .receivedMessageId(0L)
+                        .status(ClprChannelStatus.CLOSING)
+                        .build())
+                .newEndpointManifest(
+                        ClprEndpointManifest.newBuilder().version(version).build())
+                .build();
+        return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, true, true));
     }
 
     private static ClprBundleContent.Builder noNewMessages() {

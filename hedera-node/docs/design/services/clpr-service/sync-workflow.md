@@ -148,7 +148,10 @@ Node-local limits on the work callers of this node's `sync` RPC can start, creat
 and assume no proxy sits in front of the node.
 
 - **Streams.** At most `clpr.inboundSyncMaxStreams` admitted streams, and `clpr.inboundSyncMaxStreamsPerSource` per
-  source. Zero `clpr.inboundSyncMaxStreams` turns inbound sync off; outbound syncs still move bundles both ways.
+  source. Zero `clpr.inboundSyncMaxStreams` turns inbound sync off. A peer's bundles then reach this node only on
+  syncs this node starts, and it starts one for a channel only while it has messages queued for the peer, is closing
+  the channel, or has a manifest version the peer has not seen. If every endpoint a peer can reach has inbound sync
+  off, messages from that peer wait until one of those holds.
 - **Verification.** Each local verifier call for an inbound bundle is charged before it runs:
   `clpr.inboundVerificationsPerSecond` node-wide, `...PerChannel` and `...PerSource`. A call is counted, not metered
   by gas, because the EVM reports most of the gas limit as used whatever the call costs. An exhausted budget skips
@@ -170,11 +173,14 @@ its channel forward:
 
 - The same bytes get the same answer for a minute without being verified again, unless a later state could change it.
 - The bundle must be aligned with this node's view of its channel and advance it. A bundle ahead of that view, or one
-  that repeats the last applied bundle, is skipped.
+  that repeats the last applied bundle to an active channel, is skipped. So is an acknowledgement without new messages
+  when the next message to acknowledge is a DATA message, which consensus acknowledges only with its reply. On a
+  `PAUSED` channel, any bundle with messages advances it, since consensus resumes the channel.
 - For `clpr.bundleSubmissionInFlightWindow` after a submission, a bundle for the same channel is submitted only if it
   goes beyond that submission. The hold ends sooner once committed state shows the submission landed: its messages and
-  acknowledgement reached, and any trust anchor, manifest or status update it carried applied.
-- Nothing is submitted while the platform is `FREEZING`.
+  acknowledgement reached, and every trust anchor, manifest or status change it carried applied. A submission whose
+  gossip fails holds nothing back.
+- Nothing is submitted while the platform is `FREEZING`; the status is checked before and after verification.
 
 Key Hiero choices:
 - **No `SignatureMap`.** The platform event-level signature is the endpoint's signature

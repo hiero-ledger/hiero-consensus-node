@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hedera.hapi.node.state.clpr.ClprBundleContent;
 import com.hedera.hapi.node.state.clpr.ClprChannel;
+import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
 import com.hedera.hapi.node.state.clpr.ClprMessage;
 import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
@@ -33,6 +34,29 @@ class ClprBundlePrevalidationTest {
     @Test
     void anAcknowledgementPastTheAckedIdAdvances() {
         assertThat(withMetadata(List.of(), 3, false).advancesChannel()).isTrue();
+    }
+
+    @Test
+    void anAcknowledgementThatWaitsForAReplyDoesNotAdvance() {
+        final var pureAck = withMetadata(List.of(), 3, false);
+
+        assertThat(new ClprBundlePrevalidator.Prevalidation(AT_FIVE, pureAck.aligned(), true).advancesChannel())
+                .isFalse();
+    }
+
+    @Test
+    void messagesTheChannelHasAllReceivedAdvanceOnlyAPausedChannel() {
+        // Consensus accepts such a bundle, and resumes a paused channel with every bundle it accepts.
+        assertThat(allReceived(AT_FIVE.copyBuilder()
+                                .status(ClprChannelStatus.PAUSED)
+                                .build())
+                        .advancesChannel())
+                .isTrue();
+        assertThat(allReceived(AT_FIVE.copyBuilder()
+                                .status(ClprChannelStatus.ACTIVE)
+                                .build())
+                        .advancesChannel())
+                .isFalse();
     }
 
     @Test
@@ -86,6 +110,18 @@ class ClprBundlePrevalidationTest {
                 .build();
         return new ClprBundlePrevalidator.Prevalidation(
                 AT_FIVE, new ValidatedBundle(content, newMessages, ZERO_HASH, stateProgress, false));
+    }
+
+    /** A bundle whose one message {@code channel} has received, and whose acknowledgement it has applied. */
+    private static ClprBundlePrevalidator.Prevalidation allReceived(final ClprChannel channel) {
+        final var content = ClprBundleContent.newBuilder()
+                .messages(List.of(dataPayload()))
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(channel.receivedMessageId() + 1)
+                        .receivedMessageId(channel.ackedMessageId()))
+                .build();
+        return new ClprBundlePrevalidator.Prevalidation(
+                channel, new ValidatedBundle(content, List.of(), ZERO_HASH, false, false));
     }
 
     private static ClprBundlePrevalidator.Prevalidation withoutMetadata(

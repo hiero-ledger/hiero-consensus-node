@@ -82,7 +82,9 @@ public record ClprConfig(
         // --- Inbound sync limits (node-local) ---
         // Bound the work that callers of this node's sync RPC can start; the node's own outbound syncs are not
         // charged. A source is the caller's IPv4 address or IPv6 /64; per-source limits skip loopback callers.
-        // inboundSyncMaxStreams = 0 turns inbound sync off, and outbound syncs still carry bundles both ways.
+        // inboundSyncMaxStreams = 0 turns inbound sync off. Peers' bundles then arrive only on syncs this node starts,
+        // which it does only while it has something to send, so if every endpoint a peer can reach has inbound sync
+        // off, that peer's messages wait until then.
         // syncTimeoutSeconds also caps how long an inbound stream may stay open.
         @ConfigProperty(defaultValue = "32") @Min(0) int inboundSyncMaxStreams,
         @ConfigProperty(defaultValue = "4") @Min(0) int inboundSyncMaxStreamsPerSource,

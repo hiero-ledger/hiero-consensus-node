@@ -545,6 +545,44 @@ class ClprBundlePrevalidatorTest {
     }
 
     @Test
+    void anAcknowledgementWithoutNewMessagesWaitsForTheReplyToTheNextDataMessage() throws PreCheckException {
+        givenLocalReturn(acknowledgingThrough(2));
+        when(queue.get(new ClprMessageKey(CHANNEL_ID, 1)))
+                .thenReturn(ClprMessageValue.newBuilder().payload(dataPayload()).build());
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.ackWaitsForReply()).isTrue();
+        assertThat(result.advancesChannel()).isFalse();
+    }
+
+    @Test
+    void anAcknowledgementWithoutNewMessagesPassesAReplyMessage() throws PreCheckException {
+        givenLocalReturn(acknowledgingThrough(2));
+        final var oneWay = ClprMessagePayload.newBuilder()
+                .messageReply(ClprMessageReply.DEFAULT)
+                .build();
+        when(queue.get(new ClprMessageKey(CHANNEL_ID, 1)))
+                .thenReturn(ClprMessageValue.newBuilder().payload(oneWay).build());
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.ackWaitsForReply()).isFalse();
+        assertThat(result.advancesChannel()).isTrue();
+    }
+
+    @Test
+    void aMessageMissingFromTheQueueLeavesTheAcknowledgementToConsensus() throws PreCheckException {
+        givenLocalReturn(acknowledgingThrough(2));
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        verify(queue).get(new ClprMessageKey(CHANNEL_ID, 1));
+        assertThat(result.ackWaitsForReply()).isFalse();
+        assertThat(result.advancesChannel()).isTrue();
+    }
+
+    @Test
     void reportsABundleAheadOfTheChannelWithoutCheckingCapacity() throws PreCheckException {
         givenLocalReturn(bundle(List.of(dataPayload())));
         doReturn(null).when(validator).prevalidate(any(), any(), any());
@@ -619,6 +657,14 @@ class ClprBundlePrevalidatorTest {
                         .sentRunningHash(hash)
                         .status(ClprChannelStatus.ACTIVE)
                         .endpointManifestVersion(9))
+                .build();
+    }
+
+    /** A bundle without messages that acknowledges this ledger's messages through {@code messageId}. */
+    private static ClprBundleContent acknowledgingThrough(final long messageId) {
+        final var content = bundle(List.of());
+        return content.copyBuilder()
+                .metadata(content.metadataOrThrow().copyBuilder().receivedMessageId(messageId))
                 .build();
     }
 

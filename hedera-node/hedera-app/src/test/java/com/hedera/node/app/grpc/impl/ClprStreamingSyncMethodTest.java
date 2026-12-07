@@ -26,13 +26,16 @@ import io.grpc.Attributes;
 import io.grpc.Metadata;
 import io.grpc.ServerCall;
 import io.grpc.Status;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
@@ -280,6 +283,35 @@ class ClprStreamingSyncMethodTest {
         verify(call).close(argThat(status -> status.getCode() == Status.Code.RESOURCE_EXHAUSTED), any());
         verifyNoInteractions(workflow);
         verify(call, never()).request(1);
+    }
+
+    @Test
+    @DisplayName("the timer keeps its thread while a deadline is pending, then lets it go, and starts one for the next")
+    void timerKeepsNoThreadWhileIdle() throws InterruptedException {
+        final var keepAlive = Duration.ofMillis(10);
+        final var timer = ClprStreamingSyncMethod.newTimer(keepAlive);
+        try {
+            final var deadline = timer.schedule(() -> {}, 1, TimeUnit.HOURS);
+            Thread.sleep(keepAlive.multipliedBy(10));
+            assertThat(timer.getPoolSize()).isEqualTo(1);
+
+            deadline.cancel(false);
+            awaitNoThreads(timer);
+
+            final var nextDeadline = new CountDownLatch(1);
+            timer.schedule(nextDeadline::countDown, 0, TimeUnit.MILLISECONDS);
+            assertThat(nextDeadline.await(10, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    private static void awaitNoThreads(final ScheduledThreadPoolExecutor timer) throws InterruptedException {
+        final long giveUpAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (timer.getPoolSize() > 0 && System.nanoTime() < giveUpAt) {
+            Thread.sleep(5);
+        }
+        assertThat(timer.getPoolSize()).isZero();
     }
 
     private void withConfig(final String key, final String value) {

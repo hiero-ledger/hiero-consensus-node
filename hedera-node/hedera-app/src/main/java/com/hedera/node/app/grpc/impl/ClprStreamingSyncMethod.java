@@ -70,6 +70,9 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
     private static final Marker CLPR = MarkerManager.getMarker("CLPR");
     private static final Duration SUMMARY_PERIOD = Duration.ofMinutes(1);
 
+    /** How long a worker or timer thread with nothing to do waits for work before it exits. */
+    private static final Duration IDLE_THREAD_KEEP_ALIVE = Duration.ofMinutes(1);
+
     /** Worker threads shared by every inbound stream; they bound the CPU that inbound sync work can use at once. */
     @VisibleForTesting
     static final int WORKER_THREADS = 2;
@@ -101,7 +104,7 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
             @NonNull final ClprSyncWorkflow workflow,
             @NonNull final ClprInboundSyncLimits limits,
             @NonNull final ConfigProvider configProvider) {
-        this(workflow, limits, configProvider, newWorkerPool(), newTimer());
+        this(workflow, limits, configProvider, newWorkerPool(), newTimer(IDLE_THREAD_KEEP_ALIVE));
     }
 
     @VisibleForTesting
@@ -167,16 +170,21 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
         final var pool = new ThreadPoolExecutor(
                 WORKER_THREADS,
                 WORKER_THREADS,
-                1,
-                TimeUnit.MINUTES,
+                IDLE_THREAD_KEEP_ALIVE.toNanos(),
+                TimeUnit.NANOSECONDS,
                 new LinkedBlockingQueue<>(),
                 Thread.ofPlatform().name("clpr-inbound-sync-", 0).daemon(true).factory());
         pool.allowCoreThreadTimeOut(true);
         return pool;
     }
 
+    /**
+     * The timer behind every stream's deadlines. Like the worker pool, it keeps no thread once no deadline has been
+     * pending for {@code keepAlive}, so a handler whose server has stopped, as after a reconnect, holds no thread.
+     */
+    @VisibleForTesting
     @NonNull
-    private static ScheduledExecutorService newTimer() {
+    static ScheduledThreadPoolExecutor newTimer(@NonNull final Duration keepAlive) {
         final var timer = new ScheduledThreadPoolExecutor(
                 1,
                 Thread.ofPlatform()
@@ -185,6 +193,9 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
                         .factory());
         // Every answered frame cancels an idle deadline, which must not linger in the queue until it would have fired.
         timer.setRemoveOnCancelPolicy(true);
+        // A pending deadline keeps the thread, and the first deadline after an idle spell starts a new one.
+        timer.setKeepAliveTime(keepAlive.toNanos(), TimeUnit.NANOSECONDS);
+        timer.allowCoreThreadTimeOut(true);
         return timer;
     }
 
