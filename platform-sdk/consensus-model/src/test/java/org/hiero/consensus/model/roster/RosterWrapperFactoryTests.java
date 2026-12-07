@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.security.PublicKey;
+import java.util.List;
 import org.hiero.base.crypto.CryptoUtils;
 import org.hiero.base.crypto.Signature;
 import org.hiero.consensus.crypto.PlatformSigner;
@@ -106,13 +107,29 @@ class RosterWrapperFactoryTests {
     }
 
     @Test
-    void equalWeightRosterKeepsNodeOrderAndGivesEveryNodeWeightOne() {
-        final RosterWrapper roster =
-                RosterWrapperFactory.createEqualWeightRosterWrapper(NodeId.of(3), NodeId.of(0), NodeId.of(7));
+    void equalWeightRosterKeepsNodeOrderAndGivesEveryNodeTheGivenWeight() {
+        final RosterWrapper roster = RosterWrapperFactory.createEqualWeightRosterWrapper(
+                Randotron.create(), 10L, NodeId.of(3), NodeId.of(0), NodeId.of(7));
 
         assertThat(roster.nodeIds()).containsExactly(NodeId.of(3), NodeId.of(0), NodeId.of(7));
         assertThat(roster.rosterEntries())
                 .extracting(RosterEntryWrapper::weight)
-                .containsOnly(1L);
+                .containsOnly(10L);
+        assertThat(roster.rosterEntries()).allSatisfy(entry -> {
+            assertThat(entry.toPbj().gossipCaCertificate().length()).isPositive();
+            assertThat(entry.toPbj().gossipEndpoint()).isNotEmpty();
+        });
+    }
+
+    @Test
+    void equalWeightRosterFromListMatchesVarargs() {
+        final List<NodeId> nodeIds = List.of(NodeId.of(2), NodeId.of(5));
+
+        final RosterWrapper fromList =
+                RosterWrapperFactory.createEqualWeightRosterWrapper(Randotron.create(42), 7L, nodeIds);
+        final RosterWrapper fromVarargs = RosterWrapperFactory.createEqualWeightRosterWrapper(
+                Randotron.create(42), 7L, nodeIds.toArray(NodeId[]::new));
+
+        assertThat(fromList).isEqualTo(fromVarargs);
     }
 }

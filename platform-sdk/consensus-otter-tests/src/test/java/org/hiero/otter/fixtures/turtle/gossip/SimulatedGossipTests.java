@@ -132,7 +132,7 @@ class SimulatedGossipTests {
         final SimulatedNetworkConnectivity network = new SimulatedNetworkConnectivity(
                 randotron,
                 time.now(),
-                createEqualWeightRosterWrapper(nodeIds.toArray(NodeId[]::new)),
+                createEqualWeightRosterWrapper(randotron, 1L, nodeIds),
                 gossips,
                 Echoes.SEND,
                 CONFIGURATION);
@@ -205,7 +205,7 @@ class SimulatedGossipTests {
         final SimulatedNetworkConnectivity network = new SimulatedNetworkConnectivity(
                 randotron,
                 time.now(),
-                createEqualWeightRosterWrapper(selfId, peerId),
+                createEqualWeightRosterWrapper(randotron, 1L, selfId, peerId),
                 List.of(self.gossip(), peer.gossip()),
                 Echoes.SEND,
                 CONFIGURATION);
@@ -389,7 +389,7 @@ class SimulatedGossipTests {
         gossipNetwork.connectivity = new SimulatedNetworkConnectivity(
                 Randotron.create(),
                 Instant.EPOCH,
-                createEqualWeightRosterWrapper(nodeId),
+                createEqualWeightRosterWrapper(Randotron.create(), 1L, nodeId),
                 List.of(node.gossip()),
                 Echoes.SEND,
                 CONFIGURATION);

@@ -21,6 +21,7 @@ import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.test.fixtures.event.TestingEventBuilder;
+import org.hiero.consensus.test.fixtures.Randotron;
 import org.hiero.otter.fixtures.internal.network.ConnectionKey;
 import org.hiero.otter.fixtures.network.Topology.ConnectionState;
 import org.hiero.otter.fixtures.network.simulation.RecordingReceiver.PeerEventWindow;
@@ -77,7 +78,7 @@ class SimulatedNetworkConnectivityTest {
         network = new SimulatedNetworkConnectivity(
                 new Random(seed),
                 START,
-                createEqualWeightRosterWrapper(NODE_0, NODE_1, NODE_2),
+                createEqualWeightRosterWrapper(Randotron.create(), 1L, NODE_0, NODE_1, NODE_2),
                 List.of(node0, node1, node2),
                 echoes,
                 CONFIGURATION);
@@ -98,7 +99,7 @@ class SimulatedNetworkConnectivityTest {
             network = new SimulatedNetworkConnectivity(
                     new Random(0),
                     START,
-                    createEqualWeightRosterWrapper(NODE_0, NODE_1, NODE_2),
+                    createEqualWeightRosterWrapper(Randotron.create(), 1L, NODE_0, NODE_1, NODE_2),
                     List.of(node2, node0, node1),
                     Echoes.SEND,
                     CONFIGURATION);
@@ -118,7 +119,7 @@ class SimulatedNetworkConnectivityTest {
             assertThatThrownBy(() -> new SimulatedNetworkConnectivity(
                             new Random(0),
                             START,
-                            createEqualWeightRosterWrapper(NODE_0),
+                            createEqualWeightRosterWrapper(Randotron.create(), 1L, NODE_0),
                             List.of(new RecordingReceiver(NODE_0), new RecordingReceiver(NODE_0)),
                             Echoes.SEND,
                             CONFIGURATION))
@@ -131,7 +132,7 @@ class SimulatedNetworkConnectivityTest {
             assertThatThrownBy(() -> new SimulatedNetworkConnectivity(
                             new Random(0),
                             START,
-                            createEqualWeightRosterWrapper(NODE_0, NODE_1),
+                            createEqualWeightRosterWrapper(Randotron.create(), 1L, NODE_0, NODE_1),
                             List.of(new RecordingReceiver(NODE_0)),
                             Echoes.SEND,
                             CONFIGURATION))
@@ -144,7 +145,7 @@ class SimulatedNetworkConnectivityTest {
             assertThatThrownBy(() -> new SimulatedNetworkConnectivity(
                             new Random(0),
                             START,
-                            createEqualWeightRosterWrapper(NODE_0),
+                            createEqualWeightRosterWrapper(Randotron.create(), 1L, NODE_0),
                             List.of(new RecordingReceiver(NODE_0), new RecordingReceiver(NODE_1)),
                             Echoes.SEND,
                             CONFIGURATION))

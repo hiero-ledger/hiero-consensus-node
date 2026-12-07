@@ -11,7 +11,6 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -201,14 +200,13 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
         }
         this.eventReceivers = roster.nodeIds().stream()
                 .map(nodeId -> {
-                            final EventReceiver receiver = receiversById.get(nodeId);
-                            if (receiver == null) {
-                                throw new IllegalArgumentException(
-                                        "Node " + nodeId + " is in the roster but has no event receiver");
-                            }
-                            return receiver;
-                        }
-                )
+                    final EventReceiver receiver = receiversById.get(nodeId);
+                    if (receiver == null) {
+                        throw new IllegalArgumentException(
+                                "Node " + nodeId + " is in the roster but has no event receiver");
+                    }
+                    return receiver;
+                })
                 .toList();
 
         final int nodeCount = roster.size();

@@ -13,6 +13,7 @@ import org.hiero.consensus.model.event.EventOrigin;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.test.fixtures.event.TestingEventBuilder;
+import org.hiero.consensus.test.fixtures.Randotron;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -20,7 +21,7 @@ import org.junit.jupiter.api.Test;
 class EventDeduplicatorTest {
 
     private final EventDeduplicator deduplicator = new EventDeduplicator(createEqualWeightRosterWrapper(
-            IntStream.range(0, 71).mapToObj(NodeId::of).toArray(NodeId[]::new)));
+            Randotron.create(), 1L, IntStream.range(0, 71).mapToObj(NodeId::of).toList()));
 
     @Test
     @DisplayName("a node submitting the same event again is a duplicate")
