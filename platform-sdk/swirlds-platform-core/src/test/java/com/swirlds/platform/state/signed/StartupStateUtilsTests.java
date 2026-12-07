@@ -53,6 +53,7 @@ import org.hiero.consensus.reconnect.config.ReconnectConfig;
 import org.hiero.consensus.state.config.StateConfig;
 import org.hiero.consensus.state.config.StateConfig_;
 import org.hiero.consensus.state.persistence.SignedStateFilePath;
+import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.SignedState;
 import org.hiero.consensus.state.snapshot.StateToDiskReason;
 import org.hiero.consensus.state.test.fixtures.RandomSignedStateGenerator;
@@ -144,18 +145,20 @@ public class StartupStateUtilsTests {
         final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager = createLifecycleManager();
         final VirtualMapState state = signedState.getState();
         stateLifecycleManager.initWithState(state);
-        // Async snapshot requires all references to the state being written to disk to be released
+        // Leave the signed state as the only holder of the state, so the state is released along with it
         state.release();
 
         final Path savedStateDirectory = signedStateFilePath.getSignedStateDirectory(round);
-        writeSignedStateToDisk(
-                configuration,
-                fileSystemManager,
-                selfId,
-                savedStateDirectory,
-                StateToDiskReason.PERIODIC_SNAPSHOT,
-                signedState.reserve("test"),
-                stateLifecycleManager);
+        try (final ReservedSignedState reservedSignedState = signedState.reserve("test")) {
+            writeSignedStateToDisk(
+                    configuration,
+                    fileSystemManager,
+                    selfId,
+                    savedStateDirectory,
+                    StateToDiskReason.PERIODIC_SNAPSHOT,
+                    reservedSignedState.get(),
+                    stateLifecycleManager);
+        }
 
         if (corrupted) {
             final Path metadataFilePath = savedStateDirectory.resolve("data/state/table_metadata.pbj");
