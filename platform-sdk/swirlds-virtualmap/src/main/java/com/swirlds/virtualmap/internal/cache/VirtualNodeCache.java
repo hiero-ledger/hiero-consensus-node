@@ -427,6 +427,7 @@ public final class VirtualNodeCache {
         purge(dirtyHashChunks, idToDirtyHashChunkIndex);
 
         estimatedSizeInBytes.set(0);
+        estimatedGarbageSizeInBytes.set(0);
 
         dirtyLeaves = null;
         dirtyLeafPaths = null;
@@ -483,8 +484,8 @@ public final class VirtualNodeCache {
             throw new IllegalStateException("Cannot garbage collect, the copy is not the oldest");
         }
 
+        // Set estimated size to zero. It will be updated below
         estimatedSizeInBytes.set(0);
-        estimatedGarbageSizeInBytes.set(0);
 
         // Dirty leaves
         purgeOnGC(keyToDirtyLeafIndex, dirtyLeaves);
@@ -544,6 +545,8 @@ public final class VirtualNodeCache {
             throw new RuntimeException(e);
         }
         estimatedSizeInBytes.addAndGet(dirtyHashChunks.estimatedStorageMemoryOverhead());
+
+        estimatedGarbageSizeInBytes.set(0);
     }
 
     /**
@@ -585,6 +588,9 @@ public final class VirtualNodeCache {
         // Remove this cache from the chain and wire the prev and next caches together.
         // This will allow this cache to be garbage collected.
         wirePrevAndNext();
+
+        estimatedSizeInBytes.set(0);
+        estimatedGarbageSizeInBytes.set(0);
 
         if (logger.isTraceEnabled()) {
             logger.trace(
@@ -1179,6 +1185,7 @@ public final class VirtualNodeCache {
      *
      * @param leaf     The leaf record. This cannot be null.
      * @param mutation The list of mutations for this leaf. This can be null.
+     * @param isDelete Indicates if this mutation is to delete a leaf or not
      * @return The mutation for this leaf.
      */
     private Mutation<Bytes, VirtualLeafBytes> mutate(

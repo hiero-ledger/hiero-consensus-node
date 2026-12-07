@@ -364,7 +364,7 @@ public class VirtualPipeline {
     }
 
     /**
-     * Try to flush a copy. Hash it if necessary.
+     * Flush a copy. The copy must be hashed.
      *
      * @param copy the copy to flush
      */
@@ -372,6 +372,7 @@ public class VirtualPipeline {
         if (copy.isFlushed()) {
             throw new IllegalStateException("copy is already flushed");
         }
+        // The copy is hashed in hashFlushMerge() below before this method is called
         assert copy.isHashed();
         copy.flush();
     }
@@ -389,7 +390,7 @@ public class VirtualPipeline {
     }
 
     /**
-     * Merge a copy. Hash it if necessary. This method will not be called for any copy
+     * Merge a copy. The copy must be hashed. This method will not be called for any copy
      * that does not have a valid merge target (i.e. an immutable one).
      *
      * @param node
@@ -400,6 +401,7 @@ public class VirtualPipeline {
         if (copy.isMerged()) {
             throw new IllegalStateException("copy is already merged");
         }
+        // The copy is hashed in hashFlushMerge() below before this method is called
         assert copy.isHashed();
         final VirtualRoot next = node.getNext().getValue();
         if (!next.isHashed()) {
