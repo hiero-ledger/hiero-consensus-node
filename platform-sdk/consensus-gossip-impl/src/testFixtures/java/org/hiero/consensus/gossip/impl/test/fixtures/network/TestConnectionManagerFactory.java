@@ -45,6 +45,11 @@ public class TestConnectionManagerFactory implements ConnectionManagerFactory {
             }
 
             @Override
+            public void disconnect() {
+                // Nothing to disconnect
+            }
+
+            @Override
             public boolean isOutbound() {
                 return false;
             }
@@ -74,6 +79,11 @@ public class TestConnectionManagerFactory implements ConnectionManagerFactory {
             @Override
             public void newConnection(Connection connection) throws InterruptedException {
                 throw new UnsupportedOperationException("Does not accept connections");
+            }
+
+            @Override
+            public void disconnect() {
+                // Nothing to disconnect
             }
 
             @Override
