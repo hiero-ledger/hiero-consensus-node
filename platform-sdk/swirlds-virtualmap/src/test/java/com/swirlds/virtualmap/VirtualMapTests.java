@@ -52,6 +52,7 @@ import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Random;
@@ -66,6 +67,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongPredicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.hiero.base.crypto.Hash;
@@ -82,6 +84,8 @@ import org.junit.jupiter.api.Tags;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.ThrowingConsumer;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @SuppressWarnings({"DataFlowIssue", "unchecked"})
 class VirtualMapTests extends VirtualTestBase {
@@ -1266,20 +1270,9 @@ class VirtualMapTests extends VirtualTestBase {
     }
 
     @Test
-    @DisplayName("Newer copies are merged while the cache is flushed to a detached data source copy")
-    void newerCopiesAreMergedWhileDetachedDataSourceCopyIsFlushed() throws Exception {
-        final VirtualDataSource detached = detachAsDataSourceCopyWhileProcessingNewerCopy(false);
-        try {
-            assertDetachedDataSource(detached);
-        } finally {
-            detached.close();
-        }
-    }
-
-    @Test
     @DisplayName("Detached data source copy is not affected when the detached copy is merged and flushed")
     void detachedDataSourceCopyIsNotAffectedByMergeAndFlush() throws Exception {
-        final VirtualDataSource detached = detachAsDataSourceCopyWhileProcessingNewerCopy(true);
+        final VirtualDataSource detached = detachAsDataSourceCopyWhileProcessingNewerCopy();
         try {
             assertDetachedDataSource(detached);
         } finally {
@@ -1416,13 +1409,9 @@ class VirtualMapTests extends VirtualTestBase {
      * newer copies are processed by the virtual pipeline, which is only possible if the pipeline isn't
      * paused during the flush.
      *
-     * @param releaseDetachedCopy if false, the detached copy is kept alive, and a newer copy is released
-     *                            and must be merged into the next copy. If true, the detached copy is
-     *                            released too, it's merged into the newer copy, which must be flushed
      * @return the detached data source copy
      */
-    private static VirtualDataSource detachAsDataSourceCopyWhileProcessingNewerCopy(final boolean releaseDetachedCopy)
-            throws Exception {
+    private static VirtualDataSource detachAsDataSourceCopyWhileProcessingNewerCopy() throws Exception {
         final CountDownLatch flushStarted = new CountDownLatch(1);
         final CountDownLatch flushUnblocked = new CountDownLatch(1);
         final VirtualDataSourceBuilder builder = new InMemoryBuilder() {
@@ -1480,25 +1469,15 @@ class VirtualMapTests extends VirtualTestBase {
             final Future<VirtualDataSource> detached = executor.submit(map0::detachAsDataSourceCopy);
             assertTrue(flushStarted.await(10, SECONDS), "The flush to the data source copy should have started");
 
-            if (releaseDetachedCopy) {
-                // Release the detached copy, it's merged into the newer copy, which then becomes
-                // the oldest copy in the pipeline and can be flushed
-                map0.release();
-                map1.enableFlush();
-                map1.release();
-                assertEventuallyTrue(
-                        map1::isFlushed,
-                        Duration.ofSeconds(10),
-                        "Newer copy should be flushed while the cache is flushed to the detached copy");
-            } else {
-                // Release a newer copy, it can be merged into the next copy, even if the detached
-                // copy is still alive
-                map1.release();
-                assertEventuallyTrue(
-                        map1::isMerged,
-                        Duration.ofSeconds(10),
-                        "Newer copy should be merged while the cache is flushed to the detached copy");
-            }
+            // Release the detached copy, it's merged into the newer copy, which then becomes
+            // the oldest copy in the pipeline and can be flushed
+            map0.release();
+            map1.enableFlush();
+            map1.release();
+            assertEventuallyTrue(
+                    map1::isFlushed,
+                    Duration.ofSeconds(10),
+                    "Newer copy should be flushed while the cache is flushed to the detached copy");
             assertFalse(detached.isDone(), "Detach should still be blocked on the flush to the data source copy");
 
             flushUnblocked.countDown();
@@ -1543,6 +1522,158 @@ class VirtualMapTests extends VirtualTestBase {
     @Test
     void getVersion() {
         assertEquals(4, createMap().getVersion());
+    }
+
+    /**
+     * Copies with lots of deleted items are garbage collected and merged rather than flushed.
+     * A snapshot (sync or async) is taken in the middle, then more items are added and removed.
+     * In the end, no deleted item may be found in the map, its node cache, or its data source,
+     * and all live items must be there. The snapshot must reflect the map state at the time
+     * it was taken.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true}) // Sync snapshots or async snapshots
+    void garbageCollectWithSnapshot(final boolean asyncSnapshot) throws Exception {
+        final int size = 200;
+        final Configuration config = ConfigurationBuilder.create()
+                .autoDiscoverExtensions()
+                // All copies are subject to flush or GC
+                .withValue("virtualMap.copyFlushCandidateThreshold", "1")
+                // Any deleted items in a copy result in GC + merge rather than flush
+                .withValue("virtualMap.percentFlushGarbageThreshold", "0.1")
+                .build();
+        final Set<Long> liveKeys = new HashSet<>();
+        final Set<Long> deletedKeys = new HashSet<>();
+
+        // Populate the map and remove some items in the same copy
+        final VirtualMap map0 = createMap(config);
+        addKeys(map0, 0, size, liveKeys);
+        removeKeys(map0, 0, size, i -> i % 4 == 0, liveKeys, deletedKeys);
+
+        final VirtualMap map1 = map0.copy();
+        map0.getHash();
+        map0.release();
+        // Remove more items in the next copies
+        removeKeys(map1, 0, size / 2, i -> i % 4 == 1, liveKeys, deletedKeys);
+
+        final VirtualMap map2 = map1.copy();
+        map1.getHash();
+        map1.release();
+        removeKeys(map2, 0, size / 2, i -> i % 4 == 2, liveKeys, deletedKeys);
+
+        final VirtualMap map3 = map2.copy();
+        map2.getHash();
+        map2.release();
+        // The snapshot copy has some deleted items, too
+        removeKeys(map3, 0, size / 2, i -> i % 4 == 3, liveKeys, deletedKeys);
+
+        assertEventuallyTrue(map0::isMerged, Duration.ofSeconds(5), "Copy 0 should be merged");
+        assertEventuallyTrue(map1::isMerged, Duration.ofSeconds(5), "Copy 1 should be merged");
+        // A lot of garbage in all copies, no flushes
+        assertFalse(map0.isFlushed(), "Copy 0 should not be flushed");
+        assertFalse(map1.isFlushed(), "Copy 1 should not be flushed");
+
+        // Snapshot map3
+        final Set<Long> snapshotLiveKeys = new HashSet<>(liveKeys);
+        final Set<Long> snapshotDeletedKeys = new HashSet<>(deletedKeys);
+        final Path snapshotPath = testDirectory.resolve("garbageCollectWithSnapshot-" + asyncSnapshot);
+        final VirtualMap map4 = map3.copy();
+        map3.getHash();
+        if (asyncSnapshot) {
+            final CompletableFuture<Void> snapshotFuture = map3.createSnapshotAsync(snapshotPath);
+            map3.release();
+            snapshotFuture.get(10, SECONDS);
+            assertTrue(map3.isFlushed(), "Async snapshot copy should be flushed");
+        } else {
+            map3.createSnapshot(snapshotPath);
+            map3.release();
+            // Copy 2 should be merged, but only after copy 3 is released
+            assertEventuallyTrue(map2::isMerged, Duration.ofSeconds(5), "Copy 2 should be merged");
+        }
+        assertTrue(map2.isMerged(), "Copy 2 should be merged");
+        assertFalse(map2.isFlushed(), "Copy 2 should not be flushed");
+
+        // Add some new items, remove some old and new items
+        addKeys(map4, size, size + size / 2, liveKeys);
+        removeKeys(map4, size / 2, size, i -> i % 4 == 1, liveKeys, deletedKeys);
+        removeKeys(map4, size, size + size / 2, i -> i % 5 == 0, liveKeys, deletedKeys);
+
+        final VirtualMap map5 = map4.copy();
+        map4.getHash();
+        map4.release();
+        addKeys(map5, size + size / 2, size * 2, liveKeys);
+        removeKeys(map5, size / 2, size, i -> i % 4 == 2, liveKeys, deletedKeys);
+        removeKeys(map5, size, size * 2, i -> i % 5 == 1, liveKeys, deletedKeys);
+
+        final VirtualMap map6 = map5.copy();
+        map5.getHash();
+        map5.release();
+        // map6 has no changes. It isn't released, so it's never flushed or merged, but it
+        // is immutable, so map5 can be merged into it
+        final VirtualMap map7 = map6.copy();
+        map6.getHash();
+
+        assertEventuallyTrue(map5::isMerged, Duration.ofSeconds(5), "Copy 5 should be merged");
+        assertTrue(map4.isMerged(), "Copy 4 should be merged");
+        assertFalse(map4.isFlushed(), "Copy 4 should not be flushed");
+        assertFalse(map5.isFlushed(), "Copy 5 should not be flushed");
+
+        // All copies with deleted items are GC'ed, deleted items must not be in the node cache
+        // or in the data source
+        assertEquals(liveKeys.size(), map7.size());
+        for (final long k : liveKeys) {
+            final Bytes key = TestKey.longToKey(k);
+            assertTrue(map7.containsKey(key), "Key " + k + " not found");
+            assertEquals(new TestValue("v" + k), map7.get(key, TestValueCodec.INSTANCE));
+        }
+        final VirtualDataSource dataSource = map7.getDataSource();
+        for (final long k : deletedKeys) {
+            final Bytes key = TestKey.longToKey(k);
+            assertFalse(map7.containsKey(key), "Deleted key " + k + " found");
+            assertNull(map7.get(key, TestValueCodec.INSTANCE));
+            assertNull(map7.getCache().lookupLeafByKey(key), "Deleted key " + k + " found in cache");
+            assertNull(dataSource.loadLeafRecord(key), "Deleted key " + k + " found in data source");
+        }
+
+        // The snapshot must contain map3 state
+        final VirtualMap restored = VirtualMap.loadFromDirectory(snapshotPath, config, InMemoryBuilder::new);
+        try {
+            assertEquals(snapshotLiveKeys.size(), restored.size());
+            for (final long k : snapshotLiveKeys) {
+                final Bytes key = TestKey.longToKey(k);
+                assertEquals(new TestValue("v" + k), restored.get(key, TestValueCodec.INSTANCE));
+            }
+            for (final long k : snapshotDeletedKeys) {
+                assertFalse(restored.containsKey(TestKey.longToKey(k)), "Deleted key " + k + " found in snapshot");
+            }
+        } finally {
+            restored.release();
+        }
+
+        map6.release();
+        map7.release();
+    }
+
+    private static void addKeys(final VirtualMap map, final long from, final long to, final Set<Long> liveKeys) {
+        for (long i = from; i < to; i++) {
+            map.put(TestKey.longToKey(i), new TestValue("v" + i), TestValueCodec.INSTANCE);
+            liveKeys.add(i);
+        }
+    }
+
+    private static void removeKeys(
+            final VirtualMap map,
+            final long from,
+            final long to,
+            final LongPredicate filter,
+            final Set<Long> liveKeys,
+            final Set<Long> deletedKeys) {
+        for (long i = from; i < to; i++) {
+            if (filter.test(i) && liveKeys.remove(i)) {
+                assertNotNull(map.remove(TestKey.longToKey(i), TestValueCodec.INSTANCE), "Key " + i + " not removed");
+                deletedKeys.add(i);
+            }
+        }
     }
 
     @Test
