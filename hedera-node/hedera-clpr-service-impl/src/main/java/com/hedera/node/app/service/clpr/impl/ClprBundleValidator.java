@@ -500,9 +500,8 @@ public class ClprBundleValidator {
      * §4.5). Running out of replies is not a violation: the acknowledgement stops just before the first unanswered
      * data slot, whose reply may arrive in a later bundle (spec §5).
      *
-     * <p>A reply left over after that walk must target a one-way slot that is still queued, or a slot in the range this
-     * bundle acknowledges that is no longer queued. Any other leftover reply, such as one naming an unacknowledged
-     * data slot or a slot outside that range that is not queued, is also an ordering violation.
+     * <p>Any reply left over after that walk is an ordering violation. Control messages and replies do not generate
+     * replies, so a reply can only answer the data slot the walk paired it with.
      *
      * <p>A bundle without queue metadata acknowledges nothing new.
      *
@@ -575,21 +574,14 @@ public class ClprBundleValidator {
         validateTruePreCheck(
                 bundle.hasProgressOtherThanAck() || newAckedMessageId > oldAckedMessageId, CLPR_NO_PROGRESS);
 
+        // Control messages and replies generate no reply, so every reply must answer the data slot the walk paired
+        // it with
         for (; replyIndex < messages.size(); replyIndex++) {
             final var payload = messages.get(replyIndex);
-            if (!payload.hasMessageReply()) {
-                continue;
+            if (payload.hasMessageReply()) {
+                return new ReplyValidation.OrderingViolated(
+                        newAckedMessageId + 1, payload.messageReplyOrThrow().messageId());
             }
-            final long replyTargetId = payload.messageReplyOrThrow().messageId();
-            final var target = messageQueueStore.getMessage(channelId, replyTargetId);
-            final var targetPayload = target == null ? null : target.payload();
-            final boolean acknowledgedByThisBundle =
-                    target == null && replyTargetId > oldAckedMessageId && replyTargetId <= newAckedMessageId;
-            if (acknowledgedByThisBundle
-                    || (targetPayload != null && (targetPayload.hasControl() || targetPayload.hasMessageReply()))) {
-                continue;
-            }
-            return new ReplyValidation.OrderingViolated(newAckedMessageId + 1, replyTargetId);
         }
         return selectPrefix(channel, bundle, newAckedMessageId, checkpoints, maxQueueDepth);
     }

@@ -3116,6 +3116,8 @@ class ClprDeepDiveBundleAuditTest {
         // One stack serves both the application savepoint and the fee-headroom checks on its base builder.
         lenient().when(handleContext.savepointStack()).thenReturn(applicationStack);
         lenient().when(applicationStack.getBaseBuilder(StreamBuilder.class)).thenReturn(mock(StreamBuilder.class));
+        // The default consensus.handle.maxClprSubmitBundleFollowingRecords
+        lenient().when(applicationStack.childRecordCapacity()).thenReturn(890);
         lenient().when(handleContext.creatorInfo()).thenReturn(creatorInfo);
         // Default to self-submitted (creatorNodeId == endpointNodeId): the handler skips
         // endpoint-signature verification for self-submitted bundles. Tests that need to
