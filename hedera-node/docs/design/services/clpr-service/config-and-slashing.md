@@ -88,8 +88,8 @@ derived from the network's HIP-26 EVM chain ID, `contracts.chainId`, as `eip155:
 > needs ~0.6M gas, a `verifyConfig` with an endpoint manifest proof ~1.2M, and a `verifyBundle` ~0.6M plus ~60K per
 > message. An Ethereum mainnet-preset `verifyConfig` carries both sync committees' full key sets (2 × 512 keys,
 > ~50 KB), so it needs ~2.1M, and ~2.2M with an endpoint manifest proof. The 8M default also covers a 126 KiB Hiero
-> proof plus ABI arguments and verifier execution. Verifier dispatch rejects a configured limit above
-> `contracts.maxGasPerTransaction`.
+> proof plus ABI arguments and verifier execution. Verifier dispatch rejects a configured limit above the effective
+> gas limit per transaction (see below).
 >
 > At mainnet sizes, the Ethereum endpoint manifest proof also carries one non-signer proof (~419 bytes, ~16K gas) per
 > sync committee member that did not sign its header, so `verifyConfig` grows as participation drops: ~2.4M gas at
@@ -154,8 +154,14 @@ of them is rejected:
   ones: every update sets a new `timestamp`, which queues a `ConfigUpdate` on every Channel.
   It is skipped while CLPR is disabled (and applied at the next upgrade with CLPR enabled),
   and when `LEDGER_CONFIGURATION` does not exist yet (it is then seeded from the same file).
-- `max_gas_per_message` is capped at `contracts.maxGasPerTransaction` in both cases, and the
-  throttles are validated like `CLPR_UPDATE_LEDGER_CONFIGURATION` validates them.
+  Without a valid file, the stored throttles are re-applied the same way, so an upgrade that
+  lowers the effective gas limit also lowers the advertised `max_gas_per_message`.
+- `max_gas_per_message` is capped at the effective gas limit per transaction in both cases, and the
+  throttles are validated like `CLPR_UPDATE_LEDGER_CONFIGURATION` validates them. The effective
+  limit is the most gas the EVM lets one contract call request: `contracts.maxGasPerTransaction`,
+  lowered to `contracts.maxGasPerSec` while `contracts.throttle.throttleByGas` is on. If that limit
+  is zero (the gas throttle admits no contract call), `max_gas_per_message` is not capped, since
+  a zero would fail validation and outlive the corrected gas limit.
 - Local `max_queue_depth`, `max_message_payload_bytes`, `max_sync_bytes` and `max_messages_per_bundle`
   are expand-only. Lowering any one rejects the entire admin transaction with
   `INVALID_CLPR_CONFIGURATION`. Queue depth increases must also fit the positive

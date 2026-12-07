@@ -124,6 +124,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1062,6 +1063,52 @@ class SystemTransactionsTest {
         verify(systemContext, never()).dispatchAdmin(any(Consumer.class));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void postUpgradeWithoutClprLedgerConfigurationFileCapsStoredGasAtEffectiveMaxGasPerTransaction() {
+        given(givenAccountsState().get(CLPR_STAKING_ACCOUNT_ID)).willReturn(Account.DEFAULT);
+
+        // The stored 15M max_gas_per_message exceeds the 8M the gas throttle now lets a contract call request
+        final var systemContext = doPostUpgradeSetupWithMockContext(
+                true,
+                CLPR_LEDGER_CONFIGURATION,
+                "data/config",
+                DISABLED_CLPR_ADMIN_ACCOUNT_NUM,
+                builder -> builder.withValue("contracts.throttle.throttleByGas", true)
+                        .withValue("contracts.maxGasPerSec", 8_000_000L));
+
+        final ArgumentCaptor<Consumer<TransactionBody.Builder>> spec = ArgumentCaptor.forClass(Consumer.class);
+        verify(systemContext).dispatchAdmin(spec.capture());
+        final var builder = TransactionBody.newBuilder();
+        spec.getValue().accept(builder);
+        final var update =
+                builder.build().clprUpdateLedgerConfigurationOrThrow().configurationOrThrow();
+        assertEquals(
+                ClprLedgerConfiguration.newBuilder()
+                        .throttles(CLPR_THROTTLES
+                                .copyBuilder()
+                                .maxGasPerMessage(8_000_000L)
+                                .build())
+                        .build(),
+                update);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void postUpgradeWithoutClprLedgerConfigurationFileKeepsStoredGasWhenEffectiveMaxGasPerTransactionIsZero() {
+        given(givenAccountsState().get(CLPR_STAKING_ACCOUNT_ID)).willReturn(Account.DEFAULT);
+
+        final var systemContext = doPostUpgradeSetupWithMockContext(
+                true,
+                CLPR_LEDGER_CONFIGURATION,
+                "data/config",
+                DISABLED_CLPR_ADMIN_ACCOUNT_NUM,
+                builder -> builder.withValue("contracts.throttle.throttleByGas", true)
+                        .withValue("contracts.maxGasPerSec", 0L));
+
+        verify(systemContext, never()).dispatchAdmin(any(Consumer.class));
+    }
+
     private static void writeClprLedgerConfigurationFile(@NonNull final Path dir, final int maxMessagesPerBundle)
             throws IOException {
         Files.writeString(
@@ -1440,18 +1487,29 @@ class SystemTransactionsTest {
                 clprEnabled, ledgerConfiguration, upgradeSysFilesLoc, DISABLED_CLPR_ADMIN_ACCOUNT_NUM);
     }
 
-    @SuppressWarnings("unchecked")
     private SystemContext doPostUpgradeSetupWithMockContext(
             final boolean clprEnabled,
             @Nullable final ClprLedgerConfiguration ledgerConfiguration,
             @NonNull final String upgradeSysFilesLoc,
             final long clprAdminAccountNum) {
-        final var config = HederaTestConfigBuilder.create()
-                .withValue("blockStream.streamMode", "BLOCKS")
-                .withValue("nodes.enableDAB", "false")
-                .withValue("clpr.enabled", clprEnabled)
-                .withValue("accounts.clprAdmin", clprAdminAccountNum)
-                .withValue("networkAdmin.upgradeSysFilesLoc", upgradeSysFilesLoc)
+        return doPostUpgradeSetupWithMockContext(
+                clprEnabled, ledgerConfiguration, upgradeSysFilesLoc, clprAdminAccountNum, UnaryOperator.identity());
+    }
+
+    @SuppressWarnings("unchecked")
+    private SystemContext doPostUpgradeSetupWithMockContext(
+            final boolean clprEnabled,
+            @Nullable final ClprLedgerConfiguration ledgerConfiguration,
+            @NonNull final String upgradeSysFilesLoc,
+            final long clprAdminAccountNum,
+            @NonNull final UnaryOperator<TestConfigBuilder> configOverrides) {
+        final var config = configOverrides
+                .apply(HederaTestConfigBuilder.create()
+                        .withValue("blockStream.streamMode", "BLOCKS")
+                        .withValue("nodes.enableDAB", "false")
+                        .withValue("clpr.enabled", clprEnabled)
+                        .withValue("accounts.clprAdmin", clprAdminAccountNum)
+                        .withValue("networkAdmin.upgradeSysFilesLoc", upgradeSysFilesLoc))
                 .getOrCreateConfig();
         if (clprEnabled) {
             given(entityIdFactory.newAccountId(CLPR_STAKING_ACCOUNT_NUM)).willReturn(CLPR_STAKING_ACCOUNT_ID);

@@ -749,7 +749,9 @@ public class SystemTransactions {
 
     /**
      * Applies the throttles in the CLPR ledger configuration upgrade file, if present, with a synthetic
-     * {@code ClprUpdateLedgerConfiguration}. Skipped when CLPR is disabled (the handler would fail), when the
+     * {@code ClprUpdateLedgerConfiguration}. Without a valid file, re-applies the existing throttles instead, so
+     * {@code max_gas_per_message} is capped at the effective gas limit of the upgraded configuration.
+     * Skipped when CLPR is disabled (the handler would fail), when the
      * ledger configuration does not exist yet (it is seeded from the same file right after post-upgrade setup),
      * and when the throttles are unchanged (every update sets a new timestamp, which queues a config update on
      * every channel).
@@ -780,7 +782,10 @@ public class SystemTransactions {
                 (ctx, throttles) -> applyClprThrottles(ctx, existing, throttles, config),
                 clprConfig.upgradeLedgerConfigurationFile(),
                 ClprLedgerConfigurationFile::parse);
-        autoClprLedgerConfigurationUpdate.tryIfPresent(upgradeSysFilesLoc, systemContext);
+        if (!autoClprLedgerConfigurationUpdate.tryIfPresent(upgradeSysFilesLoc, systemContext)) {
+            // apply default throttles properly capped in case of failures.
+            applyClprThrottles(systemContext, existing, existing.throttlesOrElse(ClprThrottles.DEFAULT), config);
+        }
     }
 
     /**
@@ -1210,13 +1215,15 @@ public class SystemTransactions {
         /**
          * Attempts to update the system file using the given system context if the corresponding upgrade file is
          * present at the given location and can be parsed with this update's parser.
+         *
+         * @return whether the upgrade file was present and parsed, so its update was applied
          */
-        void tryIfPresent(@NonNull final String postUpgradeLoc, @NonNull final SystemContext systemContext) {
+        boolean tryIfPresent(@NonNull final String postUpgradeLoc, @NonNull final SystemContext systemContext) {
             final var path = Paths.get(postUpgradeLoc, updateFileName);
             if (!Files.exists(path)) {
                 log.info(
                         "No post-upgrade file for {} found at {}, not updating", updateFileName, path.toAbsolutePath());
-                return;
+                return false;
             }
             try (final var fin = Files.newInputStream(path)) {
                 final T update;
@@ -1224,12 +1231,14 @@ public class SystemTransactions {
                     update = updateParser.apply(fin);
                 } catch (Exception e) {
                     log.error("Failed to parse update file at {}", path.toAbsolutePath(), e);
-                    return;
+                    return false;
                 }
                 log.info("Dispatching synthetic update based on contents of {}", path.toAbsolutePath());
                 autoUpdate.doUpdate(systemContext, update);
+                return true;
             } catch (IOException e) {
                 log.error("Failed to read update file at {}", path.toAbsolutePath(), e);
+                return false;
             }
         }
     }
