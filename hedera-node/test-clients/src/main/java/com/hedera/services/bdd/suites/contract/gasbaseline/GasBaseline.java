@@ -2,7 +2,6 @@
 package com.hedera.services.bdd.suites.contract.gasbaseline;
 
 import static com.hedera.services.bdd.spec.queries.QueryVerbs.getTxnRecord;
-import static com.hedera.services.bdd.spec.transactions.TxnUtils.isNotEndOfStakingPeriodRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -106,18 +105,10 @@ public final class GasBaseline {
     public static HapiSpecOperation snapshotOf(final String txnName, final String baselineName, final Mask... masks) {
         final Set<Mask> masked = masks.length == 0 ? EnumSet.noneOf(Mask.class) : EnumSet.copyOf(List.of(masks));
         return getTxnRecord(txnName).andAllChildRecords().exposingAllTo(records -> {
-            final var nonEmpty = new ArrayList<TransactionRecord>();
-            for (final var record : records) {
-                // The query answer can contain an empty placeholder record, and a record of the end of a staking
-                // period when the clock of the network crosses its boundary; neither belongs to the call
-                if (!TransactionRecord.getDefaultInstance().equals(record) && isNotEndOfStakingPeriodRecord(record)) {
-                    nonEmpty.add(record);
-                }
-            }
-            if (nonEmpty.isEmpty()) {
+            if (records.isEmpty()) {
                 fail("No record for " + txnName);
             }
-            checkAgainstBaseline(baselineName, render(nonEmpty, masked));
+            checkAgainstBaseline(baselineName, render(records, masked));
         });
     }
 
