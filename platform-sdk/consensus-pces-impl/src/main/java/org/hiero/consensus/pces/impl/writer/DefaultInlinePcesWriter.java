@@ -24,6 +24,12 @@ public class DefaultInlinePcesWriter implements InlinePcesWriter {
     private final PcesWriterPerEventMetrics pcesWriterPerEventMetrics;
 
     /**
+     * Shutdown hook that syncs and closes the current file if the JVM exits without {@link #destroy()} being called.
+     * It is deregistered by {@link #destroy()}; otherwise the JVM would keep this writer reachable forever.
+     */
+    private final Thread shutdownHook;
+
+    /**
      * Are we in the middle of component shutdown? If yes, ignore incoming events
      */
     private volatile boolean beingDestroyed;
@@ -54,7 +60,8 @@ public class DefaultInlinePcesWriter implements InlinePcesWriter {
 
         this.pcesWriterPerEventMetrics = new PcesWriterPerEventMetrics(metrics, time);
 
-        Runtime.getRuntime().addShutdownHook(new Thread(this::destroy, "pces-shutdown-sync"));
+        this.shutdownHook = new Thread(this::destroy, "pces-shutdown-sync");
+        Runtime.getRuntime().addShutdownHook(shutdownHook);
     }
 
     @Override
@@ -141,11 +148,30 @@ public class DefaultInlinePcesWriter implements InlinePcesWriter {
      * {@inheritDoc}
      */
     @Override
-    public void destroy() {
+    public synchronized void destroy() {
+        if (this.beingDestroyed) {
+            return;
+        }
         this.beingDestroyed = true;
+        removeShutdownHook();
         while (this.processingEvent) {
             Thread.yield();
         }
         this.commonPcesWriter.destroy();
+    }
+
+    /**
+     * Deregister the shutdown hook, unless the JVM is already shutting down (in which case the hook is the caller, or
+     * is about to run and will find this writer already destroyed).
+     */
+    private void removeShutdownHook() {
+        if (Thread.currentThread() == shutdownHook) {
+            return;
+        }
+        try {
+            Runtime.getRuntime().removeShutdownHook(shutdownHook);
+        } catch (final IllegalStateException ignored) {
+            // the JVM is shutting down
+        }
     }
 }

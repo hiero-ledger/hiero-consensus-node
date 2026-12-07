@@ -268,6 +268,8 @@ public class DefaultPcesModule implements PcesModule {
      */
     @Override
     public void destroy() {
-        requireNonNull(pcesWriter, "Not initialized").destroy();
+        if (pcesWriter != null) {
+            pcesWriter.destroy();
+        }
     }
 }
