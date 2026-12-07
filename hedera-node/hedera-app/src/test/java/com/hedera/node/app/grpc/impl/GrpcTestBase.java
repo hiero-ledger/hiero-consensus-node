@@ -8,6 +8,7 @@ import com.hedera.hapi.node.transaction.TransactionResponse;
 import com.hedera.node.app.grpc.impl.netty.NettyGrpcServerManager;
 import com.hedera.node.app.services.ServicesRegistryImpl;
 import com.hedera.node.app.spi.RpcService;
+import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits;
 import com.hedera.node.app.workflows.clpr.ClprStreamingSyncSession;
 import com.hedera.node.app.workflows.clpr.ClprSyncWorkflow;
 import com.hedera.node.app.workflows.ingest.IngestWorkflow;
@@ -208,6 +209,12 @@ public abstract class GrpcTestBase extends TestBase {
 
                     @Override
                     public ClprStreamingSyncSession openStreamingSync() {
+                        throw new UnsupportedOperationException();
+                    }
+
+                    @Override
+                    public ClprStreamingSyncSession openStreamingSync(
+                            final String correlationId, final ClprInboundSyncLimits.Permit permit) {
                         throw new UnsupportedOperationException();
                     }
                 },

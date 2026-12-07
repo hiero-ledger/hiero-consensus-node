@@ -176,7 +176,7 @@ recipient. The channel and connector ID pair stays recorded after deletion or a 
 8. Add a HAPI throttle bucket entry for the new functionality in the platform throttle
    definitions (`throttles.json` / `bootstrap.throttleDefsJsonResource`). This is the
    standard platform throttle layer — distinct from the CLPR `ClprThrottles` singleton
-   and the app-layer `InboundSyncThrottle`.
+   and the app-layer `ClprInboundSyncLimits`.
 
 ## Error codes worth knowing (non-exhaustive)
 

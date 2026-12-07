@@ -11,6 +11,7 @@ import com.hedera.node.app.services.ServicesRegistry;
 import com.hedera.node.app.services.ServicesRegistryImpl;
 import com.hedera.node.app.spi.RpcService;
 import com.hedera.node.app.utils.TestUtils;
+import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits;
 import com.hedera.node.app.workflows.clpr.ClprStreamingSyncSession;
 import com.hedera.node.app.workflows.clpr.ClprSyncWorkflow;
 import com.hedera.node.app.workflows.clpr.ClprTestTlsCert;
@@ -73,6 +74,12 @@ final class NettyGrpcServerManagerTest {
 
             @Override
             public ClprStreamingSyncSession openStreamingSync() {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ClprStreamingSyncSession openStreamingSync(
+                    final String correlationId, final ClprInboundSyncLimits.Permit permit) {
                 throw new UnsupportedOperationException();
             }
         };

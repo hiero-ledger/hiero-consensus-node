@@ -79,6 +79,26 @@ public record ClprConfig(
         // When false, CLPR does not reject inbound requests or remove outbound candidates
         // due to local shunning or open circuit-breaker state.
         @ConfigProperty(defaultValue = "false") boolean syncPeerExclusionEnabled,
+        // --- Inbound sync limits (node-local) ---
+        // Bound the work that callers of this node's sync RPC can start; the node's own outbound syncs are not
+        // charged. A source is the caller's IPv4 address or IPv6 /64; per-source limits skip loopback callers.
+        // inboundSyncMaxStreams = 0 turns inbound sync off, and outbound syncs still carry bundles both ways.
+        // syncTimeoutSeconds also caps how long an inbound stream may stay open.
+        @ConfigProperty(defaultValue = "32") @Min(0) int inboundSyncMaxStreams,
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundSyncMaxStreamsPerSource,
+        // Longest wait for the caller's next message, or for it to read this node's reply, before the stream is closed.
+        @ConfigProperty(defaultValue = "10s") Duration inboundSyncIdleTimeout,
+        // Local verifier calls per second for bundles received on inbound streams: node-wide, per channel, and per
+        // source. Each call may use up to verifierGasLimit gas.
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundVerificationsPerSecond,
+        @ConfigProperty(defaultValue = "2") @Min(0) int inboundVerificationsPerSecondPerChannel,
+        @ConfigProperty(defaultValue = "1") @Min(0) int inboundVerificationsPerSecondPerSource,
+        // Bundles built per second in reply to inbound streams: node-wide, per channel, and per source.
+        @ConfigProperty(defaultValue = "20") @Min(0) int inboundBundleBuildsPerSecond,
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundBundleBuildsPerSecondPerChannel,
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundBundleBuildsPerSecondPerSource,
+        // How long a submitted bundle holds back further submissions for its channel that do not go beyond it.
+        @ConfigProperty(defaultValue = "10s") Duration bundleSubmissionInFlightWindow,
         // --- Queue monopolization protection (CLPR-3.5) ---
         @ConfigProperty(defaultValue = "50") @NetworkProperty
         int connectorQueueQuotaPct,

@@ -1,28 +1,54 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.workflows.clpr;
 
+import static com.hedera.hapi.node.base.ResponseCodeEnum.BUSY;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CHANNEL_NOT_FOUND;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INVALID_CHANNEL_STATUS;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_NOT_ENABLED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_NO_PROGRESS;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_QUEUE_FULL;
 import static java.util.Objects.requireNonNull;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.hedera.hapi.node.base.Duration;
+import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.base.TransactionID;
 import com.hedera.hapi.node.clpr.ClprSubmitBundleTransactionBody;
 import com.hedera.hapi.node.state.clpr.ClprSyncPayload;
 import com.hedera.hapi.node.transaction.TransactionBody;
+import com.hedera.node.app.info.CurrentPlatformStatus;
 import com.hedera.node.app.spi.AppContext;
 import com.hedera.node.app.spi.workflows.PreCheckException;
+import com.hedera.node.app.workflows.clpr.ClprBundlePrevalidator.Prevalidation;
 import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.data.ClprConfig;
 import com.hedera.node.config.data.HederaConfig;
+import com.hedera.pbj.runtime.io.buffer.Bytes;
+import com.swirlds.base.time.Time;
+import com.swirlds.config.api.Configuration;
+import com.swirlds.metrics.api.Counter;
+import com.swirlds.metrics.api.Metrics;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.Marker;
+import org.apache.logging.log4j.MarkerManager;
+import org.hiero.base.concurrent.throttle.RateLimitedLogger;
+import org.hiero.consensus.model.status.PlatformStatus;
 
 /**
  * Constructs and submits {@code ClprSubmitBundle} HAPI transactions from received
@@ -38,45 +64,133 @@ import org.apache.logging.log4j.Logger;
  * succeed (it is, by default).
  *
  * <p>Because this node pays for each submission, every bundle is first checked by
- * {@link ClprBundlePrevalidator}. A bundle that consensus would reject is dropped before
- * it is gossiped, so the node pays neither the transaction fee nor the endpoint
- * misbehavior penalty for it.
+ * {@link ClprBundlePrevalidator} against this node's own state. A bundle that fails that check is dropped before
+ * it is gossiped, so the node pays neither the transaction fee nor the endpoint misbehavior penalty for it. The
+ * check cannot see other nodes' submissions still in flight, so a bundle that passes it can still be rejected at
+ * consensus when another node's copy lands first. A bundle is submitted only when it also moves its channel forward:
+ * <ol>
+ *   <li>Exact replays are not verified again: for {@link #REPLAY_MEMORY} after a bundle is verified, the same bytes
+ *   get the same answer, unless that outcome could change with a later state.</li>
+ *   <li>The bundle must be aligned with this node's view of the channel, and advance it
+ *   ({@link Prevalidation#advancesChannel()}). A bundle ahead of that view would fail at consensus unless a
+ *   predecessor lands first, and its sender resends it from this node's next {@code received_message_id}.</li>
+ *   <li>For {@code clpr.bundleSubmissionInFlightWindow} after a submission, a bundle for the same channel is
+ *   submitted only if it goes beyond that submission. Once the submission lands, every bundle that advances the
+ *   channel goes beyond it.</li>
+ *   <li>Nothing is submitted while the platform is {@code FREEZING}. Gossip stays available then, for the node
+ *   transactions a freeze depends on; a bundle is not one of them.</li>
+ * </ol>
  */
 @Singleton
 public class ClprBundleSubmitter {
     private static final Logger logger = LogManager.getLogger(ClprBundleSubmitter.class);
+    private static final Marker CLPR = MarkerManager.getMarker("CLPR");
+    private static final java.time.Duration SUMMARY_PERIOD = java.time.Duration.ofMinutes(1);
+
+    /** How long the digest of a verified bundle is remembered, so the same bytes are not verified again. */
+    @VisibleForTesting
+    static final java.time.Duration REPLAY_MEMORY = java.time.Duration.ofMinutes(1);
+
+    /** Most digests remembered, and most channels with a submission in flight; the least recent are dropped. */
+    @VisibleForTesting
+    static final int MAX_TRACKED = 1024;
+
+    /** Rejections that a later state, configuration or budget could turn into acceptance of the same bytes. */
+    private static final Set<ResponseCodeEnum> RETRYABLE =
+            EnumSet.of(BUSY, CLPR_QUEUE_FULL, CLPR_NOT_ENABLED, CLPR_CHANNEL_NOT_FOUND, CLPR_INVALID_CHANNEL_STATUS);
+
+    /** Why a bundle was not submitted although it may be valid. */
+    @VisibleForTesting
+    enum Skip {
+        /** The same bytes were verified recently, or are being verified now. */
+        REPLAY,
+        /** The bundle is ahead of this node's view of its channel. */
+        AHEAD_OF_LOCAL_STATE,
+        /** The bundle would change nothing at consensus. */
+        NOT_ADVANCING,
+        /** A submission for the channel is in flight, and the bundle does not go beyond it. */
+        IN_FLIGHT,
+        /** The platform is freezing. */
+        FREEZING
+    }
 
     private final AppContext appContext;
     private final ConfigProvider configProvider;
     private final ClprBundlePrevalidator prevalidator;
+    private final CurrentPlatformStatus platformStatus;
     private final AtomicReference<Instant> lastUsedInstant = new AtomicReference<>(Instant.MIN);
+
+    /** Digests of bundles verified recently or being verified now, with their outcomes; guarded by itself. */
+    private final LinkedHashMap<Bytes, Recent> recentDigests = boundedMap();
+
+    /** The submission in flight for each channel; guarded by itself. */
+    private final LinkedHashMap<Bytes, InFlight> inFlight = boundedMap();
+
+    private final Counter submissions;
+    private final Map<Skip, Counter> skips = new EnumMap<>(Skip.class);
+    private final RateLimitedLogger unavailableLog = summaryLog();
+    private final RateLimitedLogger rejectionLog = summaryLog();
+    private final RateLimitedLogger validationFailureLog = summaryLog();
+    private final RateLimitedLogger submitFailureLog = summaryLog();
 
     @Inject
     public ClprBundleSubmitter(
             @NonNull final AppContext appContext,
             @NonNull final ConfigProvider configProvider,
-            @NonNull final ClprBundlePrevalidator prevalidator) {
+            @NonNull final ClprBundlePrevalidator prevalidator,
+            @NonNull final CurrentPlatformStatus platformStatus,
+            @NonNull final Metrics metrics) {
         this.appContext = requireNonNull(appContext);
         this.configProvider = requireNonNull(configProvider);
         this.prevalidator = requireNonNull(prevalidator);
+        this.platformStatus = requireNonNull(platformStatus);
+        requireNonNull(metrics);
+        submissions = metrics.getOrCreate(new Counter.Config("clpr", "bundleSubmissions")
+                .withDescription("ClprSubmitBundle transactions this node submitted"));
+        for (final var skip : Skip.values()) {
+            skips.put(
+                    skip,
+                    metrics.getOrCreate(new Counter.Config(
+                                    "clpr",
+                                    "bundleSubmissionsSkipped_" + skip.name().toLowerCase(Locale.ROOT))
+                            .withDescription("Received CLPR bundles not submitted for this reason")));
+        }
     }
 
     /**
-     * Prevalidates a received sync payload and, if it passes, submits it as a {@code ClprSubmitBundle} HAPI
-     * transaction paid by this node.
+     * Prevalidates a sync payload this node fetched from a peer and, if it is worth submitting, submits it as a
+     * {@code ClprSubmitBundle} HAPI transaction paid by this node.
      *
-     * <p>Nothing is submitted when CLPR is disabled, the payload is empty, gossip is unavailable, or
-     * {@link ClprBundlePrevalidator#validate} rejects the bundle. A verified bundle that returns
-     * {@code CLPR_NO_PROGRESS} or {@code CLPR_QUEUE_FULL} needs no transaction on this sync.
-     * Both count as a successful exchange. Prevalidation fails closed: an
-     * unexpected error while validating is reported as a failure, and nothing is submitted.
+     * <p>Nothing is submitted when CLPR is disabled, the payload is empty, gossip is unavailable, the platform is
+     * freezing, {@link ClprBundlePrevalidator#validate} rejects the bundle, or the bundle would not move its channel
+     * forward. A bundle that needs no transaction on this sync counts as a successful exchange: a verified bundle that
+     * returns {@code CLPR_NO_PROGRESS} or {@code CLPR_QUEUE_FULL}, a bundle ahead of this node's view, one that does
+     * not go beyond the submission in flight, and any bundle while the platform is freezing. A replay of a recently
+     * verified bundle gets the answer the original got. Prevalidation fails closed: an unexpected error while
+     * validating is reported as a failure, and nothing is submitted.
      *
      * @param payload the received sync payload from the peer
-     * @return {@code true} if the bundle was submitted, or was verified and needs no transaction;
-     *     {@code false} otherwise
+     * @return {@code true} if the bundle was submitted, or needs no transaction on this sync; {@code false} otherwise
      */
     public boolean submitBundle(@NonNull final ClprSyncPayload payload) {
-        requireNonNull(payload);
+        return submit(requireNonNull(payload), null);
+    }
+
+    /**
+     * Same as {@link #submitBundle}, for a payload a caller delivered on an inbound sync stream: its local verification
+     * is charged to the stream's permit, and is skipped when the permit's budget is exhausted.
+     *
+     * @param payload the received sync payload from the peer
+     * @param permit the inbound stream's permit
+     * @return {@code true} if the bundle was submitted, or needs no transaction on this sync; {@code false} otherwise
+     */
+    public boolean submitInboundBundle(
+            @NonNull final ClprSyncPayload payload, @NonNull final ClprInboundSyncLimits.Permit permit) {
+        return submit(requireNonNull(payload), requireNonNull(permit));
+    }
+
+    private boolean submit(
+            @NonNull final ClprSyncPayload payload, @Nullable final ClprInboundSyncLimits.Permit permit) {
         final var configuration = configProvider.getConfiguration();
         final var clprConfig = configuration.getConfigData(ClprConfig.class);
         if (!clprConfig.enabled()) {
@@ -93,32 +207,109 @@ public class ClprBundleSubmitter {
         }
 
         if (!appContext.gossip().isAvailable()) {
-            logger.warn("Gossip not available, skipping bundle submission");
+            logger.debug("[CLPR-SUBMIT] gossip not available; skipping conn={}", payload.channelId());
+            unavailableLog.warn(CLPR, "Gossip not available, skipping bundle submission");
             return false;
         }
+        if (platformStatus.get() == PlatformStatus.FREEZING) {
+            // Not the sender's fault, so the exchange still counts as a success.
+            skip(Skip.FREEZING, payload);
+            return true;
+        }
 
+        final var digest = digestOf(payload);
+        final var now = appContext.instantSource().instant();
+        final var recent = claim(digest, now);
+        if (recent != null) {
+            skip(Skip.REPLAY, payload);
+            return recent.outcome();
+        }
+        Outcome outcome = null;
         try {
-            prevalidator.validate(payload, configuration);
+            outcome = verifyAndSubmit(payload, configuration, clprConfig, permit, now);
+            return outcome.result();
+        } finally {
+            settle(digest, outcome, now);
+        }
+    }
+
+    /** What a submission attempt returned, and whether the same bytes would get the same answer again. */
+    private record Outcome(boolean result, boolean repeatable) {}
+
+    @NonNull
+    private Outcome verifyAndSubmit(
+            @NonNull final ClprSyncPayload payload,
+            @NonNull final Configuration configuration,
+            @NonNull final ClprConfig clprConfig,
+            @Nullable final ClprInboundSyncLimits.Permit permit,
+            @NonNull final Instant now) {
+        final Prevalidation result;
+        try {
+            result = prevalidator.validate(payload, configuration, permit);
         } catch (final PreCheckException e) {
-            if (e.responseCode() == CLPR_NO_PROGRESS || e.responseCode() == CLPR_QUEUE_FULL) {
-                // Peer delivery follows committed receive IDs. A full queue can be retried on the next sync.
-                logger.debug(
-                        "[CLPR-SUBMIT] skipped inbound bundle conn={} status={}",
-                        payload.channelId(),
-                        e.responseCode());
-                return true;
-            }
-            logger.warn(
-                    "[CLPR-SUBMIT] rejected inbound bundle before submission conn={} status={}",
-                    payload.channelId(),
-                    e.responseCode());
-            return false;
+            final var status = e.responseCode();
+            return new Outcome(onRejection(payload, status), !RETRYABLE.contains(status));
         } catch (final RuntimeException e) {
             // Verification must fail closed: no node-paid transaction when local validation is unavailable.
-            logger.warn("[CLPR-SUBMIT] could not validate inbound bundle conn={}", payload.channelId(), e);
-            return false;
+            logger.debug("[CLPR-SUBMIT] could not validate inbound bundle conn={}", payload.channelId(), e);
+            validationFailureLog.warn(
+                    CLPR, "Could not validate inbound CLPR bundles (latest conn={})", payload.channelId(), e);
+            return new Outcome(false, false);
         }
+        if (result.aligned() == null) {
+            // Not repeatable: once a predecessor lands, the same bytes may continue the channel.
+            skip(Skip.AHEAD_OF_LOCAL_STATE, payload);
+            return new Outcome(true, false);
+        }
+        if (!result.advancesChannel()) {
+            skip(Skip.NOT_ADVANCING, payload);
+            return new Outcome(true, true);
+        }
+        final var reservation = reserveInFlight(payload.channelId(), Progress.of(result), now, clprConfig);
+        if (reservation == null) {
+            // Not repeatable: if the submission in flight fails, the same bytes may be needed.
+            skip(Skip.IN_FLIGHT, payload);
+            return new Outcome(true, false);
+        }
+        final var submitted = gossip(payload, configuration, clprConfig);
+        if (!submitted) {
+            cancelInFlight(payload.channelId(), reservation);
+        }
+        return new Outcome(submitted, submitted);
+    }
 
+    /** Reports a bundle that validation rejected, and whether the exchange still counts as a success. */
+    private boolean onRejection(@NonNull final ClprSyncPayload payload, @NonNull final ResponseCodeEnum status) {
+        if (status == CLPR_NO_PROGRESS) {
+            // Peer delivery follows committed receive IDs.
+            skip(Skip.NOT_ADVANCING, payload);
+            return true;
+        }
+        if (status == CLPR_QUEUE_FULL) {
+            // A full queue can be retried on the next sync.
+            logger.debug("[CLPR-SUBMIT] skipped inbound bundle conn={} status={}", payload.channelId(), status);
+            return true;
+        }
+        logger.debug(
+                "[CLPR-SUBMIT] rejected inbound bundle before submission conn={} status={}",
+                payload.channelId(),
+                status);
+        if (status != BUSY) {
+            // An exhausted verification budget is already reported by ClprInboundSyncLimits.
+            rejectionLog.warn(
+                    CLPR,
+                    "Rejected inbound CLPR bundles before submission (latest conn={} status={})",
+                    payload.channelId(),
+                    status);
+        }
+        return false;
+    }
+
+    /** Builds this node's {@code ClprSubmitBundle} transaction for {@code payload} and gossips it. */
+    private boolean gossip(
+            @NonNull final ClprSyncPayload payload,
+            @NonNull final Configuration configuration,
+            @NonNull final ClprConfig clprConfig) {
         final var selfNode = appContext.selfNodeInfoSupplier().get();
         final var selfAccountId = selfNode.accountId();
         // Guarantee strictly monotonic valid-start timestamps: if the wall clock hasn't
@@ -162,6 +353,7 @@ public class ClprBundleSubmitter {
                     txBody.transactionIDOrThrow().transactionValidStart(),
                     payload.bundlePayload().length());
             appContext.gossip().submit(txBody);
+            submissions.increment();
             logger.debug(
                     "[CLPR-SUBMIT] gossip submit accepted conn={} endpointNode={} payer={} bundleBytes={}",
                     payload.channelId(),
@@ -173,15 +365,153 @@ public class ClprBundleSubmitter {
             // Hedera.submit translates allowList rejection / unknown functionality
             // / duplicate-transaction into IllegalArgumentException. Treat as a
             // soft failure — the orchestrator will retry on its next sync tick.
-            logger.warn("[ClprSubmit] FAILED ClprSubmitBundle for conn={}: {}", payload.channelId(), e.getMessage());
+            submitFailureLog.warn(
+                    CLPR, "[ClprSubmit] FAILED ClprSubmitBundle for conn={}: {}", payload.channelId(), e.getMessage());
             return false;
         } catch (final IllegalStateException e) {
             // Platform not active or other transient state issue.
-            logger.warn(
+            submitFailureLog.warn(
+                    CLPR,
                     "[ClprSubmit] could not submit ClprSubmitBundle for conn={} (transient): {}",
                     payload.channelId(),
                     e.getMessage());
             return false;
         }
     }
+
+    /**
+     * Records that {@code digest} is being verified, unless it was verified recently or is being verified now.
+     *
+     * @return {@code null} if the caller should verify it; otherwise the earlier verification, whose outcome is
+     *     {@code true} while it is still running
+     */
+    @Nullable
+    private Recent claim(@NonNull final Bytes digest, @NonNull final Instant now) {
+        synchronized (recentDigests) {
+            final var recent = recentDigests.get(digest);
+            if (recent != null && now.isBefore(recent.until())) {
+                return recent;
+            }
+            recentDigests.put(digest, new Recent(now.plus(REPLAY_MEMORY), true));
+            return null;
+        }
+    }
+
+    /** Remembers the outcome for {@code digest} if the same bytes would get it again, and otherwise forgets it. */
+    private void settle(@NonNull final Bytes digest, @Nullable final Outcome outcome, @NonNull final Instant now) {
+        synchronized (recentDigests) {
+            if (outcome != null && outcome.repeatable()) {
+                recentDigests.put(digest, new Recent(now.plus(REPLAY_MEMORY), outcome.result()));
+            } else {
+                recentDigests.remove(digest);
+            }
+        }
+    }
+
+    /**
+     * Records a submission of {@code progress} for {@code channelId}, unless a submission is in flight for the channel
+     * that this does not go beyond.
+     *
+     * @return the reservation, or {@code null} if the bundle should wait
+     */
+    @Nullable
+    private Reservation reserveInFlight(
+            @NonNull final Bytes channelId,
+            @NonNull final Progress progress,
+            @NonNull final Instant now,
+            @NonNull final ClprConfig clprConfig) {
+        synchronized (inFlight) {
+            final var current = inFlight.get(channelId);
+            final var live = current != null && now.isBefore(current.until()) ? current : null;
+            if (live != null && !progress.goesBeyond(live.progress())) {
+                return null;
+            }
+            final var mine = new InFlight(progress, now.plus(clprConfig.bundleSubmissionInFlightWindow()));
+            inFlight.put(channelId, mine);
+            return new Reservation(mine, live);
+        }
+    }
+
+    /** Withdraws a reservation whose submission failed, restoring the one it replaced. */
+    private void cancelInFlight(@NonNull final Bytes channelId, @NonNull final Reservation reservation) {
+        synchronized (inFlight) {
+            // A later reservation may have replaced this one; it stays.
+            if (inFlight.get(channelId) == reservation.mine()) {
+                if (reservation.replaced() == null) {
+                    inFlight.remove(channelId);
+                } else {
+                    inFlight.put(channelId, reservation.replaced());
+                }
+            }
+        }
+    }
+
+    private void skip(@NonNull final Skip skip, @NonNull final ClprSyncPayload payload) {
+        skips.get(skip).increment();
+        logger.debug("[CLPR-SUBMIT] not submitting bundle conn={} reason={}", payload.channelId(), skip);
+    }
+
+    /** SHA-256 of the channel id and the payload, which together say exactly what would be verified. */
+    @NonNull
+    private static Bytes digestOf(@NonNull final ClprSyncPayload payload) {
+        try {
+            final var digest = MessageDigest.getInstance("SHA-256");
+            payload.channelId().writeTo(digest);
+            payload.bundlePayload().writeTo(digest);
+            return Bytes.wrap(digest.digest());
+        } catch (final NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
+    }
+
+    @NonNull
+    private static <V> LinkedHashMap<Bytes, V> boundedMap() {
+        return new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(final Map.Entry<Bytes, V> eldest) {
+                return size() > MAX_TRACKED;
+            }
+        };
+    }
+
+    @NonNull
+    private static RateLimitedLogger summaryLog() {
+        return new RateLimitedLogger(logger, Time.getCurrent(), SUMMARY_PERIOD);
+    }
+
+    /**
+     * Where a submitted bundle would bring its channel: through which message it delivers, through which of this
+     * ledger's messages it acknowledges, and whether it also carries a trust anchor, manifest or status update.
+     */
+    @VisibleForTesting
+    record Progress(long receivedThrough, long ackedThrough, boolean stateProgress) {
+        @NonNull
+        static Progress of(@NonNull final Prevalidation result) {
+            final var aligned = requireNonNull(result.aligned());
+            final var metadata = aligned.content().metadata();
+            if (metadata == null) {
+                final var channel = result.channel();
+                return new Progress(channel.receivedMessageId(), channel.ackedMessageId(), true);
+            }
+            return new Progress(metadata.nextMessageId() - 1, metadata.receivedMessageId(), aligned.hasStateProgress());
+        }
+
+        /** Whether a submission of this progress would add something to one of {@code other}. */
+        boolean goesBeyond(@NonNull final Progress other) {
+            return receivedThrough > other.receivedThrough
+                    || ackedThrough > other.ackedThrough
+                    || (stateProgress && !other.stateProgress);
+        }
+    }
+
+    /** A submission in flight, and until when it holds back submissions for its channel that do not go beyond it. */
+    private record InFlight(
+            @NonNull Progress progress, @NonNull Instant until) {}
+
+    /** A new submission in flight, and the live one it replaced, if any. */
+    private record Reservation(
+            @NonNull InFlight mine, @Nullable InFlight replaced) {}
+
+    /** A digest being verified or verified recently, until when the same bytes get {@code outcome} again. */
+    private record Recent(@NonNull Instant until, boolean outcome) {}
 }

@@ -38,4 +38,17 @@ public interface ClprSyncWorkflow {
     default ClprStreamingSyncSession openStreamingSync(@Nullable final String correlationId) {
         return openStreamingSync();
     }
+
+    /**
+     * Opens a session for one inbound streaming {@code sync} call that {@link ClprInboundSyncLimits} admitted. The
+     * session charges its costly work, verifying the peer's bundles locally and building this side's bundle, to
+     * {@code permit}. The overloads without a permit charge nothing and serve in-process callers only.
+     *
+     * @param correlationId an id identifying the owning call, used on logs to tie lines of the same stream together
+     * @param permit the stream's admission, which its work is charged to
+     * @return a new session, scoped to a single stream
+     */
+    @NonNull
+    ClprStreamingSyncSession openStreamingSync(
+            @NonNull String correlationId, @NonNull ClprInboundSyncLimits.Permit permit);
 }

@@ -11,9 +11,12 @@ import static org.mockito.Mockito.mock;
 import com.hedera.hapi.node.state.clpr.ClprBundleRequest;
 import com.hedera.hapi.node.state.clpr.ClprBundleResponse;
 import com.hedera.hapi.node.state.clpr.ClprStreamingSyncPayload;
+import com.hedera.node.app.grpc.impl.ClprStreamingSyncMethod;
 import com.hedera.node.app.service.clpr.ClprEndpointServiceDefinition;
+import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits;
 import com.hedera.node.app.workflows.clpr.ClprStreamingSyncSession;
 import com.hedera.node.app.workflows.clpr.ClprSyncWorkflow;
+import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
@@ -36,6 +39,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -114,7 +118,7 @@ class ClprStreamingSyncServerTest {
                 .addMethod(otherUnary, ServerCalls.asyncUnaryCall((ignoredRequest, ignoredObserver) -> {}))
                 .build();
 
-        final var withStreaming = NettyGrpcServerManager.addClprStreamingSync(base, noopWorkflow());
+        final var withStreaming = NettyGrpcServerManager.addClprStreamingSync(base, syncMethod(noopWorkflow()));
 
         final var method = withStreaming.getMethod(ClprEndpointServiceDefinition.SYNC_FULL_METHOD_NAME);
         assertThat(method).isNotNull();
@@ -241,7 +245,7 @@ class ClprStreamingSyncServerTest {
     private BlockingClientCall<byte[], byte[]> startServerAndCall(final ClprSyncWorkflow workflow) throws Exception {
         final var base = ServerServiceDefinition.builder(ClprEndpointServiceDefinition.SERVICE_NAME)
                 .build();
-        final var service = NettyGrpcServerManager.addClprStreamingSync(base, workflow);
+        final var service = NettyGrpcServerManager.addClprStreamingSync(base, syncMethod(workflow));
 
         server = NettyServerBuilder.forPort(0).addService(service).build().start();
         channel = NettyChannelBuilder.forAddress("localhost", server.getPort())
@@ -289,6 +293,13 @@ class ClprStreamingSyncServerTest {
             public ClprStreamingSyncSession openStreamingSync() {
                 return session;
             }
+
+            @NonNull
+            @Override
+            public ClprStreamingSyncSession openStreamingSync(
+                    @NonNull final String correlationId, @NonNull final ClprInboundSyncLimits.Permit permit) {
+                return session;
+            }
         };
     }
 
@@ -301,7 +312,21 @@ class ClprStreamingSyncServerTest {
             public ClprStreamingSyncSession openStreamingSync() {
                 throw rejection;
             }
+
+            @NonNull
+            @Override
+            public ClprStreamingSyncSession openStreamingSync(
+                    @NonNull final String correlationId, @NonNull final ClprInboundSyncLimits.Permit permit) {
+                throw rejection;
+            }
         };
+    }
+
+    /** The sync handler as production registers it, with default limits. */
+    private static ClprStreamingSyncMethod syncMethod(final ClprSyncWorkflow workflow) {
+        final var configProvider = HederaTestConfigBuilder.createConfigProvider();
+        return new ClprStreamingSyncMethod(
+                workflow, new ClprInboundSyncLimits(configProvider, new NoOpMetrics()), configProvider);
     }
 
     private static ClprSyncWorkflow noopWorkflow() {

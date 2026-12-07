@@ -17,16 +17,21 @@ import com.hedera.node.app.service.clpr.impl.ClprStateProofManager;
 import com.hedera.node.app.service.clpr.impl.ReadableEndpointManifestStoreImpl;
 import com.hedera.node.app.store.ReadableStoreFactoryImpl;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
+import com.swirlds.base.time.Time;
 import com.swirlds.common.utility.AutoCloseableWrapper;
 import com.swirlds.state.State;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
+import java.time.Duration;
 import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.Marker;
+import org.apache.logging.log4j.MarkerManager;
+import org.hiero.base.concurrent.throttle.RateLimitedLogger;
 
 /**
  * Controls the server-side of one sync cycle between two CLPR endpoints.
@@ -71,22 +76,39 @@ import org.apache.logging.log4j.Logger;
  * {@link ClprBundleProducer#MAX_BUNDLE_EXCHANGES} = 1 by a receiver-side limitation, not by anything structural
  * here. It is possible to fine-tune this for performance reasons, in case we want to send more bundles in one cycle.
  *
- * <p>Not thread-safe. gRPC serializes the callbacks for a single call, so one stream is driven by one thread at a
- * time and the state below needs no synchronization.
+ * <p><b>Limits.</b> A stream may carry only what the protocol needs: {@link #MAX_INBOUND_MESSAGES} messages, of which
+ * {@link #MAX_INBOUND_BUNDLES} may carry a bundle. Both are counted before a message is acted on, so the message that
+ * exceeds a limit closes the session without its bundle being verified or submitted. A session opened for an admitted
+ * network stream also charges each bundle it builds to the stream's {@link ClprInboundSyncLimits.Permit}, and the
+ * submitter charges each verification of the peer's bundles to it.
+ *
+ * <p>Not thread-safe. The transport runs one callback of a stream at a time, so the state below needs no
+ * synchronization.
  */
 public class ClprStreamingSyncSession {
     private static final Logger logger = LogManager.getLogger(ClprStreamingSyncSession.class);
+    private static final Marker CLPR = MarkerManager.getMarker("CLPR");
+    private static final Duration SUMMARY_PERIOD = Duration.ofMinutes(1);
+
+    // Warnings a peer can cause, at most one a minute each across all sessions; per-stream detail is at DEBUG.
+    private static final RateLimitedLogger LIMIT_LOG = summaryLog();
+    private static final RateLimitedLogger OVER_CLAIM_LOG = summaryLog();
+    private static final RateLimitedLogger PARSE_LOG = summaryLog();
+    private static final RateLimitedLogger SUBMIT_FAILURE_LOG = summaryLog();
 
     /**
-     * Hard stop on inbound messages answered, independent of {@link ClprBundleProducer#MAX_BUNDLE_EXCHANGES}.
-     *
-     * <p>Both sides answer every non-terminal message, so a peer that simply never sends its terminal message keeps
-     * the stream alive until the call deadline expires. The peer chooses how many messages to write, so without a cap
-     * it also chooses how long this side stays engaged. Kept separate from the bundle limit deliberately: one is
-     * protocol policy, the other is an abuse guard, and collapsing them would mean a normal cycle trips the guard and
-     * its warning stops meaning anything.
+     * Most bundles a peer may deliver on one stream: one with its opening message, plus one per bundle exchange.
      */
-    static final int MAX_INBOUND_MESSAGES = 64;
+    static final int MAX_INBOUND_BUNDLES = ClprBundleProducer.MAX_BUNDLE_EXCHANGES + 1;
+
+    /**
+     * Most messages a peer may send on one stream: its opening message, one per bundle exchange, and its terminal
+     * message.
+     *
+     * <p>Both sides answer every non-terminal message, so without a cap the peer would choose how long this side stays
+     * engaged, and how much work each stream costs. A conforming peer never reaches either limit.
+     */
+    static final int MAX_INBOUND_MESSAGES = ClprBundleProducer.MAX_BUNDLE_EXCHANGES + 2;
 
     /** States of the session state machine. */
     enum SessionState {
@@ -108,6 +130,10 @@ public class ClprStreamingSyncSession {
      */
     private final ToLongFunction<Bytes> peerObservedManifestVersion;
 
+    /** The admitted network stream's budget for builds and verification; {@code null} for in-process sessions. */
+    @Nullable
+    private final ClprInboundSyncLimits.Permit permit;
+
     private SessionState sessionState = SessionState.AWAITING_INITIAL_BUNDLE_REQUEST;
 
     /** The Channel this stream is scoped to, fixed by the first message. */
@@ -124,8 +150,11 @@ public class ClprStreamingSyncSession {
     @Nullable
     private ClprBundleProducer producer;
 
-    /** Inbound messages answered so far, against {@link #MAX_INBOUND_MESSAGES}. */
+    /** Inbound messages received so far, against {@link #MAX_INBOUND_MESSAGES}. */
     private int inboundMessageCount;
+
+    /** Inbound messages carrying a bundle so far, against {@link #MAX_INBOUND_BUNDLES}. */
+    private int inboundBundleCount;
 
     /**
      * Log prefix tying every line of this session back to the transport-level call that owns it; empty when no
@@ -147,11 +176,31 @@ public class ClprStreamingSyncSession {
             @NonNull final ClprStateProofManager stateProofManager,
             @NonNull final ToLongFunction<Bytes> peerObservedManifestVersion,
             @Nullable final String correlationId) {
+        this(stateAccessor, bundleSubmitter, stateProofManager, peerObservedManifestVersion, correlationId, null);
+    }
+
+    /**
+     * @param stateAccessor supplies the latest immutable state each reply is drawn from
+     * @param bundleSubmitter verifies and submits the peer's bundles
+     * @param stateProofManager builds this side's bundles
+     * @param peerObservedManifestVersion the peer's last proven view of this ledger's endpoint-manifest version
+     * @param correlationId the owning call's id, for logs; or {@code null}
+     * @param permit the admitted network stream's budget, or {@code null} for an in-process session, which is not
+     *     charged
+     */
+    ClprStreamingSyncSession(
+            @NonNull final Supplier<AutoCloseableWrapper<State>> stateAccessor,
+            @NonNull final ClprBundleSubmitter bundleSubmitter,
+            @NonNull final ClprStateProofManager stateProofManager,
+            @NonNull final ToLongFunction<Bytes> peerObservedManifestVersion,
+            @Nullable final String correlationId,
+            @Nullable final ClprInboundSyncLimits.Permit permit) {
         this.stateAccessor = requireNonNull(stateAccessor);
         this.bundleSubmitter = requireNonNull(bundleSubmitter);
         this.stateProofManager = requireNonNull(stateProofManager);
         this.peerObservedManifestVersion = requireNonNull(peerObservedManifestVersion);
         this.tag = correlationId == null ? "" : correlationId + " ";
+        this.permit = permit;
     }
 
     /**
@@ -166,33 +215,45 @@ public class ClprStreamingSyncSession {
     @Nullable
     public ClprStreamingSyncPayload onMessage(@NonNull final Bytes requestBytes) {
         requireNonNull(requestBytes);
+        if (sessionState == SessionState.CLOSED) {
+            // Nothing a peer sends after the exchange is over is acted on.
+            logger.debug("{} session closed", tag);
+            return null;
+        }
+        // Limits are checked before a message is parsed or its bundle submitted, so exceeding one costs nothing.
+        if (++inboundMessageCount > MAX_INBOUND_MESSAGES) {
+            return closeAtLimit("message", MAX_INBOUND_MESSAGES);
+        }
 
         logger.debug("{} new streaming message received with message len={}", this.tag, requestBytes.length());
         final ClprStreamingSyncPayload message = parseAndValidate(requestBytes);
-
-        // Consider every received bundle, including the message that trips the cap below.
-        // The submitter validates it locally before gossiping a fee-bearing transaction.
-        submitInboundBundle(message);
-
-        if (sessionState != SessionState.CLOSED && ++inboundMessageCount > MAX_INBOUND_MESSAGES) {
-            logger.warn(
-                    "{}[CLPR-STREAM-INBOUND] inbound message limit reached channel={} limit={}; closing the stream ({} -> CLOSED)",
-                    tag,
-                    channelId,
-                    MAX_INBOUND_MESSAGES,
-                    sessionState);
-            sessionState = SessionState.CLOSED;
-            return null;
+        if (carriesBundle(message) && ++inboundBundleCount > MAX_INBOUND_BUNDLES) {
+            return closeAtLimit("bundle", MAX_INBOUND_BUNDLES);
         }
+
+        // The submitter validates the bundle locally before gossiping a fee-bearing transaction.
+        submitInboundBundle(message);
 
         return switch (sessionState) {
             case AWAITING_INITIAL_BUNDLE_REQUEST -> processBundleRequest(message);
             case WAITING_PEER -> processBundle(message);
-            case CLOSED -> {
-                logger.debug("{} session closed", tag);
-                yield null;
-            }
+            case CLOSED -> null;
         };
+    }
+
+    /** Ends the exchange because the peer sent more than the protocol allows; the transport then closes the stream. */
+    @Nullable
+    private ClprStreamingSyncPayload closeAtLimit(@NonNull final String what, final int limit) {
+        logger.debug(
+                "{}[CLPR-STREAM-INBOUND] inbound {} limit reached channel={} limit={}; closing the stream ({} -> CLOSED)",
+                tag,
+                what,
+                channelId,
+                limit,
+                sessionState);
+        LIMIT_LOG.warn(CLPR, "Closed inbound CLPR sync streams that exceeded the inbound {} limit of {}", what, limit);
+        sessionState = SessionState.CLOSED;
+        return null;
     }
 
     /**
@@ -290,8 +351,9 @@ public class ClprStreamingSyncSession {
                 this.producer = openProducer(channel);
             }
             final var producer = requireNonNull(this.producer);
-            final var bundlePayload =
-                    producer.hasBundleToOffer() ? producer.next(isPeerManifestStale(localState, channel)) : null;
+            final var bundlePayload = producer.hasBundleToOffer() && mayBuildBundle(channelId)
+                    ? producer.next(isPeerManifestStale(localState, channel))
+                    : null;
             if (bundlePayload != null) {
                 builder.bundleResponse(ClprBundleResponse.newBuilder()
                         .bundlePayload(bundlePayload)
@@ -299,6 +361,21 @@ public class ClprStreamingSyncSession {
             }
         }
         return builder.build();
+    }
+
+    /**
+     * Whether this side may build a bundle now. A network stream's permit charges the build; when its budget is
+     * exhausted, the reply goes without a bundle, as when there is nothing to offer, and a later reply may try again.
+     */
+    private boolean mayBuildBundle(@NonNull final Bytes channelId) {
+        if (permit == null || permit.tryStartBundleBuild(channelId)) {
+            return true;
+        }
+        logger.debug(
+                "{}[CLPR-STREAM-INBOUND] bundle build budget exhausted; replying without a bundle channel={}",
+                tag,
+                channelId);
+        return false;
     }
 
     /**
@@ -310,7 +387,7 @@ public class ClprStreamingSyncSession {
         if (producer.peerClosed()) {
             logger.debug("{}[CLPR-STREAM-INBOUND] peer reports CLOSED; skipping bundle channel={}", tag, channelId);
         } else if (producer.overClaimFallback()) {
-            logger.warn(
+            logger.debug(
                     "{}[CLPR-STREAM-INBOUND] peer received_message_id higher than local next_message_id channel={} "
                             + "requestedMessageId={} nextMsgId={}; falling back to ackedMessageId+1={}",
                     tag,
@@ -318,12 +395,22 @@ public class ClprStreamingSyncSession {
                     requireNonNull(peerRequest).currentReceivedMessageId(),
                     channel.nextMessageId(),
                     producer.nextStartingMessageId());
+            OVER_CLAIM_LOG.warn(
+                    CLPR,
+                    "Inbound CLPR sync peers requested messages beyond next_message_id (latest channel {}); "
+                            + "falling back to ackedMessageId+1",
+                    channelId);
         }
         return producer;
     }
 
     private static boolean isTerminal(@NonNull final ClprStreamingSyncPayload message) {
         return message.bundleRequest() == null && message.bundleResponse() == null;
+    }
+
+    private static boolean carriesBundle(@NonNull final ClprStreamingSyncPayload message) {
+        final var bundleResponse = message.bundleResponse();
+        return bundleResponse != null && bundleResponse.bundlePayload().length() > 0;
     }
 
     /**
@@ -336,7 +423,8 @@ public class ClprStreamingSyncSession {
         try {
             message = parseSyncPayload(requestBytes);
         } catch (final Exception e) {
-            logger.warn("{}Failed to parse ClprStreamingSyncPayload", tag, e);
+            logger.debug("{}Failed to parse ClprStreamingSyncPayload", tag, e);
+            PARSE_LOG.warn(CLPR, "Rejected inbound CLPR sync messages that failed to parse");
             // The parser's message stays in this node's log; the caller learns only that the payload is invalid
             throw new StatusRuntimeException(
                     Status.INVALID_ARGUMENT.withDescription("Invalid ClprStreamingSyncPayload"));
@@ -373,35 +461,32 @@ public class ClprStreamingSyncSession {
      * consensus is independent of this stream making progress.
      */
     private void submitInboundBundle(@NonNull final ClprStreamingSyncPayload message) {
-        final var bundleResponse = message.bundleResponse();
-        if (bundleResponse == null || bundleResponse.bundlePayload().length() == 0) {
+        if (!carriesBundle(message)) {
             return;
         }
         final Bytes channelId = requireNonNull(this.channelId);
         final var payload = ClprSyncPayload.newBuilder()
                 .channelId(channelId)
-                .bundlePayload(bundleResponse.bundlePayload())
+                .bundlePayload(requireNonNull(message.bundleResponse()).bundlePayload())
                 .build();
         try {
-            final var submitted = bundleSubmitter.submitBundle(payload);
+            // A network stream's verification is charged to its permit; an in-process session's is not.
+            final var submitted = permit == null
+                    ? bundleSubmitter.submitBundle(payload)
+                    : bundleSubmitter.submitInboundBundle(payload, permit);
+            // The submitter reports why a bundle was not submitted; a peer can cause that, so it is not a warning here.
             logger.debug(
                     "{}[CLPR-STREAM-INBOUND] inbound bundle submit attempted channel={} bundleBytes={} success={}",
                     tag,
                     this.channelId,
                     payload.bundlePayload().length(),
                     submitted);
-            if (!submitted) {
-                logger.warn(
-                        "{}[CLPR-STREAM-INBOUND] inbound bundle submit returned false channel={} bundleBytes={}",
-                        tag,
-                        this.channelId,
-                        payload.bundlePayload().length());
-            }
         } catch (final RuntimeException e) {
             // Not reported to the peer: failing the call would also discard this side's own bundle and its ACK of
             // what the peer sent. The peer learns of the failure anyway — our current_received_message_id does not
             // advance, so its next cycle resends the same range.
-            logger.error("{}Failed to submit inbound bundle for channel {}", tag, channelId.toHex(), e);
+            SUBMIT_FAILURE_LOG.error(
+                    CLPR, "{}Failed to submit inbound bundle for channel {}", tag, channelId.toHex(), e);
         }
     }
 
@@ -435,5 +520,10 @@ public class ClprStreamingSyncSession {
                 ? peerRequest.currentEndpointManifestVersion()
                 : peerObservedManifestVersion.applyAsLong(channel.channelId());
         return peerManifestVersion < localManifestVersion;
+    }
+
+    @NonNull
+    private static RateLimitedLogger summaryLog() {
+        return new RateLimitedLogger(logger, Time.getCurrent(), SUMMARY_PERIOD);
     }
 }

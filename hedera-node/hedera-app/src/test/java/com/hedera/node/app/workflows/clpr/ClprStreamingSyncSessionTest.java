@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.lenient;
@@ -35,6 +36,9 @@ import com.hedera.node.app.service.clpr.impl.ClprStateProofManager;
 import com.hedera.node.app.service.clpr.impl.ReadableEndpointManifestStoreImpl;
 import com.hedera.node.app.spi.state.BlockProvenSnapshot;
 import com.hedera.node.app.store.ReadableStoreFactoryImpl;
+import com.hedera.node.config.ConfigProvider;
+import com.hedera.node.config.VersionedConfigImpl;
+import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.common.utility.AutoCloseableWrapper;
 import com.swirlds.state.State;
@@ -44,6 +48,7 @@ import io.grpc.StatusRuntimeException;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
+import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -477,8 +482,8 @@ class ClprStreamingSyncSessionTest {
             assertThat(second).isNotNull();
             assertThat(second.bundleResponse()).isNotNull();
 
-            // next replies are always empty bundles.
-            for (int i = 0; i < 3; i++) {
+            // next replies are always empty bundles, for as many bundles as the peer may still send.
+            for (int i = 0; i < ClprStreamingSyncSession.MAX_INBOUND_BUNDLES; i++) {
                 final var reply = session.onMessage(bytes(payload(CHANNEL_ID, null, Bytes.wrap("peer-bundle"))));
                 assertThat(reply).isNotNull();
                 assertThat(reply.bundleResponse()).isNull();
@@ -489,29 +494,111 @@ class ClprStreamingSyncSessionTest {
     }
 
     @Test
-    @DisplayName("when max inbound messages are reached then the session is closed")
-    void closesAtTheExchangeLimit() {
+    @DisplayName("a bundle past the inbound bundle limit closes the session and is never submitted")
+    void closesAtTheBundleLimitWithoutSubmittingTheExcessBundle() {
         final var channel = channel(ClprChannelStatus.ACTIVE, 6L, 0L, 0L);
         givenBundle(BUNDLE);
+        final var excess = Bytes.wrap("one-bundle-too-many");
 
         mockState(channel, () -> {
             // The peer keeps writing bundles and never sends its terminal message.
-            for (int i = 0; i < ClprStreamingSyncSession.MAX_INBOUND_MESSAGES; i++) {
-                assertThat(session.onMessage(bytes(payload(CHANNEL_ID, null, Bytes.wrap("peer-bundle")))))
-                        .as("message %d is within the limit and must be answered", i + 1)
+            for (int i = 0; i < ClprStreamingSyncSession.MAX_INBOUND_BUNDLES; i++) {
+                assertThat(session.onMessage(bytes(payload(CHANNEL_ID, null, Bytes.wrap("peer-bundle-" + i)))))
+                        .as("bundle %d is within the limit and must be answered", i + 1)
                         .isNotNull();
                 assertThat(session.isComplete()).isFalse();
             }
 
             // One past the limit: closed with no reply, so the transport tears the stream down.
-            assertThat(session.onMessage(bytes(payload(CHANNEL_ID, null, Bytes.wrap("peer-bundle")))))
+            assertThat(session.onMessage(bytes(payload(CHANNEL_ID, null, excess))))
                     .isNull();
             assertThat(session.isComplete()).isTrue();
         });
 
-        // The bundle that tripped the cap is still submitted — it is well-formed and the peer already paid for it.
-        verify(bundleSubmitter, times(ClprStreamingSyncSession.MAX_INBOUND_MESSAGES + 1))
+        // Only bundles within the limit reach the submitter, which verifies each one at this node's expense.
+        verify(bundleSubmitter, times(ClprStreamingSyncSession.MAX_INBOUND_BUNDLES))
                 .submitBundle(any());
+        verify(bundleSubmitter, never())
+                .submitBundle(argThat(p -> p.bundlePayload().equals(excess)));
+    }
+
+    @Test
+    @DisplayName("a message past the inbound message limit closes the session before it is parsed")
+    void closesAtTheMessageLimitBeforeParsing() {
+        final var channel = channel(ClprChannelStatus.ACTIVE, 6L, 0L, 0L);
+        givenBundle(BUNDLE);
+
+        mockState(channel, () -> {
+            // Messages that carry neither a bundle nor a terminal signal count only against the message limit.
+            assertThat(session.onMessage(bytes(payload(CHANNEL_ID, request(0L), null))))
+                    .isNotNull();
+            for (int i = 1; i < ClprStreamingSyncSession.MAX_INBOUND_MESSAGES; i++) {
+                assertThat(session.onMessage(bytes(payload(CHANNEL_ID, null, Bytes.EMPTY))))
+                        .as("message %d is within the limit and must be answered", i + 1)
+                        .isNotNull();
+            }
+
+            // Bytes that would not parse: the limit applies first, so the session closes instead of rejecting them.
+            assertThat(session.onMessage(Bytes.wrap(new byte[] {(byte) 0xFF, (byte) 0xFF})))
+                    .isNull();
+            assertThat(session.isComplete()).isTrue();
+        });
+
+        verify(bundleSubmitter, never()).submitBundle(any());
+    }
+
+    @Test
+    @DisplayName("an inbound stream's bundles are verified on its permit")
+    void submitsInboundBundlesOnTheStreamsPermit() {
+        final var permit = permit(HederaTestConfigBuilder.createConfigProvider());
+        final var inbound = sessionWith(permit);
+        final var channel = channel(ClprChannelStatus.ACTIVE, 6L, 0L, 0L);
+        givenBundle(BUNDLE);
+
+        mockState(
+                channel,
+                () -> assertThat(inbound.onMessage(bytes(payload(CHANNEL_ID, request(0L), BUNDLE))))
+                        .isNotNull());
+
+        verify(bundleSubmitter).submitInboundBundle(any(), eq(permit));
+        verify(bundleSubmitter, never()).submitBundle(any());
+    }
+
+    @Test
+    @DisplayName("once the stream's bundle build budget is spent, the reply carries no bundle and none is built")
+    void repliesWithoutABundleWhenTheBuildBudgetIsSpent() {
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("clpr.inboundBundleBuildsPerSecond", 0)
+                .getOrCreateConfig();
+        final var permit = permit(() -> new VersionedConfigImpl(config, 1));
+        final var inbound = sessionWith(permit);
+        final var channel = channel(ClprChannelStatus.ACTIVE, 6L, 0L, 0L);
+        givenBundle(BUNDLE);
+
+        mockState(channel, () -> {
+            final var reply = inbound.onMessage(bytes(payload(CHANNEL_ID, request(0L), null)));
+            assertThat(reply).isNotNull();
+            assertThat(reply.bundleRequest()).isNotNull();
+            assertThat(reply.bundleResponse()).isNull();
+        });
+
+        verify(stateProofManager, never()).buildBundleProof(any(), anyLong(), any(), anyBoolean(), anyBoolean());
+    }
+
+    private ClprStreamingSyncSession sessionWith(final ClprInboundSyncLimits.Permit permit) {
+        return new ClprStreamingSyncSession(
+                stateAccessor,
+                bundleSubmitter,
+                stateProofManager,
+                channelId -> peerObservedManifestVersion,
+                "test",
+                permit);
+    }
+
+    private static ClprInboundSyncLimits.Permit permit(final ConfigProvider configProvider) {
+        final var permit = new ClprInboundSyncLimits(configProvider, new NoOpMetrics()).tryAdmit("192.0.2.1");
+        assertThat(permit).isNotNull();
+        return permit;
     }
 
     /**

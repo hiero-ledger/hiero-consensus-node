@@ -91,6 +91,13 @@ public final class ClprRuntimeFacade implements ClprRuntime, ClprChannelLifecycl
         return syncWorkflow().openStreamingSync(correlationId);
     }
 
+    @NonNull
+    @Override
+    public ClprStreamingSyncSession openStreamingSync(
+            @NonNull final String correlationId, @NonNull final ClprInboundSyncLimits.Permit permit) {
+        return syncWorkflow().openStreamingSync(correlationId, permit);
+    }
+
     private boolean isEnabled() {
         return configProvider.getConfiguration().getConfigData(ClprConfig.class).enabled();
     }

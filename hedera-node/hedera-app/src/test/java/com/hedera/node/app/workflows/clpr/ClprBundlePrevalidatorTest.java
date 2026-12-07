@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.workflows.clpr;
 
+import static com.hedera.hapi.node.base.ResponseCodeEnum.BUSY;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_VERIFICATION_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CHANNEL_NOT_FOUND;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INVALID_CHANNEL_STATUS;
@@ -23,10 +24,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -69,8 +72,10 @@ import com.hedera.node.app.service.entityid.EntityIdService;
 import com.hedera.node.app.spi.records.RecordCache;
 import com.hedera.node.app.spi.workflows.PreCheckException;
 import com.hedera.node.app.spi.workflows.QueryContext;
+import com.hedera.node.config.VersionedConfigImpl;
 import com.hedera.node.config.data.ClprConfig;
 import com.hedera.node.config.data.JumboTransactionsConfig;
+import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.common.utility.AutoCloseableWrapper;
 import com.swirlds.config.api.Configuration;
@@ -81,6 +86,7 @@ import com.swirlds.state.spi.ReadableStates;
 import java.util.List;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
+import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -487,6 +493,75 @@ class ClprBundlePrevalidatorTest {
 
         verifyNoInteractions(channelLifecycle);
         verify(releaseState).run();
+    }
+
+    @Test
+    void rejectsAPayloadOverTheCallDataLimitBeforeEncodingIt() {
+        final var jumbo = mock(JumboTransactionsConfig.class);
+        when(configuration.getConfigData(JumboTransactionsConfig.class)).thenReturn(jumbo);
+        when(jumbo.ethereumMaxCallDataSize()).thenReturn(Math.toIntExact(PROOF.length()) - 1);
+
+        assertRejected(PAYLOAD, CLPR_BUNDLE_VERIFICATION_FAILED);
+
+        verify(releaseState).run();
+        verifyNoInteractions(verifierFactory, handlersSupplier);
+    }
+
+    @Test
+    void refusesWithBusyAndRunsNoVerifierWhenThePermitsBudgetIsSpent() {
+        final var permit = permit("clpr.inboundVerificationsPerSecond", "0");
+
+        assertThatThrownBy(() -> subject.validate(PAYLOAD, configuration, permit))
+                .isInstanceOf(PreCheckException.class)
+                .has(responseCode(BUSY));
+
+        verify(releaseState).run();
+        verifyNoInteractions(localHandler, channelLifecycle);
+    }
+
+    @Test
+    void chargesEachVerifierCallToThePermit() throws PreCheckException {
+        final var permit = permit("clpr.inboundVerificationsPerSecond", "1");
+        givenLocalReturn(bundle(List.of(dataPayload())));
+
+        subject.validate(PAYLOAD, configuration, permit);
+        assertThatThrownBy(() -> subject.validate(PAYLOAD, configuration, permit))
+                .isInstanceOf(PreCheckException.class)
+                .has(responseCode(BUSY));
+
+        verify(localHandler, times(1)).findResponse(any(), any());
+    }
+
+    @Test
+    void reportsTheChannelAndTheAlignedBundle() throws PreCheckException {
+        givenLocalReturn(bundle(List.of(dataPayload())));
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.channel()).isEqualTo(CHANNEL);
+        assertThat(result.aligned()).isNotNull();
+        assertThat(result.aligned().newMessages()).hasSize(1);
+        assertThat(result.advancesChannel()).isTrue();
+    }
+
+    @Test
+    void reportsABundleAheadOfTheChannelWithoutCheckingCapacity() throws PreCheckException {
+        givenLocalReturn(bundle(List.of(dataPayload())));
+        doReturn(null).when(validator).prevalidate(any(), any(), any());
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.aligned()).isNull();
+        assertThat(result.advancesChannel()).isFalse();
+        verify(validator, never()).prevalidateCapacity(any(), any(), any(), any(), any());
+    }
+
+    private static ClprInboundSyncLimits.Permit permit(final String key, final String value) {
+        final var config = new VersionedConfigImpl(
+                HederaTestConfigBuilder.create().withValue(key, value).getOrCreateConfig(), 1);
+        final var permit = new ClprInboundSyncLimits(() -> config, new NoOpMetrics()).tryAdmit("192.0.2.1");
+        assertThat(permit).isNotNull();
+        return permit;
     }
 
     private void assertRejected(final ClprSyncPayload payload, final ResponseCodeEnum code) {

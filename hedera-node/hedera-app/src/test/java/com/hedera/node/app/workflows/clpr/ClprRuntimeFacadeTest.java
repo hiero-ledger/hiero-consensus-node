@@ -19,6 +19,7 @@ import io.grpc.StatusRuntimeException;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.inject.Provider;
+import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -165,9 +166,28 @@ class ClprRuntimeFacadeTest {
         verifyNoInteractions(channelManager, syncWorkflow);
     }
 
+    @Test
+    void passesAnInboundStreamsPermitToTheWorkflow() {
+        given(clprConfig.enabled()).willReturn(true);
+        final var permit = permit();
+
+        subject.openStreamingSync("inbound-test", permit);
+
+        verify(syncWorkflow).openStreamingSync("inbound-test", permit);
+    }
+
+    private static ClprInboundSyncLimits.Permit permit() {
+        final var configProvider = HederaTestConfigBuilder.createConfigProvider();
+        final var permit = new ClprInboundSyncLimits(configProvider, new NoOpMetrics()).tryAdmit("192.0.2.1");
+        assertThat(permit).isNotNull();
+        return permit;
+    }
+
     private static void assertAllInboundCallsDisabled(final ClprRuntimeFacade runtime) {
-        final List<Runnable> calls =
-                List.of(() -> runtime.openStreamingSync(), () -> runtime.openStreamingSync("disabled-test"));
+        final List<Runnable> calls = List.of(
+                () -> runtime.openStreamingSync(),
+                () -> runtime.openStreamingSync("disabled-test"),
+                () -> runtime.openStreamingSync("disabled-test", permit()));
         for (final var call : calls) {
             final var error = assertThrows(StatusRuntimeException.class, call::run);
             assertEquals(Status.Code.UNAVAILABLE, error.getStatus().getCode());
