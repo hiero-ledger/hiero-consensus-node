@@ -3,8 +3,8 @@ package com.swirlds.platform;
 
 import static com.swirlds.logging.legacy.LogMarker.STARTUP;
 import static com.swirlds.platform.builder.internal.StaticPlatformBuilder.getMetricsProvider;
+import static com.swirlds.platform.metrics.RosterMetrics.registerRosterMetrics;
 import static java.util.Objects.requireNonNull;
-import static org.hiero.consensus.roster.RosterMetrics.registerRosterMetrics;
 
 import com.hedera.hapi.node.state.roster.Roster;
 import com.swirlds.common.notification.NotificationEngine;
@@ -16,12 +16,13 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.crypto.Signature;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
-import org.hiero.consensus.ConsensusLayerInputs;
+import org.hiero.consensus.AdapterBuildingBlocks;
+import org.hiero.consensus.AdapterInputs;
 import org.hiero.consensus.crypto.PlatformSigner;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.model.quiescence.QuiescenceCommand;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.QuiescenceCommand;
+import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.wiring.framework.wires.input.NoInput;
 
 /**
@@ -40,7 +41,7 @@ public class SwirldsPlatform implements Platform {
     /**
      * the current nodes in the network and their information
      */
-    private final Roster currentRoster;
+    private final RosterWrapper activeRoster;
 
     /**
      * the object that contains all key pairs and CSPRNG state for this member
@@ -64,15 +65,15 @@ public class SwirldsPlatform implements Platform {
     private final NotificationEngine notificationEngine;
 
     private final PlatformContext platformContext;
-    private final ConsensusLayerInputs inputs;
-    private final ConsensusLayerBuildingBlocks buildingBlocks;
+    private final AdapterInputs inputs;
+    private final AdapterBuildingBlocks buildingBlocks;
 
     /**
      * Constructor.
      */
     public SwirldsPlatform(
-            @NonNull final ConsensusLayerInputs inputs,
-            @NonNull final ConsensusLayerBuildingBlocks buildingBlocks,
+            @NonNull final AdapterInputs inputs,
+            @NonNull final AdapterBuildingBlocks buildingBlocks,
             final long initialAncientThreshold,
             final long startingRound) {
         this.inputs = requireNonNull(inputs);
@@ -89,10 +90,10 @@ public class SwirldsPlatform implements Platform {
         selfId = inputs.selfId();
 
         notificationEngine = buildingBlocks.notificationEngine();
-        currentRoster = inputs.rosterHistory().getCurrentRoster();
+        activeRoster = buildingBlocks.rosterHistory().activeRoster();
 
         final Metrics metrics = inputs.metrics();
-        registerRosterMetrics(metrics, currentRoster, selfId);
+        registerRosterMetrics(metrics, activeRoster, selfId);
 
         RuntimeMetrics.setup(metrics);
 
@@ -165,7 +166,11 @@ public class SwirldsPlatform implements Platform {
      */
     @Override
     public void quiescenceCommand(@NonNull final QuiescenceCommand quiescenceCommand) {
-        buildingBlocks.statusMonitorModule().quiescenceCommandInputWire().inject(quiescenceCommand);
+        buildingBlocks
+                .consensusLayer()
+                .getStatusMonitorModule()
+                .quiescenceCommandInputWire()
+                .inject(quiescenceCommand);
         buildingBlocks.eventCreatorModule().quiescenceCommandInputWire().inject(quiescenceCommand);
     }
 
@@ -175,6 +180,6 @@ public class SwirldsPlatform implements Platform {
     @Override
     @NonNull
     public Roster getRoster() {
-        return currentRoster;
+        return activeRoster.toPbj();
     }
 }

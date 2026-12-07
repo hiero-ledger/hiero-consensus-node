@@ -39,15 +39,15 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.crypto.Hash;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
+import org.hiero.consensus.AdapterBuildingBlocks;
 import org.hiero.consensus.fakes.crypto.KeysAndCertsGenerator;
 import org.hiero.consensus.io.RecycleBinImpl;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.ConsensusLayerRosterInputs;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.pces.impl.common.PcesUtilities;
 import org.hiero.consensus.roster.ReadableRosterStore;
 import org.hiero.consensus.roster.ReadableRosterStoreImpl;
-import org.hiero.consensus.roster.RosterHistory;
 import org.hiero.consensus.roster.RosterStateId;
 import org.hiero.consensus.state.SignedStateFileReader;
 import org.hiero.consensus.state.SignedStateFileWriter;
@@ -159,7 +159,7 @@ public final class ReplayPcesWorkflow {
         // --- Roster + keys (same derivation the platform uses at restart/reconnect) ---
         final ReadableRosterStore rosterStore =
                 new ReadableRosterStoreImpl(state.getReadableStates(RosterStateId.SERVICE_NAME));
-        final RosterHistory rosterHistory = rosterStore.getRosterHistory();
+        final ConsensusLayerRosterInputs rosterInputs = rosterStore.getConsensusLayerRosterInputs();
 
         // --- Generate ephemeral keys for this node ---
         final KeysAndCerts keysAndCerts =
@@ -183,7 +183,7 @@ public final class ReplayPcesWorkflow {
                 platformConfig,
                 platformContext.getMetrics(),
                 platformContext.getTime(),
-                rosterHistory,
+                rosterInputs,
                 keysAndCerts,
                 selfId,
                 platformContext.getRecycleBin(),
@@ -198,7 +198,7 @@ public final class ReplayPcesWorkflow {
                 transactionOffsetNanos);
 
         final Platform platform = builder.build();
-        final ConsensusLayerBuildingBlocks buildingBlocks = builder.buildingBlocks();
+        final AdapterBuildingBlocks buildingBlocks = builder.buildingBlocks();
 
         // --- Final-state capture ---
         // Tap the hashed-state output so we retain the exact ReservedSignedState the platform produced for the

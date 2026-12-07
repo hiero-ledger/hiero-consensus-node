@@ -10,8 +10,8 @@ import java.util.stream.Collectors;
 import org.hiero.base.Clearable;
 import org.hiero.base.crypto.Hash;
 import org.hiero.consensus.hashgraph.impl.ConsensusEngineOutput;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 
@@ -153,7 +153,7 @@ public class ConsensusOutput implements Clearable {
      */
     public long getLatestRound() {
         return consensusRounds.isEmpty()
-                ? ConsensusConstants.ROUND_UNDEFINED
+                ? ConsensusLayerConstants.ROUND_UNDEFINED
                 : consensusRounds.getLast().getRoundNum();
     }
 

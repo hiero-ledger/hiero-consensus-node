@@ -73,6 +73,10 @@ public class GrpcUtils {
                 clients.getNetworkSvcStub(nodeAccountId, false, asNodeOperator).getExecutionTime(query);
             case GetAccountDetails ->
                 clients.getNetworkSvcStub(nodeAccountId, false, asNodeOperator).getAccountDetails(query);
+            case ClprGetLedgerConfiguration ->
+                clients.getClprSvcStub(nodeAccountId, false, asNodeOperator).getLedgerConfiguration(query);
+            case ClprGetEndpointManifest ->
+                clients.getClprSvcStub(nodeAccountId, false, asNodeOperator).getEndpointManifest(query);
             default -> throw new IllegalArgumentException(functionality + " is not a query");
         };
     }
@@ -216,6 +220,20 @@ public class GrpcUtils {
                 clients.getTokenSvcStub(nodeAccountId, false, false).claimAirdrop(transaction);
             case AtomicBatch ->
                 clients.getUtilSvcStub(nodeAccountId, false, false).atomicBatch(transaction);
+            case ClprCreateChannel ->
+                clients.getClprSvcStub(nodeAccountId, false, false).createChannel(transaction);
+            case ClprDeleteChannel ->
+                clients.getClprSvcStub(nodeAccountId, false, false).deleteChannel(transaction);
+            case ClprEvictPeerEndpoint ->
+                clients.getClprSvcStub(nodeAccountId, false, false).evictPeerEndpoint(transaction);
+            case ClprSubmitBundle ->
+                clients.getClprSvcStub(nodeAccountId, false, false).submitBundle(transaction);
+            case ClprCreateConnector ->
+                clients.getClprSvcStub(nodeAccountId, false, false).createConnector(transaction);
+            case ClprDeleteConnector ->
+                clients.getClprSvcStub(nodeAccountId, false, false).deleteConnector(transaction);
+            case ClprUpdateLedgerConfiguration ->
+                clients.getClprSvcStub(nodeAccountId, false, false).updateLedgerConfiguration(transaction);
             case StateSignatureTransaction,
                     HintsPreprocessingVote,
                     HintsKeyPublication,

@@ -32,7 +32,7 @@ import org.hiero.base.concurrent.BlockingResourceProvider;
 import org.hiero.base.concurrent.locks.locked.LockedResource;
 import org.hiero.base.crypto.Hash;
 import org.hiero.consensus.gossip.ReservedSignedStateResult;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.monitoring.FallenBehindMonitor;
 import org.hiero.consensus.reconnect.config.ReconnectConfig;
 import org.hiero.consensus.roster.RosterRetriever;
@@ -234,8 +234,8 @@ public class ReconnectController implements Runnable {
         final long round = signedState.getRound();
         final Roster stateRoster = RosterRetriever.retrieveActive(state, round);
         if (!roster.equals(stateRoster)) {
-            throw new IllegalStateException("Current roster and state-based roster do not contain the same nodes "
-                    + " (currentRoster=" + Roster.JSON.toJSON(roster) + ") (stateRoster="
+            throw new IllegalStateException("Active roster and state-based roster do not contain the same nodes "
+                    + " (activeRoster=" + Roster.JSON.toJSON(roster) + ") (stateRoster="
                     + Roster.JSON.toJSON(stateRoster) + ")");
         }
 

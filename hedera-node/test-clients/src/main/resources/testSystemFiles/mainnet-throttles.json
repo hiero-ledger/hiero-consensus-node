@@ -3,6 +3,54 @@
     {
       "burstPeriod": 0,
       "burstPeriodMs": 1000,
+      "name": "ClprBundles",
+      "throttleGroups": [
+        {
+          "opsPerSec": 0,
+          "milliOpsPerSec": 100000,
+          "operations": [
+            "ClprSubmitBundle"
+          ]
+        }
+      ]
+    },
+    {
+      "burstPeriod": 0,
+      "burstPeriodMs": 1000,
+      "name": "ClprLimits",
+      "throttleGroups": [
+        {
+          "opsPerSec": 0,
+          "milliOpsPerSec": 100000,
+          "operations": [
+            "ClprUpdateLedgerConfiguration",
+            "ClprCreateChannel",
+            "ClprDeleteChannel",
+            "ClprEvictPeerEndpoint",
+            "ClprCreateConnector",
+            "ClprDeleteConnector"
+          ]
+        }
+      ]
+    },
+    {
+      "burstPeriod": 0,
+      "burstPeriodMs": 1000,
+      "name": "ClprQueryLimits",
+      "throttleGroups": [
+        {
+          "opsPerSec": 0,
+          "milliOpsPerSec": 100000,
+          "operations": [
+            "ClprGetLedgerConfiguration",
+            "ClprGetEndpointManifest"
+          ]
+        }
+      ]
+    },
+    {
+      "burstPeriod": 0,
+      "burstPeriodMs": 1000,
       "name": "ThroughputLimits",
       "throttleGroups": [
         {
@@ -43,7 +91,16 @@
             "CryptoApproveAllowance",
             "CryptoDeleteAllowance",
             "UtilPrng",
-            "AtomicBatch"
+            "AtomicBatch",
+            "ClprUpdateLedgerConfiguration",
+            "ClprCreateChannel",
+            "ClprDeleteChannel",
+            "ClprEvictPeerEndpoint",
+            "ClprCreateConnector",
+            "ClprDeleteConnector",
+            "ClprSubmitBundle",
+            "ClprGetLedgerConfiguration",
+            "ClprGetEndpointManifest"
           ]
         },
         {
@@ -181,7 +238,6 @@
           "opsPerSec": 0,
           "milliOpsPerSec": 1000000000,
           "operations": [
-            "CryptoGetAccountBalance",
             "TransactionGetReceipt"
           ]
         }

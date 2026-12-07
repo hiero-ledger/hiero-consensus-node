@@ -11,10 +11,14 @@ import static org.hiero.consensus.state.snapshot.StateToDiskReason.ISS;
 import static org.hiero.consensus.state.snapshot.StateToDiskReason.PERIODIC_SNAPSHOT;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 import com.hedera.pbj.runtime.ParseException;
 import com.swirlds.base.time.Time;
@@ -34,24 +38,24 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 import org.hiero.base.CompareTo;
 import org.hiero.base.constructable.ConstructableRegistryException;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.consensus.constructable.ConstructableRegistration;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.model.state.StateSavingResult;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.state.config.StateConfig_;
 import org.hiero.consensus.state.persistence.DefaultSavedStateController;
 import org.hiero.consensus.state.persistence.DefaultStateSnapshotManager;
 import org.hiero.consensus.state.persistence.SignedStateFilePath;
-import org.hiero.consensus.state.persistence.SignedStateFileUtils;
 import org.hiero.consensus.state.persistence.StateSnapshotManager;
 import org.hiero.consensus.state.saved.DeserializedSignedState;
 import org.hiero.consensus.state.saved.SavedStateInfo;
 import org.hiero.consensus.state.saved.SavedStateMetadata;
 import org.hiero.consensus.state.saved.StateDumpRequest;
+import org.hiero.consensus.state.saved.StateSavingResult;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.SignedState;
 import org.hiero.consensus.state.signed.StateWithHashComplexity;
@@ -64,6 +68,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.stubbing.Answer;
 
 class StateFileManagerTests {
 
@@ -180,6 +185,50 @@ class StateFileManagerTests {
         } else {
             assertNull(stateSavingResult, "If unsuccessful, should return null");
         }
+    }
+
+    @Test
+    @DisplayName("saveStateTask() doesn't read the state after an async snapshot releases it")
+    void saveStateTaskDoesNotReadReleasedStateTest() {
+        final SignedState signedState =
+                spy(new RandomSignedStateGenerator().setRound(42).build());
+        signedState.markAsStateToSave(PERIODIC_SNAPSHOT);
+        final long expectedRound = signedState.getRound();
+        final Instant expectedConsensusTimestamp = signedState.getConsensusTimestamp();
+        initLifecycleManagerAndMakeStateImmutable(signedState);
+
+        final StateSnapshotManager manager = new DefaultStateSnapshotManager(
+                configuration,
+                metrics,
+                time,
+                fileSystemManager,
+                MAIN_CLASS_NAME,
+                SELF_ID,
+                SWIRLD_NAME,
+                stateLifecycleManager);
+
+        // Once released, the state may be the last copy of its virtual map, and then its data source
+        // is closed right after the snapshot is written
+        final ReservedSignedState reservedSignedState = signedState.reserve("test");
+        final AtomicBoolean readAfterRelease = new AtomicBoolean();
+        final Answer<?> recordReadAfterRelease = invocation -> {
+            if (reservedSignedState.isClosed()) {
+                readAfterRelease.set(true);
+            }
+            return invocation.callRealMethod();
+        };
+        doAnswer(recordReadAfterRelease).when(signedState).getRound();
+        doAnswer(recordReadAfterRelease).when(signedState).getConsensusTimestamp();
+
+        final StateSavingResult stateSavingResult = manager.saveStateTask(reservedSignedState);
+        stateLifecycleManager.getMutableState().release();
+
+        assertNotNull(stateSavingResult, "the state should be saved");
+        assertTrue(reservedSignedState.isClosed(), "the reservation should be released");
+        assertFalse(readAfterRelease.get(), "the state should not be read after the reservation is released");
+        assertEquals(expectedRound, stateSavingResult.round(), "unexpected round");
+        assertEquals(
+                expectedConsensusTimestamp, stateSavingResult.consensusTimestamp(), "unexpected consensus timestamp");
     }
 
     @Test
@@ -302,7 +351,11 @@ class StateFileManagerTests {
                 assertNotNull(stateSavingResult, "state should have been saved");
                 assertEquals(
                         oldestMetadata.minimumBirthRoundNonAncient(),
-                        stateSavingResult.oldestMinimumBirthRoundOnDisk());
+                        stateSavingResult
+                                .oldestRestartableConsensusSnapshot()
+                                .minimumJudgeInfoList()
+                                .getFirst()
+                                .minimumJudgeBirthRound());
 
                 assertTrue(
                         currentStatesOnDisk.size() <= statesOnDisk,
@@ -423,6 +476,72 @@ class StateFileManagerTests {
             validateSavingOfState(issState, issDirectory);
             validateSavingOfState(fatalState, fatalDirectory);
         }
+    }
+
+    /**
+     * A partially deleted state must not be left among the saved states, even if the deletion of the state does not
+     * complete. This test stops the deletion of a state part way through by making one of its directories read-only.
+     */
+    @Test
+    @DisplayName("Interrupted State Deletion Test")
+    void interruptedStateDeletionTest() throws IOException, ParseException {
+        final Random random = getRandomPrintSeed();
+        final Configuration configuration = new TestConfigBuilder()
+                .withValue(StateConfig_.SIGNED_STATE_DISK, 1)
+                .getOrCreateConfig();
+        final StateSnapshotManager manager = new DefaultStateSnapshotManager(
+                configuration,
+                metrics,
+                time,
+                fileSystemManager,
+                MAIN_CLASS_NAME,
+                SELF_ID,
+                SWIRLD_NAME,
+                stateLifecycleManager);
+
+        saveState(manager, random, 1);
+
+        // A file can not be deleted from a read-only directory, so the deletion of the state stops there
+        final String readOnlyDirectoryName = "readOnly";
+        final Path readOnlyDirectory =
+                signedStateFilePath.getSignedStateDirectory(1).resolve(readOnlyDirectoryName);
+        Files.createDirectory(readOnlyDirectory);
+        Files.createFile(readOnlyDirectory.resolve("file.txt"));
+
+        try {
+            // Some platforms, such as Windows, can't make a directory read-only this way, and some users, such as
+            // root, can write to it anyway
+            assumeTrue(
+                    readOnlyDirectory.toFile().setWritable(false) && !Files.isWritable(readOnlyDirectory),
+                    "read-only directories are not enforced here");
+
+            // Only one state is kept on disk, so saving the second state deletes the first one
+            saveState(manager, random, 2);
+
+            try (final Stream<Path> savedStateDirectories =
+                    Files.list(signedStateFilePath.getSignedStatesDirectoryForSwirld())) {
+                assertEquals(
+                        List.of(signedStateFilePath.getSignedStateDirectory(2)),
+                        savedStateDirectories.toList(),
+                        "the state that could not be fully deleted should not be among the saved states");
+            }
+        } finally {
+            // Allow the test directory to be cleaned up
+            try (final Stream<Path> paths = Files.walk(testDirectory)) {
+                paths.filter(path -> path.getFileName().toString().equals(readOnlyDirectoryName))
+                        .forEach(path -> path.toFile().setWritable(true));
+            }
+        }
+    }
+
+    private void saveState(final StateSnapshotManager manager, final Random random, final long round)
+            throws IOException, ParseException {
+        final SignedState signedState =
+                new RandomSignedStateGenerator(random).setRound(round).build();
+        initLifecycleManagerAndMakeStateImmutable(signedState);
+        manager.saveStateTask(signedState.reserve("test"));
+        stateLifecycleManager.getMutableState().release();
+        validateSavingOfState(signedState);
     }
 
     // Ensures the state is hashed by calling getHash, which hashes the state if it hasn't been hashed yet

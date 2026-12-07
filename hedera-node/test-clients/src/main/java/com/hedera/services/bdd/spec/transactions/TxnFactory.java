@@ -13,6 +13,13 @@ import com.hedera.services.bdd.spec.HapiSpec;
 import com.hedera.services.bdd.spec.HapiSpecSetup;
 import com.hedera.services.bdd.spec.utilops.mod.BodyMutation;
 import com.hederahashgraph.api.proto.java.AtomicBatchTransactionBody;
+import com.hederahashgraph.api.proto.java.ClprCreateChannelTransactionBody;
+import com.hederahashgraph.api.proto.java.ClprCreateConnectorTransactionBody;
+import com.hederahashgraph.api.proto.java.ClprDeleteChannelTransactionBody;
+import com.hederahashgraph.api.proto.java.ClprDeleteConnectorTransactionBody;
+import com.hederahashgraph.api.proto.java.ClprEvictPeerEndpointTransactionBody;
+import com.hederahashgraph.api.proto.java.ClprSubmitBundleTransactionBody;
+import com.hederahashgraph.api.proto.java.ClprUpdateLedgerConfigurationTransactionBody;
 import com.hederahashgraph.api.proto.java.ConsensusCreateTopicTransactionBody;
 import com.hederahashgraph.api.proto.java.ConsensusDeleteTopicTransactionBody;
 import com.hederahashgraph.api.proto.java.ConsensusSubmitMessageTransactionBody;
@@ -334,6 +341,35 @@ public class TxnFactory {
     }
 
     public Consumer<NodeDeleteTransactionBody.Builder> defaultDefNodeDeleteTransactionBody() {
+        return builder -> {};
+    }
+
+    public Consumer<ClprUpdateLedgerConfigurationTransactionBody.Builder>
+            defaultDefClprUpdateLedgerConfigurationTransactionBody() {
+        return builder -> {};
+    }
+
+    public Consumer<ClprDeleteChannelTransactionBody.Builder> defaultDefClprDeleteChannelTransactionBody() {
+        return builder -> {};
+    }
+
+    public Consumer<ClprEvictPeerEndpointTransactionBody.Builder> defaultDefClprEvictPeerEndpointTransactionBody() {
+        return builder -> {};
+    }
+
+    public Consumer<ClprCreateChannelTransactionBody.Builder> defaultDefClprCreateChannelTransactionBody() {
+        return builder -> {};
+    }
+
+    public Consumer<ClprCreateConnectorTransactionBody.Builder> defaultDefClprCreateConnectorTransactionBody() {
+        return builder -> {};
+    }
+
+    public Consumer<ClprDeleteConnectorTransactionBody.Builder> defaultDefClprDeleteConnectorTransactionBody() {
+        return builder -> {};
+    }
+
+    public Consumer<ClprSubmitBundleTransactionBody.Builder> defaultDefClprSubmitBundleTransactionBody() {
         return builder -> {};
     }
 

@@ -36,6 +36,13 @@ import com.hedera.services.bdd.spec.HapiSpec;
 import com.hedera.services.bdd.spec.HapiSpecOperation;
 import com.hedera.services.bdd.spec.SpecOperation;
 import com.hedera.services.bdd.spec.queries.crypto.ReferenceType;
+import com.hedera.services.bdd.spec.transactions.clpr.HapiClprCreateChannel;
+import com.hedera.services.bdd.spec.transactions.clpr.HapiClprCreateConnector;
+import com.hedera.services.bdd.spec.transactions.clpr.HapiClprDeleteChannel;
+import com.hedera.services.bdd.spec.transactions.clpr.HapiClprDeleteConnector;
+import com.hedera.services.bdd.spec.transactions.clpr.HapiClprEvictPeerEndpoint;
+import com.hedera.services.bdd.spec.transactions.clpr.HapiClprSubmitBundle;
+import com.hedera.services.bdd.spec.transactions.clpr.HapiClprUpdateLedgerConfiguration;
 import com.hedera.services.bdd.spec.transactions.consensus.HapiMessageSubmit;
 import com.hedera.services.bdd.spec.transactions.consensus.HapiTopicCreate;
 import com.hedera.services.bdd.spec.transactions.consensus.HapiTopicDelete;
@@ -224,6 +231,35 @@ public class TxnVerbs {
 
     public static HapiCryptoDeleteAllowance cryptoDeleteAllowance() {
         return new HapiCryptoDeleteAllowance();
+    }
+
+    /* CLPR */
+    public static HapiClprUpdateLedgerConfiguration clprUpdateLedgerConfiguration() {
+        return new HapiClprUpdateLedgerConfiguration();
+    }
+
+    public static HapiClprCreateChannel clprCreateChannel() {
+        return new HapiClprCreateChannel();
+    }
+
+    public static HapiClprDeleteChannel clprDeleteChannel() {
+        return new HapiClprDeleteChannel();
+    }
+
+    public static HapiClprEvictPeerEndpoint clprEvictPeerEndpoint() {
+        return new HapiClprEvictPeerEndpoint();
+    }
+
+    public static HapiClprCreateConnector clprCreateConnector() {
+        return new HapiClprCreateConnector();
+    }
+
+    public static HapiClprDeleteConnector clprDeleteConnector() {
+        return new HapiClprDeleteConnector();
+    }
+
+    public static HapiClprSubmitBundle clprSubmitBundle() {
+        return new HapiClprSubmitBundle();
     }
 
     /* CONSENSUS */

@@ -2,6 +2,17 @@
 package com.hedera.node.config.data;
 
 import static com.hedera.hapi.node.base.HederaFunctionality.ATOMIC_BATCH;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_CREATE_CHANNEL;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_CREATE_CONNECTOR;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_DELETE_CHANNEL;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_DELETE_CONNECTOR;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_ENDPOINT_PUBLICATION;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_EVICT_PEER_ENDPOINT;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_GET_ENDPOINT_MANIFEST;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_GET_LEDGER_CONFIGURATION;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_MAINTENANCE;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_SUBMIT_BUNDLE;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_UPDATE_LEDGER_CONFIGURATION;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONSENSUS_CREATE_TOPIC;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONSENSUS_DELETE_TOPIC;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONSENSUS_GET_TOPIC_INFO;
@@ -298,7 +309,18 @@ public record ApiPermissionConfig(
         @ConfigProperty(defaultValue = "0-0") PermissionedAccountsRange migrationRootHashVote,
         @ConfigProperty(defaultValue = "2-55") PermissionedAccountsRange createRegisteredNode,
         @ConfigProperty(defaultValue = "0-*") PermissionedAccountsRange updateRegisteredNode,
-        @ConfigProperty(defaultValue = "0-*") PermissionedAccountsRange deleteRegisteredNode) {
+        @ConfigProperty(defaultValue = "0-*") PermissionedAccountsRange deleteRegisteredNode,
+        @ConfigProperty(defaultValue = "0-*") PermissionedAccountsRange clprUpdateLedgerConfiguration,
+        @ConfigProperty(defaultValue = "0-*") PermissionedAccountsRange clprCreateChannel,
+        @ConfigProperty(defaultValue = "0-*") PermissionedAccountsRange clprDeleteChannel,
+        @ConfigProperty(defaultValue = "0-*") PermissionedAccountsRange clprEvictPeerEndpoint,
+        @ConfigProperty(defaultValue = "0-*") PermissionedAccountsRange clprCreateConnector,
+        @ConfigProperty(defaultValue = "0-*") PermissionedAccountsRange clprDeleteConnector,
+        @ConfigProperty(defaultValue = "0-*") PermissionedAccountsRange clprSubmitBundle,
+        @ConfigProperty(defaultValue = "0-*") PermissionedAccountsRange clprGetLedgerConfiguration,
+        @ConfigProperty(defaultValue = "0-0") PermissionedAccountsRange clprEndpointPublication,
+        @ConfigProperty(defaultValue = "0-*") PermissionedAccountsRange clprGetEndpointManifest,
+        @ConfigProperty(defaultValue = "0-0") PermissionedAccountsRange clprMaintenance) {
 
     private static final EnumMap<HederaFunctionality, Function<ApiPermissionConfig, PermissionedAccountsRange>>
             permissionKeys = new EnumMap<>(HederaFunctionality.class);
@@ -394,6 +416,17 @@ public record ApiPermissionConfig(
         permissionKeys.put(REGISTERED_NODE_CREATE, c -> c.createRegisteredNode);
         permissionKeys.put(REGISTERED_NODE_UPDATE, c -> c.updateRegisteredNode);
         permissionKeys.put(REGISTERED_NODE_DELETE, c -> c.deleteRegisteredNode);
+        permissionKeys.put(CLPR_UPDATE_LEDGER_CONFIGURATION, c -> c.clprUpdateLedgerConfiguration);
+        permissionKeys.put(CLPR_CREATE_CHANNEL, c -> c.clprCreateChannel);
+        permissionKeys.put(CLPR_DELETE_CHANNEL, c -> c.clprDeleteChannel);
+        permissionKeys.put(CLPR_EVICT_PEER_ENDPOINT, c -> c.clprEvictPeerEndpoint);
+        permissionKeys.put(CLPR_CREATE_CONNECTOR, c -> c.clprCreateConnector);
+        permissionKeys.put(CLPR_DELETE_CONNECTOR, c -> c.clprDeleteConnector);
+        permissionKeys.put(CLPR_SUBMIT_BUNDLE, c -> c.clprSubmitBundle);
+        permissionKeys.put(CLPR_GET_LEDGER_CONFIGURATION, c -> c.clprGetLedgerConfiguration);
+        permissionKeys.put(CLPR_ENDPOINT_PUBLICATION, c -> c.clprEndpointPublication);
+        permissionKeys.put(CLPR_GET_ENDPOINT_MANIFEST, c -> c.clprGetEndpointManifest);
+        permissionKeys.put(CLPR_MAINTENANCE, c -> c.clprMaintenance);
     }
 
     /**

@@ -30,10 +30,10 @@ import org.hiero.consensus.event.stream.internal.HashCalculatorForStream;
 import org.hiero.consensus.event.stream.internal.QueueThreadObjectStream;
 import org.hiero.consensus.event.stream.internal.QueueThreadObjectStreamConfiguration;
 import org.hiero.consensus.event.stream.internal.TimestampStreamFileWriter;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.RunningEventHashOverride;
 import org.hiero.consensus.metrics.FunctionGauge;
 import org.hiero.consensus.model.event.CesEvent;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.model.stream.RunningEventHashOverride;
 
 /**
  * This class is used for generating event stream files when enableEventStreaming is true, and for calculating
@@ -66,15 +66,17 @@ public class DefaultConsensusEventStream implements ConsensusEventStream {
      */
     private TimestampStreamFileWriter<CesEvent> streamFileWriter;
     /**
-     * initialHash loaded from signed state
+     * initialHash loaded from signed state. The consensus event stream will use SHA-384 until the stream is retired.
      */
-    private Hash initialHash = new Hash(new byte[DigestType.SHA_384.digestLength()]);
+    private Hash initialHash = new Hash(new byte[DigestType.SHA_384.digestLength()], DigestType.SHA_384);
     /**
      * When we freeze the platform, the last event to be written to EventStream file is the last event in the freeze
      * round. The freeze round is defined as the first round with a consensus timestamp after the start of the freeze
      * period.
      */
     private volatile boolean freezePeriodStarted = false;
+
+    private boolean destroyed = false;
 
     private final RateLimitedLogger eventAfterFreezeLogger;
 
@@ -199,11 +201,28 @@ public class DefaultConsensusEventStream implements ConsensusEventStream {
      * IMPORTANT: For unit test purposes only.
      */
     public void stop() {
-        writeQueueThread.stop();
-        hashQueueThread.stop();
+        destroy();
+    }
 
-        streamFileWriter.close();
-        multiStream.close();
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public synchronized void destroy() {
+        if (destroyed) {
+            return;
+        }
+        destroyed = true;
+        // the hash thread is stopped last, closing the file waits for the running hash it computes
+        if (writeQueueThread != null && writeQueueThread.isAlive()) {
+            writeQueueThread.stop();
+        }
+        if (streamFileWriter != null) {
+            streamFileWriter.close();
+        }
+        if (hashQueueThread != null && hashQueueThread.isAlive()) {
+            hashQueueThread.stop();
+        }
     }
 
     /**

@@ -11,7 +11,10 @@ import static com.hedera.services.bdd.spec.HapiPropertySource.getConfigShard;
 import static com.hedera.services.bdd.spec.HapiSpecSetup.getDefaultInstance;
 import static java.util.Objects.requireNonNull;
 
-import com.hedera.services.bdd.GenesisSubProcessTest;
+import com.hedera.node.config.data.BlockStreamConfig;
+import com.hedera.node.config.types.BlockStreamWriterMode;
+import com.hedera.node.config.types.StreamMode;
+import com.hedera.services.bdd.GenesisSubprocessTest;
 import com.hedera.services.bdd.HapiBlockNode;
 import com.hedera.services.bdd.junit.hedera.BlockNodeMode;
 import com.hedera.services.bdd.junit.hedera.BlockNodeNetwork;
@@ -27,6 +30,7 @@ import com.hedera.services.bdd.spec.infrastructure.HapiClients;
 import com.hedera.services.bdd.spec.keys.RepeatableKeyGenerator;
 import com.hedera.services.bdd.spec.remote.RemoteNetworkFactory;
 import com.hedera.services.bdd.suites.validation.ConcurrentSubprocessValidationTest;
+import com.swirlds.config.api.ConfigurationBuilder;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -40,8 +44,8 @@ import java.util.function.Consumer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.core.config.Configurator;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.support.descriptor.ClassSource;
 import org.junit.platform.launcher.LauncherSession;
@@ -99,6 +103,8 @@ public class SharedNetworkLauncherSessionListener implements LauncherSessionList
             REPEATABLE
         }
 
+        private static final Object EMBEDDING_LOCK = new Object();
+
         private Embedding embedding;
         private boolean subprocessConcurrent;
 
@@ -110,9 +116,9 @@ public class SharedNetworkLauncherSessionListener implements LauncherSessionList
             HighVolumePricingValidator.validateGenesisFeeSchedule();
 
             // Skip standard setup if any test in the plan starts its own per-method subprocess network
-            if (hasAnnotatedTestNode(testPlan, Set.of(HapiBlockNode.class, GenesisSubProcessTest.class))) {
+            if (hasAnnotatedTestNode(testPlan, Set.of(HapiBlockNode.class, GenesisSubprocessTest.class))) {
                 log.info(
-                        "Test plan includes HapiBlockNode or GenesisSubProcessTest annotation, skipping shared network startup.");
+                        "Test plan includes HapiBlockNode or GenesisSubprocessTest annotation, skipping shared network startup.");
                 embedding = Embedding.NA;
                 return;
             }
@@ -131,24 +137,26 @@ public class SharedNetworkLauncherSessionListener implements LauncherSessionList
                 return;
             }
             embedding = embeddingMode();
-            final HederaNetwork network =
-                    switch (embedding) {
-                        // Embedding is not applicable for a subprocess network
-                        case NA -> {
-                            final boolean isRemote = Optional.ofNullable(System.getProperty("hapi.spec.remote"))
-                                    .map(Boolean::parseBoolean)
-                                    .orElse(false);
-                            yield isRemote ? sharedRemoteNetworkIfRequested() : sharedSubProcessNetwork(null, null);
-                        }
-                        // For the default Test task, we need to run some tests in concurrent embedded mode and
-                        // some in repeatable embedded mode, depending on the value of their @TargetEmbeddedMode
-                        // annotation; this PER_CLASS value supports that requirement
-                        case PER_CLASS -> null;
-                        case CONCURRENT -> EmbeddedNetwork.newSharedNetwork(EmbeddedMode.CONCURRENT);
-                        case REPEATABLE -> EmbeddedNetwork.newSharedNetwork(EmbeddedMode.REPEATABLE);
-                    };
+            final HederaNetwork network = switch (embedding) {
+                // Embedding is not applicable for a subprocess network
+                case NA -> {
+                    final boolean isRemote = Optional.ofNullable(System.getProperty("hapi.spec.remote"))
+                            .map(Boolean::parseBoolean)
+                            .orElse(false);
+                    if (!isRemote) {
+                        pinFileWriterForLocalRuns();
+                    }
+                    yield isRemote ? sharedRemoteNetworkIfRequested() : sharedSubProcessNetwork(null, null);
+                }
+                // For the default Test task, we need to run some tests in concurrent embedded mode and
+                // some in repeatable embedded mode, depending on the value of their @TargetEmbeddedMode
+                // annotation; this PER_CLASS value supports that requirement
+                // Embedded networks are created lazily on first demand, so that a
+                // @GenesisHapiTest running before any other test is the only live instance
+                case PER_CLASS, CONCURRENT, REPEATABLE -> null;
+            };
             if (network != null) {
-                checkPrOverridesForBlockNodeStreaming(network);
+                maybeStartBlockNodeStreaming(network);
                 network.start();
                 SHARED_NETWORK.set(network);
                 if (network instanceof SubProcessNetwork subProcessNetwork) {
@@ -210,6 +218,14 @@ public class SharedNetworkLauncherSessionListener implements LauncherSessionList
          */
         public static void ensureEmbedding(@NonNull final EmbeddedMode mode) {
             requireNonNull(mode);
+            // Tests run concurrently, so creating the shared network lazily must be atomic; otherwise
+            // several threads each re-init the same working directory and corrupt it
+            synchronized (EMBEDDING_LOCK) {
+                ensureEmbeddingLocked(mode);
+            }
+        }
+
+        private static void ensureEmbeddingLocked(@NonNull final EmbeddedMode mode) {
             if (SHARED_NETWORK.get() != null) {
                 if (SHARED_NETWORK.get() instanceof EmbeddedNetwork embeddedNetwork) {
                     if (embeddedNetwork.mode() != mode) {
@@ -245,7 +261,7 @@ public class SharedNetworkLauncherSessionListener implements LauncherSessionList
                             .map(Integer::parseInt)
                             .orElse(CLASSIC_HAPI_TEST_NETWORK_SIZE);
             final var initialPortProperty = System.getProperty("hapi.spec.initial.port");
-            if (!initialPortProperty.isBlank()) {
+            if (initialPortProperty != null && !initialPortProperty.isBlank()) {
                 final var initialPort = Integer.parseInt(initialPortProperty);
                 SubProcessNetwork.initializeNextPortsForNetwork(networkSize, initialPort);
             }
@@ -270,8 +286,9 @@ public class SharedNetworkLauncherSessionListener implements LauncherSessionList
         }
 
         private static void startSharedEmbedded(@NonNull final EmbeddedMode mode) {
-            SHARED_NETWORK.set(EmbeddedNetwork.newSharedNetwork(mode));
-            SHARED_NETWORK.get().start();
+            final var network = EmbeddedNetwork.newSharedNetwork(mode);
+            network.start();
+            SHARED_NETWORK.set(network);
         }
 
         public static void reconfigureSharedSubProcessLogging(@NonNull final SubProcessNetwork network) {
@@ -310,6 +327,18 @@ public class SharedNetworkLauncherSessionListener implements LauncherSessionList
             return count;
         }
 
+        /**
+         * Returns the embedded mode implied by the session's {@code hapi.spec.embedded.mode}, if it
+         * implies one; empty for subprocess and per-class sessions.
+         */
+        public static Optional<EmbeddedMode> sessionEmbeddedMode() {
+            return switch (embeddingMode()) {
+                case CONCURRENT -> Optional.of(EmbeddedMode.CONCURRENT);
+                case REPEATABLE -> Optional.of(EmbeddedMode.REPEATABLE);
+                case NA, PER_CLASS -> Optional.empty();
+            };
+        }
+
         private static Embedding embeddingMode() {
             final var mode = Optional.ofNullable(System.getProperty("hapi.spec.embedded.mode"))
                     .orElse("");
@@ -322,40 +351,76 @@ public class SharedNetworkLauncherSessionListener implements LauncherSessionList
         }
     }
 
-    private static void checkPrOverridesForBlockNodeStreaming(HederaNetwork network) {
-        if (network instanceof SubProcessNetwork) {
-            Map<String, String> prCheckOverrides = ProcessUtils.prCheckOverrides();
-            final String writerMode = prCheckOverrides.get("blockStream.writerMode");
-            if ("FILE_AND_GRPC".equals(writerMode) || "GRPC".equals(writerMode)) {
-                // Determine block node mode from system property, default to REAL
-                final BlockNodeMode blockNodeMode = Optional.ofNullable(System.getProperty("hapi.spec.blocknode.mode"))
-                        .map(BlockNodeMode::valueOf)
-                        .orElse(BlockNodeMode.REAL);
-                log.info(
-                        "PR Check Override: blockStream.writerMode={} is set, configuring a Block Node network with mode {}",
-                        writerMode,
-                        blockNodeMode);
-                final SubProcessNetwork subProcessNetwork = (SubProcessNetwork) network;
-                final BlockNodeNetwork blockNodeNetwork = new BlockNodeNetwork();
-                blockNodeNetwork.getBlockNodeModeById().put(0L, blockNodeMode);
-                network.nodes().forEach(node -> {
-                    blockNodeNetwork.getBlockNodeIdsBySubProcessNodeId().put(node.getNodeId(), new long[] {0});
-                    blockNodeNetwork.getBlockNodePrioritiesBySubProcessNodeId().put(node.getNodeId(), new long[] {0});
-                });
-                if (blockNodeMode == BlockNodeMode.REAL) {
-                    blockNodeNetwork.setRsaBootstrapJson(buildRsaBootstrapJson(subProcessNetwork.getNodeKeys()));
-                }
-                blockNodeNetwork.start();
-                SHARED_BLOCK_NODE_NETWORK.set(blockNodeNetwork);
-                subProcessNetwork.setBlockNodeMode(blockNodeMode);
-                subProcessNetwork
-                        .getPostInitWorkingDirActions()
-                        .add(blockNodeNetwork::configureBlockNodeConnectionInformation);
-                subProcessNetwork
-                        .getPostInitWorkingDirActions()
-                        .add(node -> subProcessNetwork.configureBlockNodeCommunicationLogLevel(node, "DEBUG"));
-            }
+    /**
+     * Outside CI, a shared subprocess network that asks for neither a block node mode nor a writer only writes block
+     * files, so running a test locally needs no Docker. Setting {@code -Dhapi.spec.blocknode.mode} streams to a
+     * simulated or real block node, as in CI. Must run before the network is created, which reads the overrides.
+     */
+    private static void pinFileWriterForLocalRuns() {
+        if (System.getenv("CI") != null
+                || System.getProperty("hapi.spec.blocknode.mode") != null
+                || ProcessUtils.prCheckOverrides().containsKey("blockStream.writerMode")) {
+            return;
         }
+        final var overrides = System.getProperty("hapi.spec.test.overrides", "");
+        System.setProperty(
+                "hapi.spec.test.overrides",
+                (overrides.isBlank() ? "" : overrides + ",") + "blockStream.writerMode=FILE");
+        log.info("Outside CI with no block node requested, the shared network only writes block files; set"
+                + " -Dhapi.spec.blocknode.mode to stream to a block node");
+    }
+
+    /**
+     * Starts a {@link BlockNodeNetwork} for the shared subprocess network whenever its effective writer streams over
+     * gRPC, whether a per-task override or the production default sets it, and waits until it serves. Never for a
+     * {@code FILE} writer, a {@code RECORDS}-only stream, or {@code -Dhapi.spec.blocknode.mode=NONE}.
+     */
+    private static void maybeStartBlockNodeStreaming(HederaNetwork network) {
+        if (!(network instanceof SubProcessNetwork subProcessNetwork)) {
+            return;
+        }
+        final Map<String, String> prCheckOverrides = ProcessUtils.prCheckOverrides();
+        // Fall back to the production defaults, which count the same as an override
+        final BlockStreamConfig defaults = ConfigurationBuilder.create()
+                .withConfigDataType(BlockStreamConfig.class)
+                .build()
+                .getConfigData(BlockStreamConfig.class);
+        final BlockStreamWriterMode writerMode = Optional.ofNullable(prCheckOverrides.get("blockStream.writerMode"))
+                .map(BlockStreamWriterMode::valueOf)
+                .orElseGet(defaults::writerMode);
+        final StreamMode streamMode = Optional.ofNullable(prCheckOverrides.get("blockStream.streamMode"))
+                .map(StreamMode::valueOf)
+                .orElseGet(defaults::streamMode);
+        final BlockNodeMode blockNodeMode = Optional.ofNullable(System.getProperty("hapi.spec.blocknode.mode"))
+                .map(BlockNodeMode::valueOf)
+                .orElse(BlockNodeMode.REAL);
+        final boolean streamsToBlockNodes =
+                writerMode != BlockStreamWriterMode.FILE && streamMode != StreamMode.RECORDS;
+        if (!streamsToBlockNodes || blockNodeMode == BlockNodeMode.NONE) {
+            return;
+        }
+        log.info(
+                "Block streaming active (effective writerMode={}, streamMode={}); configuring a Block Node network with mode {}",
+                writerMode,
+                streamMode,
+                blockNodeMode);
+        final BlockNodeNetwork blockNodeNetwork = new BlockNodeNetwork();
+        blockNodeNetwork.getBlockNodeModeById().put(0L, blockNodeMode);
+        subProcessNetwork.nodes().forEach(node -> {
+            blockNodeNetwork.getBlockNodeIdsBySubProcessNodeId().put(node.getNodeId(), new long[] {0});
+            blockNodeNetwork.getBlockNodePrioritiesBySubProcessNodeId().put(node.getNodeId(), new long[] {0});
+        });
+        if (blockNodeMode == BlockNodeMode.REAL) {
+            blockNodeNetwork.setRsaBootstrapJson(buildRsaBootstrapJson(subProcessNetwork.getNodeKeys()));
+        }
+        // Start it before the nodes: one that comes up after they have a backlog loses block 0 and verifies nothing
+        blockNodeNetwork.start();
+        SHARED_BLOCK_NODE_NETWORK.set(blockNodeNetwork);
+        subProcessNetwork.setBlockNodeMode(blockNodeMode);
+        subProcessNetwork.getPostInitWorkingDirActions().add(blockNodeNetwork::configureBlockNodeConnectionInformation);
+        subProcessNetwork
+                .getPostInitWorkingDirActions()
+                .add(node -> subProcessNetwork.configureBlockNodeCommunicationLogLevel(node, "DEBUG"));
     }
 
     public static String buildRsaBootstrapJson(final Map<NodeId, KeysAndCerts> nodeKeys) {

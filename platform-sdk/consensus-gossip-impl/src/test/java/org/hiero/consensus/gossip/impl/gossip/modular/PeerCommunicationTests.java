@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
 import org.hiero.base.concurrent.manager.AdHocThreadManager;
+import org.hiero.base.concurrent.throttle.StackTraceDeduplicator;
 import org.hiero.consensus.fakes.crypto.KeysAndCertsGenerator;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.gossip.config.ProtocolConfig;
@@ -29,8 +30,8 @@ import org.hiero.consensus.gossip.impl.network.communication.handshake.VersionCo
 import org.hiero.consensus.gossip.impl.network.protocol.HeartbeatProtocol;
 import org.hiero.consensus.gossip.impl.network.protocol.Protocol;
 import org.hiero.consensus.gossip.impl.network.protocol.ProtocolRunnable;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -101,8 +102,10 @@ public class PeerCommunicationTests {
                     new NoOpMetrics(),
                     Time.getCurrent(),
                     new ArrayList<>(),
-                    selfPeer,
-                    perNodeCerts.get(selfPeer.nodeId()));
+                    selfPeer.nodeId(),
+                    selfPeer.port(),
+                    perNodeCerts.get(selfPeer.nodeId()),
+                    new StackTraceDeduplicator());
 
             final ProtocolConfig protocolConfig = configuration.getConfigData(ProtocolConfig.class);
             final VersionCompareHandshake versionCompareHandshake = new VersionCompareHandshake(

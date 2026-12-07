@@ -5,6 +5,7 @@ import static com.hedera.node.app.hapi.utils.CommonPbjConverters.MAX_PBJ_RECORD_
 import static com.hedera.pbj.runtime.Codec.DEFAULT_MAX_DEPTH;
 import static java.util.Objects.requireNonNull;
 import static org.assertj.core.api.Fail.fail;
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.DEFAULT_EVENT_DIGEST_TYPE;
 
 import com.hedera.hapi.block.stream.Block;
 import com.hedera.hapi.block.stream.BlockItem;
@@ -81,7 +82,7 @@ public class BlockStreamEventBuilder {
         /** Returns the parent event hash. */
         @NonNull
         public Hash parentHash() {
-            return new Hash(parentDescriptor.hash());
+            return new Hash(parentDescriptor.hash(), DEFAULT_EVENT_DIGEST_TYPE);
         }
     }
 
@@ -350,10 +351,12 @@ public class BlockStreamEventBuilder {
     }
 
     private static class RedactedEventHasher {
-        /** The hashing stream for the event. */
-        private final MessageDigest eventDigest = DigestType.SHA_384.buildDigest();
 
-        final WritableSequentialData eventStream = new WritableStreamingData(new HashingOutputStream(eventDigest));
+        private final MessageDigest sha256EventDigest = DigestType.SHA_256.buildDigest();
+
+        private final WritableSequentialData sha256EventStream =
+                new WritableStreamingData(new HashingOutputStream(sha256EventDigest));
+
         /** The hashing stream for the transactions. */
         private final MessageDigest transactionDigest = DigestType.SHA_384.buildDigest();
 
@@ -365,23 +368,23 @@ public class BlockStreamEventBuilder {
                 @NonNull final EventCore eventCore,
                 @NonNull final List<EventDescriptor> parents,
                 @NonNull final List<TransactionWrapper> wrappedTransactions) {
-
             try {
-                EventCore.PROTOBUF.write(eventCore, eventStream);
+                EventCore.PROTOBUF.write(eventCore, sha256EventStream);
                 for (final EventDescriptor parent : parents) {
-                    EventDescriptor.PROTOBUF.write(parent, eventStream);
+                    EventDescriptor.PROTOBUF.write(parent, sha256EventStream);
                 }
                 for (final TransactionWrapper transaction : wrappedTransactions) {
-                    processTransactionHash(transaction);
+                    processTransactionHash(sha256EventStream, transaction);
                 }
             } catch (final IOException e) {
                 throw new RuntimeException("An exception occurred while trying to hash an event!", e);
             }
 
-            return new Hash(eventDigest.digest(), DigestType.SHA_384);
+            return new Hash(sha256EventDigest.digest(), DEFAULT_EVENT_DIGEST_TYPE);
         }
 
-        private void processTransactionHash(@NonNull final TransactionWrapper wrappedTransaction) {
+        private void processTransactionHash(
+                final WritableSequentialData eventStream, @NonNull final TransactionWrapper wrappedTransaction) {
             if (wrappedTransaction.isTransaction()) {
                 transactionStream.writeBytes(wrappedTransaction.transaction());
                 final byte[] hash = transactionDigest.digest();

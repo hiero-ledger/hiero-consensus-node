@@ -22,9 +22,9 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import org.hiero.consensus.event.IntakeEventCounter;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.model.test.fixtures.event.TestingEventBuilder;
 import org.hiero.consensus.model.test.fixtures.hashgraph.EventWindowBuilder;
 import org.junit.jupiter.api.BeforeEach;
@@ -90,7 +90,7 @@ class EventDeduplicatorTests {
     @Test
     @DisplayName("Test standard event deduplicator operation")
     void standardOperation() {
-        long minimumRoundNonAncient = ConsensusConstants.ROUND_FIRST;
+        long minimumRoundNonAncient = ConsensusLayerConstants.ROUND_FIRST;
 
         // events that have been emitted from the deduplicator
         // contents of the set are the serialized events
@@ -118,7 +118,7 @@ class EventDeduplicatorTests {
                 // submit a brand new event half the time
                 final NodeId creatorId = NodeId.of(random.nextInt(NODE_ID_COUNT));
                 final long eventBirthRound =
-                        Math.max(ConsensusConstants.ROUND_FIRST, minimumRoundNonAncient + random.nextLong(-1, 4));
+                        Math.max(ConsensusLayerConstants.ROUND_FIRST, minimumRoundNonAncient + random.nextLong(-1, 4));
 
                 if (eventBirthRound < minimumRoundNonAncient) {
                     ancientEventCount++;

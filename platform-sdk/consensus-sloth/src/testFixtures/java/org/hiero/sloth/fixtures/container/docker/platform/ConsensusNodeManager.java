@@ -31,18 +31,18 @@ import java.util.function.Consumer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
+import org.hiero.consensus.AdapterBuildingBlocks;
 import org.hiero.consensus.PathsConfig;
 import org.hiero.consensus.io.RecycleBin;
 import org.hiero.consensus.io.RecycleBinImpl;
+import org.hiero.consensus.main.model.ConsensusLayerRosterInputs;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.metrics.platform.SnapshotEvent;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.model.quiescence.QuiescenceCommand;
 import org.hiero.consensus.platformstate.PlatformStateService;
 import org.hiero.consensus.platformstate.ReadablePlatformStateStore;
-import org.hiero.consensus.roster.RosterHistory;
 import org.hiero.consensus.roster.RosterStateId;
 import org.hiero.consensus.roster.WritableRosterStore;
 import org.hiero.consensus.state.signed.ReservedSignedState;
@@ -138,14 +138,14 @@ public class ConsensusNodeManager {
         rosterStore.putActiveRoster(activeRoster, platformStateStore.getRound() + 1);
         SlothStateUtils.commitState(state);
 
-        final RosterHistory rosterHistory = rosterStore.getRosterHistory();
+        final ConsensusLayerRosterInputs rosterInputs = rosterStore.getConsensusLayerRosterInputs();
         executionCallback = new SlothExecutionLayer(new Random(), metrics, time);
 
         final TestPlatformBuilder builder = new TestPlatformBuilder(
                 platformConfig,
                 platformContext.getMetrics(),
                 platformContext.getTime(),
-                rosterHistory,
+                rosterInputs,
                 keysAndCerts,
                 selfId,
                 platformContext.getRecycleBin(),
@@ -162,7 +162,7 @@ public class ConsensusNodeManager {
         platform = builder.build();
 
         // Wiring: Forward consensus rounds to registered listeners
-        final ConsensusLayerBuildingBlocks buildingBlocks = builder.buildingBlocks();
+        final AdapterBuildingBlocks buildingBlocks = builder.buildingBlocks();
         buildingBlocks
                 .hashgraphModule()
                 .consensusRoundOutputWire()

@@ -4,10 +4,9 @@ package org.hiero.consensus.status.monitor.internal;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
+import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.model.notification.IssNotification;
-import org.hiero.consensus.model.quiescence.QuiescenceCommand;
-import org.hiero.consensus.model.state.StateSavingResult;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.status.monitor.actions.PlatformStatusAction;
 import org.hiero.consensus.wiring.framework.component.InputWireLabel;
@@ -25,15 +24,6 @@ public interface PlatformMonitor {
     @Nullable
     @InputWireLabel("evaluate status")
     PlatformStatus heartbeat(@NonNull Instant time);
-
-    /**
-     * Inform the monitor that a state has been written to disk
-     *
-     * @return the new status after processing this information, or null if the status did not change
-     */
-    @Nullable
-    @InputWireLabel("state saving monitoring")
-    PlatformStatus stateWrittenToDisk(@NonNull StateSavingResult result);
 
     /**
      * Inform the monitor of ISS notifications

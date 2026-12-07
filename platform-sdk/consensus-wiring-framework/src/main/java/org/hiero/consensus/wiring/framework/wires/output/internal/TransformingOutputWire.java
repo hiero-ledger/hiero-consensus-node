@@ -76,7 +76,7 @@ public class TransformingOutputWire<IN, OUT> extends ForwardingOutputWire<IN, OU
                 final OUT transformed = transform.apply(data);
                 if (transformed == null) {
                     // Do not forward null values.
-                    return;
+                    continue;
                 }
                 destination.accept(transformed);
             } catch (final Exception e) {
@@ -90,7 +90,7 @@ public class TransformingOutputWire<IN, OUT> extends ForwardingOutputWire<IN, OU
      * {@inheritDoc}
      */
     @Override
-    public void solderTo(@NonNull final InputWire<OUT> inputWire, @NonNull final SolderType solderType) {
+    public void solderTo(@NonNull final InputWire<? super OUT> inputWire, @NonNull final SolderType solderType) {
         model.registerEdge(getName(), inputWire.getTaskSchedulerName(), inputWire.getName(), solderType);
 
         switch (solderType) {

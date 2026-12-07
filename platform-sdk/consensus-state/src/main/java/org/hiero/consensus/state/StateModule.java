@@ -16,14 +16,12 @@ import java.util.List;
 import java.util.Queue;
 import java.util.function.UnaryOperator;
 import org.hiero.base.file.FileSystemManager;
+import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.crypto.PlatformSigner;
-import org.hiero.consensus.model.hashgraph.ConsensusRound;
-import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.model.state.StateSavingResult;
-import org.hiero.consensus.model.status.PlatformStatus;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.main.model.ConsensusLayerStatus;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.state.config.StateConfig;
 import org.hiero.consensus.state.config.StateWiringConfig;
 import org.hiero.consensus.state.hashing.DefaultHashLogger;
@@ -33,6 +31,7 @@ import org.hiero.consensus.state.hashing.StateHasher;
 import org.hiero.consensus.state.nexus.LatestCompleteStateNexus;
 import org.hiero.consensus.state.persistence.DefaultStateSnapshotManager;
 import org.hiero.consensus.state.persistence.StateSnapshotManager;
+import org.hiero.consensus.state.saved.StateSavingResult;
 import org.hiero.consensus.state.sentinel.DefaultSignedStateSentinel;
 import org.hiero.consensus.state.sentinel.SignedStateSentinel;
 import org.hiero.consensus.state.signed.DefaultStateGarbageCollector;
@@ -60,7 +59,7 @@ import org.hiero.consensus.wiring.framework.wires.output.OutputWire;
  */
 public class StateModule {
 
-    private final WireTransformer<ConsensusRound, EventWindow> eventWindowExtractor;
+    private final WireTransformer<Round, Long> roundExtractor;
 
     private final WireTransformer<ReservedSignedState, ReservedSignedState> stateDispatcher;
 
@@ -70,29 +69,42 @@ public class StateModule {
     private final ComponentWiring<StateSignatureCollector, List<ReservedSignedState>> stateSignatureCollectorWiring;
 
     private final ComponentWiring<StateSnapshotManager, StateSavingResult> stateSnapshotManagerWiring;
-    private final ComponentWiring<SavedStateController, StateWithHashComplexity> savedStateControllerWiring;
-
-    private final ComponentWiring<LatestCompleteStateNexus, Void> latestCompleteStateNexusWiring;
-
-    private final ComponentWiring<StateGarbageCollector, Void> stateGarbageCollectorWiring;
 
     private final OutputWire<ReservedSignedState> hashedStateOutputWire;
+
+    private final InputWire<StateWithHashComplexity> unhashedStatesInputWire;
+
+    private final InputWire<ReservedSignedState> garbageCollectorRegistrationInputWire;
+
+    private final InputWire<Queue<ScopedSystemTransaction<StateSignatureTransaction>>>
+            preconsensusSystemTransactionsInputWire;
+
+    private final InputWire<Queue<ScopedSystemTransaction<StateSignatureTransaction>>>
+            postconsensusSystemTranscationsInputWire;
+
+    private final InputWire<ConsensusLayerStatus> consensusLayerStatusInputWire;
+
+    private final InputWire<Long> initialRoundNumInputWire;
+
+    private final InputWire<NoInput> clearInputWire;
+
+    private final OutputWire<NoInput> freezeCompleteOutputWire;
 
     /**
      * Constructor for {@code TransactionHandlingModule}
      *
-     * @param model the wiring model
-     * @param configuration the configuration
-     * @param metrics the metrics system
-     * @param time the time source
-     * @param fileSystemManager the file system manager
-     * @param keysAndCerts the keys and certs
-     * @param mainClassName the main class name of the application
-     * @param selfId the ID of this node
-     * @param swirldName the swirld name
-     * @param stateLifecycleManager the state lifecycle manager
+     * @param model                    the wiring model
+     * @param configuration            the configuration
+     * @param metrics                  the metrics system
+     * @param time                     the time source
+     * @param fileSystemManager        the file system manager
+     * @param keysAndCerts             the keys and certs
+     * @param mainClassName            the main class name of the application
+     * @param selfId                   the ID of this node
+     * @param swirldName               the swirld name
+     * @param stateLifecycleManager    the state lifecycle manager
      * @param latestCompleteStateNexus the latest complete state nexus
-     * @param savedStateController the saved state controller
+     * @param savedStateController     the saved state controller
      */
     public StateModule(
             @NonNull final WiringModel model,
@@ -109,8 +121,8 @@ public class StateModule {
             @NonNull final SavedStateController savedStateController) {
 
         // Set up wiring
-        this.eventWindowExtractor = new WireTransformer<>(
-                model, "State_EventWindowExtractor", "consensus round", ConsensusRound::getEventWindow);
+        this.roundExtractor =
+                new WireTransformer<>(model, "State_RoundExtractor", "consensus round", Round::getRoundNum);
         this.stateDispatcher =
                 new WireTransformer<>(model, "ReservedSignedStateDispatcher", "signed state", UnaryOperator.identity());
 
@@ -127,19 +139,33 @@ public class StateModule {
                 new ComponentWiring<>(model, StateSignatureCollector.class, wiringConfig.stateSignatureCollector());
         this.stateSnapshotManagerWiring =
                 new ComponentWiring<>(model, StateSnapshotManager.class, wiringConfig.stateSnapshotManager());
-        this.savedStateControllerWiring =
+        final ComponentWiring<SavedStateController, StateWithHashComplexity> savedStateControllerWiring =
                 new ComponentWiring<>(model, SavedStateController.class, DIRECT_THREADSAFE_CONFIGURATION);
-        this.latestCompleteStateNexusWiring =
+        final ComponentWiring<LatestCompleteStateNexus, Void> latestCompleteStateNexusWiring =
                 new ComponentWiring<>(model, LatestCompleteStateNexus.class, DIRECT_THREADSAFE_CONFIGURATION);
-        this.stateGarbageCollectorWiring =
+        final ComponentWiring<StateGarbageCollector, Void> stateGarbageCollectorWiring =
                 new ComponentWiring<>(model, StateGarbageCollector.class, wiringConfig.stateGarbageCollector());
         final ComponentWiring<SignedStateSentinel, Void> signedStateSentinelWiring =
                 new ComponentWiring<>(model, SignedStateSentinel.class, wiringConfig.signedStateSentinel());
 
+        // Set up input wires
+        unhashedStatesInputWire = savedStateControllerWiring.getInputWire(SavedStateController::markSavedState);
+        garbageCollectorRegistrationInputWire =
+                stateGarbageCollectorWiring.getInputWire(StateGarbageCollector::registerState);
+        preconsensusSystemTransactionsInputWire =
+                stateSignatureCollectorWiring.getInputWire(StateSignatureCollector::handlePreconsensusSignatures);
+        postconsensusSystemTranscationsInputWire =
+                stateSignatureCollectorWiring.getInputWire(StateSignatureCollector::handlePostconsensusSignatures);
+        consensusLayerStatusInputWire =
+                latestCompleteStateNexusWiring.getInputWire(LatestCompleteStateNexus::updateConsensusLayerStatus);
+        initialRoundNumInputWire =
+                latestCompleteStateNexusWiring.getInputWire(LatestCompleteStateNexus::updateLatestRoundNum);
+        clearInputWire = stateSignatureCollectorWiring.getInputWire(StateSignatureCollector::clear);
+
         // Wire components
-        eventWindowExtractor
+        roundExtractor
                 .getOutputWire()
-                .solderTo(latestCompleteStateNexusWiring.getInputWire(LatestCompleteStateNexus::updateEventWindow));
+                .solderTo(latestCompleteStateNexusWiring.getInputWire(LatestCompleteStateNexus::updateLatestRoundNum));
 
         // Eventually mark unhashed state for storage and forward to StateHasher
         savedStateControllerWiring.getOutputWire().solderTo(stateHasherWiring.getInputWire(StateHasher::hashState));
@@ -198,10 +224,6 @@ public class StateModule {
         model.buildHeartbeatWire(wiringConfig.signedStateSentinelHeartbeatPeriod())
                 .solderTo(signedStateSentinelWiring.getInputWire(SignedStateSentinel::checkSignedStates), OFFER);
 
-        // Force not soldered wires to be built
-        stateSignatureCollectorWiring.getInputWire(StateSignatureCollector::clear);
-        stateSnapshotManagerWiring.getInputWire(StateSnapshotManager::dumpStateTask);
-
         // Create and bind components
         final StateHasher stateHasher = new DefaultStateHasher(metrics);
         stateHasherWiring.bind(stateHasher);
@@ -231,6 +253,13 @@ public class StateModule {
         stateGarbageCollectorWiring.bind(garbageCollector);
         final SignedStateSentinel signedStateSentinel = new DefaultSignedStateSentinel(configuration);
         signedStateSentinelWiring.bind(signedStateSentinel);
+
+        freezeCompleteOutputWire = stateSnapshotManagerWiring
+                .getOutputWire()
+                .buildTransformer(
+                        "freezeStateToDisk",
+                        "freezeStateToDisk",
+                        ssr -> ssr != null && ssr.freezeState() ? NoInput.getInstance() : null);
     }
 
     /**
@@ -241,7 +270,7 @@ public class StateModule {
     @InputWireLabel("state to hash")
     @NonNull
     public InputWire<StateWithHashComplexity> unhashedStatesInputWire() {
-        return savedStateControllerWiring.getInputWire(SavedStateController::markSavedState);
+        return unhashedStatesInputWire;
     }
 
     /**
@@ -252,7 +281,7 @@ public class StateModule {
     @InputWireLabel("hashed states")
     @NonNull
     public InputWire<ReservedSignedState> garbageCollectorRegistrationInputWire() {
-        return stateGarbageCollectorWiring.getInputWire(StateGarbageCollector::registerState);
+        return garbageCollectorRegistrationInputWire;
     }
 
     /**
@@ -264,7 +293,7 @@ public class StateModule {
     @NonNull
     public InputWire<Queue<ScopedSystemTransaction<StateSignatureTransaction>>>
             preconsensusSystemTransactionsInputWire() {
-        return stateSignatureCollectorWiring.getInputWire(StateSignatureCollector::handlePreconsensusSignatures);
+        return preconsensusSystemTransactionsInputWire;
     }
 
     /**
@@ -276,17 +305,17 @@ public class StateModule {
     @NonNull
     public InputWire<Queue<ScopedSystemTransaction<StateSignatureTransaction>>>
             postconsensusSystemTranscationsInputWire() {
-        return stateSignatureCollectorWiring.getInputWire(StateSignatureCollector::handlePostconsensusSignatures);
+        return postconsensusSystemTranscationsInputWire;
     }
 
     /**
-     * Get the input wire for setting the latest {@link PlatformStatus}.
+     * Get the input wire for setting the latest {@link ConsensusLayerStatus}.
      *
-     * @return the input wire for the transactions
+     * @return the input wire for consensus layer status changes
      */
     @NonNull
-    public InputWire<PlatformStatus> platformStatusInputWire() {
-        return latestCompleteStateNexusWiring.getInputWire(LatestCompleteStateNexus::updatePlatformStatus);
+    public InputWire<ConsensusLayerStatus> consensusLayerStatusInputWire() {
+        return consensusLayerStatusInputWire;
     }
 
     /**
@@ -294,21 +323,21 @@ public class StateModule {
      *
      * @return the {@link InputWire} for the consensus round
      */
-    @InputWireLabel("consensus round")
+    @InputWireLabel("round")
     @NonNull
-    public InputWire<ConsensusRound> consensusRoundInputWire() {
-        return eventWindowExtractor.getInputWire();
+    public InputWire<Round> roundInputWire() {
+        return roundExtractor.getInputWire();
     }
 
     /**
-     * {@link InputWire} for the initial event window.
+     * {@link InputWire} for the initial round number.
      *
-     * @return the {@link InputWire} for the initial event window
+     * @return the {@link InputWire} for the initial round number
      */
-    @InputWireLabel("initial event window")
+    @InputWireLabel("initial round number")
     @NonNull
-    public InputWire<EventWindow> initialEventWindowInputWire() {
-        return latestCompleteStateNexusWiring.getInputWire(LatestCompleteStateNexus::updateEventWindow);
+    public InputWire<Long> initialRoundNumInputWire() {
+        return initialRoundNumInputWire;
     }
 
     /**
@@ -332,17 +361,6 @@ public class StateModule {
     }
 
     /**
-     * Get the output wire for the oldest minimum birth round on disk.
-     *
-     * @return the output wire for the oldest minimum birth round on disk.
-     */
-    @NonNull
-    public OutputWire<Long> oldestMinimumBirthRoundOnDiskOutputWire() {
-        return stateSnapshotManagerWiring.getTransformedOutput(
-                StateSnapshotManager::extractOldestMinimumBirthRoundOnDisk);
-    }
-
-    /**
      * Get the result of state saving.
      *
      * @return the output wire for the result of state saving.
@@ -353,12 +371,22 @@ public class StateModule {
     }
 
     /**
+     * The output wire the signals the freeze state has been written to disk.
+     *
+     * @return the output wire that signals the freeze state has been written to disk.
+     */
+    @NonNull
+    public OutputWire<NoInput> freezeCompleteOutputWire() {
+        return freezeCompleteOutputWire;
+    }
+
+    /**
      * Get the input wire for clearing the state module.
      *
      * @return the input wire for clearing the state module.
      */
     public InputWire<NoInput> clearInputWire() {
-        return stateSignatureCollectorWiring.getInputWire(StateSignatureCollector::clear);
+        return clearInputWire;
     }
 
     /**

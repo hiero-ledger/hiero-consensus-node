@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.gossip.impl.gossip.rpc;
 
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.DEFAULT_EVENT_DIGEST_TYPE;
+
 import com.hedera.hapi.platform.message.GossipEventWindow;
 import com.hedera.hapi.platform.message.GossipSyncData;
 import edu.umd.cs.findbugs.annotations.NonNull;
@@ -31,8 +33,9 @@ public record SyncData(EventWindow eventWindow, List<Hash> tipHashes, boolean do
                 gossipWindow.latestConsensusRound() + 1,
                 gossipWindow.ancientThreshold(),
                 gossipWindow.expiredThreshold());
-        final var tips =
-                syncData.tips().stream().map(it -> new Hash(it.toByteArray())).collect(Collectors.toList());
+        final var tips = syncData.tips().stream()
+                .map(it -> new Hash(it.toByteArray(), DEFAULT_EVENT_DIGEST_TYPE))
+                .collect(Collectors.toList());
         return new SyncData(eventWindow, tips, syncData.skipSendingEvents());
     }
 

@@ -12,10 +12,10 @@ import java.util.stream.Stream;
 import org.hiero.base.crypto.SignatureType;
 import org.hiero.base.crypto.test.fixtures.CryptoRandomUtils;
 import org.hiero.consensus.crypto.PbjStreamHasher;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.EventOrigin;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.event.UnsignedEvent;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.model.transaction.TransactionWrapper;
 
 public class RandomEventUtils {
@@ -70,7 +70,9 @@ public class RandomEventUtils {
                 birthRound,
                 timestamp,
                 convertedTransactions,
-                random.nextLong(0, Long.MAX_VALUE));
+                random.nextLong(0, Long.MAX_VALUE),
+                timestamp,
+                List.of());
 
         if (fakeHash) {
             unsignedEvent.setHash(CryptoRandomUtils.randomHash(random));

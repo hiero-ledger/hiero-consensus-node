@@ -7,10 +7,9 @@ import com.swirlds.config.api.Configuration;
 import com.swirlds.metrics.api.Metrics;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
+import org.hiero.consensus.main.model.ConsensusLayerStatus;
 import org.hiero.consensus.metrics.RunningAverageMetric;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
-import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.state.config.StateConfig;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 
@@ -25,6 +24,7 @@ public class DefaultLatestCompleteStateNexus implements LatestCompleteStateNexus
 
     private final StateConfig stateConfig;
     private ReservedSignedState currentState;
+    private boolean freezePeriodEntered;
 
     /**
      * Create a new nexus that holds the latest complete signed state.
@@ -44,6 +44,12 @@ public class DefaultLatestCompleteStateNexus implements LatestCompleteStateNexus
      */
     @Override
     public synchronized void setState(@Nullable final ReservedSignedState reservedSignedState) {
+        if (freezePeriodEntered) {
+            if (reservedSignedState != null) {
+                reservedSignedState.close();
+            }
+            return;
+        }
         if (currentState != null) {
             currentState.close();
         }
@@ -67,14 +73,14 @@ public class DefaultLatestCompleteStateNexus implements LatestCompleteStateNexus
      * {@inheritDoc}
      */
     @Override
-    public void updatePlatformStatus(@NonNull final PlatformStatus platformStatus) {
-        if (PlatformStatus.FREEZING.equals(platformStatus)) {
+    public void updateConsensusLayerStatus(@NonNull final ConsensusLayerStatus consensusLayerStatus) {
+        if (ConsensusLayerStatus.FREEZING.equals(consensusLayerStatus)) {
             synchronized (this) {
-                if (currentState == null) {
-                    return;
+                freezePeriodEntered = true;
+                if (currentState != null) {
+                    currentState.close();
+                    currentState = null;
                 }
-                currentState.close();
-                currentState = null;
             }
         }
     }
@@ -83,10 +89,9 @@ public class DefaultLatestCompleteStateNexus implements LatestCompleteStateNexus
      * {@inheritDoc}
      */
     @Override
-    public synchronized void updateEventWindow(@NonNull final EventWindow eventWindow) {
+    public synchronized void updateLatestRoundNum(final Long latestRoundNum) {
         // Any state older than this is unconditionally removed, even if it is the latest
-        final long earliestPermittedRound =
-                eventWindow.latestConsensusRound() - stateConfig.roundsToKeepForSigning() + 1;
+        final long earliestPermittedRound = latestRoundNum - stateConfig.roundsToKeepForSigning() + 1;
 
         // Is the latest complete round older than the earliest permitted round?
         if (getRound() < earliestPermittedRound) {
@@ -113,7 +118,7 @@ public class DefaultLatestCompleteStateNexus implements LatestCompleteStateNexus
     @Override
     public synchronized long getRound() {
         if (currentState == null) {
-            return ConsensusConstants.ROUND_UNDEFINED;
+            return ConsensusLayerConstants.ROUND_UNDEFINED;
         }
         return currentState.get().getRound();
     }

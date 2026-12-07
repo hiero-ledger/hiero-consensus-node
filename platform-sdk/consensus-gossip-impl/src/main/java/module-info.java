@@ -13,6 +13,8 @@ module org.hiero.consensus.gossip.impl {
     exports org.hiero.consensus.gossip.impl.gossip.sync to
             org.hiero.consensus.gossip.impl.test.fixtures,
             org.hiero.consensus.reconnect.impl;
+    exports org.hiero.consensus.gossip.impl.gossip.sync.protocol to
+            org.hiero.otter.fixtures;
     exports org.hiero.consensus.gossip.impl.network to
             org.hiero.consensus.gossip.impl.test.fixtures,
             org.hiero.consensus.reconnect.impl;
@@ -37,6 +39,7 @@ module org.hiero.consensus.gossip.impl {
     requires transitive org.hiero.base.crypto;
     requires transitive org.hiero.base.utility;
     requires transitive org.hiero.consensus.gossip;
+    requires transitive org.hiero.consensus.main.model;
     requires transitive org.hiero.consensus.model;
     requires transitive org.hiero.consensus.state;
     requires transitive org.hiero.consensus.utility;
@@ -45,7 +48,6 @@ module org.hiero.consensus.gossip.impl {
     requires com.hedera.pbj.runtime;
     requires com.swirlds.logging;
     requires org.hiero.consensus.metrics;
-    requires org.hiero.consensus.roster;
     requires static transitive com.github.spotbugs.annotations;
 
     uses ReconnectProtocolFactory;

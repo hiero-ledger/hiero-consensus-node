@@ -5,23 +5,29 @@ import static com.hedera.node.app.service.contract.impl.test.TestHelpers.FUNGIBL
 import static com.hedera.node.app.service.contract.impl.test.TestHelpers.OWNER_HEADLONG_ADDRESS;
 import static com.hedera.node.app.service.contract.impl.test.TestHelpers.OWNER_ID;
 import static com.hedera.node.app.service.contract.impl.test.TestHelpers.entityIdFactory;
+import static com.hedera.node.app.service.contract.impl.utils.ConstantUtils.ZERO_ACCOUNT_ID;
+import static com.hedera.node.app.service.contract.impl.utils.ConstantUtils.ZERO_ADDRESS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.BDDMockito.given;
 
 import com.esaulpaugh.headlong.abi.Tuple;
 import com.hedera.node.app.service.contract.impl.exec.scope.HederaNativeOperations;
-import com.hedera.node.app.service.contract.impl.exec.systemcontracts.hts.AddressIdConverter;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.hts.HtsCallAttempt;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.hts.update.UpdateExpiryTranslator;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.hts.update.address_0x167.UpdateDecoder;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.hts.update.address_0x167.UpdateTranslator;
+import com.hedera.node.app.service.contract.impl.exec.utils.AddressIdConverter;
 import java.time.Instant;
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -70,9 +76,33 @@ class UpdateDecoderTest {
             given(attempt.nativeOperations()).willReturn(nativeOperations);
             given(nativeOperations.entityIdFactory()).willReturn(entityIdFactory);
 
-            final var body = subject.decodeTokenUpdateV1(attempt);
+            final var bodyWrapper = subject.decodeTokenUpdateV1(attempt);
+            final var body = bodyWrapper.body();
+            assertNull(bodyWrapper.preemptingStatus());
             final var tokenUpdate = body.tokenUpdateOrThrow();
             assertEquals(tokenUpdate.name(), newName);
+            assertEquals(OWNER_ID, tokenUpdate.treasury());
+            assertEquals("memo", tokenUpdate.memo());
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"", "   "})
+        void updateOmitsZeroTreasuryAndBlankMemo(final String memo) {
+            final var nameOnlyToken =
+                    Tuple.from(newName, "", ZERO_ADDRESS, memo, true, 1000L, false, new Tuple[] {}, expiry);
+            final var encoded = Bytes.wrapByteBuffer(UpdateTranslator.TOKEN_UPDATE_INFO_FUNCTION_V3.encodeCallWithArgs(
+                    FUNGIBLE_TOKEN_HEADLONG_ADDRESS, nameOnlyToken));
+            given(attempt.input()).willReturn(encoded);
+            given(attempt.nativeOperations()).willReturn(nativeOperations);
+            given(nativeOperations.entityIdFactory()).willReturn(entityIdFactory);
+            given(addressIdConverter.convert(ZERO_ADDRESS)).willReturn(ZERO_ACCOUNT_ID);
+
+            final var bodyWrapper = subject.decodeTokenUpdateV3(attempt);
+            assertNull(bodyWrapper.preemptingStatus());
+            final var tokenUpdate = bodyWrapper.body().tokenUpdateOrThrow();
+            assertEquals(newName, tokenUpdate.name());
+            assertFalse(tokenUpdate.hasTreasury());
+            assertFalse(tokenUpdate.hasMemo());
         }
 
         @Test
@@ -83,7 +113,9 @@ class UpdateDecoderTest {
             given(attempt.nativeOperations()).willReturn(nativeOperations);
             given(nativeOperations.entityIdFactory()).willReturn(entityIdFactory);
 
-            final var body = subject.decodeTokenUpdateV2(attempt);
+            final var bodyWrapper = subject.decodeTokenUpdateV2(attempt);
+            final var body = bodyWrapper.body();
+            assertNull(bodyWrapper.preemptingStatus());
             final var tokenUpdate = body.tokenUpdateOrThrow();
             assertEquals(tokenUpdate.name(), newName);
         }
@@ -96,7 +128,9 @@ class UpdateDecoderTest {
             given(attempt.nativeOperations()).willReturn(nativeOperations);
             given(nativeOperations.entityIdFactory()).willReturn(entityIdFactory);
 
-            final var body = subject.decodeTokenUpdateV3(attempt);
+            final var bodyWrapper = subject.decodeTokenUpdateV3(attempt);
+            final var body = bodyWrapper.body();
+            assertNull(bodyWrapper.preemptingStatus());
             final var tokenUpdate = body.tokenUpdateOrThrow();
             assertEquals(tokenUpdate.name(), newName);
         }

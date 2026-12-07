@@ -15,9 +15,9 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Consumer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.metrics.statistics.AverageTimeStat;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.state.nexus.SignedStateNexus;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.transaction.handling.TransactionCallbacks;
@@ -86,6 +86,7 @@ public class DefaultTransactionPrehandler implements TransactionPrehandler {
         try {
             latestImmutableState = signedStateNexus.getState(RESERVATION_LABEL);
             while (latestImmutableState == null) {
+                Thread.yield();
                 latestImmutableState = signedStateNexus.getState(RESERVATION_LABEL);
             }
 
@@ -101,8 +102,9 @@ public class DefaultTransactionPrehandler implements TransactionPrehandler {
             }
         } finally {
             event.signalPrehandleCompletion();
-            latestImmutableState.close();
-
+            if (latestImmutableState != null) {
+                latestImmutableState.close();
+            }
             preHandleTime.update(startTime, time.nanoTime());
         }
 

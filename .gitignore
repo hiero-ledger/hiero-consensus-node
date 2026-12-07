@@ -1083,16 +1083,13 @@ hedera-node/test-clients/rcdiff/diff.txt
 ### Ignore binary files in Test-Clients root
 hedera-node/test-clients/*.bin
 
+### CLPR WRAPS proving artifacts extracted from tss-startup-assets/wraps*.tar.gz
+/hedera-node/test-clients/tss-startup-assets/wraps/
+
 ### Ignore validator files
 hedera-state-validator/slack_report.json
 hedera-state-validator/validator.log
 hedera-state-validator/state-analysis.log
-
-### Snyk Files
-.dccache
-snyk-code.html
-snyk-code.json
-snyk/
 
 ### AI Helpers Code
 /.codex/
@@ -1104,5 +1101,4 @@ snyk/
 /hedera-node/test-clients/data/keys/tss/
 
 ### Solo Testing Output
-/hedera-node/test-clients/scripts/solo/wrapped-record-block-jumpstart/generated/
 /hedera-node/test-clients/scripts/solo/e2e-block-stream-cutover/generated/

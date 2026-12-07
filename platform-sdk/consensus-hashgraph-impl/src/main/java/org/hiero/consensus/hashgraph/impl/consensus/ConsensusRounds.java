@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.hashgraph.impl.consensus;
 
-import com.hedera.hapi.node.state.roster.Roster;
-import com.hedera.hapi.node.state.roster.RosterEntry;
+import static java.util.Objects.requireNonNull;
+
 import com.hedera.hapi.platform.state.MinimumJudgeInfo;
 import com.swirlds.logging.legacy.LogMarker;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.stream.LongStream;
 import org.apache.logging.log4j.LogManager;
@@ -15,10 +14,10 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.structures.SequentialRingBuffer;
 import org.hiero.consensus.hashgraph.config.ConsensusConfig;
 import org.hiero.consensus.hashgraph.impl.EventImpl;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.model.event.EventConstants;
 import org.hiero.consensus.model.event.NonDeterministicGeneration;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
-import org.hiero.consensus.roster.RosterUtils;
+import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.round.RoundCalculationUtils;
 
 /**
@@ -32,10 +31,10 @@ public class ConsensusRounds {
     private final ConsensusConfig config;
     /** stores the minimum judge ancient identifier for all decided and non-expired rounds */
     private final SequentialRingBuffer<MinimumJudgeInfo> minimumJudgeStorage;
-    /** a derivative of the only roster currently in use, until roster changes are implemented */
-    private final Map<Long, RosterEntry> rosterEntryMap;
+    /** the global roster (has to be replaced for dynamic address book) */
+    private final RosterWrapper roster;
     /** The maximum round created of all the known witnesses */
-    private long maxRoundCreated = ConsensusConstants.ROUND_UNDEFINED;
+    private long maxRoundCreated = ConsensusLayerConstants.ROUND_UNDEFINED;
     /** The round we are currently voting on */
     private final RoundElections roundElections = new RoundElections();
     /** the current threshold below which all events are ancient */
@@ -48,18 +47,18 @@ public class ConsensusRounds {
     private long consensusRelevantNGen = NonDeterministicGeneration.GENERATION_UNDEFINED;
 
     /** Constructs an empty object */
-    public ConsensusRounds(@NonNull final ConsensusConfig config, @NonNull final Roster roster) {
-        this.config = Objects.requireNonNull(config);
+    public ConsensusRounds(@NonNull final ConsensusConfig config, @NonNull final RosterWrapper roster) {
+        this.config = requireNonNull(config);
+        this.roster = requireNonNull(roster);
         this.minimumJudgeStorage =
-                new SequentialRingBuffer<>(ConsensusConstants.ROUND_FIRST, config.roundsExpired() * 2);
-        this.rosterEntryMap = RosterUtils.toMap(Objects.requireNonNull(roster));
+                new SequentialRingBuffer<>(ConsensusLayerConstants.ROUND_FIRST, config.roundsExpired() * 2);
         reset();
     }
 
     /** Reset this instance to its initial state, equivalent to creating a new instance */
     public void reset() {
-        minimumJudgeStorage.reset(ConsensusConstants.ROUND_FIRST);
-        maxRoundCreated = ConsensusConstants.ROUND_UNDEFINED;
+        minimumJudgeStorage.reset(ConsensusLayerConstants.ROUND_FIRST);
+        maxRoundCreated = ConsensusLayerConstants.ROUND_UNDEFINED;
         roundElections.reset();
         updateAncientThreshold();
         consensusRelevantNGen = NonDeterministicGeneration.GENERATION_UNDEFINED;
@@ -89,8 +88,7 @@ public class ConsensusRounds {
         // theorem says this witness can't be famous if round R+2 exists
         // if this is true, we immediately mark this witness as not famous without any elections
         // also, if the witness is not in the roster, we decide that it's not famous
-        if (maxRoundCreated >= witness.getRoundCreated() + 2
-                || !rosterEntryMap.containsKey(witness.getCreatorId().id())) {
+        if (maxRoundCreated >= witness.getRoundCreated() + 2 || !roster.contains(witness.getCreatorId())) {
             witness.setFamous(false);
             witness.setFameDecided(true);
             return;
@@ -133,7 +131,7 @@ public class ConsensusRounds {
      * @return true if we have decided fame for at least one round, this is false only at genesis
      */
     private boolean isAnyRoundDecided() {
-        return roundElections.getRound() > ConsensusConstants.ROUND_FIRST;
+        return roundElections.getRound() > ConsensusLayerConstants.ROUND_FIRST;
     }
 
     /**
@@ -229,7 +227,7 @@ public class ConsensusRounds {
     }
 
     /**
-     * @return the max round created, or {@link ConsensusConstants#ROUND_UNDEFINED} if none.
+     * @return the max round created, or {@link ConsensusLayerConstants#ROUND_UNDEFINED} if none.
      */
     public long getMaxRound() {
         return maxRoundCreated;
@@ -263,7 +261,7 @@ public class ConsensusRounds {
     /**
      * Returns the threshold of all the judges that are not in ancient rounds. This is either a generation value or a
      * birth round value, depending on the ancient mode configured. If no judges are ancient, returns
-     * {@link EventConstants#FIRST_GENERATION} or {@link ConsensusConstants#ROUND_FIRST} depending on the ancient mode.
+     * {@link EventConstants#FIRST_GENERATION} or {@link ConsensusLayerConstants#ROUND_FIRST} depending on the ancient mode.
      *
      * @return the threshold
      */

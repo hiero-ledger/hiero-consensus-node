@@ -925,6 +925,31 @@ $ docker run -it -v $(pwd):/launch gcr.io/hedera-registry/yahcli:${TAG) -n local
   --adminKey adminKey.pem
 ```
 
+# Key files and backups (CLPR identities)
+
+`clpr generate-channel-identity` writes a JSON file with the public channel ID and salt.
+
+`clpr generate-connector-identity` writes two files:
+
+- `<out>` — the public identity bundle (safe to share; it never contains the private key).
+- `<out>.key` — the private key as `0x<64 hex>` plus a newline, mode `0600`.
+
+**Nothing is ever overwritten or deleted.** If `<out>` or `<out>.key` already exists, it is first moved to
+`<name>.<epochMillis>.bak` (mode `0600`), so re-running a generator can never lose a key. Symlinked targets are
+refused. Backups are intentionally **never pruned**, so a key can always be recovered in an emergency:
+
+```
+find . -name '*.bak'            # list every backup, newest epoch last when sorted by name
+ls -l connector.json.key*.bak     # backups of one key file
+```
+
+Backups and `.key` files hold live private keys: protect them like keys, and keep them out of version control
+(`*.bak` is already in `.gitignore`; `*.key` is not yet — see `scripts/clpre2e/KEY-HYGIENE-KNOWN-GAPS.md`).
+
+The connector identity tool (`hedera-node/tools/derive-clpr-connector-identity.py`) reads the
+key from `--key-file <path>` and rejects symlinks and bundles containing an inline `privateKey`.
+By default it requires a file owned by the caller with owner-only permissions.
+
 # Running `ivy` acceptance tests
 
 The `ivy` subcommand runs HAPI acceptance tests.
@@ -969,3 +994,93 @@ docker run -it -v $(pwd):/launch gcr.io/hedera-registry/yahcli:${TAG} -p 2 -n lo
 **Important:** Note the one important _difference_ between the original `ValidationScenarios` _config.yml_ and the
 `ivy scenarios` _scenarios/config.yml_ is that the target network is **not** specified in the latter. The yahcli
 configuration now specifies the target network(s), and the yahcli command line controls the choice of target.
+
+## Cross-Ledger Protocol (CLPR)
+
+The `clpr` subcommand family drives the full CLPR lifecycle from an operator machine.
+All subcommands inherit the standard yahcli targeting flags (`-n` network, `-i` node-account,
+`-a` operator-account), so the same binary can be pointed at two different ledgers when
+exercising a cross-ledger flow.
+
+### Channels
+
+Use `clpr generate-channel-identity` once for the pair of ledgers. Supply each ledger’s CAIP-2 chain ID, service address, and the verifier it uses for the other ledger. Addresses are hex. A Hiero CLPR service uses `000000000000000000000000000000000000016e`. Supply `--salt` to reuse an agreed 32-byte salt. Otherwise the command generates one.
+
+```sh
+yahcli clpr generate-channel-identity --local-chain-id "$CHAIN_A" --local-service "$SERVICE_A" \
+  --local-verifier "$VERIFIER_A" --peer-chain-id "$CHAIN_B" --peer-service "$SERVICE_B" \
+  --peer-verifier "$VERIFIER_B" --out channel.json
+```
+
+Use the output ID and salt on both ledgers. For each Hiero ledger, submit its verifier contract ID, the other ledger’s verifier address, and proofs fetched from the other ledger.
+
+```sh
+yahcli -n "$NETWORK_A" clpr create-channel --channel-id "$(jq -r .channelId channel.json)" \
+  --salt "$(jq -r .salt channel.json)" --verifier-contract "$LOCAL_CONTRACT_ID" \
+  --peer-verifier "$VERIFIER_B" --config-proof peer-config.bin --endpoint-manifest-proof peer-manifest.bin
+```
+
+`clpr delete-channel --channel-id <hex>` requests graceful closure and lets the queues drain.
+The payer must be the treasury, system admin, or local account selected by
+`accounts.clprAdmin`; see the [CLPR admin role](../docs/privileged-transactions.md#authorization-privileges-for-clpr-transactions).
+For an abandoned or wedged channel, an administrator can use `--force-close` to mark
+this side CLOSED immediately and discard queued messages without application callbacks.
+Each call examines at most 16 consecutive message IDs, including missing slots, so a
+sparse queue may require several calls. `SUCCESS` means the request was accepted; it
+may leave cleanup batches outstanding, and repeating after completion is a no-op
+`SUCCESS`. Node logs report the cleanup cursor, next message ID, and `complete=true`
+when cleanup is finished. No HAPI query currently exposes that cursor.
+
+Force-close stops local syncing and does not notify or purge the peer. Coordinate
+with the peer administrator to close and clean up the other side separately.
+
+### Connector lifecycle
+
+Generate an identity once, then use it to create a connector on each channel it serves.
+The connector ID is `keccak256(publicKey || salt)`. The identity key and the
+payer sign each create transaction, binding the channel, local contract, admin key,
+and stake. The admin key defaults to the identity key.
+
+```bash
+./yahcli clpr generate-connector-identity --out connector.json
+./yahcli clpr create-connector --identity connector.json --channel-id "$CHANNEL_ID" \
+  --connector-contract "$CONTRACT_ID" --locked-stake 100000000
+```
+
+The signer reads `connector.json.key` by default. Use `--key-file` to select another location.
+Use `clpr delete-connector` to unlock the stake. Each channel accepts a given connector ID once.
+
+### Bundles and messages
+
+|       Command        |                                                        Description                                                         |
+|----------------------|----------------------------------------------------------------------------------------------------------------------------|
+| `clpr submit-bundle` | Submits a `ClprSubmitBundle` with a hex/file bundle payload.                                                               |
+| `clpr send-message`  | Invokes `sendMessage()` on a deployed connector wrapper contract, which forwards to the CLPR system precompile at `0x16e`. |
+
+### Ledger configuration and endpoint manifest
+
+|              Command               |                                                                                                      Description                                                                                                      |
+|------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `clpr get-ledger-configuration`    | Runs `ClprGetLedgerConfiguration` and prints the configuration as proto3 JSON (the base64 state-proof is always included as `configurationStateProof`); pass `--proof-path <file>` to also write the raw proof bytes. |
+| `clpr update-ledger-configuration` | Reads a JSON `ClprLedgerConfiguration` (`bytes` fields base64-encoded per proto3 JSON) and submits `ClprUpdateLedgerConfiguration`.                                                                                   |
+| `clpr get-endpoint-manifest`       | Runs `ClprGetEndpointManifest` and prints the endpoint manifest (the endpoints peers dial) as proto3 JSON with its base64 state-proof and a `finalized` flag; `--proof-path <file>` also writes the raw proof bytes.  |
+
+### Verifier deploy
+
+`contracts deploy-clpr-verifier` deploys the bundled `ClprLedgerVerifier.sol`, a thin
+Solidity wrapper around the CLPR system precompile (`0x16e`) that pins a specific peer
+ledgerId. The returned contract id is what you supply as `verifier_contract` when you
+register a channel.
+
+### End-to-end demo
+
+Two helper scripts under `hedera-node/yahcli/` drive the full happy path against a pair of
+local networks:
+
+```bash
+# Spin both networks up with the configured ledger ids, then drive
+# register → complete → message-send → bundle-sync.
+LEDGER_ID_A=<64-byte-hex> LEDGER_ID_B=<64-byte-hex> ./run-clpr-end-to-end.sh
+```
+
+`run-clpr-demo.sh` is the short variant that exercises a single happy-path bundle.

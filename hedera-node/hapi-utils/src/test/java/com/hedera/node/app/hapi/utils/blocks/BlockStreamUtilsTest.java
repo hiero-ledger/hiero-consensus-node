@@ -7,6 +7,7 @@ import com.hedera.hapi.block.stream.output.StateIdentifier;
 import java.util.List;
 import java.util.Locale;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class BlockStreamUtilsTest {
@@ -39,5 +40,20 @@ class BlockStreamUtilsTest {
         } finally {
             Locale.setDefault(defaultLocale);
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "STATE_ID_CLPR_CONNECTOR_REGISTRATION_HISTORY, ClprService.CONNECTOR_REGISTRATION_HISTORY",
+        "STATE_ID_CLPR_ENDPOINT_MANIFEST, ClprService.ENDPOINT_MANIFEST",
+        "STATE_ID_CLPR_ENDPOINT_MANIFEST_CONSTRUCTION, ClprService.ENDPOINT_MANIFEST_CONSTRUCTION",
+        "STATE_ID_CLPR_CHANNEL_SEQUENCE, ClprService.CHANNEL_SEQUENCE",
+        "STATE_ID_CLPR_INDEXED_CHANNELS, ClprService.INDEXED_CHANNELS",
+        "STATE_ID_CLPR_CHANNEL_INDEX_NUMS, ClprService.CHANNEL_INDEX_NUMS",
+        "STATE_ID_HINTS_KEY_PROVENANCE, HistoryService.HINTS_KEY_PROVENANCE",
+        "STATE_ID_HINTS_KEY_WITNESSES, HistoryService.HINTS_KEY_WITNESSES"
+    })
+    void mapsStateIdentifiers(final StateIdentifier stateIdentifier, final String expectedStateName) {
+        assertEquals(expectedStateName, BlockStreamUtils.stateNameOf(stateIdentifier.protoOrdinal()));
     }
 }

@@ -14,8 +14,8 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import org.hiero.base.concurrent.framework.config.CompositeThreadNameProvider;
 import org.hiero.base.concurrent.framework.config.ThreadConfiguration;
 import org.hiero.base.concurrent.manager.AdHocThreadManager;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.AdapterBuildingBlocks;
+import org.hiero.consensus.main.model.NodeId;
 
 /**
  * The default implementation of {@link ReconnectModule}.
@@ -29,8 +29,8 @@ public class DefaultReconnectModule implements ReconnectModule {
     public void initialize(
             @NonNull final Configuration configuration,
             @NonNull final Time time,
-            @NonNull final Roster currentRoster,
-            @NonNull final ConsensusLayerBuildingBlocks buildingBlocks,
+            @NonNull final Roster activeRoster,
+            @NonNull final AdapterBuildingBlocks buildingBlocks,
             @NonNull final Platform platform,
             @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager,
             @NonNull final ConsensusStateEventHandler consensusStateEventHandler,
@@ -40,7 +40,7 @@ public class DefaultReconnectModule implements ReconnectModule {
         final ReconnectController reconnectController = new ReconnectController(
                 configuration,
                 time,
-                currentRoster,
+                activeRoster,
                 platform,
                 reconnectCoordinator,
                 stateLifecycleManager,

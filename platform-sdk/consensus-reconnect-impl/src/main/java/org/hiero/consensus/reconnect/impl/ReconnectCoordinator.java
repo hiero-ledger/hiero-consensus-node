@@ -12,14 +12,15 @@ import com.swirlds.platform.listeners.ReconnectCompleteNotification;
 import com.swirlds.state.State;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Objects;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
+import org.hiero.consensus.AdapterBuildingBlocks;
 import org.hiero.consensus.event.intake.EventIntakeModule;
 import org.hiero.consensus.hashgraph.config.ConsensusConfig;
-import org.hiero.consensus.model.stream.RunningEventHashOverride;
+import org.hiero.consensus.main.model.ConsensusLayerRosterInputs;
+import org.hiero.consensus.main.model.RunningEventHashOverride;
+import org.hiero.consensus.model.roster.RosterWrapperHistory;
 import org.hiero.consensus.pces.PcesModule;
 import org.hiero.consensus.roster.ReadableRosterStore;
 import org.hiero.consensus.roster.ReadableRosterStoreImpl;
-import org.hiero.consensus.roster.RosterHistory;
 import org.hiero.consensus.roster.RosterStateId;
 import org.hiero.consensus.round.EventWindowUtils;
 import org.hiero.consensus.state.signed.SignedState;
@@ -32,14 +33,14 @@ import org.hiero.consensus.wiring.framework.wires.input.NoInput;
  */
 public class ReconnectCoordinator {
 
-    private final ConsensusLayerBuildingBlocks buildingBlocks;
+    private final AdapterBuildingBlocks buildingBlocks;
 
     /**
      * Constructor
      *
      * @param buildingBlocks the building blocks of the consensus layer
      */
-    public ReconnectCoordinator(@NonNull final ConsensusLayerBuildingBlocks buildingBlocks) {
+    public ReconnectCoordinator(@NonNull final AdapterBuildingBlocks buildingBlocks) {
         this.buildingBlocks = Objects.requireNonNull(buildingBlocks);
     }
 
@@ -50,7 +51,11 @@ public class ReconnectCoordinator {
      * @see StatusMonitorModule#platformStatusActionInputWire()
      */
     public void submitStatusAction(@NonNull final PlatformStatusAction action) {
-        buildingBlocks.statusMonitorModule().platformStatusActionInputWire().put(action);
+        buildingBlocks
+                .consensusLayer()
+                .getStatusMonitorModule()
+                .platformStatusActionInputWire()
+                .put(action);
     }
 
     /**
@@ -65,7 +70,7 @@ public class ReconnectCoordinator {
 
         // Phase 0: flush the status state machine.
         // When reconnecting, this will force us to adopt a status that will halt event creation and gossip.
-        buildingBlocks.statusMonitorModule().flush();
+        buildingBlocks.consensusLayer().getStatusMonitorModule().flush();
 
         // Phase 1: squelch
         // Break cycles in the system. Flush squelched components just in case there is a task being executed when
@@ -96,7 +101,7 @@ public class ReconnectCoordinator {
         buildingBlocks.eventIntakeModule().clearComponentsInputWire().inject(NoInput.getInstance());
         buildingBlocks.gossipModule().clearInputWire().inject(NoInput.getInstance());
         buildingBlocks.stateModule().clearInputWire().inject(NoInput.getInstance());
-        buildingBlocks.eventCreatorModule().clearCreationMangerInputWire().inject(NoInput.getInstance());
+        buildingBlocks.eventCreatorModule().clearCreationManagerInputWire().inject(NoInput.getInstance());
     }
 
     /**
@@ -155,8 +160,8 @@ public class ReconnectCoordinator {
 
         final ReadableRosterStore rosterStore =
                 new ReadableRosterStoreImpl(state.getReadableStates(RosterStateId.SERVICE_NAME));
-        final RosterHistory rosterHistory = rosterStore.getRosterHistory();
-        this.injectRosterHistory(rosterHistory);
+        final ConsensusLayerRosterInputs rosterInputs = rosterStore.getConsensusLayerRosterInputs();
+        this.injectRosterInputs(rosterInputs);
 
         final int roundsNonAncient =
                 configuration.getConfigData(ConsensusConfig.class).roundsNonAncient();
@@ -179,7 +184,8 @@ public class ReconnectCoordinator {
     /**
      * @see EventIntakeModule#rosterHistoryInputWire()
      */
-    private void injectRosterHistory(@NonNull final RosterHistory rosterHistory) {
+    private void injectRosterInputs(@NonNull final ConsensusLayerRosterInputs rosterInputs) {
+        final RosterWrapperHistory rosterHistory = RosterWrapperHistory.of(rosterInputs);
         buildingBlocks.eventIntakeModule().rosterHistoryInputWire().inject(rosterHistory);
     }
 

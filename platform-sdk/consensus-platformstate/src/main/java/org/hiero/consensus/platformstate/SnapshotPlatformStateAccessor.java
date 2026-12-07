@@ -10,8 +10,9 @@ import com.hedera.hapi.platform.state.PlatformState;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
+import org.hiero.base.crypto.DigestType;
 import org.hiero.base.crypto.Hash;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 
 /**
  * Provides access to a snapshot of the platform state.
@@ -57,7 +58,7 @@ public class SnapshotPlatformStateAccessor implements PlatformStateAccessor {
     @Nullable
     public Hash getLegacyRunningEventHash() {
         final var hash = stateOrThrow().legacyRunningEventHash();
-        return hash.length() == 0 ? null : new Hash(hash);
+        return hash.length() == 0 ? null : new Hash(hash, DigestType.SHA_384);
     }
 
     /**
@@ -83,7 +84,7 @@ public class SnapshotPlatformStateAccessor implements PlatformStateAccessor {
         final var minimumJudgeInfos = consensusSnapshot.minimumJudgeInfoList();
         if (minimumJudgeInfos.isEmpty()) {
             if (consensusSnapshot.round() == GENESIS_ROUND) {
-                return ConsensusConstants.ROUND_FIRST;
+                return ConsensusLayerConstants.ROUND_FIRST;
             }
             throw new IllegalStateException(
                     "No minimum judge info found in state for round " + consensusSnapshot.round() + ", list is empty");
@@ -132,6 +133,11 @@ public class SnapshotPlatformStateAccessor implements PlatformStateAccessor {
     @Override
     public long getLatestFreezeRound() {
         return stateOrThrow().latestFreezeRound();
+    }
+
+    @Override
+    public long getEventCutoverMinBirthRound() {
+        return stateOrThrow().eventCutoverMinBirthRound();
     }
 
     private @NonNull PlatformState stateOrThrow() {

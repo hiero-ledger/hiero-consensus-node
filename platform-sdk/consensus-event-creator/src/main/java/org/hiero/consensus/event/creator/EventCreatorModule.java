@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.event.creator;
 
-import com.hedera.hapi.node.state.roster.Roster;
 import com.swirlds.base.time.Time;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.metrics.api.Metrics;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.security.SecureRandom;
 import java.time.Duration;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.QuiescenceCommand;
+import org.hiero.consensus.main.model.legacy.EventTransactionSupplier;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.gossip.SyncProgress;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.model.quiescence.QuiescenceCommand;
+import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.model.status.PlatformStatus;
-import org.hiero.consensus.model.transaction.EventTransactionSupplier;
 import org.hiero.consensus.model.transaction.SignatureTransactionCheck;
 import org.hiero.consensus.wiring.framework.component.InputWireLabel;
 import org.hiero.consensus.wiring.framework.model.WiringModel;
@@ -37,7 +37,7 @@ public interface EventCreatorModule {
      * @param time                      provides the time source for the event creator
      * @param random                    provides the secure random source for the event creator
      * @param keysAndCerts              provides the keys and certificates for this node
-     * @param roster                    provides the current roster
+     * @param roster                    provides the active roster
      * @param selfId                    the ID of this node
      * @param transactionSupplier       provides transactions to include in events
      * @param signatureTransactionCheck checks for pending signature transactions
@@ -49,7 +49,7 @@ public interface EventCreatorModule {
             @NonNull Time time,
             @NonNull SecureRandom random,
             @NonNull KeysAndCerts keysAndCerts,
-            @NonNull Roster roster,
+            @NonNull RosterWrapper roster,
             @NonNull NodeId selfId,
             @NonNull EventTransactionSupplier transactionSupplier,
             @NonNull SignatureTransactionCheck signatureTransactionCheck);
@@ -167,5 +167,5 @@ public interface EventCreatorModule {
      */
     @InputWireLabel("clear")
     @NonNull
-    InputWire<Object> clearCreationMangerInputWire();
+    InputWire<Object> clearCreationManagerInputWire();
 }

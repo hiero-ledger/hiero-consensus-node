@@ -25,13 +25,17 @@ import com.hedera.hapi.block.internal.EndStreamBytes;
 import com.hedera.hapi.block.internal.PublishStreamRequestBytes;
 import com.hedera.hapi.block.internal.PublishStreamRequestBytes.RequestOneOfType;
 import com.hedera.hapi.block.stream.BlockItem;
-import com.hedera.node.app.blocks.impl.streaming.BlockNodeStreamingConnection.SendRequestResult;
+import com.hedera.node.app.blocks.impl.streaming.BlockNodePublisherConnection.PublisherBlockItemsRequest;
+import com.hedera.node.app.blocks.impl.streaming.BlockNodePublisherConnection.PublisherRequest;
+import com.hedera.node.app.blocks.impl.streaming.BlockNodePublisherConnection.SendRequestResult;
+import com.hedera.node.app.blocks.impl.streaming.ConnectionId.ConnectionType;
 import com.hedera.node.app.blocks.impl.streaming.config.BlockNodeConfiguration;
 import com.hedera.node.app.blocks.impl.streaming.config.BlockNodeHelidonGrpcConfiguration;
 import com.hedera.node.app.blocks.impl.streaming.config.BlockNodeHelidonHttpConfiguration;
 import com.hedera.node.app.blocks.impl.streaming.obs.BlockStreamingObs;
 import com.hedera.node.app.metrics.BlockStreamMetrics;
 import com.hedera.node.config.ConfigProvider;
+import com.hedera.node.config.types.BlockStreamGrpcCompressionType;
 import com.hedera.pbj.runtime.grpc.GrpcCall;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
@@ -60,7 +64,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.hiero.block.api.BlockEnd;
-import org.hiero.block.api.PublishStreamRequest;
 import org.hiero.block.api.PublishStreamRequest.EndStream;
 import org.hiero.block.api.PublishStreamResponse;
 import org.junit.jupiter.api.AfterAll;
@@ -91,19 +94,20 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
     static {
         try {
             final Lookup lookup = MethodHandles.lookup();
-            final Class<?> cls = BlockNodeStreamingConnection.class;
+            final Class<?> streamingCls = BlockNodeStreamingConnection.class;
+            final Class<?> publisherCls = BlockNodePublisherConnection.class;
 
-            streamingBlockNumberHandle = MethodHandles.privateLookupIn(cls, lookup)
-                    .findVarHandle(cls, "streamingBlockNumber", AtomicLong.class);
-            workerThreadRefHandle = MethodHandles.privateLookupIn(cls, lookup)
-                    .findVarHandle(cls, "workerThreadRef", AtomicReference.class);
+            streamingBlockNumberHandle = MethodHandles.privateLookupIn(streamingCls, lookup)
+                    .findVarHandle(streamingCls, "streamingBlockNumber", AtomicLong.class);
+            workerThreadRefHandle = MethodHandles.privateLookupIn(streamingCls, lookup)
+                    .findVarHandle(streamingCls, "workerThreadRef", AtomicReference.class);
 
-            final Method sendRequest =
-                    cls.getDeclaredMethod("sendRequest", BlockNodeStreamingConnection.StreamRequest.class);
+            final Method sendRequest = publisherCls.getDeclaredMethod("sendRequest", PublisherRequest.class);
             sendRequest.setAccessible(true);
             sendRequestHandle = lookup.unreflect(sendRequest);
 
-            final Method calculateRequestTimeout = cls.getDeclaredMethod("calculateRequestTimeout", long.class);
+            final Method calculateRequestTimeout =
+                    publisherCls.getDeclaredMethod("calculateRequestTimeout", long.class);
             calculateRequestTimeout.setAccessible(true);
             calculateRequestTimeoutHandle = lookup.unreflect(calculateRequestTimeout);
         } catch (final Exception e) {
@@ -122,6 +126,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
     private ExecutorService pipelineExecutor;
     private BlockNodeClientFactory clientFactory;
     private AtomicInteger globalActiveStreamingConnectionCount;
+    private AtomicInteger globalActiveObservingConnectionCount;
     private ExecutorService realExecutor;
     private BlockNodeStats stats;
     private BlockStreamingObs streamingObs;
@@ -130,6 +135,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
     @SuppressWarnings("unchecked")
     void beforeEach() throws Exception {
         globalActiveStreamingConnectionCount = new AtomicInteger();
+        globalActiveObservingConnectionCount = new AtomicInteger();
         stats = mock(BlockNodeStats.class);
         configProvider = createConfigProvider(createDefaultConfigProvider());
         nodeConfig = newBlockNodeConfig(8080, 1);
@@ -172,10 +178,19 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         lenient()
                 .doReturn(grpcServiceClient)
                 .when(clientFactory)
-                .createStreamingClient(any(BlockNodeConfiguration.class), any(Duration.class), anyString());
+                .createStreamingClient(
+                        any(BlockNodeConfiguration.class),
+                        any(Duration.class),
+                        anyString(),
+                        any(BlockStreamGrpcCompressionType.class));
         connection = new BlockNodeStreamingConnection(
                 configProvider,
-                new BlockNode(configProvider, nodeConfig, globalActiveStreamingConnectionCount, stats),
+                new BlockNode(
+                        configProvider,
+                        nodeConfig,
+                        globalActiveStreamingConnectionCount,
+                        globalActiveObservingConnectionCount,
+                        stats),
                 connectionManager,
                 bufferService,
                 metrics,
@@ -251,7 +266,11 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         lenient()
                 .doReturn(grpcServiceClient)
                 .when(localFactory)
-                .createStreamingClient(any(BlockNodeConfiguration.class), any(Duration.class), anyString());
+                .createStreamingClient(
+                        any(BlockNodeConfiguration.class),
+                        any(Duration.class),
+                        anyString(),
+                        any(BlockStreamGrpcCompressionType.class));
 
         final BlockNodeConfiguration cfgWithMax = BlockNodeConfiguration.newBuilder()
                 .address(nodeConfig.address())
@@ -266,7 +285,12 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
 
         connection = new BlockNodeStreamingConnection(
                 configProvider,
-                new BlockNode(configProvider, cfgWithMax, globalActiveStreamingConnectionCount, new BlockNodeStats()),
+                new BlockNode(
+                        configProvider,
+                        cfgWithMax,
+                        globalActiveStreamingConnectionCount,
+                        globalActiveObservingConnectionCount,
+                        new BlockNodeStats()),
                 connectionManager,
                 bufferService,
                 metrics,
@@ -290,7 +314,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         // Feed one item just over configuredMax to force fatal branch if limit not respected
         final AtomicLong streamingBlockNumber = streamingBlockNumber();
         streamingBlockNumber.set(5);
-        final BlockState block = new BlockState(5);
+        final BlockState block = new BlockState(5, 2_000L);
         final BlockItem header = newBlockHeaderItem(5);
         block.addItem(header);
         // Slightly over configuredMax to ensure split/end if not honored
@@ -330,7 +354,12 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         configProvider = createConfigProvider(cfgBuilder);
         connection = new BlockNodeStreamingConnection(
                 configProvider,
-                new BlockNode(configProvider, nodeConfig, globalActiveStreamingConnectionCount, new BlockNodeStats()),
+                new BlockNode(
+                        configProvider,
+                        nodeConfig,
+                        globalActiveStreamingConnectionCount,
+                        globalActiveObservingConnectionCount,
+                        new BlockNodeStats()),
                 connectionManager,
                 bufferService,
                 metrics,
@@ -353,7 +382,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         assertThat(config.messageSizeSoftLimitBytes()).isEqualTo(2_097_152L); // soft limit = 2 MB
         assertThat(config.messageSizeHardLimitBytes()).isEqualTo(37_748_736L); // hard limit = 36 MB
 
-        final BlockState block = new BlockState(10);
+        final BlockState block = new BlockState(10, 2_000L);
         doReturn(block).when(bufferService).getBlockState(10);
         /*
         Items 1, 2, and 3 are sized such that, given a request padding of 0 and an item padding of 0, during the pending
@@ -411,12 +440,13 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         assertThat(req3.endOfBlockOrElse(BlockEnd.DEFAULT).blockNumber()).isEqualTo(block.blockNumber());
 
         verify(metrics).recordMultiItemRequestExceedsSoftLimit();
-        verify(metrics, times(3)).recordRequestLatency(anyLong());
+        verify(metrics, times(3)).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, times(2)).recordBlockItemsSent(2);
-        verify(metrics, times(2)).recordRequestSent(RequestOneOfType.BLOCK_ITEMS);
-        verify(metrics).recordRequestSent(RequestOneOfType.END_OF_BLOCK);
+        verify(metrics, times(2))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
         verify(metrics, atLeastOnce()).recordRequestBlockItemCount(anyInt());
-        verify(metrics, atLeastOnce()).recordRequestBytes(anyLong());
+        verify(metrics, atLeastOnce()).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, atLeastOnce()).recordStreamingBlockNumber(anyLong());
         verify(metrics, atLeastOnce()).recordLatestBlockEndOfBlockSent(anyLong());
         verify(connectionManager).notifyConnectionActive(connection);
@@ -433,7 +463,12 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         configProvider = createConfigProvider(cfgBuilder);
         connection = new BlockNodeStreamingConnection(
                 configProvider,
-                new BlockNode(configProvider, nodeConfig, globalActiveStreamingConnectionCount, new BlockNodeStats()),
+                new BlockNode(
+                        configProvider,
+                        nodeConfig,
+                        globalActiveStreamingConnectionCount,
+                        globalActiveObservingConnectionCount,
+                        new BlockNodeStats()),
                 connectionManager,
                 bufferService,
                 metrics,
@@ -456,7 +491,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         assertThat(config.messageSizeSoftLimitBytes()).isEqualTo(2_097_152L); // soft limit = 2 MB
         assertThat(config.messageSizeHardLimitBytes()).isEqualTo(37_748_736L); // hard limit = 36 MB
 
-        final BlockState block = new BlockState(10);
+        final BlockState block = new BlockState(10, 2_000L);
         doReturn(block).when(bufferService).getBlockState(10);
         /*
         The item is sized such that, given a request padding of 0 and an item padding of 0, during the pending request
@@ -498,9 +533,11 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         assertThat(connection.closeReason()).isEqualTo(CloseReason.INTERNAL_ERROR);
 
         verify(metrics).recordRequestExceedsHardLimit();
-        verify(metrics).recordRequestEndStreamSent(EndStream.Code.ERROR);
-        verify(metrics).recordRequestLatency(anyLong());
-        verify(metrics).recordConnectionClosed(CloseReason.INTERNAL_ERROR);
+        verify(metrics).recordPublisherRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.ERROR);
+        verify(metrics).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_STREAM);
+        verify(metrics).recordConnectionClosed(ConnectionType.BLOCK_STREAMING, CloseReason.INTERNAL_ERROR);
         verify(requestCall).completeRequests();
         verify(bufferService).getEarliestAvailableBlockNumber();
         verify(bufferService).getHighestAckedBlockNumber();
@@ -559,7 +596,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         final StringBuilder blockSummary =
                 new StringBuilder("\n=== Blocks (seed=").append(seed).append(") ===\n");
         for (int i = 1; i <= numBlocks; i++) {
-            final BlockState block = new BlockState(i);
+            final BlockState block = new BlockState(i, 2_000L);
             doReturn(block).when(bufferService).getBlockState(i);
 
             // Add header
@@ -610,7 +647,8 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         connection.updateConnectionState(ConnectionState.ACTIVE);
 
         // Wait up to 20 seconds for all block end messages to be sent
-        verify(metrics, timeout(20_000).times(numBlocks)).recordRequestSent(RequestOneOfType.END_OF_BLOCK);
+        verify(metrics, timeout(20_000).times(numBlocks))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
         verify(requestCall, atLeast(numBlocks + 1)).sendRequest(requestCaptor.capture(), anyBoolean());
 
         // Stop the worker thread before verifying no more interactions
@@ -655,8 +693,9 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
                 .as("All items should be received in correct order. Seed: " + seed)
                 .containsExactly(allItems.toArray(Bytes[]::new));
 
-        verify(metrics, times(requests.size())).recordRequestLatency(anyLong());
-        verify(metrics, times(requests.size() - numBlocks)).recordRequestSent(RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics, times(requests.size())).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics, times(requests.size() - numBlocks))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
 
         final ArgumentCaptor<Integer> numItemsSentCaptor = ArgumentCaptor.forClass(Integer.class);
         verify(metrics, atLeastOnce()).recordBlockItemsSent(numItemsSentCaptor.capture());
@@ -667,7 +706,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         verify(stats, times(numBlocks)).recordBlockProofSent(anyLong(), any(Instant.class));
         verify(metrics, atLeastOnce()).recordStreamingBlockNumber(anyLong());
         verify(metrics, atLeastOnce()).recordRequestBlockItemCount(anyInt());
-        verify(metrics, atLeastOnce()).recordRequestBytes(anyLong());
+        verify(metrics, atLeastOnce()).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, atLeastOnce()).recordLatestBlockEndOfBlockSent(anyLong());
         verify(metrics, atLeastOnce()).recordHeaderSentToBlockEndSentLatency(anyLong());
         verify(connectionManager).notifyConnectionActive(connection);
@@ -695,7 +734,12 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         configProvider = createConfigProvider(cfgBuilder);
         connection = new BlockNodeStreamingConnection(
                 configProvider,
-                new BlockNode(configProvider, nodeConfig, globalActiveStreamingConnectionCount, new BlockNodeStats()),
+                new BlockNode(
+                        configProvider,
+                        nodeConfig,
+                        globalActiveStreamingConnectionCount,
+                        globalActiveObservingConnectionCount,
+                        new BlockNodeStats()),
                 connectionManager,
                 bufferService,
                 metrics,
@@ -718,7 +762,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         assertThat(config.messageSizeSoftLimitBytes()).isEqualTo(2_097_152L); // soft limit = 2 MB
         assertThat(config.messageSizeHardLimitBytes()).isEqualTo(37_748_736L); // hard limit = 36 MB
 
-        final BlockState block = new BlockState(10);
+        final BlockState block = new BlockState(10, 2_000L);
         doReturn(block).when(bufferService).getBlockState(10);
 
         final Map<Integer, BlockItem> items = new TreeMap<>();
@@ -799,12 +843,13 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         assertThat(req3.endOfBlockOrElse(BlockEnd.DEFAULT).blockNumber()).isEqualTo(block.blockNumber());
 
         verify(metrics, times(6)).recordMultiItemRequestExceedsSoftLimit();
-        verify(metrics, times(3)).recordRequestLatency(anyLong());
+        verify(metrics, times(3)).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, times(2)).recordBlockItemsSent(anyInt());
-        verify(metrics, times(2)).recordRequestSent(RequestOneOfType.BLOCK_ITEMS);
-        verify(metrics).recordRequestSent(RequestOneOfType.END_OF_BLOCK);
+        verify(metrics, times(2))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
         verify(metrics, atLeastOnce()).recordRequestBlockItemCount(anyInt());
-        verify(metrics, atLeastOnce()).recordRequestBytes(anyLong());
+        verify(metrics, atLeastOnce()).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, atLeastOnce()).recordStreamingBlockNumber(anyLong());
         verify(metrics, atLeastOnce()).recordLatestBlockEndOfBlockSent(anyLong());
         verify(connectionManager).notifyConnectionActive(connection);
@@ -828,7 +873,12 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         configProvider = createConfigProvider(cfgBuilder);
         connection = new BlockNodeStreamingConnection(
                 configProvider,
-                new BlockNode(configProvider, nodeConfig, globalActiveStreamingConnectionCount, new BlockNodeStats()),
+                new BlockNode(
+                        configProvider,
+                        nodeConfig,
+                        globalActiveStreamingConnectionCount,
+                        globalActiveObservingConnectionCount,
+                        new BlockNodeStats()),
                 connectionManager,
                 bufferService,
                 metrics,
@@ -851,7 +901,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         assertThat(config.messageSizeSoftLimitBytes()).isEqualTo(2_097_152L); // soft limit = 2 MB
         assertThat(config.messageSizeHardLimitBytes()).isEqualTo(37_748_736L); // hard limit = 36 MB
 
-        final BlockState block = new BlockState(10);
+        final BlockState block = new BlockState(10, 2_000L);
         doReturn(block).when(bufferService).getBlockState(10);
 
         final Map<Integer, BlockItem> items = new TreeMap<>();
@@ -875,7 +925,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
                     return null;
                 })
                 .when(metrics)
-                .recordConnectionClosed(any(CloseReason.class));
+                .recordConnectionClosed(any(ConnectionType.class), any(CloseReason.class));
 
         connection.updateConnectionState(ConnectionState.ACTIVE);
 
@@ -939,17 +989,19 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         assertThat(req3.endStreamOrElse(EndStreamBytes.DEFAULT).endCode()).isEqualTo(EndStream.Code.ERROR);
 
         verify(metrics, times(6)).recordMultiItemRequestExceedsSoftLimit();
-        verify(metrics, times(3)).recordRequestLatency(anyLong());
+        verify(metrics, times(3)).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, times(2)).recordBlockItemsSent(anyInt());
-        verify(metrics, times(2)).recordRequestSent(RequestOneOfType.BLOCK_ITEMS);
-        verify(metrics).recordRequestEndStreamSent(EndStream.Code.ERROR);
+        verify(metrics, times(2))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_STREAM);
+        verify(metrics).recordPublisherRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.ERROR);
         verify(metrics, atLeastOnce()).recordRequestBlockItemCount(anyInt());
-        verify(metrics, atLeastOnce()).recordRequestBytes(anyLong());
+        verify(metrics, atLeastOnce()).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, atLeastOnce()).recordStreamingBlockNumber(anyLong());
         verify(connectionManager).notifyConnectionActive(connection);
         verify(connectionManager).notifyConnectionClosed(connection);
         verify(metrics).recordRequestExceedsHardLimit();
-        verify(metrics).recordConnectionClosed(CloseReason.INTERNAL_ERROR);
+        verify(metrics).recordConnectionClosed(ConnectionType.BLOCK_STREAMING, CloseReason.INTERNAL_ERROR);
         verify(requestCall).completeRequests();
         verifyNoMoreInteractions(metrics);
         verifyNoMoreInteractions(requestCall);
@@ -965,7 +1017,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         final AtomicLong streamingBlockNumber = streamingBlockNumber();
         streamingBlockNumber.set(10);
 
-        final BlockState block = new BlockState(10);
+        final BlockState block = new BlockState(10, 2_000L);
         final BlockItem header = newBlockHeaderItem(10);
         block.addItem(header);
         block.closeBlock(); // Close the block to force sending
@@ -975,14 +1027,14 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         // Use a latch on END_OF_BLOCK metric recording to ensure it's fully processed
         final CountDownLatch endOfBlockLatch = new CountDownLatch(1);
         doAnswer(invocation -> {
-                    final RequestOneOfType type = invocation.getArgument(0);
+                    final RequestOneOfType type = invocation.getArgument(1);
                     if (type == RequestOneOfType.END_OF_BLOCK) {
                         endOfBlockLatch.countDown();
                     }
                     return null;
                 })
                 .when(metrics)
-                .recordRequestSent(any(RequestOneOfType.class));
+                .recordPublisherRequestSent(any(ConnectionType.class), any(RequestOneOfType.class));
 
         // Create the request pipeline before starting the worker thread
         connection.initialize();
@@ -997,10 +1049,10 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
 
         assertThat(workerThreadRef).doesNotHaveNullValue();
         verify(requestCall, times(2)).sendRequest(any(PublishStreamRequestBytes.class), anyBoolean());
-        verify(metrics).recordRequestSent(RequestOneOfType.BLOCK_ITEMS);
-        verify(metrics).recordRequestSent(RequestOneOfType.END_OF_BLOCK);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
         verify(metrics).recordBlockItemsSent(1);
-        verify(metrics, times(2)).recordRequestLatency(anyLong());
+        verify(metrics, times(2)).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
     }
 
     @Test
@@ -1011,7 +1063,12 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
 
         connection = new BlockNodeStreamingConnection(
                 configProvider,
-                new BlockNode(configProvider, nodeConfig, globalActiveStreamingConnectionCount, new BlockNodeStats()),
+                new BlockNode(
+                        configProvider,
+                        nodeConfig,
+                        globalActiveStreamingConnectionCount,
+                        globalActiveObservingConnectionCount,
+                        new BlockNodeStats()),
                 connectionManager,
                 bufferService,
                 metrics,
@@ -1059,10 +1116,12 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         verify(bufferService, atLeastOnce()).getBlockState(blockNumber);
         verify(bufferService, atLeastOnce()).getEarliestAvailableBlockNumber();
         verify(bufferService).getHighestAckedBlockNumber();
-        verify(metrics).recordConnectionOpened();
-        verify(metrics).recordRequestLatency(anyLong());
-        verify(metrics).recordRequestEndStreamSent(EndStream.Code.RESET);
-        verify(metrics).recordConnectionClosed(CloseReason.SHUTDOWN);
+        verify(metrics).recordConnectionOpened(ConnectionType.BLOCK_STREAMING);
+        verify(metrics).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_STREAM);
+        verify(metrics).recordPublisherRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.RESET);
+        verify(metrics).recordConnectionClosed(ConnectionType.BLOCK_STREAMING, CloseReason.SHUTDOWN);
 
         verifyNoMoreInteractions(metrics);
         verifyNoMoreInteractions(requestCall);
@@ -1073,12 +1132,17 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
     void testCloseAtBlockBoundary_activeBlock() throws Exception {
         // re-create the connection so we get the worker thread to run
         final long blockNumber = 10;
-        final BlockState block = new BlockState(blockNumber);
+        final BlockState block = new BlockState(blockNumber, 2_000L);
         lenient().when(bufferService.getBlockState(blockNumber)).thenReturn(block);
 
         connection = new BlockNodeStreamingConnection(
                 configProvider,
-                new BlockNode(configProvider, nodeConfig, globalActiveStreamingConnectionCount, new BlockNodeStats()),
+                new BlockNode(
+                        configProvider,
+                        nodeConfig,
+                        globalActiveStreamingConnectionCount,
+                        globalActiveObservingConnectionCount,
+                        new BlockNodeStats()),
                 connectionManager,
                 bufferService,
                 metrics,
@@ -1180,17 +1244,19 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         verify(bufferService).getEarliestAvailableBlockNumber();
         verify(bufferService).getHighestAckedBlockNumber();
         verify(metrics, atLeastOnce()).recordRequestBlockItemCount(anyInt());
-        verify(metrics, atLeastOnce()).recordRequestBytes(anyLong());
+        verify(metrics, atLeastOnce()).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, atLeastOnce()).recordLatestBlockEndOfBlockSent(anyLong());
         verify(metrics, atLeastOnce()).recordHeaderSentToBlockEndSentLatency(anyLong());
         verify(metrics, atLeastOnce()).recordStreamingBlockNumber(anyLong());
-        verify(metrics).recordConnectionOpened();
-        verify(metrics, atLeastOnce()).recordRequestLatency(anyLong());
-        verify(metrics, atLeastOnce()).recordRequestSent(RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics).recordConnectionOpened(ConnectionType.BLOCK_STREAMING);
+        verify(metrics, atLeastOnce()).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics, atLeastOnce())
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
         verify(metrics, atLeastOnce()).recordBlockItemsSent(anyInt());
-        verify(metrics).recordRequestSent(RequestOneOfType.END_OF_BLOCK);
-        verify(metrics).recordRequestEndStreamSent(EndStream.Code.RESET);
-        verify(metrics).recordConnectionClosed(CloseReason.SHUTDOWN);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_STREAM);
+        verify(metrics).recordPublisherRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.RESET);
+        verify(metrics).recordConnectionClosed(ConnectionType.BLOCK_STREAMING, CloseReason.SHUTDOWN);
 
         verifyNoMoreInteractions(metrics);
         verifyNoMoreInteractions(requestCall);
@@ -1228,8 +1294,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         // Send request in a separate thread
         final Thread testThread = Thread.ofVirtual().start(() -> {
             try {
-                sendRequest(new BlockNodeStreamingConnection.BlockItemsStreamRequest(
-                        request, 1L, 1, 1, false, false, 3_000, 1));
+                sendRequest(new PublisherBlockItemsRequest(request, 1L, 1, 1, false, false, 3_000, 1));
             } catch (final RuntimeException e) {
                 exceptionRef.set(e);
             }
@@ -1284,7 +1349,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         final CountDownLatch latch = new CountDownLatch(1);
         Thread.ofVirtual().start(() -> {
             try {
-                connection.close(CloseReason.CONNECTION_ERROR, true);
+                connection.close(CloseReason.CONNECTION_ERROR, true, EndStream.Code.RESET);
             } finally {
                 isInterrupted.set(Thread.currentThread().isInterrupted());
                 latch.countDown();
@@ -1296,7 +1361,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
 
         // Verify interruption was handled gracefully
         verify(mockFuture, times(2)).get(anyLong(), any(TimeUnit.class));
-        verify(metrics).recordConnectionClosed(CloseReason.CONNECTION_ERROR);
+        verify(metrics).recordConnectionClosed(ConnectionType.BLOCK_STREAMING, CloseReason.CONNECTION_ERROR);
 
         // Connection should still be CLOSED despite interruption
         assertThat(connection.currentState()).isEqualTo(ConnectionState.CLOSED);
@@ -1315,7 +1380,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
 
         streamingBlockNumber.set(10);
 
-        final BlockState block = new BlockState(10);
+        final BlockState block = new BlockState(10, 2_000L);
 
         doReturn(block).when(bufferService).getBlockState(10);
 
@@ -1406,17 +1471,19 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
             assertThat(workerThread.join(Duration.ofSeconds(2))).isTrue();
         }
 
-        verify(metrics, times(endOfBlockRequest)).recordRequestSent(RequestOneOfType.END_OF_BLOCK);
-        verify(metrics, times(totalRequestsSent - endOfBlockRequest)).recordRequestSent(RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics, times(endOfBlockRequest))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
+        verify(metrics, times(totalRequestsSent - endOfBlockRequest))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
         verify(metrics, times(totalRequestsSent - endOfBlockRequest)).recordBlockItemsSent(anyInt());
-        verify(metrics, times(totalRequestsSent)).recordRequestLatency(anyLong());
+        verify(metrics, times(totalRequestsSent)).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(stats).recordBlockProofSent(eq(10L), any(Instant.class));
         verify(bufferService, atLeastOnce()).getBlockState(10);
         verify(bufferService, atLeastOnce()).getBlockState(11);
         verify(bufferService, atLeastOnce()).getEarliestAvailableBlockNumber();
         verify(metrics, atLeastOnce()).recordStreamingBlockNumber(anyLong());
         verify(metrics, atLeastOnce()).recordRequestBlockItemCount(anyInt());
-        verify(metrics, atLeastOnce()).recordRequestBytes(anyLong());
+        verify(metrics, atLeastOnce()).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, atLeastOnce()).recordLatestBlockEndOfBlockSent(anyLong());
         verify(metrics, atLeastOnce()).recordHeaderSentToBlockEndSentLatency(anyLong());
         verify(connectionManager).notifyConnectionActive(connection);
@@ -1443,7 +1510,12 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         configProvider = createConfigProvider(cfgBuilder);
         connection = new BlockNodeStreamingConnection(
                 configProvider,
-                new BlockNode(configProvider, nodeConfig, globalActiveStreamingConnectionCount, new BlockNodeStats()),
+                new BlockNode(
+                        configProvider,
+                        nodeConfig,
+                        globalActiveStreamingConnectionCount,
+                        globalActiveObservingConnectionCount,
+                        new BlockNodeStats()),
                 connectionManager,
                 bufferService,
                 metrics,
@@ -1465,7 +1537,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         assertThat(config.messageSizeSoftLimitBytes()).isEqualTo(2_097_152L); // soft limit = 2 MB
         assertThat(config.messageSizeHardLimitBytes()).isEqualTo(37_748_736L); // hard limit = 36 MB
 
-        final BlockState block = new BlockState(10);
+        final BlockState block = new BlockState(10, 2_000L);
         doReturn(block).when(bufferService).getBlockState(10);
 
         connection.updateConnectionState(ConnectionState.ACTIVE);
@@ -1504,7 +1576,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
                     return null;
                 })
                 .when(metrics)
-                .recordConnectionClosed(closeReasonCaptor.capture());
+                .recordConnectionClosed(any(ConnectionType.class), closeReasonCaptor.capture());
 
         block.addItem(newBlockHeaderItem());
         block.addItem(newBlockTxItem(10_240)); // 10 KB
@@ -1515,16 +1587,18 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         assertThat(closeReasonCaptor.getValue()).isEqualTo(CloseReason.TIMEOUT);
         assertThat(connection.currentState().isTerminal()).isTrue();
 
-        verify(metrics).recordConnectionClosed(CloseReason.TIMEOUT);
-        verify(metrics, times(3)).recordPipelineOperationTimeout();
-        verify(metrics, times(3)).recordRequestSendFailure();
+        verify(metrics).recordConnectionClosed(ConnectionType.BLOCK_STREAMING, CloseReason.TIMEOUT);
+        verify(metrics, times(3)).recordOperationTimeout(ConnectionType.BLOCK_STREAMING);
+        verify(metrics, times(3)).recordRequestSendFailure(ConnectionType.BLOCK_STREAMING);
         verify(metrics, times(3)).recordStreamingBlockNumber(10L);
-        verify(metrics, times(3)).recordRequestSent(RequestOneOfType.BLOCK_ITEMS);
-        verify(metrics, times(3)).recordBlockItemsSent(2);
-        verify(metrics, times(3)).recordRequestBlockItemCount(2);
-        verify(metrics, times(3)).recordRequestBytes(anyLong());
-        verify(metrics, times(4)).recordRequestLatency(anyLong());
-        verify(metrics).recordRequestEndStreamSent(PublishStreamRequest.EndStream.Code.RESET);
+        verify(metrics, times(6))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_STREAM);
+        verify(metrics, times(6)).recordBlockItemsSent(anyInt());
+        verify(metrics, times(6)).recordRequestBlockItemCount(anyInt());
+        verify(metrics, times(7)).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics, times(4)).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics).recordPublisherRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.ERROR);
         verify(requestCall, times(7)).sendRequest(any(PublishStreamRequestBytes.class), anyBoolean());
         verify(requestCall).completeRequests();
         verifyNoMoreInteractions(requestCall);
@@ -1544,7 +1618,12 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         configProvider = createConfigProvider(cfgBuilder);
         connection = new BlockNodeStreamingConnection(
                 configProvider,
-                new BlockNode(configProvider, nodeConfig, globalActiveStreamingConnectionCount, new BlockNodeStats()),
+                new BlockNode(
+                        configProvider,
+                        nodeConfig,
+                        globalActiveStreamingConnectionCount,
+                        globalActiveObservingConnectionCount,
+                        new BlockNodeStats()),
                 connectionManager,
                 bufferService,
                 metrics,
@@ -1561,9 +1640,9 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         final AtomicLong streamingBlockNumber = streamingBlockNumber();
         streamingBlockNumber.set(10);
 
-        final BlockState block = new BlockState(10);
+        final BlockState block = new BlockState(10, 2_000L);
         doReturn(block).when(bufferService).getBlockState(10);
-        doReturn(new BlockState(11)).when(bufferService).getBlockState(11);
+        doReturn(new BlockState(11, 2_000L)).when(bufferService).getBlockState(11);
 
         connection.updateConnectionState(ConnectionState.ACTIVE);
         // sleep to let the worker detect the state change and start doing work
@@ -1650,15 +1729,17 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         assertThat(req8.endOfBlock()).isNotNull();
 
         // recording of the block end being sent will only happen once, since the other time failed
-        verify(metrics).recordRequestSent(RequestOneOfType.END_OF_BLOCK);
+        verify(metrics, times(2))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
         // similarly, there are only 7 out of 8 successful requests that will have latency recorded
-        verify(metrics, times(7)).recordRequestLatency(anyLong());
-        verify(metrics, times(6)).recordRequestSent(RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics, times(7)).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics, times(6))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
         verify(metrics, times(6)).recordBlockItemsSent(anyInt());
         verify(metrics, times(6)).recordRequestBlockItemCount(anyInt());
-        verify(metrics, times(6)).recordRequestBytes(anyLong());
-        verify(metrics).recordRequestSendFailure();
-        verify(metrics).recordPipelineOperationTimeout();
+        verify(metrics, times(8)).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics).recordRequestSendFailure(ConnectionType.BLOCK_STREAMING);
+        verify(metrics).recordOperationTimeout(ConnectionType.BLOCK_STREAMING);
         verify(metrics, times(2)).recordStreamingBlockNumber(10);
         verify(metrics).recordHeaderSentToBlockEndSentLatency(anyLong());
         verify(requestCall, times(8)).sendRequest(any(PublishStreamRequestBytes.class), anyBoolean());
@@ -1677,7 +1758,12 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         configProvider = createConfigProvider(cfgBuilder);
         connection = new BlockNodeStreamingConnection(
                 configProvider,
-                new BlockNode(configProvider, nodeConfig, globalActiveStreamingConnectionCount, new BlockNodeStats()),
+                new BlockNode(
+                        configProvider,
+                        nodeConfig,
+                        globalActiveStreamingConnectionCount,
+                        globalActiveObservingConnectionCount,
+                        new BlockNodeStats()),
                 connectionManager,
                 bufferService,
                 metrics,
@@ -1741,12 +1827,12 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         return (long) calculateRequestTimeoutHandle.invoke(connection, payloadSizeInBytes);
     }
 
-    private SendRequestResult sendRequest(final BlockNodeStreamingConnection.StreamRequest request) {
+    private SendRequestResult sendRequest(final PublisherRequest request) {
         return sendRequest(connection, request);
     }
 
     private SendRequestResult sendRequest(
-            final BlockNodeStreamingConnection connection, final BlockNodeStreamingConnection.StreamRequest request) {
+            final BlockNodeStreamingConnection connection, final PublisherRequest request) {
         try {
             return (SendRequestResult) sendRequestHandle.invoke(connection, request);
         } catch (final Throwable e) {

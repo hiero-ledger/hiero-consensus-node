@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.services.bdd.junit.support.translators.impl;
 
+import static com.hedera.hapi.block.stream.output.TransactionOutput.TransactionOneOfType.TOKEN_AIRDROP;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
-import static com.hedera.node.app.service.token.impl.comparator.TokenComparators.PENDING_AIRDROP_ID_COMPARATOR;
-import static java.util.Comparator.comparing;
+import static com.hedera.node.app.service.token.impl.comparator.TokenComparators.PENDING_AIRDROP_RECORD_COMPARATOR;
 
 import com.hedera.hapi.block.stream.output.StateChange;
 import com.hedera.hapi.block.stream.trace.TraceData;
@@ -38,8 +38,14 @@ public class TokenAirdropTranslator implements BlockTransactionPartsTranslator {
                 (receiptBuilder, recordBuilder) -> {
                     if (parts.status() == SUCCESS) {
                         recordBuilder.assessedCustomFees(parts.assessedCustomFees());
+                        final var output = parts.outputIfPresent(TOKEN_AIRDROP);
+                        if (output.isPresent()) {
+                            recordBuilder.newPendingAirdrops(
+                                    output.orElseThrow().tokenAirdropOrThrow().newPendingAirdrops());
+                            return;
+                        }
+                        // Older blocks omit the airdrop output. Recover what we can from their state changes.
                         final List<PendingAirdropRecord> pendingAirdrops = new ArrayList<>();
-                        // Note we assume token airdrops are only top-level transactions, which is currently true
                         for (final var stateChange : remainingStateChanges) {
                             if (stateChange.hasMapUpdate()
                                     && stateChange
@@ -63,8 +69,7 @@ public class TokenAirdropTranslator implements BlockTransactionPartsTranslator {
                             }
                         }
                         // Pending airdrop ids are unique, so we don't need to worry about duplicates
-                        pendingAirdrops.sort(comparing(
-                                PendingAirdropRecord::pendingAirdropIdOrThrow, PENDING_AIRDROP_ID_COMPARATOR));
+                        pendingAirdrops.sort(PENDING_AIRDROP_RECORD_COMPARATOR);
                         recordBuilder.newPendingAirdrops(pendingAirdrops);
                     }
                 },

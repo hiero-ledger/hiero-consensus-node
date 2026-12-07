@@ -6,8 +6,8 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Collection;
 import java.util.List;
+import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.model.notification.IssNotification;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.wiring.framework.component.InputWireLabel;
 
@@ -15,11 +15,6 @@ import org.hiero.consensus.wiring.framework.component.InputWireLabel;
  * Keeps track of the state hashes reported by all network nodes. Responsible for detecting ISS events.
  */
 public interface IssDetector {
-
-    /**
-     * Use this constant if the consensus hash manager should not ignore any rounds.
-     */
-    int DO_NOT_IGNORE_ROUNDS = -1;
 
     /**
      * This method is called once all preconsensus events have been replayed.

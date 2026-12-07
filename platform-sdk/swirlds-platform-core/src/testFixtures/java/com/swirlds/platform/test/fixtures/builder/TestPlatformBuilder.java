@@ -17,12 +17,12 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.security.SecureRandom;
 import java.util.Map;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
-import org.hiero.consensus.ConsensusLayerInputs;
+import org.hiero.consensus.AdapterBuildingBlocks;
+import org.hiero.consensus.AdapterInputs;
 import org.hiero.consensus.io.RecycleBin;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.roster.RosterHistory;
+import org.hiero.consensus.main.model.ConsensusLayerRosterInputs;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.wiring.framework.model.WiringModel;
 
@@ -46,7 +46,7 @@ public class TestPlatformBuilder extends PlatformBuilder<TestPlatformBuilder> {
      * @param configuration The configuration settings for the platform.
      * @param metrics The metrics system for monitoring and reporting platform performance.
      * @param time The time source for the platform, used for timestamping events and transactions.
-     * @param rosterHistory The roster history provided by the application to use at startup.
+     * @param rosterInputs The roster inputs provided by the application to use at startup.
      * @param keysAndCerts The cryptographic keys and certificates for the node, used for signing and verifying messages.
      * @param selfId The unique identifier of the node within the network.
      * @param recycleBin The recycle bin, which stores deleted files before they are permanently deleted.
@@ -64,7 +64,7 @@ public class TestPlatformBuilder extends PlatformBuilder<TestPlatformBuilder> {
             @NonNull final Configuration configuration,
             @NonNull final Metrics metrics,
             @NonNull final Time time,
-            @NonNull final RosterHistory rosterHistory,
+            @NonNull final ConsensusLayerRosterInputs rosterInputs,
             @NonNull final KeysAndCerts keysAndCerts,
             @NonNull final NodeId selfId,
             @NonNull final RecycleBin recycleBin,
@@ -81,7 +81,7 @@ public class TestPlatformBuilder extends PlatformBuilder<TestPlatformBuilder> {
                 configuration,
                 metrics,
                 time,
-                rosterHistory,
+                rosterInputs,
                 keysAndCerts,
                 selfId,
                 recycleBin,
@@ -135,13 +135,13 @@ public class TestPlatformBuilder extends PlatformBuilder<TestPlatformBuilder> {
     }
 
     /**
-     * Provides the {@link ConsensusLayerBuildingBlocks} used to construct the consensus layer of the platform.
+     * Provides the {@link AdapterBuildingBlocks} used to construct the consensus layer of the platform.
      *
-     * @return a {@link ConsensusLayerBuildingBlocks} instance
+     * @return a {@link AdapterBuildingBlocks} instance
      * @throws IllegalStateException if this builder has not been used yet to build a platform
      */
     @NonNull
-    public ConsensusLayerBuildingBlocks buildingBlocks() {
+    public AdapterBuildingBlocks buildingBlocks() {
         throwIfNotUsed();
         return buildingBlocks;
     }
@@ -151,12 +151,12 @@ public class TestPlatformBuilder extends PlatformBuilder<TestPlatformBuilder> {
      */
     @Override
     @NonNull
-    protected ConsensusLayerInputs createConsensusLayerInputs() {
-        return new ConsensusLayerInputs(
+    protected AdapterInputs createConsensusLayerInputs() {
+        return new AdapterInputs(
                 configuration,
                 metrics,
                 time,
-                rosterHistory,
+                rosterInputs,
                 keysAndCerts,
                 selfId,
                 recycleBin,

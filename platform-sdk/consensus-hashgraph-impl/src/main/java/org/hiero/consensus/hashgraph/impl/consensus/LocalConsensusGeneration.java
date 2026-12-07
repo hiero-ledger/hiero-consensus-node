@@ -10,7 +10,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
 import org.hiero.consensus.hashgraph.impl.EventImpl;
-import org.hiero.consensus.model.event.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.EventDescriptorWrapper;
 
 /**
  * Local consensus generation (cGen) is computed by the consensus algorithm and used for ordering of events that reach
@@ -39,11 +39,10 @@ public class LocalConsensusGeneration {
 
         final Map<EventDescriptorWrapper, EventImpl> parentMap = new HashMap<>();
         for (final EventImpl event : events) {
-            final int maxParentGen = event.getBaseEvent().getAllParents().stream()
-                    .map(parentMap::get)
-                    .mapToInt(LocalConsensusGeneration::getGeneration)
-                    .max()
-                    .orElse(GENERATION_UNDEFINED);
+            int maxParentGen = GENERATION_UNDEFINED;
+            for (final EventDescriptorWrapper parent : event.getBaseEvent().getAllParents()) {
+                maxParentGen = Math.max(maxParentGen, LocalConsensusGeneration.getGeneration(parentMap.get(parent)));
+            }
             event.setCGen(maxParentGen == GENERATION_UNDEFINED ? FIRST_GENERATION : maxParentGen + 1);
             parentMap.put(event.getBaseEvent().getDescriptor(), event);
         }

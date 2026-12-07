@@ -24,6 +24,7 @@ import org.hiero.base.concurrent.interrupt.InterruptableRunnable;
 import org.hiero.base.concurrent.locks.AutoClosableLock;
 import org.hiero.base.concurrent.locks.Locks;
 import org.hiero.base.concurrent.manager.ThreadManager;
+import org.hiero.base.concurrent.throttle.StackTraceDeduplicator;
 import org.hiero.consensus.concurrent.NodeThreadNameProvider;
 import org.hiero.consensus.gossip.config.GossipConfig;
 import org.hiero.consensus.gossip.config.SocketConfig;
@@ -36,8 +37,8 @@ import org.hiero.consensus.gossip.impl.network.protocol.ProtocolRunnable;
 import org.hiero.consensus.gossip.impl.network.topology.ConnectionManagerFactory;
 import org.hiero.consensus.gossip.impl.network.topology.DynamicConnectionManagers;
 import org.hiero.consensus.gossip.impl.network.topology.StaticTopology;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
 
 /**
  * Opening and monitoring of new connections for gossip/broadcast neighbours.
@@ -54,10 +55,11 @@ public class PeerCommunication implements ConnectionTracker {
     private final Configuration configuration;
     private final Time time;
     private List<PeerInfo> peers;
-    private final PeerInfo selfPeer;
     private DynamicConnectionManagers connectionManagers;
     private ThreadManager threadManager;
     private final NodeId selfId;
+    private final int selfPort;
+    private final StackTraceDeduplicator socketExceptionDeduplicator;
     private List<ProtocolRunnable> handshakeProtocols;
     private List<Protocol> protocolList;
     private PeerConnectionServer connectionServer;
@@ -65,6 +67,7 @@ public class PeerCommunication implements ConnectionTracker {
     private final Map<Object, DedicatedStoppableThread<NodeId>> dedicatedThreads = new HashMap<>();
     private final List<DedicatedStoppableThread<NodeId>> dedicatedThreadsToModify = new ArrayList<>();
     private boolean started = false;
+    private boolean stopped = false;
     private TypedStoppableThread<InterruptableRunnable> connectionServerThread;
 
     /**
@@ -74,28 +77,33 @@ public class PeerCommunication implements ConnectionTracker {
      * @param metrics         the metrics system
      * @param time            source of time
      * @param peers           the current list of peers
-     * @param selfPeer        this node's data
+     * @param selfId          this node's ID
+     * @param selfPort        the port this node listens on for incoming connections
      * @param ownKeysAndCerts private keys and public certificates for this node
+     * @param socketExceptionDeduplicator remembers which socket exception stack traces were already logged in full
      */
     public PeerCommunication(
             @NonNull final Configuration configuration,
             @NonNull final Metrics metrics,
             @NonNull final Time time,
             @NonNull final List<PeerInfo> peers,
-            @NonNull final PeerInfo selfPeer,
-            @NonNull final KeysAndCerts ownKeysAndCerts) {
+            @NonNull final NodeId selfId,
+            final int selfPort,
+            @NonNull final KeysAndCerts ownKeysAndCerts,
+            @NonNull final StackTraceDeduplicator socketExceptionDeduplicator) {
 
         this.configuration = requireNonNull(configuration);
         this.time = requireNonNull(time);
         this.ownKeysAndCerts = requireNonNull(ownKeysAndCerts);
         this.peers = Collections.unmodifiableList(requireNonNull(peers));
-        this.selfPeer = requireNonNull(selfPeer);
-        this.selfId = selfPeer.nodeId();
+        this.selfId = requireNonNull(selfId);
+        this.selfPort = selfPort;
+        this.socketExceptionDeduplicator = requireNonNull(socketExceptionDeduplicator);
 
-        this.networkMetrics = new NetworkMetrics(metrics, selfPeer.nodeId(), peers);
+        this.networkMetrics = new NetworkMetrics(metrics, selfId, peers);
         metrics.addUpdater(networkMetrics::update);
 
-        this.topology = new StaticTopology(peers, selfPeer.nodeId());
+        this.topology = new StaticTopology(peers, selfId);
     }
 
     /**
@@ -191,7 +199,7 @@ public class PeerCommunication implements ConnectionTracker {
 
             // maybe sort peers before converting to list to preserve similar order for various interations/prinouts?
             this.peers = List.copyOf(newPeers.values());
-            this.topology = new StaticTopology(peers, selfPeer.nodeId());
+            this.topology = new StaticTopology(peers, selfId);
 
             connectionManagers.addRemovePeers(added, removed, topology);
             connectionServer.replacePeers(peers);
@@ -245,12 +253,47 @@ public class PeerCommunication implements ConnectionTracker {
         if (!started) {
             throw new IllegalStateException("Gossip not started");
         }
+        stopped = true;
 
         this.connectionServerThread.stop();
 
         for (final DedicatedStoppableThread dst : dedicatedThreads.values()) {
             dst.thread().interrupt(); // aggressive interrupt to avoid hanging for a long time
             dst.thread().stop();
+        }
+    }
+
+    /**
+     * Stop all network threads (if still running), close the server socket and every peer socket, and shut down the
+     * pool handling incoming connections. After this call, this object must not be used anymore.
+     */
+    public void destroy() {
+        try (final var ignored = peerLock.lock()) {
+            final boolean threadsRunning = started && !stopped;
+            stopped = true;
+            if (threadsRunning) {
+                // accept() has a timeout, so the server thread notices the stop request and closes the server socket
+                connectionServerThread.stop();
+            }
+            if (connectionServer != null) {
+                connectionServer.destroy();
+            }
+            if (connectionManagers != null) {
+                // closing the sockets first unblocks protocol threads waiting in socket I/O
+                connectionManagers.closeCurrentConnections();
+            }
+            if (threadsRunning) {
+                for (final DedicatedStoppableThread<NodeId> dst : dedicatedThreads.values()) {
+                    dst.thread().interrupt();
+                    dst.thread().stop();
+                }
+            }
+            dedicatedThreads.clear();
+            dedicatedThreadsToModify.clear();
+            if (connectionManagers != null) {
+                // close connections opened by outbound managers while their threads were being stopped
+                connectionManagers.disconnectAll();
+            }
         }
     }
 
@@ -273,7 +316,7 @@ public class PeerCommunication implements ConnectionTracker {
                             new NegotiationProtocols(protocolList.stream()
                                     .map(protocol -> protocol.createPeerInstance(otherId))
                                     .toList()),
-                            time));
+                            socketExceptionDeduplicator));
             stc.setThreadNameProvider(new NodeThreadNameProvider()
                     .setOtherNodeId(otherId)
                     .setNodeId(selfId)
@@ -300,7 +343,7 @@ public class PeerCommunication implements ConnectionTracker {
         var socketFactory = NetworkUtils.createSocketFactory(selfId, peers, ownKeysAndCerts, configuration);
         return new PeerConnectionServer(
                 threadManager,
-                selfPeer.port(),
+                selfPort,
                 inboundConnectionHandler,
                 socketFactory,
                 configuration.getConfigData(SocketConfig.class).maxSocketAcceptThreads());

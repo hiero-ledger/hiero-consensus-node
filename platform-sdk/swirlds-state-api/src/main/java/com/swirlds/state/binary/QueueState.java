@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.swirlds.state.binary;
 
+import static com.hedera.pbj.runtime.ProtoParserTools.TAG_FIELD_OFFSET;
+
 import com.hedera.pbj.runtime.Codec;
 import com.hedera.pbj.runtime.FieldDefinition;
 import com.hedera.pbj.runtime.FieldType;
 import com.hedera.pbj.runtime.ParseException;
 import com.hedera.pbj.runtime.ProtoConstants;
-import com.hedera.pbj.runtime.ProtoParserTools;
 import com.hedera.pbj.runtime.ProtoWriterTools;
 import com.hedera.pbj.runtime.io.ReadableSequentialData;
 import com.hedera.pbj.runtime.io.WritableSequentialData;
+import com.hedera.pbj.runtime.io.buffer.RandomAccessData;
 import com.swirlds.state.spi.ReadableQueueState;
 import com.swirlds.state.spi.WritableQueueState;
 import edu.umd.cs.findbugs.annotations.NonNull;
@@ -72,7 +74,7 @@ public record QueueState(long head, long tail) {
      * <p>This codec is similar to QueueStateProtoCodec generated from HAPI sources. See
      * virtual_map_state.proto for details.
      */
-    public static class QueueStateCodec implements Codec<QueueState> {
+    public static class QueueStateCodec extends Codec<QueueState> {
 
         public static final Codec<QueueState> INSTANCE = new QueueStateCodec();
 
@@ -96,7 +98,7 @@ public record QueueState(long head, long tail) {
         }
 
         @Override
-        public void write(@NonNull final QueueState value, @NonNull final WritableSequentialData out)
+        protected void writeImpl(@NonNull final QueueState value, @NonNull final WritableSequentialData out)
                 throws IOException {
             final long pos = out.position();
             if (value.head() != 0) {
@@ -110,9 +112,30 @@ public record QueueState(long head, long tail) {
             assert out.position() == pos + measureRecord(value);
         }
 
+        @Override
+        protected long writeImpl(
+                @NonNull final QueueState value, @NonNull final RandomAccessData out, final long offset)
+                throws IOException {
+            long bytesWritten = 0;
+            if (value.head() != 0) {
+                int tag = (FIELD_QUEUESTATE_HEAD.number() << TAG_FIELD_OFFSET)
+                        | ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal();
+                bytesWritten += out.putVarInt(offset + bytesWritten, tag, false);
+                bytesWritten += out.putVarLong(offset + bytesWritten, value.head());
+            }
+            if (value.tail() != 0) {
+                int tag = (FIELD_QUEUESTATE_TAIL.number() << TAG_FIELD_OFFSET)
+                        | ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal();
+                bytesWritten += out.putVarInt(offset + bytesWritten, tag, false);
+                bytesWritten += out.putVarLong(offset + bytesWritten, value.tail());
+            }
+            assert bytesWritten == measureRecord(value);
+            return bytesWritten;
+        }
+
         @NonNull
         @Override
-        public QueueState parse(
+        protected QueueState parseImpl(
                 @NonNull final ReadableSequentialData in,
                 final boolean strictMode,
                 final boolean parseUnknownFields,
@@ -124,7 +147,7 @@ public record QueueState(long head, long tail) {
 
             while (in.hasRemaining()) {
                 final int tag = in.readVarInt(false);
-                final int fieldNum = tag >> ProtoParserTools.TAG_FIELD_OFFSET;
+                final int fieldNum = tag >> TAG_FIELD_OFFSET;
                 final int wireType = tag & ProtoConstants.TAG_WIRE_TYPE_MASK;
                 if (fieldNum == FIELD_QUEUESTATE_HEAD.number()) {
                     if (wireType != ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal()) {
@@ -144,19 +167,6 @@ public record QueueState(long head, long tail) {
             }
 
             return new QueueState(head, tail);
-        }
-
-        @Override
-        public boolean fastEquals(@NonNull final QueueState value, @NonNull final ReadableSequentialData in)
-                throws ParseException {
-            return value.equals(parse(in));
-        }
-
-        @Override
-        public int measure(@NonNull final ReadableSequentialData in) throws ParseException {
-            final long pos = in.position();
-            parse(in);
-            return (int) (in.position() - pos);
         }
     }
 }

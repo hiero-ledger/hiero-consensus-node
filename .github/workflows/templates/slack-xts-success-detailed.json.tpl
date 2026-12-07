@@ -1,7 +1,7 @@
 {
   "attachments": [
     {
-      "color": "#00FF00",
+      "color": {{ getenv "SLACK_COLOR" "#00FF00" | data.ToJSON }},
       "blocks": [
         {
           "type": "header",
@@ -86,14 +86,8 @@
           "type": "section",
           "text": {
             "type": "mrkdwn",
-            "text": "*Commit List*:"
-          },
-          "fields": [
-            {
-              "type": "mrkdwn",
-              "text": {{ getenv "COMMIT_LIST" | required "COMMIT_LIST must be set" | data.ToJSON }}
-            }
-          ]
+            "text": {{ printf "*Commit List*:\n%s" (getenv "COMMIT_LIST" | required "COMMIT_LIST must be set") | data.ToJSON }}
+          }
         }
       ]
     }

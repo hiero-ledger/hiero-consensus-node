@@ -4,18 +4,16 @@ package com.hedera.node.app.records.impl;
 import static com.hedera.hapi.util.HapiUtils.asInstant;
 import static com.hedera.hapi.util.HapiUtils.asTimestamp;
 import static com.hedera.node.app.blocks.BlockHashSigner.Request.LIST_OF_PARTIAL_SIGNATURES;
-import static com.hedera.node.app.blocks.BlockStreamManager.HASH_OF_ZERO;
-import static com.hedera.node.app.hapi.utils.CommonUtils.sha384DigestOrThrow;
 import static com.hedera.node.app.records.BlockRecordService.EPOCH;
-import static com.hedera.node.app.records.BlockRecordService.GENESIS_BLOCK_INFO;
 import static com.hedera.node.app.records.BlockRecordService.GENESIS_RUNNING_HASHES;
-import static com.hedera.node.app.records.impl.BlockRecordInfoUtils.HASH_SIZE;
+import static com.hedera.node.app.records.BlockRecordService.genesisBlockInfo;
+import static com.hedera.node.app.records.impl.BlockRecordInfoUtils.RECORD_HASH_SIZE;
 import static com.hedera.node.app.records.schemas.V0490BlockRecordSchema.BLOCKS_STATE_ID;
 import static com.hedera.node.app.records.schemas.V0490BlockRecordSchema.RUNNING_HASHES_STATE_ID;
 import static com.hedera.node.config.types.StreamMode.RECORDS;
 import static java.util.Objects.requireNonNull;
-import static org.hiero.consensus.model.quiescence.QuiescenceCommand.DONT_QUIESCE;
-import static org.hiero.consensus.model.quiescence.QuiescenceCommand.QUIESCE;
+import static org.hiero.consensus.main.model.QuiescenceCommand.DONT_QUIESCE;
+import static org.hiero.consensus.main.model.QuiescenceCommand.QUIESCE;
 import static org.hiero.consensus.platformstate.V0540PlatformStateSchema.PLATFORM_STATE_STATE_ID;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -36,7 +34,9 @@ import com.hedera.hapi.streams.TransactionSidecarRecord;
 import com.hedera.node.app.blocks.BlockHashSigner;
 import com.hedera.node.app.blocks.BlockItemWriter;
 import com.hedera.node.app.blocks.impl.BlockRootTree;
+import com.hedera.node.app.blocks.impl.BlockRootTreeHasher;
 import com.hedera.node.app.blocks.impl.IncrementalStreamingHasher;
+import com.hedera.node.app.hapi.utils.CommonUtils;
 import com.hedera.node.app.quiescence.QuiescedHeartbeat;
 import com.hedera.node.app.quiescence.QuiescenceController;
 import com.hedera.node.app.quiescence.TctProbe;
@@ -60,6 +60,7 @@ import com.swirlds.state.State;
 import com.swirlds.state.spi.WritableSingletonStateBase;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -77,7 +78,7 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.crypto.DigestType;
 import org.hiero.base.crypto.Hash;
 import org.hiero.consensus.event.stream.LinkedObjectStreamUtilities;
-import org.hiero.consensus.model.quiescence.QuiescenceCommand;
+import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.platformstate.PlatformStateService;
 import org.hiero.consensus.platformstate.WritablePlatformStateStore;
 
@@ -144,7 +145,8 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
     private final Supplier<BlockItemWriter> wrbWriterSupplier;
     /**
      * Cached value of {@code blockStream.streamWrappedRecordBlocks} read at construction time. When true,
-     * each completed record block has its WRB items forwarded through {@link #wrbWriterSupplier}.
+     * each completed record block has its WRB items forwarded through {@link #wrbWriterSupplier}, except for
+     * blocks closed while migration root hash voting is still in progress.
      */
     private final boolean streamWrbEnabled;
     /**
@@ -309,13 +311,13 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
         // Get static configuration that is assumed not to change while the node is running
         final var recordStreamConfig = configProvider.getConfiguration().getConfigData(BlockRecordStreamConfig.class);
         this.blockPeriodInSeconds = recordStreamConfig.logPeriod();
-        this.numBlockHashesToKeepBytes = recordStreamConfig.numOfBlockHashesInState() * HASH_SIZE;
+        this.numBlockHashesToKeepBytes = recordStreamConfig.numOfBlockHashesInState() * RECORD_HASH_SIZE;
         this.maxSideCarSizeInBytes = recordStreamConfig.sidecarMaxSizeMb() * 1024 * 1024;
         this.recordFileVersion = recordStreamConfig.recordFileVersion();
 
         final RunningHashes lastRunningHashes;
         if (initTrigger == InitTrigger.GENESIS) {
-            this.lastBlockInfo = GENESIS_BLOCK_INFO;
+            this.lastBlockInfo = genesisBlockInfo(config);
             lastRunningHashes = GENESIS_RUNNING_HASHES;
         } else {
             final var states = state.getReadableStates(BlockRecordService.NAME);
@@ -354,7 +356,7 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
             final var intermediateHashes =
                     initialIntermediates.stream().map(Bytes::toByteArray).toList();
             this.prevWrappedRecordBlockHashes =
-                    new IncrementalStreamingHasher(sha384DigestOrThrow(), intermediateHashes, initialLeafCount);
+                    new IncrementalStreamingHasher(digestOrThrow(), intermediateHashes, initialLeafCount);
             this.previousWrappedRecordBlockRootHash = initialPrevHash;
 
             // When a state is saved mid-voting, the migrationWrappedHashes queue in BlockInfo
@@ -369,6 +371,7 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
                 for (final MigrationWrappedHashes queued : queuedHashes) {
                     final var allPrevBlocksRootHash = Bytes.wrap(this.prevWrappedRecordBlockHashes.computeRootHash());
                     final var blockRootHash = computeWrappedRecordBlockRootHash(
+                            digestType(),
                             this.previousWrappedRecordBlockRootHash,
                             allPrevBlocksRootHash,
                             WrappedRecordFileBlockHashes.newBuilder()
@@ -391,8 +394,9 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
                     this.previousWrappedRecordBlockRootHash);
         } else if (initTrigger == InitTrigger.GENESIS) {
             // Initialize with empty defaults at genesis
-            this.prevWrappedRecordBlockHashes = new IncrementalStreamingHasher(sha384DigestOrThrow(), List.of(), 0);
-            this.previousWrappedRecordBlockRootHash = HASH_OF_ZERO;
+            final var digest = digestOrThrow();
+            this.prevWrappedRecordBlockHashes = new IncrementalStreamingHasher(digest, List.of(), 0);
+            this.previousWrappedRecordBlockRootHash = BlockRootTreeHasher.emptySubtreeFor(digest);
         }
 
         // Initialize the stream file producer. NOTE, if the producer cannot be initialized, and a random exception is
@@ -615,9 +619,22 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
         lastBlockInfo = updatedBlockInfo;
     }
 
+    private DigestType digestType() {
+        return configProvider
+                .getConfiguration()
+                .getConfigData(BlockStreamConfig.class)
+                .digestType();
+    }
+
+    private MessageDigest digestOrThrow() {
+        return CommonUtils.digestOrThrow(digestType());
+    }
+
     /**
      * Computes the wrapped record block root hash for a single block from its constituent hashes.
      *
+     * @param digestType the digest type to build the tree with; must match whichever digest {@code entry}'s
+     *                   hashes were computed with
      * @param previousWrappedRecordBlockRootHash the root hash of the previous wrapped record block
      * @param allPrevBlocksRootHash the Merkle root of all previous block root hashes
      * @param entry the wrapped record file block hashes for the current block
@@ -625,30 +642,33 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
      */
     @VisibleForTesting
     public static Bytes computeWrappedRecordBlockRootHash(
+            @NonNull final DigestType digestType,
             @NonNull final Bytes previousWrappedRecordBlockRootHash,
             @NonNull final Bytes allPrevBlocksRootHash,
             @NonNull final WrappedRecordFileBlockHashes entry) {
         // A wrapped record block fills the same branches as any other block; only the previous block root, the
         // all-previous-block-roots tree and the output items tree carry data. The consensus timestamp leaf
         // is already hashed on the entry.
+        final var emptySubtree = BlockRootTreeHasher.emptySubtreeFor(digestType);
         return BlockRootTree.computeBlockRootHash(
+                digestType,
                 entry.consensusTimestampHash(),
                 // Branch 1: previous wrapped record block root hash
                 previousWrappedRecordBlockRootHash,
                 // Branch 2: root of the tree of all previous block root hashes
                 allPrevBlocksRootHash,
                 // Branch 3: no start-of-block state hash in a wrapped record block
-                BlockRootTree.EMPTY_SUBTREE,
+                emptySubtree,
                 // Branch 4: no consensus headers
-                BlockRootTree.EMPTY_SUBTREE,
+                emptySubtree,
                 // Branch 5: no input items
-                BlockRootTree.EMPTY_SUBTREE,
+                emptySubtree,
                 // Branch 6: the output items tree, holding the block header and the record file item
                 entry.outputItemsTreeRootHash(),
                 // Branch 7: no state changes
-                BlockRootTree.EMPTY_SUBTREE,
+                emptySubtree,
                 // Branch 8: no trace data
-                BlockRootTree.EMPTY_SUBTREE);
+                emptySubtree);
     }
 
     @Override
@@ -668,8 +688,8 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
             // For blocks that started WRB RSA signing, signAndCloseWrbAsync() creates this future before
             // closeCurrentRecordFileIfOpen() observes the writer close result. A missing future means no WRB signing
             // pipeline was
-            // started for this block (e.g. empty records, restart boundary, disabled/gated wrapping, or writer setup
-            // failure), so there is nothing to complete.
+            // started for this block (e.g. empty records, restart boundary, disabled/gated wrapping, migration root
+            // hash voting still in progress, or writer setup failure), so there is nothing to complete.
             return;
         }
         recordFileHashFuture.whenComplete((recordFileHash, t) -> {
@@ -709,6 +729,14 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
         final var blockInfoState = states.<BlockInfo>getSingleton(BLOCKS_STATE_ID);
 
         final var blockInfoInState = requireNonNull(blockInfoState.get());
+        // Handlers may have updated the migration voting data since lastBlockInfo was cached
+        lastBlockInfo = lastBlockInfo
+                .copyBuilder()
+                .votingComplete(blockInfoInState.votingComplete())
+                .votingCompletionDeadlineBlockNumber(blockInfoInState.votingCompletionDeadlineBlockNumber())
+                .migrationRootHashVotes(blockInfoInState.migrationRootHashVotes())
+                .migrationWrappedHashes(blockInfoInState.migrationWrappedHashes())
+                .build();
         if (blockInfoInState.previewStreamOverwritten()) {
             // If the preview block stream has already been overwritten, preserve the cutover-related fields from state
             // rather than overwriting with in-memory values. This is necessary to preserve the integrity of the cutover
@@ -793,11 +821,29 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
      * Computes the wrapped record block hashes for a just-finished block synchronously,
      * and updates the running {@link #prevWrappedRecordBlockHashes} hasher and
      * {@link #previousWrappedRecordBlockRootHash}.
+     *
+     * <p>If WRB streaming is enabled, the block is forwarded to the block buffer only once the chain it is built on
+     * is settled. While migration root hash voting is in progress, the live hasher is seeded from this node's local
+     * migration result, which the network may not agree on; the vote handler replaces it with the agreed chain via
+     * {@link #syncFinalizedMigrationHashes}. Blocks closed in that window are not streamed, so every WRB in the
+     * buffer chains from the agreed values.
+     *
+     * <p>Streaming is also allowed once the voting completion deadline has passed without the vote finalizing
+     * (see {@link #migrationRootHashVotingQueueingEnabled}), so a network that never reaches agreement does not stop
+     * streaming forever. Such blocks chain from this node's local values. Votes are ignored once the deadline has
+     * passed (see {@code MigrationRootHashVoteHandler}), so the chain is never replaced by one missing those blocks.
+     *
+     * @param justFinishedBlockNumber the number of the block that just closed
+     * @param justFinishedBlockCreationTime the consensus time of the first transaction in that block
+     * @param endRunningHash the record stream running hash at the end of that block
+     * @param streamingAllowed whether the chain is settled: voting completed, or its deadline passed
+     * @return the wrapped record file block hashes of the block, or null if it had no records
      */
     private @Nullable WrappedRecordFileBlockHashes updateWrappedBlockHashes(
             final long justFinishedBlockNumber,
             @NonNull final Timestamp justFinishedBlockCreationTime,
-            @NonNull final Bytes endRunningHash) {
+            @NonNull final Bytes endRunningHash,
+            final boolean streamingAllowed) {
         if (currentBlockRecordStreamItems.isEmpty()) {
             logger.info(
                     "Skipping live wrapped record block hash computation for block {} because recordStreamItems is empty",
@@ -807,7 +853,7 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
 
         final var input =
                 buildWrappedBlockHashesInput(justFinishedBlockNumber, justFinishedBlockCreationTime, endRunningHash);
-        final var result = WrappedRecordFileBlockHashesCalculator.computeWithItems(input);
+        final var result = WrappedRecordFileBlockHashesCalculator.computeWithItems(input, this::digestOrThrow);
         final var entry = result.hashes();
 
         final Bytes previousBlockRootHash = requireNonNull(previousWrappedRecordBlockRootHash);
@@ -816,7 +862,7 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
 
         // Compute the wrapped record block root hash for this block
         final Bytes blockRootHash =
-                computeWrappedRecordBlockRootHash(previousBlockRootHash, allPrevBlocksRootHash, entry);
+                computeWrappedRecordBlockRootHash(digestType(), previousBlockRootHash, allPrevBlocksRootHash, entry);
 
         // Update running state: add this block's root hash as a leaf to the streaming hasher
         prevWrappedRecordBlockHashes.addNodeByHash(requireNonNull(blockRootHash).toByteArray());
@@ -824,8 +870,14 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
 
         // If enabled, forward the WRB items to a GrpcBlockItemWriter so they reach the BlockBufferService
         // and onward to block nodes. The block is left open until the RSA signature-list future can complete
-        // it with a BlockFooter and BlockProof.
-        if (streamWrbEnabled) {
+        // it with a BlockFooter and BlockProof. Skipped while migration root hash voting is in progress and its
+        // deadline has not passed, since the footer would carry this node's local chain values rather than the
+        // ones the network agrees on.
+        if (streamWrbEnabled && !streamingAllowed) {
+            logger.info(
+                    "Not streaming WRB for block {} because migration root hash voting is in progress",
+                    justFinishedBlockNumber);
+        } else if (streamWrbEnabled) {
             try {
                 final var writer = wrbWriterSupplier.get();
                 writer.openBlock(justFinishedBlockNumber);
@@ -927,7 +979,7 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
         final var footer = BlockFooter.newBuilder()
                 .previousBlockRootHash(previousBlockRootHash)
                 .rootHashOfAllBlockHashesTree(allPrevBlocksRootHash)
-                .startOfBlockStateRootHash(HASH_OF_ZERO)
+                .startOfBlockStateRootHash(BlockRootTreeHasher.emptySubtreeFor(digestOrThrow()))
                 .build();
         final var footerItem = BlockItem.newBuilder().blockFooter(footer).build();
         writer.writePbjItemAndBytes(footerItem, BlockItem.PROTOBUF.toBytes(footerItem));
@@ -942,7 +994,7 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
         requireNonNull(serializedRosterSignatures);
         final RosterSignatures rosterSignatures;
         try {
-            rosterSignatures = RosterSignatures.PROTOBUF.parse(serializedRosterSignatures);
+            rosterSignatures = RosterSignatures.PROTOBUF.parseStrict(serializedRosterSignatures);
         } catch (final ParseException e) {
             throw new CompletionException("Unable to parse RSA signature list for WRB block #" + blockNumber, e);
         }
@@ -998,8 +1050,11 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
 
         if (currentBlockStartRunningHash != null) {
             if ((votingBlockNumInitialized() || votingComplete) && liveWritePrevWrappedRecordHashes()) {
-                final var wrappedRecordFileBlockHashes =
-                        updateWrappedBlockHashes(closedBlockNo, justFinishedBlockCreationTime, hashOfJustFinishedBlock);
+                final var wrappedRecordFileBlockHashes = updateWrappedBlockHashes(
+                        closedBlockNo,
+                        justFinishedBlockCreationTime,
+                        hashOfJustFinishedBlock,
+                        votingComplete || !queueingEnabled);
                 if (wrappedRecordFileBlockHashes != null && queueingEnabled) {
                     appendMigrationWrappedHashes(state, closedBlockNo, wrappedRecordFileBlockHashes);
                 }
@@ -1272,15 +1327,21 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
         byte[] newBlockHashesBytes;
         if (blockHashesBytes.length < numBlockHashesToKeepBytes) {
             // append new hash bytes to end
-            newBlockHashesBytes = new byte[blockHashesBytes.length + HASH_SIZE];
+            newBlockHashesBytes = new byte[blockHashesBytes.length + RECORD_HASH_SIZE];
             System.arraycopy(blockHashesBytes, 0, newBlockHashesBytes, 0, blockHashesBytes.length);
-            hashOfJustFinishedBlock.getBytes(0, newBlockHashesBytes, newBlockHashesBytes.length - HASH_SIZE, HASH_SIZE);
+            hashOfJustFinishedBlock.getBytes(
+                    0, newBlockHashesBytes, newBlockHashesBytes.length - RECORD_HASH_SIZE, RECORD_HASH_SIZE);
         } else {
-            // shift bytes left by HASH_SIZE and then set new hash bytes to at end HASH_SIZE bytes
+            // shift bytes left by RECORD_HASH_SIZE and then set new hash bytes to at end RECORD_HASH_SIZE bytes
             newBlockHashesBytes = blockHashesBytes;
             System.arraycopy(
-                    newBlockHashesBytes, HASH_SIZE, newBlockHashesBytes, 0, newBlockHashesBytes.length - HASH_SIZE);
-            hashOfJustFinishedBlock.getBytes(0, newBlockHashesBytes, newBlockHashesBytes.length - HASH_SIZE, HASH_SIZE);
+                    newBlockHashesBytes,
+                    RECORD_HASH_SIZE,
+                    newBlockHashesBytes,
+                    0,
+                    newBlockHashesBytes.length - RECORD_HASH_SIZE);
+            hashOfJustFinishedBlock.getBytes(
+                    0, newBlockHashesBytes, newBlockHashesBytes.length - RECORD_HASH_SIZE, RECORD_HASH_SIZE);
         }
         return new BlockInfo(
                 justFinishedBlockNumber,
@@ -1313,14 +1374,20 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
         final byte[] blockHashesBytes = lastBlockInfo.blockHashes().toByteArray();
         byte[] newBlockHashesBytes;
         if (blockHashesBytes.length < numBlockHashesToKeepBytes) {
-            newBlockHashesBytes = new byte[blockHashesBytes.length + HASH_SIZE];
+            newBlockHashesBytes = new byte[blockHashesBytes.length + RECORD_HASH_SIZE];
             System.arraycopy(blockHashesBytes, 0, newBlockHashesBytes, 0, blockHashesBytes.length);
-            hashOfJustFinishedBlock.getBytes(0, newBlockHashesBytes, newBlockHashesBytes.length - HASH_SIZE, HASH_SIZE);
+            hashOfJustFinishedBlock.getBytes(
+                    0, newBlockHashesBytes, newBlockHashesBytes.length - RECORD_HASH_SIZE, RECORD_HASH_SIZE);
         } else {
             newBlockHashesBytes = blockHashesBytes;
             System.arraycopy(
-                    newBlockHashesBytes, HASH_SIZE, newBlockHashesBytes, 0, newBlockHashesBytes.length - HASH_SIZE);
-            hashOfJustFinishedBlock.getBytes(0, newBlockHashesBytes, newBlockHashesBytes.length - HASH_SIZE, HASH_SIZE);
+                    newBlockHashesBytes,
+                    RECORD_HASH_SIZE,
+                    newBlockHashesBytes,
+                    0,
+                    newBlockHashesBytes.length - RECORD_HASH_SIZE);
+            hashOfJustFinishedBlock.getBytes(
+                    0, newBlockHashesBytes, newBlockHashesBytes.length - RECORD_HASH_SIZE, RECORD_HASH_SIZE);
         }
         return new BlockInfo(
                 justFinishedBlockNumber,
@@ -1401,7 +1468,7 @@ public final class BlockRecordManagerImpl implements BlockRecordManager {
         }
         this.previousWrappedRecordBlockRootHash = prevWrappedRecordBlockRootHash;
         this.prevWrappedRecordBlockHashes = new IncrementalStreamingHasher(
-                sha384DigestOrThrow(),
+                digestOrThrow(),
                 intermediateHashes.stream().map(Bytes::toByteArray).toList(),
                 leafCount);
         this.lastBlockInfo = this.lastBlockInfo

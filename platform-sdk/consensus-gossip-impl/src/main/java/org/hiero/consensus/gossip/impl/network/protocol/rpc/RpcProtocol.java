@@ -17,10 +17,14 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.hiero.base.concurrent.framework.Stoppable;
 import org.hiero.base.concurrent.pool.CachedPoolParallelExecutor;
+import org.hiero.base.concurrent.throttle.StackTraceDeduplicator;
 import org.hiero.consensus.event.IntakeEventCounter;
 import org.hiero.consensus.gossip.config.BroadcastConfig;
+import org.hiero.consensus.gossip.config.GossipConfig;
 import org.hiero.consensus.gossip.config.SyncConfig;
+import org.hiero.consensus.gossip.config.TrafficShapingConfig;
 import org.hiero.consensus.gossip.impl.gossip.GossipController;
 import org.hiero.consensus.gossip.impl.gossip.permits.SyncGuard;
 import org.hiero.consensus.gossip.impl.gossip.permits.SyncGuardFactory;
@@ -32,8 +36,8 @@ import org.hiero.consensus.gossip.impl.network.NetworkMetrics;
 import org.hiero.consensus.gossip.impl.network.NetworkUtils;
 import org.hiero.consensus.gossip.impl.network.protocol.PeerProtocol;
 import org.hiero.consensus.gossip.impl.network.protocol.Protocol;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.monitoring.FallenBehindMonitor;
 
@@ -44,13 +48,20 @@ public class RpcProtocol implements Protocol, GossipController {
 
     private static final Logger logger = LogManager.getLogger(RpcProtocol.class);
 
+    /**
+     * Maximum time to wait for the sync executor threads to terminate when destroyed.
+     */
+    private static final long DESTROY_TIMEOUT_MS = 10_000;
+
     private final CachedPoolParallelExecutor executor;
     private final AtomicReference<PlatformStatus> platformStatus = new AtomicReference<>(PlatformStatus.STARTING_UP);
     private final NetworkMetrics networkMetrics;
     private final Time time;
     private final SyncMetrics syncMetrics;
     private final SyncConfig syncConfig;
+    private final GossipConfig gossipConfig;
     private final BroadcastConfig broadcastConfig;
+    private final TrafficShapingConfig trafficConfig;
     private final ShadowgraphSynchronizer synchronizer;
     private final SyncPermitProvider permitProvider;
     private final AtomicBoolean gossipHalted = new AtomicBoolean(false);
@@ -70,7 +81,17 @@ public class RpcProtocol implements Protocol, GossipController {
     private final FallenBehindMonitor fallenBehindMonitor;
     private final Consumer<PlatformEvent> receivedEventHandler;
 
+    /**
+     * Remembers which socket exception stack traces were already logged in full
+     */
+    private final StackTraceDeduplicator socketExceptionDeduplicator;
+
     private volatile boolean started;
+
+    /**
+     * True once {@link #destroy()} has been called.
+     */
+    private boolean destroyed;
 
     /**
      * List of all started sync exchanges with remote peers
@@ -92,6 +113,7 @@ public class RpcProtocol implements Protocol, GossipController {
      * @param selfId id of the current node
      * @param fallenBehindMonitor shared monitoring of our event window falling behind peers
      * @param receivedEventHandler events that are received are passed here
+     * @param socketExceptionDeduplicator remembers which socket exception stack traces were already logged in full
      */
     public RpcProtocol(
             @NonNull final Configuration configuration,
@@ -105,13 +127,18 @@ public class RpcProtocol implements Protocol, GossipController {
             @NonNull final SyncMetrics syncMetrics,
             @NonNull final NodeId selfId,
             @NonNull final FallenBehindMonitor fallenBehindMonitor,
-            @NonNull final Consumer<PlatformEvent> receivedEventHandler) {
+            @NonNull final Consumer<PlatformEvent> receivedEventHandler,
+            @NonNull final StackTraceDeduplicator socketExceptionDeduplicator) {
 
         this.synchronizer = synchronizer;
         this.intakeEventCounter = Objects.requireNonNull(intakeEventCounter);
 
         this.syncConfig = configuration.getConfigData(SyncConfig.class);
+        this.gossipConfig = configuration.getConfigData(GossipConfig.class);
         this.broadcastConfig = configuration.getConfigData(BroadcastConfig.class);
+        this.trafficConfig = configuration.getConfigData(TrafficShapingConfig.class);
+        validateTrafficShapingConfig(trafficConfig, broadcastConfig);
+
         final int permitCount;
         if (syncConfig.onePermitPerPeer()) {
             permitCount = rosterSize - 1;
@@ -130,6 +157,7 @@ public class RpcProtocol implements Protocol, GossipController {
                 syncConfig.fairMaxConcurrentSyncs(), syncConfig.fairMinimalRoundRobinSize(), rosterSize);
         this.fallenBehindMonitor = fallenBehindMonitor;
         this.receivedEventHandler = receivedEventHandler;
+        this.socketExceptionDeduplicator = Objects.requireNonNull(socketExceptionDeduplicator);
     }
 
     /**
@@ -147,8 +175,9 @@ public class RpcProtocol implements Protocol, GossipController {
                 time,
                 syncMetrics,
                 syncConfig,
+                trafficConfig,
                 broadcastConfig,
-                NetworkUtils::handleNetworkException);
+                (e, connection) -> NetworkUtils.handleNetworkException(e, connection, socketExceptionDeduplicator));
 
         final RpcPeerHandler handler = new RpcPeerHandler(
                 synchronizer,
@@ -162,6 +191,7 @@ public class RpcProtocol implements Protocol, GossipController {
                 syncGuard,
                 fallenBehindMonitor,
                 syncConfig,
+                gossipConfig,
                 broadcastConfig);
 
         peerProtocol.setRpcPeerHandler(handler);
@@ -222,6 +252,25 @@ public class RpcProtocol implements Protocol, GossipController {
     }
 
     /**
+     * Stop gossiping for good, when gossip is destroyed. Must be called after all peer threads have been stopped and
+     * their connections closed. Unlike {@link #stop()}, this method does not wait for all sync permits to be released,
+     * as a peer thread interrupted during protocol negotiation may never release its permit.
+     */
+    public void destroy() {
+        gossipHalted.set(true);
+        if (!started || destroyed) {
+            return;
+        }
+        destroyed = true;
+        executor.stop(Stoppable.StopBehavior.INTERRUPTABLE);
+        try {
+            executor.join(DESTROY_TIMEOUT_MS);
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
      * Set total number of permits to previous number + passed difference
      *
      * @param permitsDifference positive to add permits, negative to remove permits
@@ -272,5 +321,38 @@ public class RpcProtocol implements Protocol, GossipController {
      */
     public void clear() {
         synchronizer.clear();
+    }
+
+    /**
+     * Fail fast on configurations that would be actively harmful rather than merely badly tuned.
+     */
+    private static void validateTrafficShapingConfig(
+            @NonNull final TrafficShapingConfig traffic, @NonNull final BroadcastConfig broadcast) {
+
+        if (!traffic.enabled()) {
+            // if the traffic shaping is completely disabled, then skip all the validity checks
+            return;
+        }
+
+        if (traffic.peerBytesPerSecond() <= 0) {
+            throw new IllegalArgumentException("trafficShaping.peerBytesPerSecond must be positive");
+        }
+        if (traffic.peerBurstBytes() <= 0) {
+            throw new IllegalArgumentException("trafficShaping.peerBurstBytes must be positive");
+        }
+        if (traffic.maxMessageBytes() <= 0) {
+            throw new IllegalArgumentException("trafficShaping.maxMessageBytes must be positive");
+        }
+        if (traffic.lowWatermark() >= traffic.highWatermark()) {
+            throw new IllegalArgumentException("trafficShaping.lowWatermark must be below highWatermark");
+        }
+        // pausing reads also stops us answering pings; if we pause for long enough the peer decides we are
+        // unhealthy and disables broadcast towards us, which is worse than the traffic we are limiting
+        final Duration pauseCeiling = broadcast.disablePingThreshold().dividedBy(2);
+        if (traffic.maxReadDelay().compareTo(pauseCeiling) >= 0) {
+            throw new IllegalArgumentException("trafficShaping.maxReadDelay (" + traffic.maxReadDelay()
+                    + ") must be well below half of broadcast.disablePingThreshold ("
+                    + broadcast.disablePingThreshold() + ")");
+        }
     }
 }

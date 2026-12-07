@@ -25,6 +25,7 @@ import org.hiero.consensus.event.creator.config.EventCreationConfig_;
 import org.hiero.consensus.fakes.crypto.DetRandomProvider;
 import org.hiero.consensus.fakes.crypto.KeysAndCertsGenerator;
 import org.hiero.consensus.state.saved.SavedStateMetadata;
+import org.hiero.consensus.test.fixtures.WeightGenerators;
 import org.hiero.otter.fixtures.Network;
 import org.hiero.otter.fixtures.Node;
 import org.hiero.otter.fixtures.OtterTest;
@@ -38,6 +39,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 public class StartFromStateTest {
+
+    private static final Path SAVED_STATE_PATH = Path.of("previous-version-state");
 
     /**
      * Starts and validates the network from a previously saved state directory. This test simulates the environment by
@@ -70,7 +73,7 @@ public class StartFromStateTest {
         // fail. By increasing the event creation rate, we can ensure that the network can create enough events to reach
         // consensus in a timely manner.
         network.withConfigValue(EventCreationConfig_.MAX_CREATION_RATE, 40);
-        network.savedStateDirectory(Path.of("previous-version-state"));
+        network.savedStateDirectory(SAVED_STATE_PATH);
         network.version(
                 currentVersion.copyBuilder().minor(currentVersion.minor()).build());
 
@@ -81,6 +84,8 @@ public class StartFromStateTest {
                 .haveConsistentRounds();
         assertContinuouslyThat(network.newReconnectResults()).doNotAttemptToReconnect();
 
+        // We do not require realistic weights to test the migration path, and it causes problems in a 3 node network
+        network.weightGenerator(WeightGenerators.BALANCED);
         network.start();
 
         final long highestRound = network.newConsensusResults().results().stream()
@@ -112,18 +117,9 @@ public class StartFromStateTest {
             throws NoSuchAlgorithmException, KeyGeneratingException, NoSuchProviderException, IOException {
         final Network network = env.network();
         network.addNodes(4); // same as saved state
-        final Path savedStatePath = Path.of("previous-version-state");
-        network.savedStateDirectory(savedStatePath);
+        network.savedStateDirectory(SAVED_STATE_PATH);
 
-        // Determine the round of the saved state
-        final long savedStateRound;
-        try (final Stream<Path> stream = Files.walk(OtterSavedStateUtils.findSaveState(savedStatePath))) {
-            final Path metadataFile = stream.filter(
-                            p -> p.getFileName().toString().equals(SavedStateMetadata.FILE_NAME))
-                    .findAny()
-                    .orElseThrow();
-            savedStateRound = SavedStateMetadata.parse(metadataFile).round();
-        }
+        final long savedStateRound = readSavedStateRound();
 
         // Override the keys and certificates for all nodes
         // Otter will automatically update the roster history with the new certs
@@ -149,5 +145,21 @@ public class StartFromStateTest {
                 .waitForCondition(
                         () -> network.newConsensusResults().allNodesAdvancedToRound(savedStateRound + 20),
                         Duration.ofSeconds(120L));
+    }
+
+    /**
+     * Reads the round of the saved state the network starts from.
+     *
+     * @return the round of the saved state
+     * @throws IOException if the saved state cannot be read
+     */
+    private static long readSavedStateRound() throws IOException {
+        try (final Stream<Path> stream = Files.walk(OtterSavedStateUtils.findSaveState(SAVED_STATE_PATH))) {
+            final Path metadataFile = stream.filter(
+                            p -> p.getFileName().toString().equals(SavedStateMetadata.FILE_NAME))
+                    .findAny()
+                    .orElseThrow();
+            return SavedStateMetadata.parse(metadataFile).round();
+        }
     }
 }

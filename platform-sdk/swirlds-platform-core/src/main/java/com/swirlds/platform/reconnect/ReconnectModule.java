@@ -10,8 +10,8 @@ import com.swirlds.state.StateLifecycleManager;
 import com.swirlds.state.merkle.VirtualMapState;
 import com.swirlds.virtualmap.VirtualMap;
 import edu.umd.cs.findbugs.annotations.NonNull;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.AdapterBuildingBlocks;
+import org.hiero.consensus.main.model.NodeId;
 
 /**
  * The {@code ReconnectModule} contains the logic for handling reconnects. It is responsible for managing the
@@ -25,7 +25,7 @@ public interface ReconnectModule {
      *
      * @param configuration the configuration for this module
      * @param time the time source
-     * @param currentRoster the current roster of the network
+     * @param activeRoster the active roster of the network
      * @param buildingBlocks the building blocks for the consensus layer
      * @param platform the platform to use for performing platform operations
      * @param stateLifecycleManager the manager for the lifecycle of the platform state
@@ -35,8 +35,8 @@ public interface ReconnectModule {
     void initialize(
             @NonNull Configuration configuration,
             @NonNull Time time,
-            @NonNull Roster currentRoster,
-            @NonNull ConsensusLayerBuildingBlocks buildingBlocks,
+            @NonNull Roster activeRoster,
+            @NonNull AdapterBuildingBlocks buildingBlocks,
             @NonNull Platform platform,
             @NonNull StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager,
             @NonNull ConsensusStateEventHandler consensusStateEventHandler,

@@ -14,6 +14,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,13 +28,13 @@ import org.hiero.consensus.crypto.PlatformSigner;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.fakes.noop.NoOpRecycleBin;
 import org.hiero.consensus.hashgraph.config.ConsensusConfig;
-import org.hiero.consensus.model.event.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.EventOrigin;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.event.UnsignedEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.model.transaction.TransactionWrapper;
 import org.hiero.consensus.pces.impl.common.CommonPcesWriter;
 import org.hiero.consensus.pces.impl.common.PcesFileManager;
@@ -239,13 +240,16 @@ public class PcesGraphSlicer {
                 .toList();
 
         final NodeId creatorId = NodeId.of(newEventCore.creatorNodeId());
+        final Instant timeCreated = HapiUtils.asInstant(newEventCore.timeCreated());
         final UnsignedEvent unsignedEvent = new UnsignedEvent(
                 creatorId,
                 parents,
                 newEventCore.birthRound(),
-                HapiUtils.asInstant(newEventCore.timeCreated()),
+                timeCreated,
                 transactions,
-                newEventCore.coin());
+                newEventCore.coin(),
+                timeCreated,
+                List.of());
         // Calculate new hash
         eventHasher.hashUnsignedEvent(unsignedEvent);
         final Hash newHash = unsignedEvent.getHash();
