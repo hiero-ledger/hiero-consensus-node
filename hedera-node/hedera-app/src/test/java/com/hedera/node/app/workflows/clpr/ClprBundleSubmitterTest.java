@@ -11,6 +11,8 @@ import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.state.clpr.ClprBundleContent;
 import com.hedera.hapi.node.state.clpr.ClprChannel;
+import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
+import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
 import com.hedera.hapi.node.state.clpr.ClprSyncPayload;
@@ -65,6 +67,10 @@ class ClprBundleSubmitterTest {
             .receivedMessageId(0L)
             .ackedMessageId(0L)
             .build();
+    private static final Bytes ANCHOR_0 = Bytes.wrap(new byte[] {10});
+    private static final Bytes ANCHOR_1 = Bytes.wrap(new byte[] {11});
+    private static final Bytes ANCHOR_2 = Bytes.wrap(new byte[] {12});
+    private static final Bytes ANCHOR_3 = Bytes.wrap(new byte[] {13});
 
     @Mock
     private AppContext appContext;
@@ -386,6 +392,64 @@ class ClprBundleSubmitterTest {
     }
 
     @Test
+    void keepsHoldingBackUntilCommittedStateReachesTheSubmissionInFlight() throws PreCheckException {
+        final var first = payload(Bytes.wrap(new byte[] {1}));
+        final var copy = payload(Bytes.wrap(new byte[] {2}));
+        when(prevalidator.validate(eq(first), any(), any())).thenReturn(delivering(5));
+        // Another node's shorter bundle landed meanwhile: committed state has the messages through 3, not through 5.
+        when(prevalidator.validate(eq(copy), any(), any())).thenReturn(delivering(5, 3));
+
+        assertThat(subject.submitBundle(first)).isTrue();
+        assertThat(subject.submitBundle(copy)).isTrue();
+
+        verify(gossip, times(1)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+    }
+
+    @Test
+    void submitsTheNextTrustAnchorUpdateOnceThePreviousOneHasLanded() throws PreCheckException {
+        assertNextUpdateWaitsOnlyUntilThePreviousLands(
+                rotatingTrustAnchor(ANCHOR_1, ANCHOR_2),
+                // A concurrent check may read state older than the first submission's, showing an earlier anchor.
+                rotatingTrustAnchor(ANCHOR_0, ANCHOR_3),
+                rotatingTrustAnchor(ANCHOR_2, ANCHOR_3));
+    }
+
+    @Test
+    void submitsTheNextManifestUpdateOnceThePreviousOneHasLanded() throws PreCheckException {
+        assertNextUpdateWaitsOnlyUntilThePreviousLands(
+                updatingManifest(1, 2),
+                // A concurrent check may read state older than the first submission's, showing an earlier manifest.
+                updatingManifest(0, 3),
+                updatingManifest(2, 3));
+    }
+
+    @Test
+    void submitsTheNextStatusTransitionOnceThePreviousOneHasLanded() throws PreCheckException {
+        assertNextUpdateWaitsOnlyUntilThePreviousLands(
+                closing(ClprChannelStatus.ACTIVE, ClprChannelStatus.CLOSING),
+                // The channel was paused meanwhile, which is not the transition the first one carried.
+                closing(ClprChannelStatus.PAUSED, ClprChannelStatus.DRAINED),
+                closing(ClprChannelStatus.CLOSING, ClprChannelStatus.DRAINED));
+    }
+
+    @Test
+    void stateProgressThatCommittedStateCannotShowNeverCountsAsLanded() {
+        final var progress = new ClprBundleSubmitter.Progress(0L, 0L, true, null, 0L, null);
+
+        assertThat(progress.landedIn(CHANNEL)).isFalse();
+    }
+
+    @Test
+    void waitsUntilEveryUpdateOfTheSubmissionInFlightHasLanded() throws PreCheckException {
+        assertNextUpdateWaitsOnlyUntilThePreviousLands(
+                rotatingTrustAnchorAndManifest(ANCHOR_0, ANCHOR_1, 1, 2),
+                // Another submission installed the first one's trust anchor, but not its manifest.
+                rotatingTrustAnchorAndManifest(ANCHOR_1, ANCHOR_2, 1, 3),
+                rotatingTrustAnchorAndManifest(ANCHOR_1, ANCHOR_2, 2, 3));
+    }
+
+    @Test
     void submitsNothingWhileFreezing() throws PreCheckException {
         when(platformStatus.get()).thenReturn(PlatformStatus.FREEZING);
 
@@ -420,8 +484,39 @@ class ClprBundleSubmitterTest {
                 .build();
     }
 
+    /**
+     * Submits a first update, then checks a different one twice: against committed state that does not show the first
+     * update yet, when it must wait for the first, and against state that does, when it goes out within the window.
+     */
+    private void assertNextUpdateWaitsOnlyUntilThePreviousLands(
+            final Prevalidation first, final Prevalidation nextBeforeLanding, final Prevalidation nextAfterLanding)
+            throws PreCheckException {
+        final var firstPayload = payload(Bytes.wrap(new byte[] {1}));
+        final var nextPayload = payload(Bytes.wrap(new byte[] {2}));
+        when(prevalidator.validate(eq(firstPayload), any(), any())).thenReturn(first);
+        when(prevalidator.validate(eq(nextPayload), any(), any())).thenReturn(nextBeforeLanding, nextAfterLanding);
+
+        assertThat(subject.submitBundle(firstPayload)).isTrue();
+        assertThat(subject.submitBundle(nextPayload)).isTrue();
+        verify(gossip, times(1)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+
+        assertThat(subject.submitBundle(nextPayload)).isTrue();
+        verify(gossip, times(2)).submit(any());
+    }
+
     /** A bundle aligned with {@link #CHANNEL} that delivers its messages 1 through {@code lastMessageId}. */
     private static Prevalidation delivering(final long lastMessageId) {
+        return delivering(lastMessageId, 0L);
+    }
+
+    /**
+     * A bundle that delivers messages through {@code lastMessageId}, checked against a channel that has received the
+     * messages through {@code receivedThrough}.
+     */
+    private static Prevalidation delivering(final long lastMessageId, final long receivedThrough) {
+        final var channel =
+                CHANNEL.copyBuilder().receivedMessageId(receivedThrough).build();
         final var content = ClprBundleContent.newBuilder()
                 .metadata(ClprQueueMetadata.newBuilder()
                         .nextMessageId(lastMessageId + 1)
@@ -429,7 +524,68 @@ class ClprBundleSubmitterTest {
                         .build())
                 .build();
         return new Prevalidation(
-                CHANNEL, new ValidatedBundle(content, List.of(ClprMessagePayload.DEFAULT), Bytes.EMPTY, false, false));
+                channel, new ValidatedBundle(content, List.of(ClprMessagePayload.DEFAULT), Bytes.EMPTY, false, false));
+    }
+
+    /** A bundle with no new messages that installs trust anchor {@code anchorId} on a channel trusting {@code current}. */
+    private static Prevalidation rotatingTrustAnchor(final Bytes current, final Bytes anchorId) {
+        final var channel = CHANNEL.copyBuilder().trustAnchorId(current).build();
+        final var content = noNewMessages()
+                .newTrustAnchor(Bytes.wrap(new byte[] {1}))
+                .newTrustAnchorId(anchorId)
+                .build();
+        return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, true, false));
+    }
+
+    /** A bundle with no new messages that installs manifest {@code version} on a channel at {@code current}. */
+    private static Prevalidation updatingManifest(final long current, final long version) {
+        final var channel =
+                CHANNEL.copyBuilder().endpointManifestVersion(current).build();
+        final var content = noNewMessages()
+                .newEndpointManifest(
+                        ClprEndpointManifest.newBuilder().version(version).build())
+                .build();
+        return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, true, true));
+    }
+
+    /**
+     * A bundle with no new messages that installs trust anchor {@code anchorId} and manifest {@code version}, on a
+     * channel trusting {@code currentAnchor} at manifest {@code currentVersion}.
+     */
+    private static Prevalidation rotatingTrustAnchorAndManifest(
+            final Bytes currentAnchor, final Bytes anchorId, final long currentVersion, final long version) {
+        final var channel = CHANNEL.copyBuilder()
+                .trustAnchorId(currentAnchor)
+                .endpointManifestVersion(currentVersion)
+                .build();
+        final var content = noNewMessages()
+                .newTrustAnchor(Bytes.wrap(new byte[] {1}))
+                .newTrustAnchorId(anchorId)
+                .newEndpointManifest(
+                        ClprEndpointManifest.newBuilder().version(version).build())
+                .build();
+        return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, true, true));
+    }
+
+    /** A bundle with no new messages from a peer at {@code peerStatus}, on a channel at {@code current}. */
+    private static Prevalidation closing(final ClprChannelStatus current, final ClprChannelStatus peerStatus) {
+        final var channel = CHANNEL.copyBuilder().status(current).build();
+        final var content = ClprBundleContent.newBuilder()
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(1L)
+                        .receivedMessageId(0L)
+                        .status(peerStatus)
+                        .build())
+                .build();
+        return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, true, false));
+    }
+
+    private static ClprBundleContent.Builder noNewMessages() {
+        return ClprBundleContent.newBuilder()
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(1L)
+                        .receivedMessageId(0L)
+                        .build());
     }
 
     /** A bundle aligned with {@link #CHANNEL} that carries nothing new, as a copy of the last applied bundle does. */

@@ -112,13 +112,16 @@ Server routes (in `hedera-app/.../grpc/impl/`) for `proto.ClprEndpointService`:
 event loops that also serve HAPI:
 
 - **Admission.** `ClprInboundSyncLimits` must admit a stream before any session opens or state is read. A refused
-  stream is closed with `RESOURCE_EXHAUSTED`.
-- **Threads.** The gRPC callbacks only copy a frame and enqueue it. Session work (parsing, local verification,
-  bundle builds) runs on a per-stream sequential lane over a two-thread pool shared by every inbound stream.
+  stream is closed with `RESOURCE_EXHAUSTED`. An admitted stream keeps its slot until the call has ended and none of
+  its work is running or queued; a frame not yet handled when the call ends is dropped unread.
+- **Threads.** The gRPC callbacks only copy a frame and queue it, or take a short step such as asking for the next
+  frame or closing the call. Session work (parsing, local verification, bundle builds) runs on a per-stream
+  sequential lane over a two-thread pool shared by every inbound stream, and only session work needs a worker.
 - **Flow control.** The caller's next frame is requested only after the previous one is answered and the transport
   can take more, so a stream holds at most one inbound frame and one unread reply.
 - **Deadlines.** A stream is closed with `DEADLINE_EXCEEDED` when its caller neither sends its next frame nor reads
-  the reply for `clpr.inboundSyncIdleTimeout`, or once it has been open for `clpr.syncTimeoutSeconds`.
+  the reply for `clpr.inboundSyncIdleTimeout`, or once it has been open for `clpr.syncTimeoutSeconds`. The timer
+  closes the call itself, so a deadline holds even while every worker is busy.
 
 There is no endpoint-discovery RPC: peers learn each other's endpoints from the on-ledger
 `ClprEndpointManifest` (see `getEndpointManifest`), not by gossiping with each other.
@@ -169,7 +172,8 @@ its channel forward:
 - The bundle must be aligned with this node's view of its channel and advance it. A bundle ahead of that view, or one
   that repeats the last applied bundle, is skipped.
 - For `clpr.bundleSubmissionInFlightWindow` after a submission, a bundle for the same channel is submitted only if it
-  goes beyond that submission.
+  goes beyond that submission. The hold ends sooner once committed state shows the submission landed: its messages and
+  acknowledgement reached, and any trust anchor, manifest or status update it carried applied.
 - Nothing is submitted while the platform is `FREEZING`.
 
 Key Hiero choices:

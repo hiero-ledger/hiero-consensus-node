@@ -97,7 +97,8 @@ public record ClprConfig(
         @ConfigProperty(defaultValue = "20") @Min(0) int inboundBundleBuildsPerSecond,
         @ConfigProperty(defaultValue = "4") @Min(0) int inboundBundleBuildsPerSecondPerChannel,
         @ConfigProperty(defaultValue = "4") @Min(0) int inboundBundleBuildsPerSecondPerSource,
-        // How long a submitted bundle holds back further submissions for its channel that do not go beyond it.
+        // Longest a submitted bundle holds back further submissions for its channel that do not go beyond it; the hold
+        // ends once committed state shows the submission landed.
         @ConfigProperty(defaultValue = "10s") Duration bundleSubmissionInFlightWindow,
         // --- Queue monopolization protection (CLPR-3.5) ---
         @ConfigProperty(defaultValue = "50") @NetworkProperty

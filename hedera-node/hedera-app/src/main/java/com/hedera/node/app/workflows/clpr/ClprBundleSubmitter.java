@@ -15,6 +15,8 @@ import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.base.TransactionID;
 import com.hedera.hapi.node.clpr.ClprSubmitBundleTransactionBody;
+import com.hedera.hapi.node.state.clpr.ClprChannel;
+import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
 import com.hedera.hapi.node.state.clpr.ClprSyncPayload;
 import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.node.app.info.CurrentPlatformStatus;
@@ -75,8 +77,9 @@ import org.hiero.consensus.model.status.PlatformStatus;
  *   ({@link Prevalidation#advancesChannel()}). A bundle ahead of that view would fail at consensus unless a
  *   predecessor lands first, and its sender resends it from this node's next {@code received_message_id}.</li>
  *   <li>For {@code clpr.bundleSubmissionInFlightWindow} after a submission, a bundle for the same channel is
- *   submitted only if it goes beyond that submission. Once the submission lands, every bundle that advances the
- *   channel goes beyond it.</li>
+ *   submitted only if it goes beyond that submission. The hold ends sooner once this node's committed state shows the
+ *   submission landed: its messages and acknowledgement reached, and any trust anchor, manifest or status update it
+ *   carried applied.</li>
  *   <li>Nothing is submitted while the platform is {@code FREEZING}. Gossip stays available then, for the node
  *   transactions a freeze depends on; a bundle is not one of them.</li>
  * </ol>
@@ -265,7 +268,8 @@ public class ClprBundleSubmitter {
             skip(Skip.NOT_ADVANCING, payload);
             return new Outcome(true, true);
         }
-        final var reservation = reserveInFlight(payload.channelId(), Progress.of(result), now, clprConfig);
+        final var reservation =
+                reserveInFlight(payload.channelId(), Progress.of(result), result.channel(), now, clprConfig);
         if (reservation == null) {
             // Not repeatable: if the submission in flight fails, the same bytes may be needed.
             skip(Skip.IN_FLIGHT, payload);
@@ -410,7 +414,8 @@ public class ClprBundleSubmitter {
 
     /**
      * Records a submission of {@code progress} for {@code channelId}, unless a submission is in flight for the channel
-     * that this does not go beyond.
+     * that this does not go beyond. A submission is no longer in flight once its window passes, or once
+     * {@code channel}, this node's committed view of the channel, shows that it landed.
      *
      * @return the reservation, or {@code null} if the bundle should wait
      */
@@ -418,11 +423,16 @@ public class ClprBundleSubmitter {
     private Reservation reserveInFlight(
             @NonNull final Bytes channelId,
             @NonNull final Progress progress,
+            @NonNull final ClprChannel channel,
             @NonNull final Instant now,
             @NonNull final ClprConfig clprConfig) {
         synchronized (inFlight) {
             final var current = inFlight.get(channelId);
-            final var live = current != null && now.isBefore(current.until()) ? current : null;
+            final var live = current != null
+                            && now.isBefore(current.until())
+                            && !current.progress().landedIn(channel)
+                    ? current
+                    : null;
             if (live != null && !progress.goesBeyond(live.progress())) {
                 return null;
             }
@@ -481,19 +491,52 @@ public class ClprBundleSubmitter {
 
     /**
      * Where a submitted bundle would bring its channel: through which message it delivers, through which of this
-     * ledger's messages it acknowledges, and whether it also carries a trust anchor, manifest or status update.
+     * ledger's messages it acknowledges, and whether it also carries a trust anchor, manifest or status update. For such
+     * an update it also keeps what committed state will show once the update applies: the new trust anchor's id, the
+     * new manifest's version, or the status a transition starts from; {@code null}, or {@code 0} for the manifest
+     * version, where the bundle carries no such update.
      */
     @VisibleForTesting
-    record Progress(long receivedThrough, long ackedThrough, boolean stateProgress) {
+    record Progress(
+            long receivedThrough,
+            long ackedThrough,
+            boolean stateProgress,
+            @Nullable Bytes trustAnchorId,
+            long manifestVersion,
+            @Nullable ClprChannelStatus statusBefore) {
         @NonNull
         static Progress of(@NonNull final Prevalidation result) {
             final var aligned = requireNonNull(result.aligned());
-            final var metadata = aligned.content().metadata();
+            final var channel = result.channel();
+            final var content = aligned.content();
+            final var trustAnchorId = content.newTrustAnchor().length() > 0
+                            && !content.newTrustAnchorId().equals(channel.trustAnchorId())
+                    ? content.newTrustAnchorId()
+                    : null;
+            final long manifestVersion = aligned.shouldUpdateManifest()
+                    ? requireNonNull(content.newEndpointManifest()).version()
+                    : 0L;
+            final var metadata = content.metadata();
             if (metadata == null) {
-                final var channel = result.channel();
-                return new Progress(channel.receivedMessageId(), channel.ackedMessageId(), true);
+                return new Progress(
+                        channel.receivedMessageId(),
+                        channel.ackedMessageId(),
+                        true,
+                        trustAnchorId,
+                        manifestVersion,
+                        null);
             }
-            return new Progress(metadata.nextMessageId() - 1, metadata.receivedMessageId(), aligned.hasStateProgress());
+            final boolean stateProgress = aligned.hasStateProgress();
+            // State progress that is neither a trust anchor nor a manifest is a status transition.
+            final var statusBefore =
+                    stateProgress && trustAnchorId == null && manifestVersion == 0L ? channel.status() : null;
+            return new Progress(
+                    metadata.nextMessageId() - 1,
+                    metadata.receivedMessageId(),
+                    stateProgress,
+                    trustAnchorId,
+                    manifestVersion,
+                    statusBefore);
         }
 
         /** Whether a submission of this progress would add something to one of {@code other}. */
@@ -501,6 +544,36 @@ public class ClprBundleSubmitter {
             return receivedThrough > other.receivedThrough
                     || ackedThrough > other.ackedThrough
                     || (stateProgress && !other.stateProgress);
+        }
+
+        /**
+         * Whether {@code channel}, read from committed state, shows everything a submission of this progress applies:
+         * its messages and acknowledgement, and any trust anchor, manifest or status update it carries. If so, the
+         * submission has landed, or other submissions applied the same, and it need not hold anything back. A read
+         * older than the submission's own cannot show this unless a trust anchor or manifest went back to an earlier
+         * value, since message ids only grow and a channel never leaves the closing statuses.
+         */
+        boolean landedIn(@NonNull final ClprChannel channel) {
+            if (channel.receivedMessageId() < receivedThrough || channel.ackedMessageId() < ackedThrough) {
+                return false;
+            }
+            if (!stateProgress) {
+                return true;
+            }
+            if (trustAnchorId == null && manifestVersion == 0L && statusBefore == null) {
+                // Committed state would not show this update.
+                return false;
+            }
+            return (trustAnchorId == null || trustAnchorId.equals(channel.trustAnchorId()))
+                    && (manifestVersion == 0L || channel.endpointManifestVersion() >= manifestVersion)
+                    && (statusBefore == null || closedPast(statusBefore, channel.status()));
+        }
+
+        /** Whether {@code status} is a closing status that comes after {@code before}. */
+        private static boolean closedPast(
+                @NonNull final ClprChannelStatus before, @NonNull final ClprChannelStatus status) {
+            return status.protoOrdinal() >= ClprChannelStatus.CLOSING.protoOrdinal()
+                    && status.protoOrdinal() > before.protoOrdinal();
         }
     }
 

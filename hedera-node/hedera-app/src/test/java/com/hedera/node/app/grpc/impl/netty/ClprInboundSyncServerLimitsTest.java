@@ -8,6 +8,8 @@ import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import com.hedera.hapi.node.state.clpr.ClprBundleRequest;
 import com.hedera.hapi.node.state.clpr.ClprStreamingSyncPayload;
@@ -89,6 +91,9 @@ class ClprInboundSyncServerLimitsTest {
             .setRequestMarshaller(BYTES)
             .setResponseMarshaller(BYTES)
             .build();
+
+    /** Streams whose sessions block, one for each of the sync method's two workers. */
+    private static final int BUSY_STREAMS = 2;
 
     private final List<ManagedChannel> channels = new ArrayList<>();
     private final AtomicInteger sessionsOpened = new AtomicInteger();
@@ -222,6 +227,87 @@ class ClprInboundSyncServerLimitsTest {
                 });
     }
 
+    @Test
+    @Timeout(60)
+    @DisplayName("a quiet stream is closed at its idle deadline, and its slot returned, while every worker is busy")
+    void closesAnIdleStreamWhileTheWorkersAreBusy() throws Exception {
+        final var entered = new CountDownLatch(BUSY_STREAMS);
+        final var release = new CountDownLatch(1);
+        startServer(
+                configWith("clpr.inboundSyncIdleTimeout", "300ms", "clpr.inboundSyncMaxStreams", "3"),
+                () -> sessionsOpened.get() <= BUSY_STREAMS ? blockingSession(entered, release) : openSession());
+        try {
+            occupyEveryWorker(entered);
+
+            final var quiet = openStream(5);
+            final long start = System.nanoTime();
+            assertThatThrownBy(() -> read(quiet))
+                    .isInstanceOf(StatusException.class)
+                    .satisfies(e -> assertThat(((StatusException) e).getStatus().getDescription())
+                            .contains("idle deadline"));
+            assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)).isLessThan(5_000);
+
+            // Its slot went back, so another stream is admitted although both workers are still busy.
+            openStream();
+            awaitSessionsOpened(BUSY_STREAMS + 2);
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    @DisplayName("a cancelled stream's queued frame is dropped, and its slot held until the workers reach it")
+    void cancelledStreamHoldsItsSlotUntilItsQueuedFrameIsDropped() throws Exception {
+        final var entered = new CountDownLatch(BUSY_STREAMS);
+        final var release = new CountDownLatch(1);
+        final var cancelledSession = openSession();
+        startServer(configWith("clpr.inboundSyncMaxStreams", "3"), () -> {
+            final int n = sessionsOpened.get();
+            if (n <= BUSY_STREAMS) {
+                return blockingSession(entered, release);
+            }
+            return n == BUSY_STREAMS + 1 ? cancelledSession : openSession();
+        });
+        try {
+            occupyEveryWorker(entered);
+
+            // This stream's frame waits for a worker, and then its caller cancels.
+            final var cancelled = openStream();
+            assertThat(cancelled.write(bytes(opening()))).isTrue();
+            cancelled.cancel("test", null);
+            // Give the server time to see the cancellation; a stream admitted after it would mean the slot went back.
+            Thread.sleep(500);
+
+            final var next = openStream(5);
+            assertThatThrownBy(() -> read(next))
+                    .isInstanceOf(StatusException.class)
+                    .satisfies(e -> assertThat(((StatusException) e).getStatus().getCode())
+                            .isEqualTo(Status.Code.RESOURCE_EXHAUSTED));
+        } finally {
+            release.countDown();
+        }
+
+        assertAdmittedEventually();
+        verify(cancelledSession, never()).onMessage(any());
+    }
+
+    /** Opens {@link #BUSY_STREAMS} streams whose sessions block, and waits until each holds a worker. */
+    private void occupyEveryWorker(@NonNull final CountDownLatch entered) throws Exception {
+        for (int i = 0; i < BUSY_STREAMS; i++) {
+            assertThat(openStream().write(bytes(opening()))).isTrue();
+        }
+        assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+    }
+
+    private void awaitSessionsOpened(final int expected) throws InterruptedException {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (sessionsOpened.get() < expected && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertThat(sessionsOpened).hasValueGreaterThanOrEqualTo(expected);
+    }
+
     /** Opens new streams until one is admitted, as the server releases a slot after the client sees the end. */
     private void assertAdmittedEventually() throws Exception {
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
@@ -284,8 +370,13 @@ class ClprInboundSyncServerLimitsTest {
 
     @NonNull
     private BlockingClientCall<byte[], byte[]> openStream() {
+        return openStream(30);
+    }
+
+    @NonNull
+    private BlockingClientCall<byte[], byte[]> openStream(final long deadlineSeconds) {
         return ClientCalls.blockingBidiStreamingCall(
-                newChannel(), SYNC, CallOptions.DEFAULT.withDeadlineAfter(30, TimeUnit.SECONDS));
+                newChannel(), SYNC, CallOptions.DEFAULT.withDeadlineAfter(deadlineSeconds, TimeUnit.SECONDS));
     }
 
     @NonNull
@@ -353,10 +444,13 @@ class ClprInboundSyncServerLimitsTest {
         return ClprStreamingSyncPayload.newBuilder().channelId(CHANNEL_ID).build();
     }
 
-    private static ConfigProvider configWith(@NonNull final String key, @NonNull final String value) {
-        final var config =
-                HederaTestConfigBuilder.create().withValue(key, value).getOrCreateConfig();
-        final var versioned = new VersionedConfigImpl(config, 1);
+    /** A configuration with each property in {@code keysAndValues}, given as a key followed by its value. */
+    private static ConfigProvider configWith(@NonNull final String... keysAndValues) {
+        final var builder = HederaTestConfigBuilder.create();
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            builder.withValue(keysAndValues[i], keysAndValues[i + 1]);
+        }
+        final var versioned = new VersionedConfigImpl(builder.getOrCreateConfig(), 1);
         return () -> versioned;
     }
 }
