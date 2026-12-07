@@ -18,6 +18,7 @@ import com.hedera.hapi.node.contract.ContractCallLocalQuery;
 import com.hedera.hapi.node.state.clpr.ClprBundleContent;
 import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
+import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprSyncPayload;
 import com.hedera.hapi.node.transaction.Query;
 import com.hedera.node.app.fees.ExchangeRateManager;
@@ -212,9 +213,11 @@ public class ClprBundlePrevalidator {
             bundleValidator.prevalidateCapacity(
                     channel, aligned, ledgerConfig.throttlesOrThrow(), configuration, queue);
             final var metadata = content.metadata();
+            // As in validateReplies, the acknowledgement passes the next DATA message only with a reply among the new
+            // messages; without any reply, it stays where it is.
             final boolean ackWaitsForReply = metadata != null
-                    && aligned.newMessages().isEmpty()
                     && metadata.receivedMessageId() > channel.ackedMessageId()
+                    && aligned.newMessages().stream().noneMatch(ClprMessagePayload::hasMessageReply)
                     && ClprBundleValidator.acknowledgementNeedsReply(channel, queue);
             return new Prevalidation(channel, aligned, ackWaitsForReply);
         } catch (final HandleException e) {
@@ -228,9 +231,9 @@ public class ClprBundlePrevalidator {
      * @param channel the channel as read for validation, possibly older than the state consensus applies the bundle to
      * @param aligned the bundle validated against {@code channel}, or {@code null} if it is ahead of that view, so
      *     only a later state can tell whether consensus will accept it
-     * @param ackWaitsForReply whether the bundle has no new messages and acknowledges past {@code acked_message_id},
-     *     while the next message to acknowledge is a DATA message, so consensus keeps the acknowledgement where it is
-     *     ({@link ClprBundleValidator#acknowledgementNeedsReply})
+     * @param ackWaitsForReply whether the bundle acknowledges past {@code acked_message_id} while the next message to
+     *     acknowledge is a DATA message and none of the bundle's new messages is a reply, so consensus keeps the
+     *     acknowledgement where it is ({@link ClprBundleValidator#acknowledgementNeedsReply})
      */
     public record Prevalidation(
             @NonNull ClprChannel channel, @Nullable ValidatedBundle aligned, boolean ackWaitsForReply) {
@@ -263,10 +266,22 @@ public class ClprBundlePrevalidator {
                 return advancesTrustAnchor(content) || aligned.shouldUpdateManifest();
             }
             return !aligned.newMessages().isEmpty()
-                    || (metadata.receivedMessageId() > channel.ackedMessageId() && !ackWaitsForReply)
+                    || acknowledgedThrough() > channel.ackedMessageId()
                     || aligned.hasStateProgress()
                     || (channel.status() == ClprChannelStatus.PAUSED
                             && !content.messages().isEmpty());
+        }
+
+        /**
+         * The last of this ledger's messages acknowledged once consensus applies the bundle: the bundle's
+         * acknowledgement, or {@link #channel()}'s if the bundle has no queue metadata or its acknowledgement waits for
+         * a reply ({@link #ackWaitsForReply()}).
+         *
+         * @return the acknowledgement the bundle leaves on its channel
+         */
+        public long acknowledgedThrough() {
+            final var metadata = aligned == null ? null : aligned.content().metadata();
+            return metadata == null || ackWaitsForReply ? channel.ackedMessageId() : metadata.receivedMessageId();
         }
 
         private boolean advancesTrustAnchor(@NonNull final ClprBundleContent content) {

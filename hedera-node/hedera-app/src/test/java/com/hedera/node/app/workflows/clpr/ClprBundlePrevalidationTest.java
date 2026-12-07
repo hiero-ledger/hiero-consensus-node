@@ -45,6 +45,18 @@ class ClprBundlePrevalidationTest {
     }
 
     @Test
+    void anAcknowledgementThatWaitsForAReplyLeavesTheChannelsAcknowledgement() {
+        final var acknowledging = withMetadata(List.of(dataPayload()), 3, false);
+
+        assertThat(acknowledging.acknowledgedThrough()).isEqualTo(3);
+        assertThat(new ClprBundlePrevalidator.Prevalidation(AT_FIVE, acknowledging.aligned(), true)
+                        .acknowledgedThrough())
+                .isEqualTo(AT_FIVE.ackedMessageId());
+        assertThat(withoutMetadata(ClprBundleContent.DEFAULT, true).acknowledgedThrough())
+                .isEqualTo(AT_FIVE.ackedMessageId());
+    }
+
+    @Test
     void messagesTheChannelHasAllReceivedAdvanceOnlyAPausedChannel() {
         // Consensus accepts such a bundle, and resumes a paused channel with every bundle it accepts.
         assertThat(allReceived(AT_FIVE.copyBuilder()

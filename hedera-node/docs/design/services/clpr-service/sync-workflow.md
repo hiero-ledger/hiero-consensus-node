@@ -148,16 +148,19 @@ Node-local limits on the work callers of this node's `sync` RPC can start, creat
 and assume no proxy sits in front of the node.
 
 - **Streams.** At most `clpr.inboundSyncMaxStreams` admitted streams, and `clpr.inboundSyncMaxStreamsPerSource` per
-  source. Zero `clpr.inboundSyncMaxStreams` turns inbound sync off. A peer's bundles then reach this node only on
-  syncs this node starts, and it starts one for a channel only while it has messages queued for the peer, is closing
-  the channel, or has a manifest version the peer has not seen. If every endpoint a peer can reach has inbound sync
-  off, messages from that peer wait until one of those holds.
+  source. Zero `clpr.inboundSyncMaxStreams` turns inbound sync off, and zero `clpr.inboundSyncMaxStreamsPerSource`
+  refuses every caller but loopback. A refused peer's bundles then reach this node only on syncs this node starts,
+  and it starts one for a channel only while it has messages queued for the peer, is closing the channel, or has a
+  manifest version the peer has not seen. If every endpoint a peer can reach refuses it, messages from that peer wait
+  until one of those holds.
 - **Verification.** Each local verifier call for an inbound bundle is charged before it runs:
   `clpr.inboundVerificationsPerSecond` node-wide, `...PerChannel` and `...PerSource`. A call is counted, not metered
   by gas, because the EVM reports most of the gas limit as used whatever the call costs. An exhausted budget skips
-  the bundle with `BUSY`; the peer resends it on its next cycle.
+  the bundle with `BUSY`; the peer resends it on its next cycle. A zero budget skips every bundle it applies to (for
+  `...PerSource`, every caller's but loopback's), which has the same effect as refusing the stream.
 - **Bundle builds.** `clpr.inboundBundleBuildsPerSecond` node-wide, `...PerChannel` and `...PerSource`. An
-  exhausted budget sends the reply without a bundle.
+  exhausted budget sends the reply without a bundle. With a zero budget, peers get this node's bundles, and the
+  acknowledgements they carry, only on syncs this node starts.
 
 A charge applies to all three budgets or to none. The node's own outbound syncs are not charged. Decisions are
 reported as `clpr` metrics; refused streams are logged at most once a minute at WARN, and exhausted budgets at INFO.
@@ -173,13 +176,16 @@ its channel forward:
 
 - The same bytes get the same answer for a minute without being verified again, unless a later state could change it.
 - The bundle must be aligned with this node's view of its channel and advance it. A bundle ahead of that view, or one
-  that repeats the last applied bundle to an active channel, is skipped. So is an acknowledgement without new messages
-  when the next message to acknowledge is a DATA message, which consensus acknowledges only with its reply. On a
-  `PAUSED` channel, any bundle with messages advances it, since consensus resumes the channel.
+  that repeats the last applied bundle to an active channel, is skipped. An acknowledgement does not count when the
+  next message to acknowledge is a DATA message and the bundle carries no reply, since consensus acknowledges a DATA
+  message only with its reply. On a `PAUSED` channel, any bundle with messages advances it, since consensus resumes
+  the channel.
 - For `clpr.bundleSubmissionInFlightWindow` after a submission, a bundle for the same channel is submitted only if it
-  goes beyond that submission. The hold ends sooner once committed state shows the submission landed: its messages and
-  acknowledgement reached, and every trust anchor, manifest or status change it carried applied. A submission whose
-  gossip fails holds nothing back.
+  goes beyond what committed state and every submission still in flight carry together: a message delivered or
+  acknowledged past all of them, or a change to the channel's state while none of them makes one. The hold ends sooner
+  once committed state shows the submission landed: its messages and the acknowledgement consensus applies reached,
+  and every trust anchor, manifest or status change it carried applied. A submission whose gossip fails holds nothing
+  back.
 - Nothing is submitted while the platform is `FREEZING`; the status is checked before and after verification.
 
 Key Hiero choices:

@@ -276,7 +276,10 @@ caller, or after `clpr.syncTimeoutSeconds` in total, even while every worker is 
 until the call has ended and none of its work is running or queued; a frame not yet handled when the call ends is
 dropped unread. Local verification of the bundles a caller delivers, and the
 bundles this node builds in reply, draw on per-second budgets for the node, the channel and the source; when one is
-exhausted the work is skipped, and the peer's next sync retries it. If `clpr.syncPeerExclusionEnabled=true` and a peer
+exhausted the work is skipped, and the peer's next sync retries it. A limit or budget of zero refuses that work every
+time instead: zero `clpr.inboundSyncMaxStreams` turns inbound sync off, zero `clpr.inboundSyncMaxStreamsPerSource`
+refuses every caller but loopback, and a zero verification budget skips every bundle it applies to. A refused peer's
+bundles then reach the node only on syncs the node starts. If `clpr.syncPeerExclusionEnabled=true` and a peer
 endpoint exceeds the local ledger's `max_syncs_per_sec`, the excess calls SHOULD also be rejected with
 `RESOURCE_EXHAUSTED`; when the flag is false, this local exclusion path fails open.
 

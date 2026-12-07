@@ -375,6 +375,70 @@ class ClprBundleSubmitterTest {
     }
 
     @Test
+    void anEarlierSubmissionInFlightHoldsBackWhatItAlreadyCarries() throws PreCheckException {
+        final var messages = payload(Bytes.wrap(new byte[] {1}));
+        final var manifest = payload(Bytes.wrap(new byte[] {2}));
+        final var sameMessages = payload(Bytes.wrap(new byte[] {3}));
+        when(prevalidator.validate(eq(messages), any(), any())).thenReturn(delivering(3));
+        when(prevalidator.validate(eq(manifest), any(), any())).thenReturn(updatingManifest(1, 2));
+        // Another proof of the messages the first submission delivers; it goes beyond the manifest update only.
+        when(prevalidator.validate(eq(sameMessages), any(), any())).thenReturn(delivering(3));
+
+        assertThat(subject.submitBundle(messages)).isTrue();
+        assertThat(subject.submitBundle(manifest)).isTrue();
+        assertThat(subject.submitBundle(sameMessages)).isTrue();
+
+        verify(gossip, times(2)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+    }
+
+    @Test
+    void holdsBackABundleThatTheSubmissionsInFlightCarryTogether() throws PreCheckException {
+        final var messages = payload(Bytes.wrap(new byte[] {1}));
+        final var manifest = payload(Bytes.wrap(new byte[] {2}));
+        final var both = payload(Bytes.wrap(new byte[] {3}));
+        final var more = payload(Bytes.wrap(new byte[] {4}));
+        when(prevalidator.validate(eq(messages), any(), any())).thenReturn(delivering(3));
+        when(prevalidator.validate(eq(manifest), any(), any())).thenReturn(updatingManifest(1, 2));
+        final var atManifestOne =
+                CHANNEL.copyBuilder().endpointManifestVersion(1L).build();
+        when(prevalidator.validate(eq(both), any(), any())).thenReturn(delivering(atManifestOne, 3, 0, 2));
+        when(prevalidator.validate(eq(more), any(), any())).thenReturn(delivering(atManifestOne, 4, 0, 2));
+
+        assertThat(subject.submitBundle(messages)).isTrue();
+        assertThat(subject.submitBundle(manifest)).isTrue();
+        assertThat(subject.submitBundle(both)).isTrue();
+        assertThat(subject.submitBundle(more)).isTrue();
+
+        verify(gossip, times(3)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+    }
+
+    @Test
+    void aBundleMustGoBeyondWhatCommittedStateAlreadyShows() throws PreCheckException {
+        final var messages = payload(Bytes.wrap(new byte[] {1}));
+        final var manifest = payload(Bytes.wrap(new byte[] {2}));
+        final var both = payload(Bytes.wrap(new byte[] {3}));
+        when(prevalidator.validate(eq(messages), any(), any())).thenReturn(delivering(CHANNEL, 3, 2, 0));
+        // Checked against the same state as the first, so it delivers and acknowledges nothing.
+        when(prevalidator.validate(eq(manifest), any(), any())).thenReturn(updatingManifest(1, 2));
+        // The first submission landed; the manifest update has not.
+        final var afterFirst = CHANNEL.copyBuilder()
+                .receivedMessageId(3L)
+                .ackedMessageId(2L)
+                .endpointManifestVersion(1L)
+                .build();
+        when(prevalidator.validate(eq(both), any(), any())).thenReturn(delivering(afterFirst, 3, 2, 2));
+
+        assertThat(subject.submitBundle(messages)).isTrue();
+        assertThat(subject.submitBundle(manifest)).isTrue();
+        assertThat(subject.submitBundle(both)).isTrue();
+
+        verify(gossip, times(2)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+    }
+
+    @Test
     void aFailedSubmissionDoesNotReleaseTheOneItReplaced() throws PreCheckException {
         final var first = payload(Bytes.wrap(new byte[] {1}));
         final var failing = payload(Bytes.wrap(new byte[] {2}));
@@ -515,6 +579,15 @@ class ClprBundleSubmitterTest {
     }
 
     @Test
+    void aManifestUpdateLandsWhileItsAcknowledgementWaitsForAReply() throws PreCheckException {
+        assertNextUpdateWaitsOnlyUntilThePreviousLands(
+                updatingManifestAcknowledgingAnUnansweredDataMessage(1, 2),
+                updatingManifestAcknowledgingAnUnansweredDataMessage(1, 3),
+                // The first update installed its manifest; consensus kept the acknowledgement, as the reply is missing.
+                updatingManifestAcknowledgingAnUnansweredDataMessage(2, 3));
+    }
+
+    @Test
     void stateProgressThatCommittedStateCannotShowNeverCountsAsLanded() {
         final var progress = new ClprBundleSubmitter.Progress(0L, 0L, true, null, 0L, false, null);
 
@@ -624,6 +697,29 @@ class ClprBundleSubmitterTest {
                 channel, new ValidatedBundle(content, List.of(ClprMessagePayload.DEFAULT), Bytes.EMPTY, false, false));
     }
 
+    /**
+     * A bundle checked against {@code channel} that delivers messages through {@code lastMessageId}, acknowledges this
+     * ledger's messages through {@code ackedThrough} and, unless {@code manifestVersion} is zero, installs that manifest.
+     */
+    private static Prevalidation delivering(
+            final ClprChannel channel, final long lastMessageId, final long ackedThrough, final long manifestVersion) {
+        final var content = ClprBundleContent.newBuilder()
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(lastMessageId + 1)
+                        .receivedMessageId(ackedThrough)
+                        .build());
+        final boolean updatesManifest = manifestVersion > 0;
+        if (updatesManifest) {
+            content.newEndpointManifest(
+                    ClprEndpointManifest.newBuilder().version(manifestVersion).build());
+        }
+        final List<ClprMessagePayload> newMessages =
+                lastMessageId > channel.receivedMessageId() ? List.of(ClprMessagePayload.DEFAULT) : List.of();
+        return new Prevalidation(
+                channel,
+                new ValidatedBundle(content.build(), newMessages, Bytes.EMPTY, updatesManifest, updatesManifest));
+    }
+
     /** A bundle with no new messages that installs trust anchor {@code anchorId} on a channel trusting {@code current}. */
     private static Prevalidation rotatingTrustAnchor(final Bytes current, final Bytes anchorId) {
         final var channel = CHANNEL.copyBuilder().trustAnchorId(current).build();
@@ -643,6 +739,25 @@ class ClprBundleSubmitterTest {
                         ClprEndpointManifest.newBuilder().version(version).build())
                 .build();
         return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, true, true));
+    }
+
+    /**
+     * A bundle with no new messages that installs manifest {@code version} on a channel at {@code current}, and
+     * acknowledges the channel's next DATA message, whose reply it does not carry.
+     */
+    private static Prevalidation updatingManifestAcknowledgingAnUnansweredDataMessage(
+            final long current, final long version) {
+        final var channel =
+                CHANNEL.copyBuilder().endpointManifestVersion(current).build();
+        final var content = ClprBundleContent.newBuilder()
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(1L)
+                        .receivedMessageId(1L)
+                        .build())
+                .newEndpointManifest(
+                        ClprEndpointManifest.newBuilder().version(version).build())
+                .build();
+        return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, true, true), true);
     }
 
     /**

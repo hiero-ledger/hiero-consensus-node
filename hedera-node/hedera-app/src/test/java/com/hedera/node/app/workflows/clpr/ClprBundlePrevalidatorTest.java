@@ -375,7 +375,8 @@ class ClprBundlePrevalidatorTest {
                 .build());
 
         subject.validate(PAYLOAD, configuration);
-        verify(queue).get(new ClprMessageKey(CHANNEL_ID, 1));
+        // Read by the capacity check, and by the check whether the acknowledgement waits for a reply.
+        verify(queue, times(2)).get(new ClprMessageKey(CHANNEL_ID, 1));
     }
 
     @Test
@@ -583,6 +584,36 @@ class ClprBundlePrevalidatorTest {
     }
 
     @Test
+    void anAcknowledgementWhoseNewMessagesCarryNoReplyWaitsForTheReplyToTheNextDataMessage() throws PreCheckException {
+        givenLocalReturn(acknowledgingThrough(2, List.of(dataPayload())));
+        when(queue.get(new ClprMessageKey(CHANNEL_ID, 1)))
+                .thenReturn(ClprMessageValue.newBuilder().payload(dataPayload()).build());
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.ackWaitsForReply()).isTrue();
+        assertThat(result.acknowledgedThrough()).isZero();
+        assertThat(result.advancesChannel()).isTrue();
+    }
+
+    @Test
+    void aReplyAmongTheNewMessagesLetsTheAcknowledgementPassTheNextDataMessage() throws PreCheckException {
+        final var reply = ClprMessagePayload.newBuilder()
+                .messageReply(ClprMessageReply.newBuilder().messageId(1L))
+                .build();
+        givenLocalReturn(acknowledgingThrough(2, List.of(reply)));
+        // The DATA message the reply answers; with the reply in the bundle, it need not be read.
+        lenient()
+                .when(queue.get(new ClprMessageKey(CHANNEL_ID, 1)))
+                .thenReturn(ClprMessageValue.newBuilder().payload(dataPayload()).build());
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.ackWaitsForReply()).isFalse();
+        assertThat(result.acknowledgedThrough()).isEqualTo(2);
+    }
+
+    @Test
     void reportsABundleAheadOfTheChannelWithoutCheckingCapacity() throws PreCheckException {
         givenLocalReturn(bundle(List.of(dataPayload())));
         doReturn(null).when(validator).prevalidate(any(), any(), any());
@@ -662,7 +693,13 @@ class ClprBundlePrevalidatorTest {
 
     /** A bundle without messages that acknowledges this ledger's messages through {@code messageId}. */
     private static ClprBundleContent acknowledgingThrough(final long messageId) {
-        final var content = bundle(List.of());
+        return acknowledgingThrough(messageId, List.of());
+    }
+
+    /** A bundle of {@code messages} that acknowledges this ledger's messages through {@code messageId}. */
+    private static ClprBundleContent acknowledgingThrough(
+            final long messageId, final List<ClprMessagePayload> messages) {
+        final var content = bundle(messages);
         return content.copyBuilder()
                 .metadata(content.metadataOrThrow().copyBuilder().receivedMessageId(messageId))
                 .build();

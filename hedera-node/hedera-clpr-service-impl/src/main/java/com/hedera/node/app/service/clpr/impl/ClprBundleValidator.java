@@ -597,9 +597,9 @@ public class ClprBundleValidator {
     /**
      * Returns whether acknowledging past {@code channel}'s {@code acked_message_id} needs a reply: the next message to
      * acknowledge is a DATA message, which {@link #validateReplies} acknowledges only together with its reply. A bundle
-     * without new messages carries no reply, so its acknowledgement stays where it is. The queue is read before gossip,
-     * while consensus may be changing it, so a missing message is inconclusive and returns {@code false}, which leaves
-     * the decision to consensus.
+     * with no reply among its new messages therefore leaves the acknowledgement where it is. The queue is read before
+     * gossip, while consensus may be changing it, so a missing message is inconclusive and returns {@code false}, which
+     * leaves the decision to consensus.
      *
      * @param channel the channel as read before gossip
      * @param queue this ledger's outbound message queue
