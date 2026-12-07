@@ -5,6 +5,7 @@ import static com.hedera.node.app.hapi.utils.CommonPbjConverters.fromPbj;
 import static com.hedera.node.app.info.DiskStartupNetworks.GENESIS_NETWORK_JSON;
 import static com.hedera.node.app.info.DiskStartupNetworks.OVERRIDE_NETWORK_JSON;
 import static com.hedera.services.bdd.junit.hedera.ExternalPath.APPLICATION_PROPERTIES;
+import static com.hedera.services.bdd.junit.hedera.ExternalPath.BLOCK_STREAMS_PARENT_DIR;
 import static com.hedera.services.bdd.junit.hedera.ExternalPath.DATA_CONFIG_DIR;
 import static com.hedera.services.bdd.junit.hedera.ExternalPath.LOG4J2_XML;
 import static com.hedera.services.bdd.junit.hedera.ExternalPath.WORKING_DIR;
@@ -140,6 +141,9 @@ public class SubProcessNetwork extends AbstractGrpcNetwork implements HederaNetw
 
     private final List<Consumer<HederaNode>> postInitWorkingDirActions = new ArrayList<>();
     private final List<Consumer<HederaNetwork>> onReadyListeners = new ArrayList<>();
+    /** The block stream directories of removed nodes, which still hold the history before their replacements. */
+    private final List<Path> departedBlockStreamDirs = new ArrayList<>();
+
     private BlockNodeMode blockNodeMode = BlockNodeMode.NONE;
 
     @Nullable
@@ -518,12 +522,30 @@ public class SubProcessNetwork extends AbstractGrpcNetwork implements HederaNetw
         requireNonNull(selector);
         final var node = getRequiredNode(selector);
         node.stopFuture();
+        departedBlockStreamDirs.add(
+                node.getExternalPath(BLOCK_STREAMS_PARENT_DIR).toAbsolutePath());
         nodes.remove(node);
         final var nwk = NetworkUtils.generateNetworkConfig(
                 nodes, ports.internalGossip(), ports.externalGossip(), latestCandidateWeights());
         network = nwk.network();
         nodeKeys = nwk.keysAndCerts();
         refreshOverrideNetworks(ReassignPorts.NO);
+    }
+
+    /**
+     * Returns the block stream directories that together hold this network's block history: those of its current
+     * nodes, then those of nodes removed from it. A node added after genesis only writes the blocks from when it
+     * joined, so the earlier history is only in the directories of the nodes it replaced.
+     * See {@link com.hedera.node.app.hapi.utils.blocks.BlockStreamAccess#readBlockHistory(List)}.
+     *
+     * @return the block stream directories, current nodes first
+     */
+    public List<Path> blockStreamHistoryDirs() {
+        final List<Path> dirs = new ArrayList<>();
+        nodes.forEach(
+                node -> dirs.add(node.getExternalPath(BLOCK_STREAMS_PARENT_DIR).toAbsolutePath()));
+        dirs.addAll(departedBlockStreamDirs);
+        return dirs.stream().distinct().toList();
     }
 
     /**

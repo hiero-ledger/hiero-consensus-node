@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.hedera.hapi.block.stream.Block;
 import com.hedera.hapi.block.stream.BlockItem;
+import com.hedera.hapi.block.stream.BlockProof;
 import com.hedera.hapi.block.stream.output.BlockHeader;
 import com.hedera.hapi.block.stream.output.MapChangeKey;
 import com.hedera.hapi.block.stream.output.MapChangeValue;
@@ -338,5 +339,88 @@ class BlockStreamAccessTest {
         final var blocks = BlockStreamAccess.BLOCK_STREAM_ACCESS.readBlocksIgnoringMarkersAndReadErrors(tempDir);
 
         assertEquals(List.of(SAMPLE_BLOCK), blocks);
+    }
+
+    @Test
+    void readBlockHistoryStitchesOneReadableCopyOfEachBlockAcrossDirs() throws IOException {
+        // A departed node wrote blocks 0-2 but stopped while writing block 2
+        final var departed = tempDir.resolve("departed");
+        writeBlock(departed, numberedBlock(0, true));
+        writeBlock(departed, numberedBlock(1, true));
+        writeUnreadableBlock(departed, 2);
+        // Its replacement joined at block 2 and is still writing block 4
+        final var current = tempDir.resolve("current");
+        writeBlock(current, numberedBlock(2, true));
+        writeBlock(current, numberedBlock(3, true));
+        writeUnreadableBlock(current, 4);
+
+        final var blocks = BlockStreamAccess.BLOCK_STREAM_ACCESS.readBlockHistory(
+                List.of(current, tempDir.resolve("missing"), departed));
+
+        assertEquals(
+                List.of(numberedBlock(0, true), numberedBlock(1, true), numberedBlock(2, true), numberedBlock(3, true)),
+                blocks);
+    }
+
+    @Test
+    void readBlockHistoryPrefersACopyEndingInABlockProof() throws IOException {
+        final var unproven = tempDir.resolve("unproven");
+        writeBlock(unproven, numberedBlock(0, false));
+        final var proven = tempDir.resolve("proven");
+        writeBlock(proven, numberedBlock(0, true));
+
+        final var blocks = BlockStreamAccess.BLOCK_STREAM_ACCESS.readBlockHistory(List.of(unproven, proven));
+
+        assertEquals(List.of(numberedBlock(0, true)), blocks);
+    }
+
+    @Test
+    void readBlockHistoryRejectsAGapBeforeTheLastReadableBlock() throws IOException {
+        final var unreadableGap = tempDir.resolve("unreadable");
+        writeBlock(unreadableGap, numberedBlock(0, true));
+        writeUnreadableBlock(unreadableGap, 1);
+        writeBlock(unreadableGap, numberedBlock(2, true));
+        final var missingGap = tempDir.resolve("missing");
+        writeBlock(missingGap, numberedBlock(0, true));
+        writeBlock(missingGap, numberedBlock(2, true));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> BlockStreamAccess.BLOCK_STREAM_ACCESS.readBlockHistory(List.of(unreadableGap)));
+        assertThrows(
+                IllegalStateException.class,
+                () -> BlockStreamAccess.BLOCK_STREAM_ACCESS.readBlockHistory(List.of(missingGap)));
+    }
+
+    private static Block numberedBlock(final long number, final boolean proven) {
+        final var header = BlockItem.newBuilder()
+                .blockHeader(BlockHeader.newBuilder().number(number).build())
+                .build();
+        return proven
+                ? Block.newBuilder()
+                        .items(
+                                header,
+                                BlockItem.newBuilder()
+                                        .blockProof(BlockProof.newBuilder()
+                                                .block(number)
+                                                .build())
+                                        .build())
+                        .build()
+                : Block.newBuilder().items(header).build();
+    }
+
+    private static void writeBlock(final Path dir, final Block block) throws IOException {
+        final var number = block.items().getFirst().blockHeaderOrThrow().number();
+        Files.createDirectories(dir);
+        Files.write(blockFile(dir, number), Block.PROTOBUF.toBytes(block).toByteArray());
+    }
+
+    private static void writeUnreadableBlock(final Path dir, final long number) throws IOException {
+        Files.createDirectories(dir);
+        Files.write(blockFile(dir, number), new byte[] {0x06});
+    }
+
+    private static Path blockFile(final Path dir, final long number) {
+        return dir.resolve(String.format("%021d.blk", number));
     }
 }

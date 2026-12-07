@@ -23,12 +23,14 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -79,6 +81,54 @@ public enum BlockStreamAccess {
      */
     public List<Block> readBlocksIgnoringMarkersAndReadErrors(@NonNull final Path path) {
         return readBlocks(path, false, true).toList();
+    }
+
+    /**
+     * Reads one copy of each block from directories that together hold a network's block history, such as the
+     * block stream directories of its current nodes and of the nodes they replaced; a node that joined after
+     * genesis only writes the blocks from when it joined. Returns the blocks in ascending block number order.
+     *
+     * <p>Every node writes the same blocks, so any readable copy will do; a copy ending in a block proof is
+     * preferred. Marker files are ignored. Blocks after the last one with a readable copy are taken to be still
+     * being written, and are left out.
+     *
+     * @param dirs the directories to read, most preferred first; directories that do not exist are skipped
+     * @return one copy of each block, with contiguous block numbers from the lowest one found
+     * @throws IllegalStateException if a block before the last readable one has no readable copy, since replaying
+     *     a history with a gap could silently give wrong values
+     * @throws UncheckedIOException if a directory cannot be listed
+     */
+    public List<Block> readBlockHistory(@NonNull final List<Path> dirs) {
+        final var copiesByNumber = new TreeMap<Long, List<Path>>();
+        for (final var dir : dirs) {
+            if (!Files.isDirectory(dir)) {
+                continue;
+            }
+            try {
+                for (final var path : orderedBlocksFrom(dir, false)) {
+                    copiesByNumber
+                            .computeIfAbsent(extractBlockNumber(path), n -> new ArrayList<>())
+                            .add(path);
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+        final List<Block> blocks = new ArrayList<>();
+        long next = copiesByNumber.isEmpty() ? 0 : copiesByNumber.firstKey();
+        for (final var entry : copiesByNumber.entrySet()) {
+            final var block = readableCopyOf(entry.getValue());
+            if (block.isEmpty()) {
+                // Fine at the end of the history; a gap is detected when a later block is readable
+                continue;
+            }
+            if (entry.getKey() != next) {
+                throw new IllegalStateException("No readable copy of block " + next + " in " + dirs);
+            }
+            blocks.add(block.get());
+            next++;
+        }
+        return blocks;
     }
 
     /**
@@ -253,6 +303,23 @@ public enum BlockStreamAccess {
             log.warn("Skipping unreadable block @ {}", path, e);
             return Optional.empty();
         }
+    }
+
+    private static Optional<Block> readableCopyOf(@NonNull final List<Path> copies) {
+        Block readable = null;
+        for (final var path : copies) {
+            final var block = tryBlockFrom(path);
+            if (block.isPresent()) {
+                final var items = block.get().items();
+                if (!items.isEmpty() && items.getLast().hasBlockProof()) {
+                    return block;
+                }
+                if (readable == null) {
+                    readable = block.get();
+                }
+            }
+        }
+        return Optional.ofNullable(readable);
     }
 
     private static Stream<StateChange> stateChangesForState(@NonNull final List<Block> blocks, final int stateId) {
