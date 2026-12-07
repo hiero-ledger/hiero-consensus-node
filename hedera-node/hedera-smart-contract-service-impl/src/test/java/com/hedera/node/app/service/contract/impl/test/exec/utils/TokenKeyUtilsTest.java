@@ -225,6 +225,45 @@ class TokenKeyUtilsTest {
     }
 
     @Test
+    void inheritedAccountKeyIsRejectedOnUpdateAndSetsNothing() {
+        final var builder = TokenUpdateTransactionBody.newBuilder();
+
+        assertEquals(
+                INVALID_KEY_ENCODING,
+                TokenKeyUtils.addTokenKeys(List.of(inheritedEntry(SUPPLY)), false, TokenKeyBuilder.of(builder)));
+        assertEquals(TokenUpdateTransactionBody.DEFAULT, builder.build());
+    }
+
+    @Test
+    void inheritedAccountKeyIsRejectedOnUpdateEvenWhenAnotherEntryIsValid() {
+        final var builder = TokenUpdateTransactionBody.newBuilder();
+
+        assertEquals(
+                INVALID_KEY_ENCODING,
+                TokenKeyUtils.addTokenKeys(
+                        List.of(inheritedEntry(SUPPLY), entry(ADMIN, KEY_A)), true, TokenKeyBuilder.of(builder)));
+        assertEquals(KEY_A, builder.build().adminKey());
+        assertNull(builder.build().supplyKey());
+    }
+
+    @Test
+    void inheritedAccountKeyIsAppliedOnCreate() {
+        final var inherited = inheritedEntry(SUPPLY | ADMIN);
+        inherited.key().setInheritedKey(KEY_B);
+        final var builder = TokenCreateTransactionBody.newBuilder();
+
+        assertNull(TokenKeyUtils.addTokenKeys(List.of(inherited), false, TokenKeyBuilder.of(builder)));
+        assertEquals(KEY_B, builder.build().supplyKey());
+        assertEquals(KEY_B, builder.build().adminKey());
+    }
+
+    @Test
+    void onlyTheUpdateBuilderDisallowsInheritedAccountKey() {
+        assertFalse(TokenKeyBuilder.of(TokenUpdateTransactionBody.newBuilder()).allowsInheritedAccountKey());
+        assertTrue(TokenKeyBuilder.of(TokenCreateTransactionBody.newBuilder()).allowsInheritedAccountKey());
+    }
+
+    @Test
     void selectsNoKeyOnlyWhenNoDefinedBitIsSet() {
         assertTrue(entry(0, KEY_A).selectsNoKey(TokenKeyWrapper.KEY_TYPES_167));
         assertTrue(entry(0x80, KEY_A).selectsNoKey(TokenKeyWrapper.KEY_TYPES_167));
@@ -237,6 +276,10 @@ class TokenKeyUtilsTest {
     private static TokenKeyWrapper entry(final int keyType, final Key key) {
         return new TokenKeyWrapper(
                 keyType, new KeyValueWrapper(false, null, key.ed25519OrThrow().toByteArray(), new byte[0], null));
+    }
+
+    private static TokenKeyWrapper inheritedEntry(final int keyType) {
+        return new TokenKeyWrapper(keyType, new KeyValueWrapper(true, null, new byte[0], new byte[0], null));
     }
 
     private static Key ed25519Key(final byte fill) {
