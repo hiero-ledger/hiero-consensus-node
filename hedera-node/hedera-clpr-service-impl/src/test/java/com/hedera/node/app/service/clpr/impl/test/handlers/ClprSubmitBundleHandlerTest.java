@@ -44,6 +44,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import com.esaulpaugh.headlong.abi.Function;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
+import com.hedera.hapi.node.base.Key;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.base.TransactionID;
@@ -2172,6 +2173,42 @@ class ClprSubmitBundleHandlerTest {
             final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
             verify(handleContext).dispatch(captor.capture());
             assertThat(captor.getValue().body().contractCallOrThrow().gas()).isEqualTo(TEST_MAX_GAS_PER_MESSAGE);
+        }
+
+        @Test
+        @DisplayName("onClprMessage is dispatched with no key treated as signed")
+        void dataMessageDispatchTreatsNoKeyAsSigned() {
+            setUpSingleDataDispatch();
+
+            subject.handle(handleContext);
+
+            final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
+            verify(handleContext).dispatch(captor.capture());
+            assertNoKeyTreatedAsSigned(captor.getValue());
+        }
+
+        @Test
+        @DisplayName("onClprResponse delivery is dispatched with no key treated as signed")
+        void responseDeliveryDispatchTreatsNoKeyAsSigned() {
+            putOutboundDataMessage(1);
+            putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
+            final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(replyPayload(1)));
+            setupHandleContext(bundle, true);
+            putConnector();
+
+            subject.handle(handleContext);
+
+            final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
+            verify(handleContext).dispatch(captor.capture());
+            assertNoKeyTreatedAsSigned(captor.getValue());
+        }
+
+        private static void assertNoKeyTreatedAsSigned(final DispatchOptions<?> options) {
+            final var keyVerifier = options.effectiveKeyVerifier();
+            assertThat(keyVerifier).isNotNull();
+            assertThat(keyVerifier.test(
+                            Key.newBuilder().ed25519(Bytes.wrap(new byte[32])).build()))
+                    .isFalse();
         }
 
         @Test

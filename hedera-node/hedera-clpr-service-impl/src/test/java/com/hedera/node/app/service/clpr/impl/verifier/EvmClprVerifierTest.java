@@ -38,6 +38,7 @@ import com.hedera.hapi.block.stream.StateProof;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.FeeData;
+import com.hedera.hapi.node.base.Key;
 import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.transaction.ExchangeRate;
 import com.hedera.node.app.hapi.utils.blocks.HashUtils;
@@ -140,6 +141,23 @@ class EvmClprVerifierTest {
                 .orElseThrow();
         assertThat(metadata.senderId()).isEqualTo(CLPR_SERVICE_ACCOUNT_ID);
         assertThat(metadata.senderAddress()).isEqualTo(CLPR_EVM_ADDRESS_BYTES);
+    }
+
+    @Test
+    @DisplayName("Verifier dispatch treats no key as signed")
+    void verifierDispatchTreatsNoKeyAsSigned() {
+        givenConfig();
+        givenDispatchReturns(configWithManifestReturn("295", SERVICE_ADDR, 1L));
+
+        subject.verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context);
+
+        final var optionsCaptor = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(context).dispatch(optionsCaptor.capture());
+        final var keyVerifier = optionsCaptor.getValue().effectiveKeyVerifier();
+        assertThat(keyVerifier).isNotNull();
+        assertThat(keyVerifier.test(
+                        Key.newBuilder().ed25519(Bytes.wrap(new byte[32])).build()))
+                .isFalse();
     }
 
     @Test

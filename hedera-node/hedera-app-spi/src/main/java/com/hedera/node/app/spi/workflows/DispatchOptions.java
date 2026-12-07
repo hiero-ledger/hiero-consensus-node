@@ -131,6 +131,31 @@ public record DispatchOptions<T extends StreamBuilder>(
     }
 
     /**
+     * Returns a copy of these options in which no cryptographic key counts as signed. Use it for a dispatch
+     * that runs contract code chosen by a user, with no transaction signatures behind it, so a key check
+     * made inside that code fails instead of passing. Authorization from the contract's own id still applies.
+     *
+     * @return the options with no authorized keys
+     */
+    public DispatchOptions<T> withNoAuthorizedKeys() {
+        return new DispatchOptions<>(
+                commit,
+                payerId,
+                body,
+                usePresetTxnId,
+                NO_AUTHORIZED_KEYS,
+                authorizingKeys,
+                category,
+                throttling,
+                streamBuilderType,
+                reversingBehavior,
+                signedTxCustomizer,
+                dispatchMetadata,
+                customFeeCharging,
+                requirementVerifier);
+    }
+
+    /**
      * Returns options for a dispatch that is part of the parent dispatch's transactional unit, but in a setup role
      * that logically precedes the parent transaction's effects; and whose record is removed from the stream if
      * the parent rolls back. Use cases include,
