@@ -3,6 +3,7 @@ package org.hiero.consensus.main;
 
 import static com.swirlds.logging.legacy.LogMarker.EXCEPTION;
 import static com.swirlds.logging.legacy.LogMarker.STARTUP;
+import static org.hiero.consensus.main.ConsensusModuleBuilder.createModule;
 
 import com.swirlds.base.time.Time;
 import com.swirlds.config.api.Configuration;
@@ -18,6 +19,7 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.concurrent.ExecutorFactory;
 import org.hiero.consensus.main.internal.ConsensusLayerImpl;
 import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.pces.PcesModule;
 import org.hiero.consensus.status.monitor.StatusMonitorModule;
 import org.hiero.consensus.wiring.framework.WiringConfig;
 import org.hiero.consensus.wiring.framework.model.WiringModel;
@@ -31,6 +33,8 @@ public class ConsensusLayerFactory {
 
     @NonNull
     private final Configuration configuration;
+
+    @NonNull final ModulesConfig modulesConfig;
 
     @NonNull
     private final Metrics metrics;
@@ -73,6 +77,7 @@ public class ConsensusLayerFactory {
             @Nullable final SecureRandom secureRandom,
             @NonNull final Map<String, Object> additionalProperties) {
         configuration = inputs.configuration();
+        modulesConfig = configuration.getConfigData(ModulesConfig.class);
         metrics = inputs.metrics();
         time = inputs.time();
         selfId = inputs.selfId();
@@ -88,7 +93,8 @@ public class ConsensusLayerFactory {
     @NonNull
     public ConsensusLayer create() {
         final StatusMonitorModule statusMonitorModule = createStatusMonitorModule();
-        return new ConsensusLayerImpl(statusMonitorModule);
+        final PcesModule pcesModule = createModule(PcesModule.class, modulesConfig.pces());
+        return new ConsensusLayerImpl(pcesModule, statusMonitorModule);
     }
 
     @NonNull

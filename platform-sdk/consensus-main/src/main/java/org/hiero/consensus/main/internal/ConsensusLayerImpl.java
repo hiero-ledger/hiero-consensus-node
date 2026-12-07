@@ -10,6 +10,7 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
 import org.hiero.consensus.main.ConsensusLayer;
 import org.hiero.consensus.main.model.QuiescenceCommand;
+import org.hiero.consensus.pces.PcesModule;
 import org.hiero.consensus.status.monitor.StatusMonitorModule;
 import org.hiero.consensus.status.monitor.actions.CatastrophicFailureAction;
 import org.hiero.consensus.status.monitor.actions.FreezeCompleteAction;
@@ -18,9 +19,13 @@ import org.hiero.consensus.status.monitor.actions.StateWrittenToDiskAction;
 public class ConsensusLayerImpl implements ConsensusLayer {
 
     @NonNull
+    private final PcesModule pcesModule;
+
+    @NonNull
     private final StatusMonitorModule statusMonitorModule;
 
-    public ConsensusLayerImpl(@NonNull final StatusMonitorModule statusMonitorModule) {
+    public ConsensusLayerImpl(@NonNull final PcesModule pcesModule, @NonNull final StatusMonitorModule statusMonitorModule) {
+        this.pcesModule = requireNonNull(pcesModule);
         this.statusMonitorModule = requireNonNull(statusMonitorModule);
     }
 
@@ -63,5 +68,10 @@ public class ConsensusLayerImpl implements ConsensusLayer {
     @Override
     public StatusMonitorModule getStatusMonitorModule() {
         return statusMonitorModule;
+    }
+
+    @Override
+    public PcesModule getPcesModule() {
+        return pcesModule;
     }
 }

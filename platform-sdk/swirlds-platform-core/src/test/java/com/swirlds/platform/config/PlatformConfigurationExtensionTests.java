@@ -7,7 +7,7 @@ import com.swirlds.config.api.Configuration;
 import com.swirlds.config.api.ConfigurationBuilder;
 import com.swirlds.config.extensions.test.fixtures.ConfigUtils;
 import com.swirlds.logging.api.internal.configuration.InternalLoggingConfig;
-import com.swirlds.platform.builder.ModulesConfig;
+import org.hiero.consensus.main.ModulesConfig;
 import com.swirlds.platform.health.OSHealthCheckConfig;
 import java.util.Arrays;
 import java.util.Set;

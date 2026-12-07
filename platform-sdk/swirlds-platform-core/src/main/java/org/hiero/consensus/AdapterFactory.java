@@ -15,7 +15,7 @@ import com.swirlds.common.notification.NotificationEngine;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.metrics.api.Metrics;
 import com.swirlds.platform.builder.ExecutionLayer;
-import com.swirlds.platform.builder.ModulesConfig;
+import org.hiero.consensus.main.ModulesConfig;
 import com.swirlds.platform.components.AppNotifier;
 import com.swirlds.platform.components.DefaultAppNotifier;
 import com.swirlds.platform.reconnect.ReconnectModule;
@@ -226,7 +226,7 @@ public class AdapterFactory {
         final SavedStateController savedStateController = new DefaultSavedStateController(configuration);
         final StateModule stateModule = createStateModule(latestCompleteStateNexus, savedStateController);
 
-        final PcesModule pcesModule = createModule(PcesModule.class, modulesConfig.pces());
+        final PcesModule pcesModule = consensusLayer.getPcesModule();
 
         final ComponentWiring<ConsensusEventStream, Void> eventStreamWiring = createConsensusEventStreamWiring();
 

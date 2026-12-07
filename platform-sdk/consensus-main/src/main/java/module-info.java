@@ -12,5 +12,5 @@ module org.hiero.consensus.main {
     requires com.swirlds.logging;
     requires org.hiero.base.concurrent;
     requires com.github.spotbugs.annotations;
-    requires org.apache.logging.log4j;
+    requires org.apache.logging.log4j; requires org.hiero.consensus.pces;
 }

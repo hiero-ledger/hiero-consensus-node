@@ -4,7 +4,7 @@ package com.swirlds.platform.config;
 import com.swirlds.common.platform.NodeIdConverter;
 import com.swirlds.config.api.ConfigurationExtension;
 import com.swirlds.logging.api.internal.configuration.InternalLoggingConfig;
-import com.swirlds.platform.builder.ModulesConfig;
+import org.hiero.consensus.main.ModulesConfig;
 import com.swirlds.platform.health.OSHealthCheckConfig;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Set;
