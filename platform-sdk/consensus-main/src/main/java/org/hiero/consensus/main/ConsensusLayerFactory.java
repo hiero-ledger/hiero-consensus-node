@@ -34,7 +34,8 @@ public class ConsensusLayerFactory {
     @NonNull
     private final Configuration configuration;
 
-    @NonNull final ModulesConfig modulesConfig;
+    @NonNull
+    final ModulesConfig modulesConfig;
 
     @NonNull
     private final Metrics metrics;

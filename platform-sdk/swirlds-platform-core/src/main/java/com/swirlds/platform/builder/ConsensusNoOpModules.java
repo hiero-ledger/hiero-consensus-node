@@ -2,7 +2,7 @@
 package com.swirlds.platform.builder;
 
 import static com.swirlds.platform.state.NoOpConsensusStateEventHandler.NO_OP_CONSENSUS_STATE_EVENT_HANDLER;
-import static org.hiero.consensus.main.ConsensusModuleBuilder.createModule;
+import static org.hiero.consensus.AdapterModuleBuilder.createModule;
 
 import com.hedera.hapi.node.base.SemanticVersion;
 import com.hedera.hapi.node.base.ServiceEndpoint;
@@ -38,6 +38,7 @@ import org.hiero.consensus.io.RecycleBin;
 import org.hiero.consensus.io.SimpleRecycleBin;
 import org.hiero.consensus.iss.detection.FatalErrorConsumer;
 import org.hiero.consensus.iss.detection.IssDetectionModule;
+import org.hiero.consensus.main.ConsensusModuleBuilder;
 import org.hiero.consensus.main.ModulesConfig;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
@@ -152,8 +153,8 @@ public class ConsensusNoOpModules {
         final Runnable signalEndOfPcesReplay = () -> {};
         final EventPipelineTracker eventPipelineTracker = null;
 
-        final PcesModule pcesModule =
-                createModule(PcesModule.class, "org.hiero.consensus.pces.noop.impl.test.fixtures");
+        final PcesModule pcesModule = ConsensusModuleBuilder.createModule(
+                PcesModule.class, "org.hiero.consensus.pces.noop.impl.test.fixtures");
         pcesModule.initialize(
                 model,
                 configuration,

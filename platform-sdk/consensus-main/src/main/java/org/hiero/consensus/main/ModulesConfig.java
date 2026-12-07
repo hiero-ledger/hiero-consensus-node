@@ -17,7 +17,6 @@ import com.swirlds.config.api.ConfigProperty;
  * @param pces         JPMS module name for the {@code PcesModule} implementation
  * @param hashgraph    JPMS module name for the {@code HashgraphModule} implementation
  * @param gossip       JPMS module name for the {@code GossipModule} implementation
- * @param reconnect    JPMS module name for the {@code ReconnectModule} implementation
  */
 @ConfigData("modules")
 public record ModulesConfig(
@@ -34,7 +33,4 @@ public record ModulesConfig(
         String hashgraph,
 
         @ConfigProperty(defaultValue = "org.hiero.consensus.gossip.impl")
-        String gossip,
-
-        @ConfigProperty(defaultValue = "org.hiero.consensus.reconnect.impl")
-        String reconnect) {}
+        String gossip) {}

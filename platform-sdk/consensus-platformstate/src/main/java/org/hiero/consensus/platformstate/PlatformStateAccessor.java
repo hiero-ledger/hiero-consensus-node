@@ -12,10 +12,6 @@ import org.hiero.base.crypto.Hash;
  * This interface represents the platform state and provide access to the state's properties.
  */
 public interface PlatformStateAccessor {
-    /**
-     * The round of the genesis state.
-     */
-    long GENESIS_ROUND = 0;
 
     /**
      * Get the software version of the application that created this state.

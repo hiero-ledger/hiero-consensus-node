@@ -14,39 +14,59 @@ import org.apache.logging.log4j.Logger;
 
 /**
  * A builder for consensus modules using the ServiceLoader mechanism.
+ *
+ * <p>{@link ServiceLoader#load(Class)} requires the calling module to declare {@code uses} for the service type.
+ * {@link #createModule(Class, String)} loads from this module, so it only works for the service types declared in
+ * this module's {@code module-info.java}. Callers in other modules load the providers themselves, so that their own
+ * {@code uses} clauses apply, and pass them to {@link #selectModule(Class, List, String)}.
  */
-public class ConsensusModuleBuilder {
+public final class ConsensusModuleBuilder {
 
     private static final Logger log = LogManager.getLogger(ConsensusModuleBuilder.class);
 
     private ConsensusModuleBuilder() {}
 
     /**
-     * Create a module implementation via {@link ServiceLoader}, selecting by JPMS module name when configured, and
-     * enforcing determinism when multiple providers are available.
-     *
-     * <p>The config property name is derived from the interface's simple name by stripping the
-     * {@code "Module"} suffix and lowercasing the first letter (e.g. {@code EventCreatorModule}
-     * becomes config key {@code "modules.eventCreator"}).
+     * Load the providers of a module type declared with {@code uses} in this module and select one of them.
      *
      * @param <T>            the module interface type
-     * @param moduleClass    the module interface class (must end with {@code "Module"})
-     * @param selectedModule  the name of the module to load
+     * @param moduleClass    the module interface class
+     * @param selectedModule the JPMS module name of the implementation to load, or an empty string to use the sole
+     *                       available provider
      * @return the selected module instance
-     * @throws IllegalStateException if no provider is found, multiple providers exist without explicit selection,
-     *                               or the class name does not follow the naming convention
+     * @throws IllegalStateException if no provider is found, multiple providers exist without explicit selection, or
+     *                               no provider exists in the selected module
+     * @see #selectModule(Class, List, String)
      */
-    public static <T> @NonNull T createModule(final @NonNull Class<T> moduleClass, final String selectedModule) {
+    public static <T> @NonNull T createModule(
+            @NonNull final Class<T> moduleClass, @NonNull final String selectedModule) {
+        return selectModule(moduleClass, loadProviders(moduleClass), selectedModule);
+    }
+
+    /**
+     * Select a module implementation from already-loaded {@link ServiceLoader} providers, selecting by JPMS module
+     * name when configured, and enforcing determinism when multiple providers are available.
+     *
+     * @param <T>            the module interface type
+     * @param moduleClass    the module interface class
+     * @param providers      the providers loaded by the caller
+     * @param selectedModule the JPMS module name of the implementation to load, or an empty string to use the sole
+     *                       available provider
+     * @return the selected module instance
+     * @throws IllegalStateException if no provider is found, multiple providers exist without explicit selection, or
+     *                               no provider exists in the selected module
+     */
+    public static <T> @NonNull T selectModule(
+            @NonNull final Class<T> moduleClass,
+            @NonNull final List<Provider<T>> providers,
+            @NonNull final String selectedModule) {
         try {
-
-            final List<Provider<T>> providers = loadProviders(moduleClass);
-
             if (providers.isEmpty()) {
                 throw new IllegalStateException("No " + moduleClass.getSimpleName() + " implementation found!");
             }
 
             final Provider<T> provider;
-            if ("".equals(selectedModule)) {
+            if (selectedModule.isEmpty()) {
                 if (providers.size() > 1) {
                     final String available = providers.stream()
                             .map(ConsensusModuleBuilder::providerModuleName)
@@ -87,16 +107,16 @@ public class ConsensusModuleBuilder {
     }
 
     /**
-     * Load all {@link ServiceLoader} providers for the given module interface.
+     * Load all {@link ServiceLoader} providers for the given module interface. The service type must be declared
+     * with {@code uses} in this module.
      */
     static <T> List<Provider<T>> loadProviders(@NonNull final Class<T> moduleClass) {
         return ServiceLoader.load(moduleClass).stream().toList();
     }
 
     /**
-     * Get a stable identifier for a ServiceLoader provider. Uses the JPMS module name when
-     * available; falls back to the provider class's package name for classpath (unnamed module)
-     * environments such as containers.
+     * Get a stable identifier for a ServiceLoader provider. Uses the JPMS module name when available; falls back to
+     * the provider class's package name for classpath (unnamed module) environments such as containers.
      */
     private static <T> String providerModuleName(@NonNull final Provider<T> provider) {
         final String jpmsName = provider.type().getModule().getName();

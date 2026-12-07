@@ -71,7 +71,7 @@ Module: `consensus-status-monitor`. Source: [UptimeConfig.java](../../consensus-
 
 ## `modules.*` — ModulesConfig
 
-Module: `swirlds-platform-core`. Source: [ModulesConfig.java](../../swirlds-platform-core/src/main/java/com/swirlds/platform/builder/ModulesConfig.java).
+Module: `consensus-main`. Source: [ModulesConfig.java](../../consensus-main/src/main/java/org/hiero/consensus/main/ModulesConfig.java).
 
 Selects consensus module implementations via ServiceLoader. Each value is a JPMS module name; when empty the sole available provider is used.
 
@@ -82,7 +82,8 @@ Selects consensus module implementations via ServiceLoader. Each value is a JPMS
 | TUN-015 | `modules.pces`         | String | `org.hiero.consensus.pces.impl`          | JPMS module name of the `PcesModule` impl.         |       | —         |
 | TUN-016 | `modules.hashgraph`    | String | `org.hiero.consensus.hashgraph.impl`     | JPMS module name of the `HashgraphModule` impl.    |       | —         |
 | TUN-017 | `modules.gossip`       | String | `org.hiero.consensus.gossip.impl`        | JPMS module name of the `GossipModule` impl.       |       | —         |
-| TUN-018 | `modules.reconnect`    | String | `org.hiero.consensus.reconnect.impl`     | JPMS module name of the `ReconnectModule` impl.    |       | —         |
+
+**Retired.** `modules.reconnect` (TUN-018) was removed from the record: `ReconnectModule` has a single implementation, so its selection is not configurable. [AdapterFactory.java](../../swirlds-platform-core/src/main/java/org/hiero/consensus/AdapterFactory.java)`#setupReconnectModule` loads it with an empty selection, which still fails if more than one provider is present. No successor key. ID retired, not reused.
 
 ## `platformStatus.*` — PlatformStatusConfig
 

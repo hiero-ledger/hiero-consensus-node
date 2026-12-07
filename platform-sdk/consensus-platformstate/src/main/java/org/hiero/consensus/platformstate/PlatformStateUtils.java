@@ -3,7 +3,7 @@ package org.hiero.consensus.platformstate;
 
 import static com.hedera.hapi.util.HapiUtils.asInstant;
 import static java.util.Objects.requireNonNull;
-import static org.hiero.consensus.platformstate.PlatformStateAccessor.GENESIS_ROUND;
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.GENESIS_ROUND;
 import static org.hiero.consensus.platformstate.PlatformStateService.NAME;
 import static org.hiero.consensus.platformstate.V0540PlatformStateSchema.PLATFORM_STATE_STATE_ID;
 import static org.hiero.consensus.platformstate.V0540PlatformStateSchema.UNINITIALIZED_PLATFORM_STATE;
