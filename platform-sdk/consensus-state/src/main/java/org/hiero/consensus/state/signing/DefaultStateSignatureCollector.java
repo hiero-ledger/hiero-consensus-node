@@ -25,11 +25,11 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.crypto.Signature;
 import org.hiero.base.crypto.SignatureType;
+import org.hiero.base.sequence.set.SequenceSet;
+import org.hiero.base.sequence.set.StandardSequenceSet;
+import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.main.model.NodeId;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
-import org.hiero.consensus.model.sequence.set.SequenceSet;
-import org.hiero.consensus.model.sequence.set.StandardSequenceSet;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.state.config.StateConfig;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.SignedState;
@@ -46,7 +46,7 @@ import org.hiero.consensus.state.signed.SignedState;
 public class DefaultStateSignatureCollector implements StateSignatureCollector {
     private static final Logger logger = LogManager.getLogger(DefaultStateSignatureCollector.class);
     /** The latest signed state round */
-    private long lastStateRound = ConsensusConstants.ROUND_UNDEFINED;
+    private long lastStateRound = ConsensusLayerConstants.ROUND_UNDEFINED;
     /** Signed states awaiting signatures */
     private final Map<Long, ReservedSignedState> incompleteStates = new HashMap<>();
     /** State config */
@@ -291,7 +291,7 @@ public class DefaultStateSignatureCollector implements StateSignatureCollector {
             iterator.remove();
         }
         savedSignatures.clear();
-        lastStateRound = ConsensusConstants.ROUND_UNDEFINED;
+        lastStateRound = ConsensusLayerConstants.ROUND_UNDEFINED;
     }
 
     /**

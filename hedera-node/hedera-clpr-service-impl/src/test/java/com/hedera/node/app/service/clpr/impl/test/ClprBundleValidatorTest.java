@@ -18,6 +18,7 @@ import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
 import com.hedera.hapi.node.state.clpr.ClprConfigUpdate;
 import com.hedera.hapi.node.state.clpr.ClprControlMessage;
+import com.hedera.hapi.node.state.clpr.ClprEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
 import com.hedera.hapi.node.state.clpr.ClprMessage;
@@ -25,12 +26,14 @@ import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprMessageReply;
 import com.hedera.hapi.node.state.clpr.ClprMessageValue;
 import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
+import com.hedera.hapi.node.state.clpr.ClprServiceEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprThrottles;
 import com.hedera.node.app.service.clpr.ReadableMessageQueueStore;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator.ReplyValidation;
 import com.hedera.node.app.service.clpr.impl.ClprHashUtils;
 import com.hedera.node.app.spi.workflows.PreCheckException;
+import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.util.Collections;
 import java.util.List;
@@ -854,6 +857,29 @@ class ClprBundleValidatorTest {
     }
 
     @Test
+    void malformedManifestHostNeverRejectsTheBundleBeforeConsensus() throws PreCheckException {
+        // A malformed endpoint is dropped from the stored manifest instead of rejecting the bundle. A stale read may
+        // see this manifest as advancing while consensus skips it as superseded and accepts the DATA, so neither
+        // prevalidation step may drop the bundle over it.
+        final var content = bundle(CHANNEL, List.of(dataPayload(1)))
+                .copyBuilder()
+                .newEndpointManifest(manifestWithHost(3, "\u0000"))
+                .build();
+        final var configuration = HederaTestConfigBuilder.create().getOrCreateConfig();
+        final var queue = queue(Map.of());
+
+        final var aligned = subject.prevalidate(CHANNEL, content, LEDGER_CONFIG);
+        assertThat(aligned).isNotNull();
+        assertThat(aligned.shouldUpdateManifest()).isTrue();
+        subject.prevalidateCapacity(CHANNEL, aligned, THROTTLES, configuration, queue);
+
+        final var projected =
+                subject.channelAfterStateUpdates(CHANNEL, aligned, THROTTLES, configuration, queue, false);
+        assertThat(projected.endpointManifestVersion()).isEqualTo(3L);
+        assertThat(projected.endpointManifestOrThrow().endpoints()).isEmpty();
+    }
+
+    @Test
     void prevalidationRejectsMessagesWithoutQueueMetadata() {
         assertPrevalidationRejected(
                 CHANNEL,
@@ -990,6 +1016,18 @@ class ClprBundleValidatorTest {
 
     private static ClprEndpointManifest manifest(final long version) {
         return ClprEndpointManifest.newBuilder().version(version).build();
+    }
+
+    private static ClprEndpointManifest manifestWithHost(final long version, final String host) {
+        return manifest(version)
+                .copyBuilder()
+                .endpoints(ClprEndpoint.newBuilder()
+                        .serviceEndpoint(ClprServiceEndpoint.newBuilder()
+                                .ipAddress(host)
+                                .port(50211)
+                                .build())
+                        .build())
+                .build();
     }
 
     private static Timestamp timestamp(final long seconds, final int nanos) {

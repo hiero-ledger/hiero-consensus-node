@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.model.test.fixtures.hashgraph;
 
-import static org.hiero.consensus.model.hashgraph.ConsensusConstants.ROUND_FIRST;
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.ROUND_FIRST;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 
 /**
@@ -105,8 +105,8 @@ public class EventWindowBuilder {
      */
     public @NonNull EventWindow build() {
         return new EventWindow(
-                latestConsensusRound == null ? ConsensusConstants.ROUND_FIRST : latestConsensusRound,
-                newEventBirthRound == null ? ConsensusConstants.ROUND_FIRST : newEventBirthRound,
+                latestConsensusRound == null ? ConsensusLayerConstants.ROUND_FIRST : latestConsensusRound,
+                newEventBirthRound == null ? ConsensusLayerConstants.ROUND_FIRST : newEventBirthRound,
                 ancientThreshold == null ? ROUND_FIRST : ancientThreshold,
                 expiredThreshold == null ? ROUND_FIRST : expiredThreshold);
     }

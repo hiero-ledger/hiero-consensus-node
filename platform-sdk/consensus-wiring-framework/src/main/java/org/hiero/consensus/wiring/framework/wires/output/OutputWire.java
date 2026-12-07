@@ -73,7 +73,7 @@ public interface OutputWire<OUT> {
      * @param inputWire  the input wire to forward output data to
      * @param solderType the semantics of the soldering operation
      */
-    void solderTo(@NonNull final InputWire<OUT> inputWire, @NonNull final SolderType solderType);
+    void solderTo(@NonNull final InputWire<? super OUT> inputWire, @NonNull final SolderType solderType);
 
     /**
      * Specify a consumer where output data should be forwarded for monitoring purposes. This soldering should not be

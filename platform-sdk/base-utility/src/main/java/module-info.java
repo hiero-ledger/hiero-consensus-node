@@ -7,6 +7,9 @@ module org.hiero.base.utility {
     exports org.hiero.base.io.streams;
     exports org.hiero.base.io;
     exports org.hiero.base.iterator;
+    exports org.hiero.base.sequence.map;
+    exports org.hiero.base.sequence.set;
+    exports org.hiero.base.sequence;
     exports org.hiero.base.structures;
     exports org.hiero.base.utility;
     exports org.hiero.base;

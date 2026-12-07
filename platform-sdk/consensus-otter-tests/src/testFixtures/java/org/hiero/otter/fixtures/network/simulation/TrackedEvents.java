@@ -3,8 +3,8 @@ package org.hiero.otter.fixtures.network.simulation;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.otter.fixtures.util.CursoredLog;
@@ -14,10 +14,11 @@ import org.hiero.otter.fixtures.util.CursoredLog.Cursor;
  * The events that have been submitted to the simulated network and are not expired for every node yet, each as a
  * {@link TrackedEvent}.
  *
- * <p>This is the one place the rest of the network keeps tracked events. They are kept twice: by descriptor and
- * signature in an {@link EventDeduplicator}, which recognizes repeated submissions, and in the order they were first
- * submitted in a log, which is walked to send a node everything again when it restarts. Both are pruned by the event
- * window of the node that is furthest behind.
+ * <p>This is the one place the rest of the network keeps and finds tracked events. They are kept twice: by descriptor
+ * and signature in an {@link EventDeduplicator}, which recognizes repeated submissions and finds the event of a copy in
+ * flight, and in the order they were first submitted in a log, which is walked to send a node everything again when it
+ * restarts, and to send the nodes of a link that comes up what they lack. Both are pruned by the event window of the
+ * node that is furthest behind.
  *
  * <p>This class is not safe to use from more than one thread.
  */
@@ -43,10 +44,10 @@ final class TrackedEvents {
 
     /**
      * The tracked events, one entry for each event and signature, in the order they were first submitted. It is only
-     * walked when a node restarts.
+     * walked when a node restarts or a link comes up.
      */
     private final CursoredLog<TrackedEvent> eventLog = new CursoredLog<>(
-            ConsensusConstants.ROUND_FIRST,
+            ConsensusLayerConstants.ROUND_FIRST,
             INITIAL_SEQUENCE_NUMBER_CAPACITY,
             INITIAL_EVENT_LOG_CAPACITY,
             trackedEvent -> trackedEvent.event().getBirthRound());
@@ -55,7 +56,7 @@ final class TrackedEvents {
      * The highest birth round that has been pruned from {@link #eventLog}. Birth rounds must be pruned in strictly
      * increasing order, so this records how far the pruning has already progressed.
      */
-    private long lastPrunedBirthRound = ConsensusConstants.ROUND_FIRST - 1;
+    private long lastPrunedBirthRound = ConsensusLayerConstants.ROUND_FIRST - 1;
 
     /**
      * Constructor.
@@ -84,6 +85,17 @@ final class TrackedEvents {
             eventLog.add(tracked);
         }
         return tracked;
+    }
+
+    /**
+     * Finds the tracked event of an instance of an event.
+     *
+     * @param event an instance of the event
+     * @return the tracked event, or {@code null} if it is not tracked
+     */
+    @Nullable
+    TrackedEvent find(@NonNull final PlatformEvent event) {
+        return deduplicator.find(event);
     }
 
     /**

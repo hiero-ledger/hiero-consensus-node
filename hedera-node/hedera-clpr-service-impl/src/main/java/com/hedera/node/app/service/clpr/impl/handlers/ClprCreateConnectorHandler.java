@@ -115,7 +115,7 @@ public final class ClprCreateConnectorHandler extends AbstractClprHandler {
         final var stakingAccountId = entityIdFactory.newAccountId(clprConfig.stakingAccount());
         storeFactory.serviceApi(TokenServiceApi.class).transferFromTo(payerId, stakingAccountId, op.lockedStake());
 
-        connectorStore.put(ClprConnector.newBuilder()
+        connectorStore.putAndIncrementCount(ClprConnector.newBuilder()
                 .connectorId(op.connectorId())
                 .channelId(op.channelId())
                 .connectorContract(op.connectorContractOrThrow())

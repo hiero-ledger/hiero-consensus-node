@@ -81,6 +81,7 @@ class EventDeduplicatorTest {
 
         assertThat(isUnique(event, 0)).isTrue();
         assertThat(isUnique(event, 0)).isTrue();
+        assertThat(deduplicator.find(event)).isNull();
     }
 
     private boolean isUnique(final PlatformEvent event, final int submitter) {
