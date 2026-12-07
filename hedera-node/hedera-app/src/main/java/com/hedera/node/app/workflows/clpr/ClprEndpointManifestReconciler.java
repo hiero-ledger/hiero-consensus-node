@@ -9,6 +9,7 @@ import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifestConstruction;
 import com.hedera.hapi.node.state.roster.Roster;
 import com.hedera.node.app.service.addressbook.ReadableNodeStore;
+import com.hedera.node.app.service.clpr.impl.ClprPeerManifestPolicy;
 import com.hedera.node.app.service.clpr.impl.WritableEndpointManifestConstructionStore;
 import com.hedera.node.app.service.clpr.impl.WritableEndpointManifestStore;
 import com.hedera.node.app.service.clpr.impl.roster.ClprEndpointBuilder;
@@ -505,7 +506,8 @@ public class ClprEndpointManifestReconciler {
      * node-local fields (HAPI TLS port and certificate) — which is impossible from shared state and ambiguous when
      * nodes share an IP. Every reachable target node contributes via {@link
      * #contributeSelfToConstruction}, so a construction is a full all-hands snapshot; only a genuinely
-     * down node drops out. No-change acks (publications without an endpoint) are ignored. The result
+     * down node drops out. No-change acks (publications without an endpoint) and endpoints whose host peers would
+     * reject ({@link ClprPeerManifestPolicy#hasValidHost}) are ignored. The result
      * is sorted by host-else-cert identity for ledger-neutral determinism.
      */
     private static List<ClprEndpoint> buildCandidateEndpoints(
@@ -514,7 +516,9 @@ public class ClprEndpointManifestReconciler {
                 new ArrayList<ClprEndpoint>(construction.gatheredPublications().size());
         for (final var gathered : construction.gatheredPublications()) {
             final var publication = gathered.publicationOrThrow();
+            // Recheck the host: publications gathered before an upgrade were admitted without this check.
             if (publication.hasEndpoint()
+                    && ClprPeerManifestPolicy.hasValidHost(publication.endpointOrThrow())
                     && (publishDnsEndpoints || !ClprEndpointBuilder.hasNonNumericHost(publication.endpointOrThrow()))) {
                 candidate.add(publication.endpointOrThrow());
             }
