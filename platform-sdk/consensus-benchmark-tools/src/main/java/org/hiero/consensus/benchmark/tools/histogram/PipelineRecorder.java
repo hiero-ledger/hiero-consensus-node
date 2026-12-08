@@ -6,198 +6,197 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.lang.management.ManagementFactory;
 
 /**
- * Collects the latencies and the allocation of the passes of a pipeline benchmark during one JMH iteration.
+ * Collects the latencies and the allocation of the invocations of a pipeline benchmark during one JMH iteration.
  * {@link LatencyProfiler} turns them into the benchmark's latency results, as it does with the measurements of a
- * {@link LatencyRecorder}.
+ * {@link LatencyHistogramRecorder}.
  *
  * <h2>What it is for</h2>
  *
  * <p>A pipeline hands its inputs on between threads: a value enters on one thread and leaves on another, thus it is not
  * possible to measure the latency on a single thread. A timer such as
- * {@link org.hiero.consensus.benchmark.tools.pipeline.PipelineTimer PipelineTimer} computes each latency from the time
- * its input was due and the time the value arrived, and records it here. The pipeline allocates on its own threads, so
- * the recorder counts the bytes that all threads of the JVM allocate during a pass.
+ * {@link org.hiero.consensus.benchmark.tools.pipeline.PipelineTimer PipelineTimer} replays inputs into the pipeline
+ * once per invocation, computes each latency from the time its input was due and the time the value arrived, and
+ * records it here. The pipeline allocates on its own threads, so the recorder counts the bytes that all threads of the
+ * JVM allocate during the measured part of the invocation.
  *
- * <h2>A pass</h2>
+ * <h2>One measurement</h2>
  *
  * <pre>
- * preparePass()            stores the previous pass, unless it was discarded, and clears the latencies of the last one
- * startPass()              reads the allocated bytes of all threads and the number of garbage collections
- * replay the inputs and drain the pipeline
- * record(latency)          once for every value that arrived
- * endPass()                reads both again
- * discardSaturatedPass()   only if the pipeline did not keep up
+ * startMeasurement()              reads the allocated bytes of all threads and the number of garbage collections
+ * replay the measured inputs and drain the pipeline
+ * record(latency)                 once for every value that arrived
+ * stopMeasurement()               reads the allocated bytes of all threads and the number of garbage collections again
+ * processUnsaturatedMeasurement() if the pipeline kept up
+ * discardSaturatedMeasurement()   if it did not
  * </pre>
  *
- * <p>A pass is stored once it has ended, unless it is discarded. Neither discard is an error: the next pass takes the
- * discarded one's place.
+ * <p>Every stopped measurement ends with {@code processUnsaturatedMeasurement()} or
+ * {@code discardSaturatedMeasurement()}. Stopping and the decision are separate calls, because the check whether the
+ * pipeline kept up allocates, and that allocation must not count. The decision also clears the latencies for the next
+ * measurement, so that {@code startMeasurement()} does no work that would delay the first measured input.
+ *
+ * <p>A discarded measurement's latencies and allocation are dropped, and the profiler counts its invocation as
+ * discarded; JMH still includes the invocation in its primary score. A discard is not an error: the next invocation
+ * takes the discarded one's place.
  *
  * <ul>
- *   <li>{@link #endPass()} discards a pass during which a garbage collection ran, as {@link LatencyRecorder} does: the
- *       collection pauses every thread of the pipeline, and the pause would disturb the latencies of one pass at random.
- *       The allocation per value stands in for the cost of garbage collection.</li>
- *   <li>{@link #discardSaturatedPass()} discards a pass in which the pipeline did not keep up, whose latencies grew with
- *       the length of the pass. The two are counted independently: a pass with a collection in which the pipeline also
- *       did not keep up counts in both.</li>
+ *   <li>{@link #processUnsaturatedMeasurement()} discards a measurement during which a garbage collection ran, as
+ *       {@link LatencyHistogramRecorder} does: the collection pauses every thread of the pipeline, and the pause would
+ *       disturb the latencies of one invocation at random. The allocation per value stands in for the cost of garbage
+ *       collection.</li>
+ *   <li>{@link #discardSaturatedMeasurement()} discards a measurement in which the pipeline did not keep up, whose
+ *       latencies grew with the length of the measured part. The two discards are counted independently: a
+ *       measurement with a collection in which the pipeline also did not keep up counts in both.</li>
  * </ul>
  *
  * <h2>Using it</h2>
  *
  * <p>Obtain the recorder with {@link LatencyProfiler#pipelineRecorder()} in a setup method that runs at least once per
- * iteration ({@code Level.Iteration} or {@code Level.Invocation}). Every iteration gets a new recorder. The allocated
- * bytes and the collections are counted for the whole JVM, so the passes must not overlap: an iteration has one pipeline
- * recorder, for a benchmark that runs on one thread, and its methods throw when they are called out of order.
+ * iteration ({@code Level.Iteration} or {@code Level.Invocation}). Every iteration gets a new recorder. Run one
+ * measurement per invocation. The allocated bytes and the collections are counted for the whole JVM, so the
+ * measurements must not overlap: an iteration has one pipeline recorder, for a benchmark that runs on one thread, and
+ * its methods throw when they are called out of order.
  */
 public final class PipelineRecorder {
 
     /** The MXBean that measures the bytes allocated by all threads. */
     private static final ThreadMXBean THREAD_MX_BEAN = (ThreadMXBean) ManagementFactory.getThreadMXBean();
 
-    /** Where the latest pass stands. */
+    /** Where the latest measurement stands. */
     private enum State {
-        /** No pass is prepared: none has run yet, or the latest pass was stored or discarded. */
-        UNPREPARED,
-        /** The next pass is prepared and has not started. */
-        PREPARED,
-        /** A pass has started and not ended. */
+        /** No measurement has started, or the latest measurement was kept or discarded. */
+        IDLE,
+        /** A measurement has started and not stopped. */
         RUNNING,
-        /** The latest pass has ended; the next {@link #preparePass()} or the end of the iteration stores it,
-         * unless {@link #discardSaturatedPass()} discards it. */
-        ENDED,
-        /** The latest pass has ended and was discarded because a garbage collection ran during it. */
-        DISCARDED_FOR_GC
+        /** The latest measurement has stopped and is neither kept nor discarded yet. */
+        STOPPED
     }
 
-    /** The latencies of the stored passes. */
+    /** The latencies of the kept measurements. */
     private final LatencyHistogram histogram = HistogramLayout.newHistogram();
 
-    /** The latencies of the latest pass. */
-    private final LatencyHistogram passHistogram = HistogramLayout.newHistogram();
+    /** The latencies of the latest measurement. */
+    private final LatencyHistogram measurementHistogram = HistogramLayout.newHistogram();
 
-    /** Where the latest pass stands. */
-    private State state = State.UNPREPARED;
+    /** Where the latest measurement stands. */
+    private State state = State.IDLE;
 
-    /** The total bytes allocated by the stored passes. */
+    /** The total bytes allocated during the kept measurements. */
     private long allocatedBytes;
 
-    /** The bytes allocated by all threads at the start of the latest pass. */
+    /** The bytes allocated by all threads at the start of the latest measurement. */
     private long allocatedBytesAtStart;
 
-    /** The bytes allocated by all threads during the latest pass, once it has ended. */
-    private long passAllocatedBytes;
+    /** The bytes allocated by all threads during the latest measurement, once it has stopped. */
+    private long measurementAllocatedBytes;
 
-    /** The number of garbage collections in the JVM at the start of the latest pass. */
+    /** The number of garbage collections in the JVM at the start of the latest measurement. */
     private long gcCountAtStart;
 
-    /** The number of passes discarded because a garbage collection ran during them. */
-    private long gcDiscardedPasses;
+    /** Whether a garbage collection ran during the latest measurement, once it has stopped. */
+    private boolean gcDuringMeasurement;
 
-    /** The number of passes discarded because the pipeline did not keep up. */
-    private long saturationDiscardedPasses;
+    /** The number of invocations whose measurement was discarded because a garbage collection ran during it. */
+    private long gcDiscardedInvocations;
+
+    /** The number of invocations whose measurement was discarded because the pipeline did not keep up. */
+    private long saturationDiscardedInvocations;
 
     PipelineRecorder() {}
 
     /**
-     * Prepares the next pass: the previous pass is stored, unless it was discarded, and the latencies of the next pass
-     * are reset. Call it before the pass, in a setup method, so that this work does not delay the start of
-     * the pass.
+     * Starts a measurement: counts the bytes all threads allocate and watches for garbage collections from now on. Call
+     * it right before the first measured input.
      *
-     * @throws IllegalStateException if a pass is running
+     * @throws IllegalStateException if a measurement is running, or if the latest measurement was neither kept nor
+     * discarded
      */
-    public void preparePass() {
+    public void startMeasurement() {
         if (state == State.RUNNING) {
-            throw new IllegalStateException("A pass is running; end it with endPass() before preparing the next one");
+            throw new IllegalStateException("A measurement is running; stop it with stopMeasurement() first");
         }
-        storeEndedPassUnlessDiscarded();
-        passHistogram.reset();
-        state = State.PREPARED;
-    }
-
-    /**
-     * Starts the prepared pass: counts the bytes all threads allocate and watches for garbage collections from now on.
-     * Call it right before the first measured input.
-     *
-     * @throws IllegalStateException if no pass is prepared
-     */
-    public void startPass() {
-        if (state != State.PREPARED) {
-            throw new IllegalStateException("No pass is prepared; call preparePass() before startPass()");
+        if (state == State.STOPPED) {
+            throw new IllegalStateException("The latest measurement was neither kept nor discarded; call"
+                    + " processUnsaturatedMeasurement() or discardSaturatedMeasurement()");
         }
         state = State.RUNNING;
         gcCountAtStart = GarbageCollections.count();
-        // allocated bytes are read last, so that the work above does not interfere
+        // last, so that the work above is not counted
         allocatedBytesAtStart = THREAD_MX_BEAN.getTotalThreadAllocatedBytes();
     }
 
     /**
-     * Records the latency of one value of the running pass.
+     * Records the latency of one value of the running measurement.
      *
      * @param latencyNanos the latency in nanoseconds
-     * @throws IllegalStateException if no pass is running
+     * @throws IllegalStateException if no measurement is running
      * @throws IllegalArgumentException if the latency is negative
      */
     public void record(final long latencyNanos) {
         if (state != State.RUNNING) {
-            throw new IllegalStateException("No pass is running; start one with startPass()");
+            throw new IllegalStateException("No measurement is running; start one with startMeasurement()");
         }
-        passHistogram.record(latencyNanos);
+        measurementHistogram.record(latencyNanos);
     }
 
     /**
-     * Ends the running pass. Call it right after the drain and the latencies, before work that allocates. The pass is
-     * discarded if a garbage collection ran during it.
+     * Stops the running measurement: stops counting the allocation and watching for garbage collections. Call it right
+     * after the drain and the latencies, before work that allocates, and then {@link #processUnsaturatedMeasurement()} or
+     * {@link #discardSaturatedMeasurement()}.
      *
-     * @throws IllegalStateException if no pass is running
+     * @throws IllegalStateException if no measurement is running
      */
-    public void endPass() {
+    public void stopMeasurement() {
         if (state != State.RUNNING) {
-            throw new IllegalStateException("No pass is running; start one with startPass()");
+            throw new IllegalStateException("No measurement is running; start one with startMeasurement()");
         }
-        passAllocatedBytes = THREAD_MX_BEAN.getTotalThreadAllocatedBytes() - allocatedBytesAtStart;
-        if (GarbageCollections.count() == gcCountAtStart) {
-            state = State.ENDED;
+        measurementAllocatedBytes = THREAD_MX_BEAN.getTotalThreadAllocatedBytes() - allocatedBytesAtStart;
+        gcDuringMeasurement = GarbageCollections.count() != gcCountAtStart;
+        state = State.STOPPED;
+    }
+
+    /**
+     * Keeps the stopped measurement, because the pipeline kept up: adds its latencies and allocation to the kept
+     * measurements. A measurement during which a garbage collection ran is discarded instead.
+     *
+     * @throws IllegalStateException if no stopped measurement waits to be kept or discarded
+     */
+    public void processUnsaturatedMeasurement() {
+        if (state != State.STOPPED) {
+            throw new IllegalStateException("No stopped measurement to keep; stop one with stopMeasurement()");
+        }
+        if (gcDuringMeasurement) {
+            gcDiscardedInvocations++;
         } else {
-            gcDiscardedPasses++;
-            state = State.DISCARDED_FOR_GC;
+            histogram.add(measurementHistogram);
+            allocatedBytes += measurementAllocatedBytes;
         }
+        measurementHistogram.reset();
+        state = State.IDLE;
     }
 
     /**
-     * Discards the pass that ended last, because the pipeline did not keep up. A pass that {@link #endPass()} discarded
-     * for a garbage collection counts here too.
+     * Discards the stopped measurement, because the pipeline did not keep up. A measurement during which a garbage
+     * collection also ran counts as discarded for both reasons.
      *
-     * @throws IllegalStateException if no pass has ended since the latest one started, or if this method discarded it
-     * already
+     * @throws IllegalStateException if no stopped measurement waits to be kept or discarded
      */
-    public void discardSaturatedPass() {
-        if (state != State.ENDED && state != State.DISCARDED_FOR_GC) {
-            throw new IllegalStateException("No pass to discard: it is running, or it was stored or discarded");
+    public void discardSaturatedMeasurement() {
+        if (state != State.STOPPED) {
+            throw new IllegalStateException("No stopped measurement to discard; stop one with stopMeasurement()");
         }
-        saturationDiscardedPasses++;
-        state = State.UNPREPARED;
+        saturationDiscardedInvocations++;
+        if (gcDuringMeasurement) {
+            gcDiscardedInvocations++;
+        }
+        measurementHistogram.reset();
+        state = State.IDLE;
     }
 
     /**
-     * Ends the iteration: the pass that ended last is stored, unless it was discarded. A pass that is still running,
-     * because the benchmark failed during it, is not stored.
-     */
-    void endIteration() {
-        storeEndedPassUnlessDiscarded();
-    }
-
-    /** Stores the pass that ended last, unless it was discarded: adds its latencies and allocation to the stored ones. */
-    private void storeEndedPassUnlessDiscarded() {
-        if (state == State.ENDED) {
-            histogram.add(passHistogram);
-            allocatedBytes += passAllocatedBytes;
-            state = State.UNPREPARED;
-        }
-    }
-
-    /**
-     * Returns the histogram of the stored passes. The caller may read it, but must not modify it.
+     * Returns the histogram of the kept measurements. The caller may read it, but must not modify it.
      *
-     * @return the histogram of the stored passes
+     * @return the histogram of the kept measurements
      */
     @NonNull
     LatencyHistogram histogram() {
@@ -205,29 +204,29 @@ public final class PipelineRecorder {
     }
 
     /**
-     * Returns the total bytes allocated by the stored passes.
+     * Returns the total bytes allocated during the kept measurements.
      *
-     * @return the total bytes allocated by the stored passes
+     * @return the total bytes allocated during the kept measurements
      */
     long allocatedBytes() {
         return allocatedBytes;
     }
 
     /**
-     * Returns the number of passes discarded because a garbage collection ran during them.
+     * Returns the number of invocations whose measurement was discarded because a garbage collection ran during it.
      *
-     * @return the number of passes discarded for a collection
+     * @return the number of invocations discarded for a collection
      */
-    long gcDiscardedPasses() {
-        return gcDiscardedPasses;
+    long gcDiscardedInvocations() {
+        return gcDiscardedInvocations;
     }
 
     /**
-     * Returns the number of passes discarded because the pipeline did not keep up.
+     * Returns the number of invocations whose measurement was discarded because the pipeline did not keep up.
      *
-     * @return the number of passes discarded for saturation
+     * @return the number of invocations discarded for saturation
      */
-    long saturationDiscardedPasses() {
-        return saturationDiscardedPasses;
+    long saturationDiscardedInvocations() {
+        return saturationDiscardedInvocations;
     }
 }

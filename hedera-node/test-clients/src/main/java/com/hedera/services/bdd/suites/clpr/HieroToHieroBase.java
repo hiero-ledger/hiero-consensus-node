@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.services.bdd.suites.clpr;
 
+import static com.hedera.node.app.hapi.utils.blocks.BlockStreamAccess.BLOCK_STREAM_ACCESS;
+import static com.hedera.node.app.hapi.utils.blocks.BlockStreamAccess.computeMapFromUpdates;
 import static com.hedera.node.app.info.DiskStartupNetworks.OVERRIDE_NETWORK_JSON;
+import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CHANNELS_STATE_ID;
+import static com.hedera.services.bdd.junit.hedera.ExternalPath.BLOCK_STREAMS_DIR;
 import static com.hedera.services.bdd.junit.hedera.ExternalPath.DATA_CONFIG_DIR;
-import static com.hedera.services.bdd.junit.hedera.ExternalPath.WORKING_DIR;
 import static com.hedera.services.bdd.junit.hedera.NodeSelector.allNodes;
 import static com.hedera.services.bdd.junit.hedera.NodeSelector.byNodeId;
 import static com.hedera.services.bdd.junit.hedera.subprocess.ProcessUtils.awaitStatus;
@@ -45,12 +48,12 @@ import static com.hedera.services.bdd.suites.contract.Utils.getABIFor;
 import static com.hedera.services.bdd.suites.freeze.CommonUpgradeResources.DEFAULT_UPGRADE_FILE_ID;
 import static com.hedera.services.bdd.suites.freeze.CommonUpgradeResources.upgradeFileHashAt;
 import static com.hedera.services.bdd.suites.regression.system.LifecycleTest.confirmFreezeAndShutdown;
-import static java.util.Objects.requireNonNull;
 import static org.hiero.consensus.model.status.PlatformStatus.ACTIVE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.protobuf.ByteString;
+import com.hedera.hapi.block.stream.output.MapChangeKey;
 import com.hedera.node.app.hapi.utils.ClprChannelId;
 import com.hedera.node.app.hapi.utils.MiscCryptoUtils;
 import com.hedera.node.app.info.DiskStartupNetworks;
@@ -80,7 +83,6 @@ import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -144,8 +146,6 @@ public abstract class HieroToHieroBase implements LifecycleTest {
     static final String SEND_MESSAGE = "sendMessage";
     static final String GET_QUEUE_STATE = "getChannelQueueState";
     static final long GAS = 2_000_000L;
-    /** The node-local CLPR channel registry (default {@code clpr.peerEndpointsFile}), relative to a working dir. */
-    static final String PEER_ENDPOINTS_FILE = "data/clpr/peer-endpoints.json";
 
     static final long MIN_STAKE = 100L;
     /** How long {@link #awaitReceivedMessage} / {@link #awaitAckedMessage} wait for delivery once WRAPS is warm. */
@@ -155,7 +155,7 @@ public abstract class HieroToHieroBase implements LifecycleTest {
     /** Matches the {@link #buildLedgerConfig} default — used by overloads that only need to tune sync rate. */
     static final int DEFAULT_MAX_MESSAGES_PER_BUNDLE = 100;
     /** Matches the {@link #buildLedgerConfig} default — used by overloads that only need to tune sync rate. */
-    static final int DEFAULT_MAX_QUEUE_DEPTH = 1000;
+    static final int DEFAULT_MAX_QUEUE_DEPTH = 10_000;
 
     /**
      * How long {@link #awaitWrapsExtensible} waits for the first WRAPS-extensible recursive proof.
@@ -463,34 +463,43 @@ public abstract class HieroToHieroBase implements LifecycleTest {
                 .toList();
     }
 
-    /**
-     * Awaits the receiver-side Step 1b log line proving {@code peer} applied the manifest at version
-     * {@code version} — carried in a bundle proof or a recovery bundle — and that it advertises every port in
-     * {@code ports}. Deferred, so it reads the peer's log as it is when it runs.
-     */
+    /** Waits for the receiver's committed channel to contain the rotated manifest and expected ports. */
     static DynamicTest awaitManifestAppliedOnPeer(
-            final SubProcessNetwork peer, final AtomicLong version, final Supplier<List<Integer>> ports) {
-        return deferred(
-                "Await manifest application on " + peer.name(),
-                () -> networkHapiTest(
-                                "Await Step 1b manifest application on " + peer.name(),
-                                peer,
-                                withOpContext((spec, opLog) -> {
-                                    final var line = new StringBuilder("applying new endpoint manifest.*version=\\d+->"
-                                            + version.get() + " .*endpoints=");
-                                    ports.get()
-                                            .forEach(port -> line.append("(?=.*:")
-                                                    .append(port)
-                                                    .append("\\b)"));
-                                    awaitLogLine(peer, Pattern.compile(line.toString()), MANIFEST_APPEAR_TIMEOUT);
-                                    opLog.info(
-                                            "Peer {} applied manifest version {} with ports {}",
-                                            peer.name(),
-                                            version.get(),
-                                            ports.get());
-                                }))
-                        .findFirst()
-                        .orElseThrow());
+            final SubProcessNetwork peer,
+            final byte[] channelId,
+            final AtomicLong version,
+            final Supplier<List<Integer>> ports) {
+        return DynamicTest.dynamicTest("Check committed manifest on " + peer.name(), () -> {
+            final var blocksDir = peer.nodes().getFirst().getExternalPath(BLOCK_STREAMS_DIR);
+            final var key = Bytes.wrap(channelId);
+            final var expectedPorts = ports.get();
+            final var deadline = Instant.now().plus(MANIFEST_APPEAR_TIMEOUT);
+            long lastVersion = 0;
+            List<Integer> lastPorts = List.of();
+            do {
+                final var channels = computeMapFromUpdates(
+                        BLOCK_STREAM_ACCESS.readBlocksIgnoringMarkersAndReadErrors(blocksDir),
+                        MapChangeKey::protoBytesKeyOrThrow,
+                        change -> Map.entry(
+                                change.keyOrThrow().protoBytesKeyOrThrow(),
+                                change.valueOrThrow().clprChannelValueOrThrow()),
+                        CHANNELS_STATE_ID);
+                final var channel = channels.get(key);
+                if (channel != null && channel.hasEndpointManifest()) {
+                    lastVersion = channel.endpointManifestVersion();
+                    lastPorts = channel.endpointManifestOrThrow().endpoints().stream()
+                            .map(endpoint -> endpoint.serviceEndpointOrThrow().port())
+                            .toList();
+                    if (lastVersion >= version.get() && lastPorts.containsAll(expectedPorts)) {
+                        return;
+                    }
+                }
+                sleepFor(POLL_INTERVAL);
+            } while (Instant.now().isBefore(deadline));
+            throw new AssertionError("Peer " + peer.name() + " expected manifest version " + version.get()
+                    + " with ports " + expectedPorts + ", last committed version " + lastVersion
+                    + " with ports " + lastPorts);
+        });
     }
 
     /**
@@ -639,7 +648,6 @@ public abstract class HieroToHieroBase implements LifecycleTest {
             preRestartOps.add(doAdhoc(() -> {
                 network.refreshGenesisNetwork(nodeId);
                 network.runPostInitWorkingDirActions(nodeId);
-                copyPeerEndpointsFile(network, nodeId, nodeIds);
             }));
         }
         ops.add(upgradeWithRosterChange(network, List.of(), preRestartOps.toArray(SpecOperation[]::new)));
@@ -914,38 +922,6 @@ public abstract class HieroToHieroBase implements LifecycleTest {
         }
         throw new AssertionError("Network '" + network.name() + "' never logged pattern /" + pattern + "/ after line "
                 + mark + " within " + timeout);
-    }
-
-    /**
-     * Copies the node-local CLPR channel registry ({@code clpr.peerEndpointsFile}) of a node already in
-     * {@code network} into the working dir of the added node {@code nodeId}, if any such node has one. A node learns
-     * the channels it must sync only from this file when it starts, and an added node never handled their activation.
-     * This stands in for a production mechanism that does not exist yet: a node added to a real network has no such
-     * file.
-     *
-     * @param network the network the node was added to
-     * @param nodeId the added node's id
-     * @param addedNodeIds the ids of every node added in the same upgrade
-     */
-    private static void copyPeerEndpointsFile(
-            final SubProcessNetwork network, final long nodeId, final List<Long> addedNodeIds) {
-        final var source = network.nodes().stream()
-                .filter(node -> !addedNodeIds.contains(node.getNodeId()))
-                .map(node -> node.getExternalPath(WORKING_DIR).resolve(PEER_ENDPOINTS_FILE))
-                .filter(Files::exists)
-                .findFirst();
-        if (source.isEmpty()) {
-            return;
-        }
-        final var target = network.getRequiredNode(byNodeId(nodeId))
-                .getExternalPath(WORKING_DIR)
-                .resolve(PEER_ENDPOINTS_FILE);
-        try {
-            Files.createDirectories(requireNonNull(target.getParent()));
-            Files.copy(source.get(), target, StandardCopyOption.REPLACE_EXISTING);
-        } catch (final IOException e) {
-            throw new UncheckedIOException(e);
-        }
     }
 
     private static void deleteOverrideNetwork(final HederaNode node) {
@@ -1506,7 +1482,7 @@ public abstract class HieroToHieroBase implements LifecycleTest {
      *
      * <p>Accepts any of {@code acceptableStatuses}. A {@code SUCCESS} means this submit is what accepted
      * the manifest-only recovery bundle (no channel leaf) and applied the advancing manifest. A
-     * {@code CLPR_BUNDLE_VERIFICATION_FAILED} means the manifest was <em>already</em> applied — on a
+     * {@code CLPR_NO_PROGRESS} means the manifest was <em>already</em> applied — on a
      * one-sided turnover the surviving link lets the remote auto-push its manifest first, so the manual
      * submit legitimately races that automatic recovery. The <em>deterministic</em> assertion is the
      * separate {@link #awaitManifestAppliedOnPeer} step: the manifest is applied regardless of which path
@@ -1880,7 +1856,7 @@ public abstract class HieroToHieroBase implements LifecycleTest {
                 .setThrottles(ClprThrottles.newBuilder()
                         .setMaxMessagesPerBundle(maxMessagesPerBundle)
                         .setMaxMessagePayloadBytes(65536)
-                        .setMaxGasPerMessage(1_000_000L)
+                        .setMaxGasPerMessage(4_000_000L)
                         .setMaxQueueDepth(maxQueueDepth)
                         .setMaxSyncBytes(1_048_576L)
                         .build())

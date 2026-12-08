@@ -42,6 +42,7 @@ public class InstrumentedContainerNode extends ContainerNode implements Instrume
      * @param networkConfiguration the network configuration for this node
      * @param consensusRoundPool the shared pool for deduplicating consensus rounds
      * @param gcLoggingEnabled {@code true} if GC logging should be enabled for the node process
+     * @param debugEnabled {@code true} if a debugger should be able to attach to the processes in the container
      * @param jvmArgs additional JVM arguments to pass to the node process
      */
     public InstrumentedContainerNode(
@@ -54,6 +55,7 @@ public class InstrumentedContainerNode extends ContainerNode implements Instrume
             @NonNull final NetworkConfiguration networkConfiguration,
             @NonNull final ConsensusRoundPool consensusRoundPool,
             final boolean gcLoggingEnabled,
+            final boolean debugEnabled,
             @NonNull final List<String> jvmArgs) {
         super(
                 selfId,
@@ -65,6 +67,7 @@ public class InstrumentedContainerNode extends ContainerNode implements Instrume
                 networkConfiguration,
                 consensusRoundPool,
                 gcLoggingEnabled,
+                debugEnabled,
                 jvmArgs);
         configuration().withConfigValue(ModulesConfig_.EVENT_CREATOR, INSTRUMENTED_EVENT_CREATOR);
     }
@@ -76,10 +79,8 @@ public class InstrumentedContainerNode extends ContainerNode implements Instrume
     public void ping(@NonNull final String message) {
         throwIsNotInLifecycle(RUNNING, "Cannot ping a node that is not running");
         log.info("Sending instrumentation ping '{}' to node {}", message, selfId);
-        nodeCommBlockingStub
-                .withDeadlineAfter(PING_TIMEOUT)
-                .instrumentationPing(InstrumentationPingRequest.newBuilder()
-                        .setMessage(message)
-                        .build());
+        final InstrumentationPingRequest request =
+                InstrumentationPingRequest.newBuilder().message(message).build();
+        nodeCommConnection.call(client -> client.instrumentationPing(request), PING_TIMEOUT);
     }
 }

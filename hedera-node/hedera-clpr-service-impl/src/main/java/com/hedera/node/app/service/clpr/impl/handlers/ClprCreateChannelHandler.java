@@ -8,6 +8,7 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BOD
 import static com.hedera.node.app.hapi.utils.CommonUtils.asEvmAddress;
 import static com.hedera.node.app.service.clpr.ClprServiceConstants.CLPR_EVM_ADDRESS_BYTES;
 import static com.hedera.node.app.service.clpr.ClprServiceConstants.CLPR_SERVICE_ACCOUNT_NUM;
+import static com.hedera.node.app.service.clpr.impl.ClprThrottlesValidator.channelFitsSingleMessageProof;
 import static com.hedera.node.app.service.token.AliasUtils.extractEvmAddress;
 import static com.hedera.node.app.spi.workflows.HandleException.validateTrue;
 import static com.hedera.node.app.spi.workflows.PreCheckException.validateTruePreCheck;
@@ -26,6 +27,7 @@ import com.hedera.node.app.hapi.utils.ClprChannelId;
 import com.hedera.node.app.hapi.utils.MiscCryptoUtils;
 import com.hedera.node.app.service.clpr.ClprChannelLifecycle;
 import com.hedera.node.app.service.clpr.ReadableLedgerConfigurationStore;
+import com.hedera.node.app.service.clpr.impl.ClprChainIdValidator;
 import com.hedera.node.app.service.clpr.impl.ClprGasAccounting;
 import com.hedera.node.app.service.clpr.impl.ClprPeerManifestPolicy;
 import com.hedera.node.app.service.clpr.impl.WritableChannelStore;
@@ -33,7 +35,6 @@ import com.hedera.node.app.service.clpr.impl.calculator.ClprFeeCalculator;
 import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifier;
 import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierFactory;
 import com.hedera.node.app.service.clpr.impl.verifier.VerifiedConfig;
-import com.hedera.node.app.service.clpr.impl.verifier.VerifiersRegistry;
 import com.hedera.node.app.service.contract.api.SmartContractServiceApi;
 import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.spi.workflows.HandleContext;
@@ -68,10 +69,11 @@ public final class ClprCreateChannelHandler extends AbstractClprHandler {
      *   <li>{@code 0x16e} (366) — CLPR system contract precompile.</li>
      *   <li>{@code 0x16f} (367) — Besu QBFT verifier system contract.</li>
      *   <li>{@code 0x171} (369) — Ethereum (sync-committee) verifier system contract.</li>
-     *   <li>{@code 0x173} (371) — Canton (non-EVM, native verifier).</li>
+     *   <li>{@code 0x173} (371) — Canton verifier system contract.</li>
      * </ul>
-     * Mirrors {@code BesuQBFTVerifierSystemContract.BESU_QBFT_VERIFIER_EVM_ADDRESS} and
-     * {@code EthereumVerifierSystemContract.ETHEREUM_VERIFIER_EVM_ADDRESS} in the
+     * Mirrors {@code BesuQBFTVerifierSystemContract.BESU_QBFT_VERIFIER_EVM_ADDRESS},
+     * {@code EthereumVerifierSystemContract.ETHEREUM_VERIFIER_EVM_ADDRESS} and
+     * {@code CantonVerifierSystemContract.CANTON_VERIFIER_EVM_ADDRESS} in the
      * smart-contract-service-impl module for the verifier addresses.
      *
      * <p>The Sei (CometBFT) verifier system contract at {@code 0x170} is not supported
@@ -91,11 +93,12 @@ public final class ClprCreateChannelHandler extends AbstractClprHandler {
     private static final Bytes ETHEREUM_VERIFIER_SYSTEM_CONTRACT_EVM_ADDRESS =
             Bytes.wrap(new byte[] {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, (byte) 0x71});
 
-    /** Canton verifier reserved contract num (0x173); non-EVM, dispatched natively by the {@link VerifiersRegistry}. */
-    private static final long CANTON_VERIFIER_SYSTEM_CONTRACT_NUM = VerifiersRegistry.CANTON_CONTRACT_NUM;
+    /** Canton verifier system contract; mirrors {@code CANTON_VERIFIER_EVM_ADDRESS} (0x173). */
+    private static final long CANTON_VERIFIER_SYSTEM_CONTRACT_NUM = 0x173L;
 
     /** EVM-address form of {@link #CANTON_VERIFIER_SYSTEM_CONTRACT_NUM}. */
-    private static final Bytes CANTON_VERIFIER_SYSTEM_CONTRACT_EVM_ADDRESS = VerifiersRegistry.CANTON_EVM_ADDRESS;
+    private static final Bytes CANTON_VERIFIER_SYSTEM_CONTRACT_EVM_ADDRESS =
+            Bytes.wrap(new byte[] {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, (byte) 0x73});
 
     private record BuiltInVerifier(String displayName, Bytes fingerprint) {}
 
@@ -213,7 +216,19 @@ public final class ClprCreateChannelHandler extends AbstractClprHandler {
         final var localConfig = context.storeFactory()
                 .readableStore(ReadableLedgerConfigurationStore.class)
                 .getConfiguration();
-        validateTrue(!localConfig.chainId().isEmpty() && !peerConfig.chainId().isEmpty(), CLPR_VERIFIER_CONFIG_FAILED);
+        validateTrue(!localConfig.chainId().isEmpty(), CLPR_VERIFIER_CONFIG_FAILED);
+        // The peer chain id is verifier-supplied and stored in state, so it must be well formed.
+        if (!ClprChainIdValidator.isValidChainId(peerConfig.chainId())) {
+            // Log the length and a hash only; the raw value may contain control characters.
+            log.warn(
+                    "[ClprCreateChannel] verified config rejected: malformed peer chain id channelId={} "
+                            + "chainIdLength={} chainIdHash={}",
+                    shortHex(op.channelId()),
+                    peerConfig.chainId().length(),
+                    shortHex(MiscCryptoUtils.keccak256DigestOf(
+                            Bytes.wrap(peerConfig.chainId().getBytes(UTF_8)))));
+            throw new HandleException(CLPR_VERIFIER_CONFIG_FAILED);
+        }
         final var expectedId = ClprChannelId.derive(
                 localConfig.chainId(),
                 CLPR_EVM_ADDRESS_BYTES,
@@ -284,9 +299,25 @@ public final class ClprCreateChannelHandler extends AbstractClprHandler {
         try {
             storedManifest = ClprPeerManifestPolicy.boundedManifest(peerManifest, rawPeerLimit);
         } catch (final IllegalArgumentException e) {
+            log.warn(
+                    "[ClprCreateChannel] peer endpoint manifest rejected channelId={} version={} entries={} reason={}",
+                    shortHex(op.channelId()),
+                    peerManifest.version(),
+                    peerEndpoints.size(),
+                    e.getMessage());
             throw new HandleException(CLPR_VERIFIER_CONFIG_FAILED);
         }
         final List<ClprEndpoint> truncatedPeerEndpoints = storedManifest.endpoints();
+        final long malformedEndpoints = ClprPeerManifestPolicy.malformedEndpointCount(peerManifest);
+        if (malformedEndpoints > 0) {
+            log.warn(
+                    "[ClprCreateChannel] dropped peer endpoints with a malformed host channelId={} version={} "
+                            + "dropped={} entries={}",
+                    shortHex(op.channelId()),
+                    peerManifest.version(),
+                    malformedEndpoints,
+                    peerEndpoints.size());
+        }
         log.debug(
                 "[ClprCreateChannel] endpoint policy channelId={} peerEndpoints={} localMaxPeerEndpoints={} "
                         + "storedEndpoints={}",
@@ -329,9 +360,15 @@ public final class ClprCreateChannelHandler extends AbstractClprHandler {
         // orchestrator dials, so it must honor the same bound applied to the seeded cache below.
         channelBuilder.endpointManifest(storedManifest).endpointManifestVersion(storedManifest.version());
         final var channel = channelBuilder.build();
+        validateTrue(
+                channelFitsSingleMessageProof(
+                        context.configuration(),
+                        channel,
+                        peerConfig.throttlesOrThrow().maxSyncBytes()),
+                CLPR_VERIFIER_CONFIG_FAILED);
         ClprFeeCalculator.settleCreateChannelFee(
                 context, 0L, Math.toIntExact(ClprChannel.PROTOBUF.measureRecord(channel)));
-        channelStore.put(channel);
+        channelStore.putAndIncrementCount(channel);
         log.debug(
                 "[ClprCreateChannel] channel ACTIVE channelId={} peerChainId={} endpointsStored={} "
                         + " trustAnchorBytes={} trustAnchorId={} endpointManifestVersion={} "
@@ -348,12 +385,6 @@ public final class ClprCreateChannelHandler extends AbstractClprHandler {
         // rolls back, the orchestrator will self-correct on its next tick by
         // detecting the missing state record.
         channelLifecycle.onChannelActivated(op.channelId());
-        // Seed the orchestrator's peer endpoint cache from the (truncated) peer
-        // ledger configuration so the first sync tick has endpoints to contact.
-        // Use the same truncated list as the on-chain peer_signing_keys roster
-        // so the orchestrator can't try to call out to a peer endpoint whose
-        // signing key we don't recognize.
-        channelLifecycle.seedPeerEndpoints(op.channelId(), truncatedPeerEndpoints);
     }
 
     private static byte[] buildChannelContext(

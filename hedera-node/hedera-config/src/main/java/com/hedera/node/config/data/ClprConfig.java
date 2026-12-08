@@ -5,6 +5,7 @@ import com.hedera.node.config.NetworkProperty;
 import com.hedera.node.config.NodeProperty;
 import com.swirlds.config.api.ConfigData;
 import com.swirlds.config.api.ConfigProperty;
+import com.swirlds.config.api.validation.annotation.Min;
 import java.time.Duration;
 import java.util.Set;
 
@@ -28,6 +29,10 @@ public record ClprConfig(
         // with a synthetic ClprUpdateLedgerConfiguration, when they differ from the current ones.
         @ConfigProperty(defaultValue = "clprLedgerConfiguration.json")
         String upgradeLedgerConfigurationFile,
+
+        // Upper bound for new queue credit. Lowering this ceiling does not revoke existing credit.
+        @ConfigProperty(defaultValue = "10000") @Min(1) @NetworkProperty
+        int maxQueueDepthCeiling,
 
         @ConfigProperty(defaultValue = "100000000") @NetworkProperty
         long minLockedStake,
@@ -79,10 +84,9 @@ public record ClprConfig(
         int connectorQueueQuotaPct,
 
         // --- Verifier contract dispatch (CLPR-5.3) ---
-        // The dispatched call's gas must cover the EIP-7623 calldata floor (~40 gas per proof byte); a Hiero
-        // state proof carrying a WRAPS proof is ~15 KB, so even a single-message bundle needs ~640K gas. An Ethereum
-        // mainnet-preset verifyConfig carries two 512-key sync committees (~50 KB) and needs ~2.2M gas
-        @ConfigProperty(defaultValue = "3000000") @NetworkProperty
+        // A 126 KiB Hiero proof plus ABI arguments needs up to 40 gas per calldata byte, plus execution.
+        // This also covers Ethereum mainnet verifyConfig with two 512-key sync committees (~2.2M gas).
+        @ConfigProperty(defaultValue = "8000000") @NetworkProperty
         long verifierGasLimit,
 
         // --- Node-submitted ClprSubmitBundle fee cap (tinybars) ---
@@ -98,14 +102,6 @@ public record ClprConfig(
         // on a buggy proof builder; can be turned off in steady state to save CPU since the
         // receiver verifies independently.
         @ConfigProperty(defaultValue = "true") boolean verifyProofsAtSender,
-
-        // --- Restart rehydration (node-local, CLPR-4.3) ---
-        // Node-local file recording the outbound sync orchestrator's per-channel peer endpoints
-        // (and the channel ids themselves), so a restarted node can re-register channels and
-        // re-seed endpoints without iterating consensus state. Path is relative to the node working
-        // directory; serialized as JSON. This is NOT consensus state.
-        @ConfigProperty(defaultValue = "data/clpr/peer-endpoints.json")
-        String peerEndpointsFile,
 
         // --- Endpoint manifest construction lifecycle (design doc §8.1) ---
         // Grace period, extension size, and extension budget for the manifest construction that

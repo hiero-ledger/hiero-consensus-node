@@ -5,9 +5,9 @@ import com.hedera.hapi.platform.event.StateSignatureTransaction;
 import com.swirlds.state.State;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.function.Consumer;
+import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.main.model.Event;
 import org.hiero.consensus.main.model.Round;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
 
 /**
  * This is a temporary interface that will be replaced

@@ -149,13 +149,13 @@ public class MultiNetworkExtension implements BeforeEachCallback, AfterEachCallb
      * <p>Slot width of 100 accommodates any {@code size <= 16} (each node reserves 6 ports);
      * larger sizes must pin {@code firstGrpcPort} explicitly.
      *
-     * <p>Constants must stay inside {@link SubProcessNetwork}'s {@code [30000, 40000)} candidate
-     * range; {@code PORTS_PER_NODE} mirrors the private constant of the same name in that class.
+     * <p>The pool {@code [25000, 32700)} does not overlap the operating system's ephemeral port range
+     * ({@code 32768+} on Linux). {@code PORTS_PER_NODE} mirrors the constant in {@link SubProcessNetwork}.
      */
-    private static final int SHARED_PORT_BASE = 32000;
+    private static final int SHARED_PORT_BASE = 25000;
 
     private static final int SHARED_PORT_SLOT = 100;
-    private static final int SHARED_POOL_SLOTS = 80;
+    private static final int SHARED_POOL_SLOTS = 77;
     private static final int PORTS_PER_NODE = 6;
 
     private record Reservation(String name, int base, int footprint) {
@@ -242,9 +242,6 @@ public class MultiNetworkExtension implements BeforeEachCallback, AfterEachCallb
         final String testId = store(ctx).remove(TEST_ID_KEY, String.class);
         if (testId != null) {
             finishSharedTests(testId);
-        }
-        if (networks != null) {
-            wipeClprPeerEndpointsCache(networks);
         }
         store(ctx).remove(PARAM_INDEXES_KEY);
     }
@@ -684,7 +681,6 @@ public class MultiNetworkExtension implements BeforeEachCallback, AfterEachCallb
         // forcing every test annotation to repeat this override.
         overrides.put("clpr.minLockedStake", "100");
         overrides.put("clpr.nodeSubmitBundleMaxFee", "10000000000");
-        overrides.put("clpr.verifierGasLimit", "5000000");
         // Task defaults apply at genesis and fixture restart, while per-test setup overrides win.
         overrides.putAll(prCheckOverrides());
         return overrides;
@@ -800,33 +796,6 @@ public class MultiNetworkExtension implements BeforeEachCallback, AfterEachCallb
                         new IOException("Failed to write HAPI TLS PEMs for '" + cfg.name() + "'", e));
             }
         });
-    }
-
-    /**
-     * Deletes {@code data/clpr/peer-endpoints.json} on every node of every network. Safe on live
-     * shared networks.
-     */
-    private static void wipeClprPeerEndpointsCache(@NonNull final SubProcessNetwork[] networks) {
-        for (final var n : networks) {
-            if (n == null) continue;
-            for (final var node : n.nodes()) {
-                final Path path;
-                try {
-                    path = node.metadata().workingDirOrThrow().resolve("data/clpr/peer-endpoints.json");
-                } catch (final Throwable t) {
-                    log.warn(
-                            "[CLPR-CLEANUP] could not resolve peer-endpoints path for '{}': {}",
-                            n.name(),
-                            t.toString());
-                    continue;
-                }
-                try {
-                    Files.deleteIfExists(path);
-                } catch (final IOException e) {
-                    log.warn("[CLPR-CLEANUP] failed to delete {} for '{}': {}", path, n.name(), e.getMessage());
-                }
-            }
-        }
     }
 
     /**
