@@ -924,6 +924,32 @@ class BlockNodeTest extends BlockNodeCommunicationTestBase {
     }
 
     @Test
+    void testOnClose_coolDownAppliedBeforeReferenceCleared() {
+        final ConnectionId connectionId = new ConnectionId(NODE_ID, ConnectionType.BLOCK_STREAMING, 110);
+        final BlockNodeStreamingConnection connection = mock(BlockNodeStreamingConnection.class);
+        when(connection.configuration()).thenReturn(configuration);
+        when(connection.connectionId()).thenReturn(connectionId);
+        when(connection.closeReason()).thenReturn(CloseReason.CONNECTION_ERROR);
+        activeStreamingConnectionRef().set(connection);
+        connectionHistories()
+                .put(connectionId, new ConnectionHistory(connectionId, Instant.now(), null, null, null, null));
+
+        // a monitor pass that runs while the cool-down is being applied must not see the node as a candidate
+        final AtomicReference<Boolean> candidateDuringCoolDown = new AtomicReference<>();
+        final VersionedConfiguration versionedConfiguration = configProvider.getConfiguration();
+        when(configProvider.getConfiguration()).thenAnswer(_ -> {
+            candidateDuringCoolDown.compareAndSet(null, node.isStreamingCandidate());
+            return versionedConfiguration;
+        });
+
+        node.onClose(connection);
+
+        assertThat(candidateDuringCoolDown).hasValue(false);
+        assertThat(nodeCoolDownTimestampRef()).hasValue(Instant.now(clock).plusSeconds(BASIC_COOL_DOWN_SECONDS));
+        assertThat(activeStreamingConnectionRef()).hasNullValue();
+    }
+
+    @Test
     void testOnClose_observingConnectionCoolDownRequired() {
         localActiveObservingConnectionCount().set(1);
         globalActiveObservingConnectionCount.set(1);

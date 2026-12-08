@@ -2813,6 +2813,7 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
 
         verifyNoInteractions(metrics);
         assertThat(logCaptor.warnLogs()).noneMatch(log -> log.contains("Failed to activate observer"));
+        assertThat(activeObservingConnections()).isEmpty();
     }
 
     @Test

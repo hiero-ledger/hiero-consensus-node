@@ -249,7 +249,8 @@ public class BlockNode extends BlockStreamingBase {
      * @return true if this block node can be streamed to, else false
      */
     boolean isStreamingCandidate() {
-        return !isTerminated.get() && !isNodeInCoolDown() && activeStreamingConnectionRef.get() == null;
+        // the reference is read first because a close applies its cool-down before it clears the reference
+        return !isTerminated.get() && activeStreamingConnectionRef.get() == null && !isNodeInCoolDown();
     }
 
     /**
@@ -260,11 +261,12 @@ public class BlockNode extends BlockStreamingBase {
      * @return true if this block node can be used as an observer, else false
      */
     boolean isObservingCandidate() {
+        // the references are read first, as in isStreamingCandidate
         return !isTerminated.get()
-                && !isNodeInCoolDown()
-                && !isObserverInCoolDown()
                 && activeStreamingConnectionRef.get() == null
-                && activeObservingConnectionRef.get() == null;
+                && activeObservingConnectionRef.get() == null
+                && !isNodeInCoolDown()
+                && !isObserverInCoolDown();
     }
 
     /**
@@ -535,37 +537,47 @@ public class BlockNode extends BlockStreamingBase {
 
         final BlockNodeEndpoint endpoint = connection.configuration().streamingEndpoint();
         final ConnectionHistory connHistory;
+        final CloseReason closeReason;
         synchronized (connectionLock) {
+            // the cool-down goes on before the reference is cleared, so the node is never a candidate without it
             if (connection instanceof final BlockNodeStreamingConnection streamingConnection) {
-                activeStreamingConnectionRef.compareAndSet(streamingConnection, null);
                 connHistory = recordClose(
                         connection, globalActiveStreamingConnectionCount, localActiveStreamingConnectionCount);
+                closeReason = applyCloseCoolDown(connection, connHistory);
+                activeStreamingConnectionRef.compareAndSet(streamingConnection, null);
             } else if (connection instanceof final BlockNodeObservingConnection observingConnection) {
-                activeObservingConnectionRef.compareAndSet(observingConnection, null);
                 connHistory = recordClose(
                         connection, globalActiveObservingConnectionCount, localActiveObservingConnectionCount);
+                closeReason = applyCloseCoolDown(connection, connHistory);
+                activeObservingConnectionRef.compareAndSet(observingConnection, null);
             } else {
                 return;
             }
         }
 
-        final CloseReason closeReason;
         if (connHistory == null) {
             // no history entry means the connection was never registered (e.g. it failed to initialize)
-            closeReason = connection.closeReason();
             logger.warn(
                     "[{}:{}] Connection ({}) was closed before it was registered (reason: {})",
                     endpoint.host(),
                     endpoint.port(),
                     connection.connectionId(),
                     closeReason);
-        } else {
-            closeReason = connHistory.closeReason;
         }
+    }
 
+    /**
+     * Applies the cool-down required by the close reason of the specified connection. Requires the connection lock.
+     *
+     * @return the close reason of the connection
+     */
+    private @Nullable CloseReason applyCloseCoolDown(
+            @NonNull final BlockNodePublisherConnection connection, @Nullable final ConnectionHistory connHistory) {
+        final CloseReason closeReason = connHistory == null ? connection.closeReason() : connHistory.closeReason;
         if (closeReason != null && closeReason.isDeviantCloseReason()) {
             applyCoolDown(new DeviantConnectionClose(closeReason));
         }
+        return closeReason;
     }
 
     /**

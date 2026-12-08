@@ -238,9 +238,9 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
         // clear connection monitor thread reference
         connectionMonitorThreadRef.set(null);
 
-        // Before the buffer is cleared: each block node closes its observer and asks its streamer to close at the block
-        // boundary (at once if the buffer drops its open block, after blockNode.closeAtBlockBoundaryTimeout at the
-        // latest). A connection the monitor is still activating is closed by the monitor.
+        // Each block node closes its observer now, before the buffer is cleared, and asks its streamer to close at the
+        // block boundary. A streamer usually closes only once the buffer below drops its open block, so its EndStream
+        // carries -1 for both block numbers. A connection the monitor is still activating is closed by the monitor.
         for (final BlockNode node : nodes.values()) {
             node.onTerminate(CloseReason.SHUTDOWN);
         }
@@ -1410,6 +1410,13 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
             // caution and pass in an EndStream code so we attempt to send it if possible
             newConnection.close(CloseReason.INTERNAL_ERROR, true, EndStream.Code.ERROR);
             wasSuccessful = false;
+        }
+
+        if (!wasSuccessful) {
+            // an observer that closed before the put above has already notified us, so its entry is removed here
+            synchronized (registrationLock) {
+                activeObservingConnections.remove(node, newConnection);
+            }
         }
 
         if (wasSuccessful && !isConnectionManagerActive.get()) {

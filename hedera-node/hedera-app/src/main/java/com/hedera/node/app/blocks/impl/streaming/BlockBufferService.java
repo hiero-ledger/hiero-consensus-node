@@ -203,12 +203,19 @@ public class BlockBufferService extends BlockStreamingBase {
             return;
         }
 
+        // a persist during the restore would save a partial buffer and delete the complete copy on disk
+        while (!isPersistInProgress.compareAndSet(false, true)) {
+            Thread.onSpinWait();
+        }
+
         // Initialize buffer and start worker thread if streaming is enabled
         try {
             loadBufferFromDisk();
         } catch (final RuntimeException e) {
             // Restoring the buffer is best-effort; a failure must not stop the worker from being scheduled
             logger.error("Failed to restore block buffer from disk; continuing startup", e);
+        } finally {
+            isPersistInProgress.set(false);
         }
 
         execSvc = Executors.newSingleThreadScheduledExecutor();
