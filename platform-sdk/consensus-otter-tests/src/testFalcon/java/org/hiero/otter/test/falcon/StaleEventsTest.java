@@ -7,6 +7,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.util.List;
 import org.hiero.consensus.hashgraph.config.ConsensusConfig_;
+import org.hiero.consensus.main.model.ConsensusLayerConfig_;
 import org.hiero.otter.fixtures.FalconTest;
 import org.hiero.otter.fixtures.Network;
 import org.hiero.otter.fixtures.Node;
@@ -34,7 +35,7 @@ public class StaleEventsTest {
 
         // Setup simulation
         final List<Node> nodes = network.addNodes(10);
-        network.withConfigValue(ConsensusConfig_.ROUNDS_NON_ANCIENT, ROUNDS_NON_ANCIENT);
+        network.withConfigValue(ConsensusLayerConfig_.ROUNDS_NON_ANCIENT, ROUNDS_NON_ANCIENT);
 
         // Start simulation
         network.start();

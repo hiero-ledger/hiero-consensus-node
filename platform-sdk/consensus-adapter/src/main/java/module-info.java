@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 module org.hiero.consensus.adapter {
     exports org.hiero.consensus.adapter.transaction;
+    exports org.hiero.consensus.adapter;
 
     requires transitive com.hedera.pbj.runtime;
     requires transitive com.swirlds.metrics.api;
