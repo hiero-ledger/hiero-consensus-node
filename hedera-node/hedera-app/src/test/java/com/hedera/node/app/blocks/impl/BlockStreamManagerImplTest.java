@@ -72,6 +72,7 @@ import com.hedera.node.app.blocks.BlockStreamService;
 import com.hedera.node.app.blocks.InitialStateHash;
 import com.hedera.node.app.blocks.impl.streaming.FileBlockItemWriter.OnDiskPendingBlock;
 import com.hedera.node.app.blocks.impl.streaming.obs.BlockStreamingObs;
+import com.hedera.node.app.hints.HintsLibrary;
 import com.hedera.node.app.hints.impl.HintsContext;
 import com.hedera.node.app.history.impl.HintsKeyWitnessVerifier;
 import com.hedera.node.app.quiescence.QuiescedHeartbeat;
@@ -235,6 +236,12 @@ class BlockStreamManagerImplTest {
     private Counter blockSizeCircuitBreakerTripsCounter;
 
     @Mock
+    private Counter signerSetReusedCounter;
+
+    @Mock
+    private Counter signerSetChangedCounter;
+
+    @Mock
     private ReadableSingletonState<Object> platformStateReadableSingletonState;
 
     @Mock
@@ -260,6 +267,7 @@ class BlockStreamManagerImplTest {
     private BlockProvenStateAccessor clprStateAccessor = null;
 
     private boolean clprEnabled = false;
+    private boolean quiescenceEnabled = false;
 
     // Mock counters and gauges for the max block size throttle diagnostics, keyed by metric name
     private final Map<String, Counter> throttleCounters = new HashMap<>();
@@ -274,6 +282,8 @@ class BlockStreamManagerImplTest {
             final Counter.Config counterConfig = invocation.getArgument(0);
             return switch (counterConfig.getName()) {
                 case "numBlockSizeCircuitBreakerTrips" -> blockSizeCircuitBreakerTripsCounter;
+                case "numProofsReusingSignerSet" -> signerSetReusedCounter;
+                case "numProofsChangingSignerSet" -> signerSetChangedCounter;
                 case "numMaxBlockSizeThrottleRejections",
                         "maxBlockSizeThrottleRejectedBytes",
                         "numMaxBlockSizeThrottleScheduledRejections",
@@ -1920,6 +1930,109 @@ class BlockStreamManagerImplTest {
         assertEquals(FIRST_FAKE_SIGNATURE, bProof.signedBlockProof().blockSignature());
 
         verify(indirectProofsCounter).increment();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void countsSignerSetReuseAcrossProofsAndReleasesHeldSignaturesWhenProofsBackUp() {
+        final var cWriter = mock(BlockItemWriter.class);
+        given(blockHashSigner.isReady()).willReturn(true);
+        givenSubjectWith(
+                1,
+                0,
+                blockStreamInfoWith(Bytes.EMPTY, CREATION_VERSION),
+                platformStateWithFreezeTime(null),
+                aWriter,
+                bWriter,
+                cWriter);
+        givenEndOfRoundSetup();
+        given(round.getRoundNum()).willReturn(ROUND_NO);
+        given(round.getConsensusTimestamp()).willReturn(CONSENSUS_NOW);
+        final var verificationKey = Bytes.wrap("VK");
+        final List<CompletableFuture<Bytes>> signatureFutures = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            final CompletableFuture<Bytes> signatureFuture = (CompletableFuture<Bytes>) mock(CompletableFuture.class);
+            given(signatureFuture.thenAcceptAsync(any())).willReturn(completedFuture(null));
+            signatureFutures.add(signatureFuture);
+        }
+        given(blockHashSigner.sign(any(), any()))
+                .willReturn(new BlockHashSigner.Attempt(
+                        verificationKey, null, signatureFutures.get(0), completedFuture(null)))
+                .willReturn(new BlockHashSigner.Attempt(
+                        verificationKey, null, signatureFutures.get(1), completedFuture(null)))
+                .willReturn(new BlockHashSigner.Attempt(
+                        verificationKey, null, signatureFutures.get(2), completedFuture(null)));
+        subject.init(state, FAKE_RESTART_BLOCK_HASH);
+
+        // Close three blocks before any of them is signed
+        for (int i = 0; i < 3; i++) {
+            if (i > 0) {
+                given(round.getRoundNum()).willReturn(ROUND_NO + i);
+                given(round.getConsensusTimestamp()).willReturn(CONSENSUS_NOW.plusSeconds(i));
+                given(notification.round()).willReturn(ROUND_NO + i - 1);
+                given(notification.hash()).willReturn(FAKE_START_OF_BLOCK_STATE_HASH);
+                subject.notify(notification);
+            }
+            subject.startRound(round, state);
+            subject.writeItem(FAKE_SIGNED_TRANSACTION);
+            subject.writeItem(FAKE_TRANSACTION_RESULT);
+            subject.writeItem(FAKE_STATE_CHANGES);
+            subject.writeItem(FAKE_RECORD_FILE_ITEM);
+            subject.endRound(state, ROUND_NO + i);
+        }
+        // Only the third block found enough proofs pending to stop any hold for a preferred signer set
+        verify(blockHashSigner).releaseHeldSignatures(BlockHashSigner.HoldRelease.PROOF_BACKLOG);
+
+        final List<Consumer<Bytes>> onSignatures = new ArrayList<>();
+        for (final var signatureFuture : signatureFutures) {
+            final ArgumentCaptor<Consumer<Bytes>> captor = ArgumentCaptor.forClass(Consumer.class);
+            verify(signatureFuture).thenAcceptAsync(captor.capture());
+            onSignatures.add(captor.getValue());
+        }
+        final var signerSet = Bytes.wrap(new byte[HintsLibrary.SIGNER_SET_IDENTITY_LENGTH]);
+        final var otherSignerSet = Bytes.wrap(new byte[HintsLibrary.SIGNER_SET_IDENTITY_LENGTH - 1])
+                .append(Bytes.wrap(new byte[] {1}));
+        onSignatures.get(0).accept(signerSet.append(Bytes.wrap("first")));
+        onSignatures.get(1).accept(signerSet.append(Bytes.wrap("second")));
+        onSignatures.get(2).accept(otherSignerSet.append(Bytes.wrap("third")));
+
+        verify(signerSetReusedCounter).increment();
+        verify(signerSetChangedCounter).increment();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void releasesHeldSignaturesOnceOnlyBlockSignaturesKeepTheNodeFromQuiescing() {
+        quiescenceEnabled = true;
+        given(blockHashSigner.isReady()).willReturn(true);
+        givenSubjectWith(
+                1,
+                0,
+                blockStreamInfoWith(Bytes.EMPTY, CREATION_VERSION),
+                platformStateWithFreezeTime(null),
+                aWriter,
+                bWriter);
+        givenEndOfRoundSetup();
+        given(round.getRoundNum()).willReturn(ROUND_NO);
+        given(round.getConsensusTimestamp()).willReturn(CONSENSUS_NOW);
+        final CompletableFuture<Bytes> signatureFuture = (CompletableFuture<Bytes>) mock(CompletableFuture.class);
+        given(signatureFuture.thenAcceptAsync(any())).willReturn(completedFuture(null));
+        given(blockHashSigner.sign(any(), any()))
+                .willReturn(
+                        new BlockHashSigner.Attempt(Bytes.wrap("VK"), null, signatureFuture, completedFuture(null)));
+        // The block being closed carries the last transactions, so only its signature keeps the node active
+        given(quiescenceController.quiescesOnceFinalizedBlocksAreSigned()).willReturn(true);
+        subject.init(state, FAKE_RESTART_BLOCK_HASH);
+
+        subject.startRound(round, state);
+        subject.writeItem(FAKE_SIGNED_TRANSACTION);
+        subject.writeItem(FAKE_TRANSACTION_RESULT);
+        subject.writeItem(FAKE_STATE_CHANGES);
+        subject.writeItem(FAKE_RECORD_FILE_ITEM);
+        subject.endRound(state, ROUND_NO);
+
+        verify(blockHashSigner).releaseHeldSignatures(BlockHashSigner.HoldRelease.QUIESCENCE);
+        verify(blockHashSigner, never()).releaseHeldSignatures(BlockHashSigner.HoldRelease.PROOF_BACKLOG);
     }
 
     @Test
@@ -3682,6 +3795,7 @@ class BlockStreamManagerImplTest {
                 .withValue("blockStream.maxBlockExecutionSizeBytes", maxBlockSizeBytes)
                 .withValue("blockStream.digestType", digestType.name())
                 .withValue("clpr.enabled", clprEnabled)
+                .withValue("quiescence.enabled", quiescenceEnabled)
                 .withValue("blockStream.maxBlockSizeLimitEnabled", maxBlockSizeLimitEnabled)
                 .withValue("blockStream.enableCutover", cutoverEnabled)
                 .getOrCreateConfig();

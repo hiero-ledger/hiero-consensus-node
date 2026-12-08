@@ -271,6 +271,40 @@ public class QuiescenceController {
     }
 
     /**
+     * Returns whether {@link #getQuiescenceStatus()} would return {@link QuiescenceCommand#QUIESCE} as soon as every
+     * finalized block now waiting for its signature is fully signed, if nothing else happened first; that is, whether
+     * only those signatures keep this node from quiescing.
+     *
+     * @return whether only the signatures of finalized blocks keep this node from quiescing
+     */
+    public boolean quiescesOnceFinalizedBlocksAreSigned() {
+        if (isDisabled()) {
+            return false;
+        }
+        long awaitingSignatures = 0;
+        Instant latestConsensusTime = null;
+        for (final var blockTracker : blockTrackers.values()) {
+            awaitingSignatures += blockTracker.getRelevantTransactionCount();
+            final var maxConsensusTime = blockTracker.getMaxConsensusTime();
+            if (latestConsensusTime == null || maxConsensusTime.isAfter(latestConsensusTime)) {
+                latestConsensusTime = maxConsensusTime;
+            }
+        }
+        if (pipelineTransactionCount.get() > awaitingSignatures) {
+            return false;
+        }
+        // Signing those blocks advances consensus time to their latest, which may pass the current TCT
+        var tct = nextTct.get();
+        if (tct != null && latestConsensusTime != null) {
+            tct = tctUpdate(tct, latestConsensusTime);
+        }
+        if (tct != null && tct.minus(config.tctDuration()).isBefore(time.instant())) {
+            return false;
+        }
+        return pendingTransactionCount.getAsLong() <= 0;
+    }
+
+    /**
      * Disables quiescence, logging the reason.
      *
      * @param reason the reason quiescence is being disabled

@@ -156,6 +156,62 @@ class QuiescenceControllerTest {
     }
 
     @Test
+    void quiescesOnceFinalizedBlocksAreSignedOnlyWhenNothingElseKeepsTheNodeActive() {
+        assertTrue(controller.quiescesOnceFinalizedBlocksAreSigned(), "Nothing keeps an idle node from quiescing");
+        controller.onPreHandle(createTransactions(TXN_TRANSFER));
+        assertFalse(
+                controller.quiescesOnceFinalizedBlocksAreSigned(),
+                "A transaction not yet in a finalized block keeps the node active");
+        final var blockTracker = requireNonNull(controller.startingBlock(1));
+        blockTracker.blockTransaction(createTransaction(TXN_TRANSFER));
+        assertFalse(
+                controller.quiescesOnceFinalizedBlocksAreSigned(),
+                "A handled transaction keeps the node active until its block is finalized");
+        blockTracker.finishedHandlingTransactions();
+        assertEquals(DONT_QUIESCE, controller.getQuiescenceStatus());
+        assertTrue(
+                controller.quiescesOnceFinalizedBlocksAreSigned(),
+                "Only the finalized block's signature keeps the node from quiescing");
+        pendingTransactions.set(1);
+        assertFalse(
+                controller.quiescesOnceFinalizedBlocksAreSigned(),
+                "A transaction waiting to go into an event would break quiescence");
+        pendingTransactions.set(0);
+        controller.onPreHandle(createTransactions(TXN_TRANSFER));
+        assertFalse(
+                controller.quiescesOnceFinalizedBlocksAreSigned(),
+                "A newer transaction keeps the node active after the block is signed");
+    }
+
+    @Test
+    void quiescesOnceFinalizedBlocksAreSignedOnlyIfTheirConsensusTimePassesANearTct() {
+        controller.setNextTargetConsensusTime(
+                time.now().plus(CONFIG.tctDuration().multipliedBy(2)));
+        time.tick(CONFIG.tctDuration().plusNanos(1));
+        assertFalse(controller.quiescesOnceFinalizedBlocksAreSigned(), "A near TCT keeps the node active");
+        final var blockTracker1 = requireNonNull(controller.startingBlock(1));
+        blockTracker1.consensusTimeAdvanced(time.now());
+        blockTracker1.finishedHandlingTransactions();
+        assertFalse(
+                controller.quiescesOnceFinalizedBlocksAreSigned(),
+                "Signing a block whose consensus time is before the TCT leaves the TCT near");
+        final var blockTracker2 = requireNonNull(controller.startingBlock(2));
+        blockTracker2.consensusTimeAdvanced(time.now().plus(CONFIG.tctDuration()));
+        blockTracker2.finishedHandlingTransactions();
+        assertTrue(
+                controller.quiescesOnceFinalizedBlocksAreSigned(),
+                "Signing a block whose consensus time passes the TCT clears it");
+    }
+
+    @Test
+    void neverQuiescesOnceFinalizedBlocksAreSignedWhenDisabled() {
+        controller = new QuiescenceController(
+                new QuiescenceConfig(false, Duration.ofSeconds(3)), time::now, pendingTransactions::get);
+
+        assertFalse(controller.quiescesOnceFinalizedBlocksAreSigned());
+    }
+
+    @Test
     void platformStatusUpdate() {
         controller.onPreHandle(createTransactions(TXN_TRANSFER));
         assertEquals(

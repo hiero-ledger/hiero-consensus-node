@@ -5,6 +5,7 @@ import com.hedera.cryptography.hints.AggregationAndVerificationKeys;
 import com.hedera.cryptography.hints.HintsLibraryBridge;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Map;
 import java.util.SortedMap;
 
@@ -40,6 +41,28 @@ public interface HintsLibrary {
     /** The final domain slot is reserved by hinTS and cannot hold a signer's key. */
     static boolean isValidPartyId(final int partyId, final int n) {
         return isSupportedPartySize(n) && partyId >= 0 && partyId < n - 1;
+    }
+
+    /**
+     * The length of the leading bytes of an aggregate signature that hold its aggregate public key and weight; these
+     * are the uncompressed G1 point and field element that start the native {@code ThresholdSignature} encoding.
+     */
+    int SIGNER_SET_IDENTITY_LENGTH = 96 + 32;
+
+    /**
+     * Returns the bytes of an aggregate signature that identify its signer set under its verification key: the
+     * aggregate public key and weight, which, like the rest of the proof, do not depend on the signed message.
+     * Two signatures under one verification key share these bytes exactly when they were aggregated from the same
+     * set of signers, so a verifier that authenticated them once can reuse that work. Only meaningful as a
+     * diagnostic; never a substitute for verifying a signature.
+     *
+     * @param aggregateSignature the aggregate signature
+     * @return the identifying bytes, or null if the signature is too short to have them
+     */
+    static @Nullable Bytes signerSetIdentity(@NonNull final Bytes aggregateSignature) {
+        return aggregateSignature.length() < SIGNER_SET_IDENTITY_LENGTH
+                ? null
+                : aggregateSignature.slice(0, SIGNER_SET_IDENTITY_LENGTH);
     }
 
     /**

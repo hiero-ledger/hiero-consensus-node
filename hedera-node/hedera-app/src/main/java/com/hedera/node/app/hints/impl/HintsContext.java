@@ -3,9 +3,11 @@ package com.hedera.node.app.hints.impl;
 
 import static com.hedera.node.app.hints.HintsLibrary.isSupportedPartySize;
 import static com.hedera.node.app.hints.HintsLibrary.isValidPartyId;
+import static com.hedera.node.config.types.PreferredSignerSetMode.DISABLED;
+import static com.hedera.node.config.types.PreferredSignerSetMode.ENABLED;
 import static java.util.Objects.requireNonNull;
+import static java.util.concurrent.TimeUnit.MINUTES;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
-import static java.util.concurrent.TimeUnit.SECONDS;
 import static java.util.stream.Collectors.toMap;
 
 import com.hedera.hapi.node.state.hints.CRSStage;
@@ -13,27 +15,38 @@ import com.hedera.hapi.node.state.hints.CRSState;
 import com.hedera.hapi.node.state.hints.HintsConstruction;
 import com.hedera.hapi.node.state.hints.NodePartyId;
 import com.hedera.hapi.services.auxiliary.hints.HintsPartialSignatureTransactionBody;
+import com.hedera.node.app.blocks.BlockHashSigner;
 import com.hedera.node.app.hints.HintsLibrary;
 import com.hedera.node.app.spi.info.NodeInfo;
 import com.hedera.node.config.data.TssConfig;
+import com.hedera.node.config.types.PreferredSignerSetMode;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.config.api.Configuration;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.math.BigInteger;
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -44,6 +57,15 @@ import org.apache.logging.log4j.Logger;
  * The hinTS context that can be used to request hinTS signatures using the latest
  * complete construction, if there is one. See {@link #setConstruction(HintsConstruction, CRSState, HintsGenerationWeights)}
  * for the ways the context can have a construction set.
+ * <p>
+ * With {@link PreferredSignerSetMode#ENABLED}, a signing attempt prefers to publish the aggregate of exactly the
+ * learned {@link PreferredSignerSets preferred signer set}, so consecutive blocks can share one aggregate public key.
+ * The ordinary signature is still aggregated as soon as sufficient weight arrives, on the incorporating thread as
+ * always; if the preferred set is not yet complete, that signature is held for at most the grace period from the
+ * moment sufficient weight first arrived. The preferred aggregate, if its members all sign in time, is computed on a
+ * small bounded executor and published as soon as it is ready. A hold never depends on another partial signature,
+ * transaction, round, or block; it ends early on a construction handoff, freeze, quiescence, runtime disablement, or
+ * resource pressure, and it is skipped entirely when its bounded resources are unavailable.
  */
 @Singleton
 public class HintsContext {
@@ -51,6 +73,13 @@ public class HintsContext {
 
     // For a quiesced network, a hinTS signature could in principle take an entire day to aggregate
     private static final Duration SIGNING_ATTEMPT_TIMEOUT = Duration.ofDays(1);
+    // No configuration can hold an available signature longer than this
+    private static final Duration MAX_GRACE_PERIOD = Duration.ofSeconds(5);
+    // The most attempts that can hold a ready ordinary signature at once
+    static final int MAX_HELD_ATTEMPTS = 4;
+    // How many block starts without resource pressure must pass before attempts hold signatures again
+    static final int PRESSURE_RECOVERY_BLOCKS = 16;
+    private static final Runnable NO_FOLLOW_UP = () -> {};
 
     public static final String INVALID_AGGREGATE_SIGNATURE_MESSAGE = "Aggregate hinTS signature was invalid";
 
@@ -60,14 +89,30 @@ public class HintsContext {
     // Sentinel for a System.nanoTime() timestamp that has not been recorded yet
     private static final long UNSET_NANOS = Long.MIN_VALUE;
 
-    private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
+    private final Scheduler scheduler;
+    private final Executor preferredAggregator;
+    private final LongSupplier nanoClock;
 
     private final HintsLibrary library;
     private final Supplier<Configuration> configProvider;
     private final HintsSigningMetrics signingMetrics;
     private final Supplier<NodeInfo> selfNodeInfoSupplier;
+    private final PreferredSignerSets preferredSignerSets;
 
     private final ReentrantReadWriteLock constructionLock = new ReentrantReadWriteLock(true);
+
+    // Guards the attempts holding a ready ordinary signature, and when holding is allowed; never held while
+    // acquiring a signing attempt's lock, so attempts may acquire it while holding their own
+    private final Object holdLock = new Object();
+    private final Set<Signing> heldAttempts = new HashSet<>();
+    // Advances on every release, so an attempt opened before a release never starts holding afterward
+    private long releaseEpoch;
+
+    @Nullable
+    private Release permanentRelease;
+
+    private boolean releasedUntilBlockStart;
+    private int pressureBlocksRemaining;
 
     private volatile ConstructionSnapshots constructionSnapshots = ConstructionSnapshots.EMPTY;
     private volatile long lastStartedBlock = NO_BLOCK_STARTED;
@@ -123,16 +168,153 @@ public class HintsContext {
         }
     }
 
+    /**
+     * Why attempts holding a ready ordinary signature for their preferred signer set must release it now.
+     */
+    enum Release {
+        /** The active construction changed; only attempts already open are affected. */
+        HANDOFF,
+        /** Preferred signer sets were disabled at runtime; only attempts already open are affected. */
+        DISABLED,
+        /** Resources are under pressure; attempts hold again only after a sustained recovery. */
+        PRESSURE,
+        /** Only block signatures keep this node from quiescing; attempts hold again from the next block. */
+        QUIESCENCE,
+        /** The freeze round is waiting for its block proofs; attempts never hold again. */
+        FREEZE
+    }
+
+    /**
+     * Schedules lightweight callbacks, such as grace deadlines and attempt expiry; never used for native work.
+     */
+    @FunctionalInterface
+    interface Scheduler {
+        /**
+         * Schedules the given callback.
+         *
+         * @param callback the callback
+         * @param delayNanos the delay in nanoseconds
+         * @return a future that can cancel the callback
+         * @throws RejectedExecutionException if the callback cannot be scheduled
+         */
+        @NonNull
+        Future<?> schedule(@NonNull Runnable callback, long delayNanos);
+    }
+
+    /**
+     * The preferred signer set policy captured by one signing attempt; runtime configuration changes can end a hold
+     * early, but never extend or start one the attempt did not capture.
+     *
+     * @param mode the preferred signer set mode
+     * @param graceNanos the longest a ready ordinary signature can be held
+     * @param preference the preferred signer set, if any
+     * @param releaseEpoch the release epoch when the attempt opened
+     */
+    private record AttemptPolicy(
+            @NonNull PreferredSignerSetMode mode,
+            long graceNanos,
+            @Nullable PreferredSignerSets.Preference preference,
+            long releaseEpoch) {
+        private static final AttemptPolicy ORDINARY = new AttemptPolicy(DISABLED, 0, null, 0);
+
+        private boolean learns() {
+            return mode != DISABLED;
+        }
+
+        private boolean prefers() {
+            return mode == ENABLED && preference != null;
+        }
+
+        private boolean mayHold() {
+            return prefers() && graceNanos > 0;
+        }
+    }
+
+    /**
+     * The result of trying to hold a ready ordinary signature.
+     */
+    private enum HoldAttempt {
+        HELD,
+        REFUSED,
+        PRESSURE
+    }
+
     @Inject
     public HintsContext(
             @NonNull final HintsLibrary library,
             @NonNull final Supplier<Configuration> configProvider,
             @NonNull final HintsSigningMetrics signingMetrics,
             @NonNull final Supplier<NodeInfo> selfNodeInfoSupplier) {
+        this(
+                library,
+                configProvider,
+                signingMetrics,
+                selfNodeInfoSupplier,
+                System::nanoTime,
+                schedulerOf(Executors.newSingleThreadScheduledExecutor()),
+                newPreferredAggregator());
+    }
+
+    /**
+     * Creates a context with the given clock, callback scheduler, and executor for aggregating preferred signer sets.
+     *
+     * @param library the hinTS library
+     * @param configProvider the configuration provider
+     * @param signingMetrics the signing metrics
+     * @param selfNodeInfoSupplier the supplier of this node's info
+     * @param nanoClock the monotonic clock
+     * @param scheduler the scheduler for lightweight callbacks
+     * @param preferredAggregator the bounded executor for preferred signer set aggregations; it must reject work
+     * it cannot start soon instead of running it on the caller
+     */
+    HintsContext(
+            @NonNull final HintsLibrary library,
+            @NonNull final Supplier<Configuration> configProvider,
+            @NonNull final HintsSigningMetrics signingMetrics,
+            @NonNull final Supplier<NodeInfo> selfNodeInfoSupplier,
+            @NonNull final LongSupplier nanoClock,
+            @NonNull final Scheduler scheduler,
+            @NonNull final Executor preferredAggregator) {
         this.library = requireNonNull(library);
         this.configProvider = requireNonNull(configProvider);
         this.signingMetrics = requireNonNull(signingMetrics);
         this.selfNodeInfoSupplier = requireNonNull(selfNodeInfoSupplier);
+        this.nanoClock = requireNonNull(nanoClock);
+        this.scheduler = requireNonNull(scheduler);
+        this.preferredAggregator = requireNonNull(preferredAggregator);
+        this.preferredSignerSets = new PreferredSignerSets(new PreferredSignerSets.Listener() {
+            @Override
+            public void onSettled(@NonNull final PreferredSignerSets.Availability availability) {
+                signingMetrics.recordPreferredSetAvailability(availability);
+            }
+
+            @Override
+            public void onPreferenceChanged() {
+                signingMetrics.recordPreferenceChange();
+            }
+        });
+    }
+
+    private static Scheduler schedulerOf(@NonNull final ScheduledExecutorService executor) {
+        return (callback, delayNanos) -> executor.schedule(callback, delayNanos, NANOSECONDS);
+    }
+
+    private static Executor newPreferredAggregator() {
+        // One thread and one queued job; anything more is rejected, which only skips the hold for that attempt
+        final var executor = new ThreadPoolExecutor(
+                1,
+                1,
+                1,
+                MINUTES,
+                new ArrayBlockingQueue<>(1),
+                runnable -> {
+                    final var thread = new Thread(runnable, "hints-preferred-aggregation");
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                new ThreadPoolExecutor.AbortPolicy());
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
     }
 
     /** Whether this context requires the complete history generation for its signing denominator. */
@@ -159,7 +341,23 @@ public class HintsContext {
      * @param generationWeights the validated canonical generation in real history-backed mode
      * @throws IllegalArgumentException if the construction, CRS, or generation binding is incompatible
      */
-    public synchronized void setConstruction(
+    public void setConstruction(
+            @NonNull final HintsConstruction construction,
+            @NonNull final CRSState crsState,
+            @NonNull final HintsGenerationWeights generationWeights) {
+        if (installConstruction(construction, crsState, generationWeights)) {
+            // No attempt may keep holding a signature while its construction retires
+            release(Release.HANDOFF);
+        }
+    }
+
+    /**
+     * Makes the given construction active, unless it already is; see
+     * {@link #setConstruction(HintsConstruction, CRSState, HintsGenerationWeights)}.
+     *
+     * @return whether a different construction was active before
+     */
+    private synchronized boolean installConstruction(
             @NonNull final HintsConstruction construction,
             @NonNull final CRSState crsState,
             @NonNull final HintsGenerationWeights generationWeights) {
@@ -172,7 +370,7 @@ public class HintsContext {
                 && currentSnapshot.crsState().equals(crsState)
                 && currentSnapshot.requiresHistory() == historyRequired
                 && (!historyRequired || currentSnapshot.generationWeights().equals(generationWeights))) {
-            return;
+            return false;
         }
         if (!construction.hasHintsScheme()) {
             throw new IllegalArgumentException(
@@ -192,6 +390,7 @@ public class HintsContext {
         final var effectiveWeights =
                 historyRequired ? requireNonNull(generationWeights) : HintsGenerationWeights.forScheme(construction);
         final var newSnapshot = snapshotOf(construction, crsState, effectiveWeights, historyRequired);
+        final boolean activeChanged;
         final var writeLock = constructionLock.writeLock();
         writeLock.lock();
         try {
@@ -207,10 +406,9 @@ public class HintsContext {
                 if (currentActive.requiresHistory() != historyRequired) {
                     warnOnLowCoverage(newSnapshot);
                 }
-                return;
+                return false;
             }
-            final boolean activeChanged =
-                    currentActive != null && currentActive.constructionId() != newSnapshot.constructionId();
+            activeChanged = currentActive != null && currentActive.constructionId() != newSnapshot.constructionId();
             final boolean canEnterMixedMode = activeChanged && lastStartedBlock != NO_BLOCK_STARTED;
             constructionSnapshots = new ConstructionSnapshots(newSnapshot, canEnterMixedMode ? currentActive : null);
             warnOnLowCoverage(newSnapshot);
@@ -224,6 +422,9 @@ public class HintsContext {
         } finally {
             writeLock.unlock();
         }
+        // Preferences are learned per construction, and never carried into the next one
+        preferredSignerSets.retainOnly(newSnapshot.constructionId());
+        return activeChanged;
     }
 
     private static void warnOnLowCoverage(final ConstructionSnapshot snapshot) {
@@ -242,16 +443,28 @@ public class HintsContext {
         }
     }
 
-    /** Clears signing generations before restoring a learned state, including its mixed handoff window. */
-    public synchronized void clear() {
-        final var writeLock = constructionLock.writeLock();
-        writeLock.lock();
-        try {
-            constructionSnapshots = ConstructionSnapshots.EMPTY;
-            lastStartedBlock = NO_BLOCK_STARTED;
-            clearMixedMode();
-        } finally {
-            writeLock.unlock();
+    /**
+     * Clears signing generations before restoring a learned state, including its mixed handoff window, and forgets
+     * the learned preferred signer sets; any attempt still holding a signature releases it.
+     */
+    public void clear() {
+        synchronized (this) {
+            final var writeLock = constructionLock.writeLock();
+            writeLock.lock();
+            try {
+                constructionSnapshots = ConstructionSnapshots.EMPTY;
+                lastStartedBlock = NO_BLOCK_STARTED;
+                clearMixedMode();
+            } finally {
+                writeLock.unlock();
+            }
+            preferredSignerSets.clear();
+        }
+        release(Release.HANDOFF);
+        synchronized (holdLock) {
+            permanentRelease = null;
+            releasedUntilBlockStart = false;
+            pressureBlocksRemaining = 0;
         }
     }
 
@@ -263,19 +476,92 @@ public class HintsContext {
      *
      * @param blockNumber the block number being started
      */
-    public synchronized void onBlockStarted(final long blockNumber) {
-        final var writeLock = constructionLock.writeLock();
-        writeLock.lock();
-        try {
-            lastStartedBlock = blockNumber;
-            if (isMixedModeActive() && blockNumber >= mixedModeExpiresAtBlock) {
-                clearMixedMode();
-                final var snapshots = constructionSnapshots;
-                constructionSnapshots = new ConstructionSnapshots(snapshots.active(), null);
+    public void onBlockStarted(final long blockNumber) {
+        synchronized (this) {
+            final var writeLock = constructionLock.writeLock();
+            writeLock.lock();
+            try {
+                lastStartedBlock = blockNumber;
+                if (isMixedModeActive() && blockNumber >= mixedModeExpiresAtBlock) {
+                    clearMixedMode();
+                    final var snapshots = constructionSnapshots;
+                    constructionSnapshots = new ConstructionSnapshots(snapshots.active(), null);
+                }
+            } finally {
+                writeLock.unlock();
             }
-        } finally {
-            writeLock.unlock();
         }
+        final var tssConfig = configProvider.get().getConfigData(TssConfig.class);
+        final boolean disabledWhileHolding;
+        synchronized (holdLock) {
+            releasedUntilBlockStart = false;
+            if (pressureBlocksRemaining > 0) {
+                pressureBlocksRemaining--;
+            }
+            disabledWhileHolding = !heldAttempts.isEmpty() && modeOf(tssConfig) != ENABLED;
+        }
+        if (disabledWhileHolding) {
+            release(Release.DISABLED);
+        }
+        preferredSignerSets.onBlockStarted(
+                nanoClock.getAsLong(),
+                tssConfig.preferredSignerSetMissThreshold(),
+                tssConfig.preferredSignerSetRecoveryThreshold());
+    }
+
+    /**
+     * Releases every signature held for a preferred signer set, and holds none while the given reason applies.
+     *
+     * @param reason why held signatures must be released
+     */
+    public void releaseHeldSignatures(@NonNull final BlockHashSigner.HoldRelease reason) {
+        requireNonNull(reason);
+        release(
+                switch (reason) {
+                    case QUIESCENCE -> Release.QUIESCENCE;
+                    case PROOF_BACKLOG -> Release.PRESSURE;
+                    case FREEZE -> Release.FREEZE;
+                });
+    }
+
+    /**
+     * Releases every signature held for a preferred signer set, and stops attempts already open from starting a
+     * hold; depending on the reason, also stops later attempts from holding for a while, or for good.
+     * <p>
+     * Releasing can complete signature futures, so callers must not hold this context's monitor, its hold lock, or
+     * any signing attempt's lock.
+     *
+     * @param reason why held signatures must be released
+     */
+    void release(@NonNull final Release reason) {
+        requireNonNull(reason);
+        final List<Signing> held;
+        synchronized (holdLock) {
+            releaseEpoch++;
+            switch (reason) {
+                case FREEZE -> permanentRelease = reason;
+                case QUIESCENCE -> releasedUntilBlockStart = true;
+                case PRESSURE -> pressureBlocksRemaining = PRESSURE_RECOVERY_BLOCKS;
+                case HANDOFF, DISABLED -> {
+                    // Only attempts already open are affected
+                }
+            }
+            held = List.copyOf(heldAttempts);
+        }
+        if (!held.isEmpty()) {
+            log.debug("Releasing {} held hinTS signature(s) ({})", held.size(), reason);
+        }
+        held.forEach(Signing::releaseHold);
+    }
+
+    /**
+     * Returns the preferred signer set that new attempts under the active construction would capture, if any; for
+     * tests and diagnostics.
+     */
+    @Nullable
+    Set<Long> preferredNodeIds() {
+        final var active = constructionSnapshots.active();
+        return active == null ? null : preferredSignerSets.preferredNodeIds(active.constructionId());
     }
 
     /**
@@ -396,20 +682,20 @@ public class HintsContext {
      * This is only used when synchronously opening the local node's signing attempt at block close; incoming partial
      * signature transactions must instead name the construction id they were produced for.
      *
-     * @param blockHash     the block hash
-     * @param onCompletion a callback to run when the signing process completes
+     * @param blockHash the block hash
+     * @param onExpiry a callback given the expired signing process, so it can remove exactly that attempt
      * @return the signing process
      */
     public @NonNull Signing newSigningForActiveConstruction(
-            @NonNull final Bytes blockHash, @NonNull final Runnable onCompletion) {
+            @NonNull final Bytes blockHash, @NonNull final Consumer<Signing> onExpiry) {
         requireNonNull(blockHash);
-        requireNonNull(onCompletion);
+        requireNonNull(onExpiry);
         final var config = configProvider.get().getConfigData(TssConfig.class);
         final var snapshot = constructionSnapshots.active();
         if (snapshot == null || snapshot.requiresHistory() != HintsGenerationWeights.requiresHistory(config)) {
             throw new IllegalStateException("Signing context not ready for the current history-weight policy");
         }
-        return newSigningFrom(snapshot, blockHash, onCompletion, config);
+        return newSigningFrom(snapshot, blockHash, onExpiry, config);
     }
 
     /**
@@ -420,24 +706,24 @@ public class HintsContext {
      *
      * @param blockHash the block hash
      * @param constructionId the construction id to sign under
-     * @param onCompletion a callback to run when the signing process completes
+     * @param onExpiry a callback given the expired signing process, so it can remove exactly that attempt
      * @return the signing process, or null if the construction is no longer known
      */
     public @Nullable Signing newSigningForConstruction(
-            @NonNull final Bytes blockHash, final long constructionId, @NonNull final Runnable onCompletion) {
+            @NonNull final Bytes blockHash, final long constructionId, @NonNull final Consumer<Signing> onExpiry) {
         requireNonNull(blockHash);
-        requireNonNull(onCompletion);
+        requireNonNull(onExpiry);
         final var snapshot = acceptedSnapshot(constructionId);
         final var config = configProvider.get().getConfigData(TssConfig.class);
         return snapshot == null || snapshot.requiresHistory() != HintsGenerationWeights.requiresHistory(config)
                 ? null
-                : newSigningFrom(snapshot, blockHash, onCompletion, config);
+                : newSigningFrom(snapshot, blockHash, onExpiry, config);
     }
 
     private @NonNull Signing newSigningFrom(
             @NonNull final ConstructionSnapshot snapshot,
             @NonNull final Bytes blockHash,
-            @NonNull final Runnable onCompletion,
+            @NonNull final Consumer<Signing> onExpiry,
             @NonNull final TssConfig tssConfig) {
         final int divisor = Math.max(1, tssConfig.signingThresholdDivisor());
         final long threshold = snapshot.totalWeight() / divisor;
@@ -453,9 +739,73 @@ public class HintsContext {
                 snapshot.nodePartyIds(),
                 snapshot.nodeWeights(),
                 snapshot.verificationKey(),
-                onCompletion,
+                onExpiry,
                 tssConfig.validateBlockSignatures(),
-                selfNodeInfoSupplier.get().nodeId());
+                selfNodeInfoSupplier.get().nodeId(),
+                attemptPolicyFor(snapshot, threshold, tssConfig));
+    }
+
+    /**
+     * Captures the preferred signer set policy for a new attempt. Only attempts under the active construction prefer
+     * a signer set; attempts under a construction in its handoff window always sign ordinarily.
+     */
+    private @NonNull AttemptPolicy attemptPolicyFor(
+            @NonNull final ConstructionSnapshot snapshot, final long threshold, @NonNull final TssConfig tssConfig) {
+        final var mode = modeOf(tssConfig);
+        if (mode == DISABLED) {
+            return AttemptPolicy.ORDINARY;
+        }
+        final var active = constructionSnapshots.active();
+        final var preference = active != null && active.constructionId() == snapshot.constructionId()
+                ? preferredSignerSets.preferenceFor(snapshot.constructionId(), snapshot.nodeWeights(), threshold)
+                : null;
+        final long epoch;
+        synchronized (holdLock) {
+            epoch = releaseEpoch;
+        }
+        return new AttemptPolicy(mode, graceNanosOf(tssConfig), preference, epoch);
+    }
+
+    /**
+     * The effective preferred signer set mode; deterministic hinTS signatures never use wall-clock policy.
+     */
+    private static @NonNull PreferredSignerSetMode modeOf(@NonNull final TssConfig tssConfig) {
+        return tssConfig.useDeterministicHintsSignatures() ? DISABLED : tssConfig.preferredSignerSetMode();
+    }
+
+    private static long graceNanosOf(@NonNull final TssConfig tssConfig) {
+        final var grace = tssConfig.preferredSignerSetGracePeriod();
+        if (grace.isNegative()) {
+            return 0;
+        }
+        return (grace.compareTo(MAX_GRACE_PERIOD) > 0 ? MAX_GRACE_PERIOD : grace).toNanos();
+    }
+
+    /**
+     * Tries to reserve one of the bounded hold slots for the given attempt, if holds are allowed now.
+     */
+    private @NonNull HoldAttempt tryHold(@NonNull final Signing signing, final long epoch) {
+        final boolean enabled = modeOf(configProvider.get().getConfigData(TssConfig.class)) == ENABLED;
+        synchronized (holdLock) {
+            if (!enabled
+                    || epoch != releaseEpoch
+                    || permanentRelease != null
+                    || releasedUntilBlockStart
+                    || pressureBlocksRemaining > 0) {
+                return HoldAttempt.REFUSED;
+            }
+            if (heldAttempts.size() >= MAX_HELD_ATTEMPTS) {
+                return HoldAttempt.PRESSURE;
+            }
+            heldAttempts.add(signing);
+            return HoldAttempt.HELD;
+        }
+    }
+
+    private void endHold(@NonNull final Signing signing) {
+        synchronized (holdLock) {
+            heldAttempts.remove(signing);
+        }
     }
 
     private @NonNull ConstructionSnapshot snapshotOf(
@@ -549,8 +899,39 @@ public class HintsContext {
 
     /**
      * A signing process spawned from this context.
+     * <p>
+     * Partial signatures are deduplicated and weighed under a short lock. When their weight first exceeds the
+     * threshold, the attempt freezes an immutable copy of exactly the partial signatures that were weighed, or of
+     * exactly its preferred signer set if that is already complete, and aggregates it on the incorporating thread
+     * outside the lock. The attempt then publishes at most one result: a successful aggregate of exactly its
+     * preferred signer set as soon as one is ready, and otherwise its ordinary aggregate once any hold ends. Each
+     * aggregation, preferred or ordinary, must pass the same checks, including any configured verification.
+     * <p>
+     * The attempt ends exactly once, by publishing, failing, or being cancelled; it is also cancelled when it expires,
+     * which completes its future with a {@link java.util.concurrent.CancellationException}. A result that becomes
+     * ready after the attempt ended is discarded.
      */
     public non-sealed class Signing implements BlockHashSigning {
+        /**
+         * How an attempt ended.
+         */
+        private enum Terminal {
+            PUBLISHED,
+            FAILED,
+            CANCELLED
+        }
+
+        /**
+         * The result of one aggregation, where a null signature means the aggregation failed.
+         */
+        private record Outcome(@Nullable Bytes signature) {
+            private static final Outcome FAILED = new Outcome(null);
+
+            private boolean succeeded() {
+                return signature != null;
+            }
+        }
+
         private final long startNanos;
         private final long selfNodeId;
         private final long constructionId;
@@ -563,11 +944,13 @@ public class HintsContext {
         private final boolean validateSignature;
         private final Map<Long, Long> nodeWeights;
         private final Map<Long, Integer> partyIds;
+        private final AttemptPolicy policy;
         private final CompletableFuture<Bytes> future = new CompletableFuture<>();
-        private final ConcurrentMap<Integer, Bytes> signatures = new ConcurrentHashMap<>();
-        private final AtomicLong weightOfSignatures = new AtomicLong();
-        private final AtomicBoolean completed = new AtomicBoolean();
-        private final ScheduledFuture<?> timeoutFuture;
+        private final Future<?> timeoutFuture;
+        // The first arrival of each node's valid partial signature; recorded even after this attempt has aggregated,
+        // so the preferred signer set learns which nodes sign late, and not just which signed first
+        private final ConcurrentMap<Long, Long> arrivals = new ConcurrentHashMap<>();
+        private final AtomicBoolean local = new AtomicBoolean();
         // Timestamps for latency metrics relative to this node's own partial signature submission; because a slow node
         // can receive (even enough) peer partial signatures before it has produced the block and submitted its own,
         // these may be set in any order, and each metric is recorded exactly once, when both of its timestamps are set
@@ -577,7 +960,41 @@ public class HintsContext {
         private final AtomicBoolean firstPeerLatencyRecorded = new AtomicBoolean();
         private final AtomicBoolean signatureReadyLatencyRecorded = new AtomicBoolean();
 
-        public Signing(
+        // Everything below is guarded by this lock, which is never held during native work or while completing the
+        // future; it may be held while acquiring the context's hold lock, but not the other way around
+        private final Object lock = new Object();
+        private final Map<Integer, Bytes> signatures = new HashMap<>();
+        private long weightOfSignatures;
+        private long thresholdNanos = UNSET_NANOS;
+        // Whether sufficient weight arrived, freezing the ordinary aggregation's input
+        private boolean claimed;
+        // Whether a ready ordinary signature may be held for the preferred signer set
+        private boolean holding;
+        // Whether the hold's fixed deadline passed, or the hold was released early
+        private boolean holdEnded;
+        private boolean preferredStarted;
+        // Whether the ordinary aggregation's input is exactly the preferred signer set
+        private boolean ordinaryIsPreferred;
+
+        @Nullable
+        private Set<Long> ordinarySigners;
+
+        @Nullable
+        private Outcome ordinary;
+
+        @Nullable
+        private Outcome preferred;
+
+        @Nullable
+        private Terminal terminal;
+
+        @Nullable
+        private Set<Long> publishedSigners;
+
+        @Nullable
+        private Future<?> holdDeadline;
+
+        private Signing(
                 final long constructionId,
                 @NonNull final CRSState crsState,
                 @NonNull final Bytes blockHash,
@@ -587,38 +1004,25 @@ public class HintsContext {
                 @NonNull final Map<Long, Integer> partyIds,
                 @NonNull final Map<Long, Long> nodeWeights,
                 @NonNull final Bytes verificationKey,
-                @NonNull final Runnable onCompletion,
+                @NonNull final Consumer<Signing> onExpiry,
                 final boolean validateSignature,
-                final long selfNodeId) {
-            this.startNanos = System.nanoTime();
+                final long selfNodeId,
+                @NonNull final AttemptPolicy policy) {
+            this.startNanos = nanoClock.getAsLong();
             this.selfNodeId = selfNodeId;
             this.constructionId = constructionId;
             this.crsState = requireNonNull(crsState);
             this.thresholdWeight = thresholdWeight;
             this.validateSignature = validateSignature;
             this.verificationFraction = requireNonNull(verificationFraction);
-            requireNonNull(onCompletion);
+            requireNonNull(onExpiry);
             this.blockHash = requireNonNull(blockHash);
             this.aggregationKey = requireNonNull(aggregationKey);
             this.partyIds = requireNonNull(partyIds);
             this.nodeWeights = requireNonNull(nodeWeights);
             this.verificationKey = requireNonNull(verificationKey);
-            timeoutFuture = executor.schedule(
-                    () -> {
-                        if (!future.isDone()) {
-                            log.warn(
-                                    "Completing signing attempt on '{}' without obtaining a signature (had {} from parties {} for total weight {}/{} required)",
-                                    blockHash,
-                                    signatures.size(),
-                                    signatures.keySet(),
-                                    weightOfSignatures.get(),
-                                    thresholdWeight);
-                            signingMetrics.recordAttemptCompletedWithoutSignature();
-                        }
-                        onCompletion.run();
-                    },
-                    SIGNING_ATTEMPT_TIMEOUT.getSeconds(),
-                    SECONDS);
+            this.policy = requireNonNull(policy);
+            timeoutFuture = scheduler.schedule(() -> expire(onExpiry), SIGNING_ATTEMPT_TIMEOUT.toNanos());
         }
 
         /**
@@ -671,15 +1075,32 @@ public class HintsContext {
         }
 
         /**
-         * Whether this signing attempt can still use a partial signature from the given node; that is, the attempt
-         * is not complete, the node is a party to its scheme, and no signature from the node has been incorporated.
+         * Whether this signing attempt can still use a partial signature from the given node; that is, the node is a
+         * party to its scheme, no signature from the node has been incorporated, and the attempt either still needs
+         * weight, or is holding its ordinary signature for a preferred signer set that includes the node.
          *
          * @param nodeId the node ID
          * @return true if a valid partial signature from the node would still be incorporated
          */
         public boolean needsSignatureFrom(final long nodeId) {
             final var partyId = partyIds.get(nodeId);
-            return partyId != null && !completed.get() && !signatures.containsKey(partyId);
+            if (partyId == null) {
+                return false;
+            }
+            synchronized (lock) {
+                if (terminal != null || signatures.containsKey(partyId)) {
+                    return false;
+                }
+                if (!claimed) {
+                    return true;
+                }
+                final var preference = policy.preference();
+                return holding
+                        && !holdEnded
+                        && !preferredStarted
+                        && preference != null
+                        && preference.nodeIds().contains(nodeId);
+            }
         }
 
         /**
@@ -687,9 +1108,30 @@ public class HintsContext {
          * first call has any effect.
          */
         public void markLocalSubmission() {
-            if (localSubmissionNanos.compareAndSet(UNSET_NANOS, System.nanoTime())) {
+            if (localSubmissionNanos.compareAndSet(UNSET_NANOS, nanoClock.getAsLong())) {
                 maybeRecordFirstPeerLatency();
                 maybeRecordSignatureReadyLatency();
+            }
+        }
+
+        /**
+         * Marks this attempt as signing one of this node's own blocks, so that, once settled, it can teach the
+         * preferred signer set. Partial signatures for other messages never teach it. Only the first call has any
+         * effect.
+         */
+        public void markLocalBlock() {
+            if (policy.learns() && local.compareAndSet(false, true)) {
+                preferredSignerSets.registerLocal(new PreferredSignerSets.LocalAttempt() {
+                    @Override
+                    public @Nullable PreferredSignerSets.Settlement settle(final long nowNanos) {
+                        return settlement(nowNanos);
+                    }
+
+                    @Override
+                    public boolean isAbandoned() {
+                        return abandoned();
+                    }
+                });
             }
         }
 
@@ -699,15 +1141,23 @@ public class HintsContext {
         @Override
         public void cancel() {
             timeoutFuture.cancel(false);
-            if (completed.compareAndSet(false, true)) {
+            final boolean cancelled;
+            final Runnable followUp;
+            synchronized (lock) {
+                cancelled = terminal == null;
+                followUp = cancelled ? cancelLocked() : NO_FOLLOW_UP;
+            }
+            if (cancelled) {
                 future.cancel(false);
+                followUp.run();
             }
         }
 
         /**
          * Incorporates a node's pre-validated partial signature into the aggregation. If including this node's
-         * weight passes the required threshold, completes the future returned from {@link #future()} with the
-         * aggregated signature.
+         * weight passes the required threshold, aggregates the partial signatures received so far, or exactly the
+         * preferred signer set if it is complete; the future returned from {@link #future()} completes with the
+         * aggregated signature once any hold for the preferred signer set ends.
          *
          * @param crs the final CRS used by the network
          * @param nodeId the node ID
@@ -717,27 +1167,335 @@ public class HintsContext {
         public void incorporateValid(@NonNull final Bytes crs, final long nodeId, @NonNull final Bytes signature) {
             requireNonNull(crs);
             requireNonNull(signature);
-            if (completed.get() || !crsState.crs().equals(crs) || !acceptsConstruction(constructionId)) {
+            if (!crsState.crs().equals(crs)) {
                 return;
             }
             final var partyId = partyIds.get(nodeId);
             if (partyId == null) {
                 return;
             }
-            if (signatures.put(partyId, signature) != null) {
-                // Each valid signature should only accumulate weight once, so abort on duplicates
+            final long nowNanos = nanoClock.getAsLong();
+            if (policy.learns()) {
+                arrivals.putIfAbsent(nodeId, nowNanos);
+            }
+            if (!acceptsConstruction(constructionId)) {
                 return;
             }
-            if (nodeId != selfNodeId && firstPeerSignatureNanos.compareAndSet(UNSET_NANOS, System.nanoTime())) {
+            final boolean firstPeer;
+            Runnable followUp = NO_FOLLOW_UP;
+            synchronized (lock) {
+                if (terminal != null || (claimed && !holding)) {
+                    return;
+                }
+                if (signatures.putIfAbsent(partyId, signature) != null) {
+                    // Each valid signature should only accumulate weight once, so abort on duplicates
+                    return;
+                }
+                firstPeer = nodeId != selfNodeId && firstPeerSignatureNanos.compareAndSet(UNSET_NANOS, nowNanos);
+                if (!claimed) {
+                    weightOfSignatures += nodeWeights.getOrDefault(nodeId, 0L);
+                    // For block hash signing, always require strictly greater than threshold
+                    if (weightOfSignatures > thresholdWeight) {
+                        followUp = claimLocked(nowNanos);
+                    }
+                } else if (!holdEnded && !preferredStarted && preferenceCompleteLocked()) {
+                    preferredStarted = true;
+                    final var input = preferredInputLocked();
+                    followUp = () -> startPreferred(input);
+                }
+            }
+            if (firstPeer) {
                 maybeRecordFirstPeerLatency();
             }
-            final var weight = nodeWeights.getOrDefault(nodeId, 0L);
-            final var totalWeight = weightOfSignatures.addAndGet(weight);
-            // For block hash signing, always require strictly greater than threshold
-            final boolean reachedThreshold = totalWeight > thresholdWeight;
-            if (reachedThreshold && completed.compareAndSet(false, true)) {
+            followUp.run();
+        }
+
+        /**
+         * Returns what this attempt shows about its signers once its grace deadline has passed, measured from when
+         * sufficient weight first arrived; or null if it has not yet passed.
+         */
+        private @Nullable PreferredSignerSets.Settlement settlement(final long nowNanos) {
+            synchronized (lock) {
+                if (thresholdNanos == UNSET_NANOS) {
+                    return null;
+                }
+                final long thresholdAt = thresholdNanos;
+                final long deadline = thresholdAt + policy.graceNanos();
+                if (nowNanos - deadline < 0) {
+                    return null;
+                }
+                final Set<Long> timely = new HashSet<>();
+                final Set<Long> atThreshold = new HashSet<>();
+                arrivals.forEach((nodeId, arrivedAt) -> {
+                    if (arrivedAt - deadline <= 0) {
+                        timely.add(nodeId);
+                    }
+                    if (arrivedAt - thresholdAt <= 0) {
+                        atThreshold.add(nodeId);
+                    }
+                });
+                return new PreferredSignerSets.Settlement(
+                        constructionId,
+                        nodeWeights,
+                        thresholdWeight,
+                        policy.preference(),
+                        timely,
+                        atThreshold,
+                        publishedSigners);
+            }
+        }
+
+        /**
+         * Whether this attempt ended without ever reaching sufficient weight.
+         */
+        private boolean abandoned() {
+            synchronized (lock) {
+                return terminal != null && thresholdNanos == UNSET_NANOS;
+            }
+        }
+
+        /**
+         * Ends any hold early; a ready ordinary signature is published at once, and otherwise the first successful
+         * result is published as soon as it is ready.
+         */
+        void releaseHold() {
+            final Runnable followUp;
+            synchronized (lock) {
+                if (terminal != null || !holding || holdEnded) {
+                    return;
+                }
+                holdEnded = true;
+                followUp = decideLocked();
+            }
+            followUp.run();
+        }
+
+        /**
+         * Claims this attempt's signature now that sufficient weight has arrived, freezing the ordinary aggregation's
+         * input and, if the preferred signer set is not yet complete, trying to start a hold with a fixed deadline.
+         */
+        private @NonNull Runnable claimLocked(final long nowNanos) {
+            claimed = true;
+            thresholdNanos = nowNanos;
+            if (policy.prefers() && preferenceCompleteLocked()) {
+                // The preferred set is already complete, so its aggregate is the only one needed
+                ordinaryIsPreferred = true;
+                ordinarySigners = requireNonNull(policy.preference()).nodeIds();
+                final var input = preferredInputLocked();
+                return () -> runOrdinary(input);
+            }
+            final var input = Map.copyOf(signatures);
+            ordinarySigners = signersOf(input.keySet());
+            boolean pressure = false;
+            if (policy.mayHold()) {
+                switch (tryHold(this, policy.releaseEpoch())) {
+                    case HELD -> {
+                        try {
+                            holdDeadline = scheduler.schedule(this::onHoldDeadline, policy.graceNanos());
+                            holding = true;
+                        } catch (RejectedExecutionException e) {
+                            endHold(this);
+                            pressure = true;
+                        }
+                    }
+                    case PRESSURE -> pressure = true;
+                    case REFUSED -> {
+                        // A lifecycle release, runtime disablement, or recent pressure; nothing to add
+                    }
+                }
+                if (!holding) {
+                    signingMetrics.recordHoldBypass();
+                }
+            }
+            final boolean underPressure = pressure;
+            return () -> {
+                if (underPressure) {
+                    release(Release.PRESSURE);
+                }
+                runOrdinary(input);
+            };
+        }
+
+        private void onHoldDeadline() {
+            final Runnable followUp;
+            synchronized (lock) {
+                // The deadline has passed, so there is nothing left to cancel
+                holdDeadline = null;
+                if (terminal != null || !holding || holdEnded) {
+                    return;
+                }
+                holdEnded = true;
+                followUp = decideLocked();
+            }
+            followUp.run();
+        }
+
+        private void runOrdinary(@NonNull final Map<Integer, Bytes> input) {
+            final var outcome = aggregate(input);
+            final Runnable followUp;
+            synchronized (lock) {
+                ordinary = outcome;
+                followUp = terminal == null ? decideLocked() : discarded(outcome);
+            }
+            followUp.run();
+        }
+
+        private void startPreferred(@NonNull final Map<Integer, Bytes> input) {
+            try {
+                preferredAggregator.execute(() -> runPreferred(input));
+                signingMetrics.recordPreferredAggregation();
+            } catch (RejectedExecutionException e) {
+                final Runnable followUp;
+                synchronized (lock) {
+                    preferred = Outcome.FAILED;
+                    followUp = decideLocked();
+                }
+                followUp.run();
+                release(Release.PRESSURE);
+            }
+        }
+
+        private void runPreferred(@NonNull final Map<Integer, Bytes> input) {
+            final var outcome = aggregate(input);
+            if (!outcome.succeeded()) {
+                log.warn("Could not aggregate the preferred hinTS signer set for '{}'", blockHash);
+            }
+            final Runnable followUp;
+            synchronized (lock) {
+                preferred = outcome;
+                followUp = terminal == null ? decideLocked() : discarded(outcome);
+            }
+            followUp.run();
+        }
+
+        /**
+         * Decides whether this attempt can end now, given its results so far and whether it is still holding.
+         * <ul>
+         *     <li>A successful preferred aggregate is published as soon as it is ready.</li>
+         *     <li>A successful ordinary aggregate is published once no hold is in effect; a failed preferred
+         *     aggregation ends the hold, since there is nothing left to wait for.</li>
+         *     <li>A failed ordinary aggregation fails the attempt, unless a preferred aggregation is still running
+         *     and the hold has not ended; so the failure is reported no later than the hold's deadline.</li>
+         * </ul>
+         *
+         * @return what to do once the lock is released
+         */
+        private @NonNull Runnable decideLocked() {
+            if (terminal != null) {
+                return NO_FOLLOW_UP;
+            }
+            if (preferred != null && preferred.succeeded()) {
+                return publishLocked(
+                        requireNonNull(preferred.signature()),
+                        requireNonNull(policy.preference()).nodeIds(),
+                        true);
+            }
+            if (ordinary == null) {
+                return NO_FOLLOW_UP;
+            }
+            if (ordinary.succeeded()) {
+                if (!holding || holdEnded || preferred != null) {
+                    return publishLocked(
+                            requireNonNull(ordinary.signature()), requireNonNull(ordinarySigners), ordinaryIsPreferred);
+                }
+            } else if (holdEnded || !preferredStarted || preferred != null) {
+                return failLocked();
+            }
+            return NO_FOLLOW_UP;
+        }
+
+        private @NonNull Runnable publishLocked(
+                @NonNull final Bytes signature, @NonNull final Set<Long> signers, final boolean preferredSet) {
+            terminal = Terminal.PUBLISHED;
+            publishedSigners = signers;
+            final boolean held = holding;
+            final long claimedAt = thresholdNanos;
+            final boolean discardedOrdinary =
+                    preferredSet && !ordinaryIsPreferred && ordinary != null && ordinary.succeeded();
+            endHoldLocked();
+            return () -> {
+                final long nowNanos = nanoClock.getAsLong();
+                future.complete(signature);
+                signingMetrics.recordSignatureProduced(NANOSECONDS.toMillis(nowNanos - startNanos));
+                if (policy.prefers()) {
+                    signingMetrics.recordPreferredSetPublication(
+                            preferredSet, held ? Math.max(0, nowNanos - claimedAt) : 0);
+                }
+                if (discardedOrdinary) {
+                    signingMetrics.recordDiscardedAggregation();
+                }
+                signatureReadyNanos.set(nowNanos);
+                maybeRecordSignatureReadyLatency();
+            };
+        }
+
+        private @NonNull Runnable failLocked() {
+            terminal = Terminal.FAILED;
+            endHoldLocked();
+            return () -> future.completeExceptionally(new IllegalStateException(INVALID_AGGREGATE_SIGNATURE_MESSAGE));
+        }
+
+        /**
+         * Ends this attempt without a result; an ordinary signature it was holding is never published.
+         */
+        private @NonNull Runnable cancelLocked() {
+            terminal = Terminal.CANCELLED;
+            endHoldLocked();
+            return ordinary == null ? NO_FOLLOW_UP : discarded(ordinary);
+        }
+
+        private @NonNull Runnable discarded(@NonNull final Outcome outcome) {
+            return outcome.succeeded() ? signingMetrics::recordDiscardedAggregation : NO_FOLLOW_UP;
+        }
+
+        private void endHoldLocked() {
+            if (holdDeadline != null) {
+                holdDeadline.cancel(false);
+                holdDeadline = null;
+            }
+            if (holding) {
+                holding = false;
+                holdEnded = true;
+                endHold(this);
+            }
+        }
+
+        private void expire(@NonNull final Consumer<Signing> onExpiry) {
+            final boolean expired;
+            final int numSignatures;
+            final Set<Integer> parties;
+            final long weight;
+            final Runnable followUp;
+            synchronized (lock) {
+                expired = terminal == null;
+                numSignatures = signatures.size();
+                parties = Set.copyOf(signatures.keySet());
+                weight = weightOfSignatures;
+                followUp = expired ? cancelLocked() : NO_FOLLOW_UP;
+            }
+            if (expired) {
+                log.warn(
+                        "Completing signing attempt on '{}' without obtaining a signature (had {} from parties {} for total weight {}/{} required)",
+                        blockHash,
+                        numSignatures,
+                        parties,
+                        weight,
+                        thresholdWeight);
+                signingMetrics.recordAttemptCompletedWithoutSignature();
+                future.cancel(false);
+                followUp.run();
+            }
+            onExpiry.accept(this);
+        }
+
+        /**
+         * Aggregates the given partial signatures, and verifies the result if so configured; never throws, so a
+         * claimed aggregation always leads to an outcome.
+         */
+        private @NonNull Outcome aggregate(@NonNull final Map<Integer, Bytes> input) {
+            try {
                 final var aggregatedSignature =
-                        aggregateSignatures(constructionId, crs, aggregationKey, verificationKey, signatures);
+                        aggregateSignatures(constructionId, crsState.crs(), aggregationKey, verificationKey, input);
                 final boolean valid = aggregatedSignature != null
                         && (!validateSignature
                                 || library.verifyAggregate(
@@ -746,16 +1504,44 @@ public class HintsContext {
                                         verificationKey,
                                         verificationFraction.numerator(),
                                         verificationFraction.denominator()));
-                if (valid) {
-                    final long nowNanos = System.nanoTime();
-                    future.complete(aggregatedSignature);
-                    signingMetrics.recordSignatureProduced(NANOSECONDS.toMillis(nowNanos - startNanos));
-                    signatureReadyNanos.set(nowNanos);
-                    maybeRecordSignatureReadyLatency();
-                } else {
-                    future.completeExceptionally(new IllegalStateException(INVALID_AGGREGATE_SIGNATURE_MESSAGE));
+                return valid ? new Outcome(aggregatedSignature) : Outcome.FAILED;
+            } catch (RuntimeException e) {
+                log.warn("Failed to aggregate hinTS partial signatures on '{}'", blockHash, e);
+                return Outcome.FAILED;
+            }
+        }
+
+        private boolean preferenceCompleteLocked() {
+            final var preference = policy.preference();
+            if (preference == null) {
+                return false;
+            }
+            for (final var nodeId : preference.nodeIds()) {
+                final var partyId = partyIds.get(nodeId);
+                if (partyId == null || !signatures.containsKey(partyId)) {
+                    return false;
                 }
             }
+            return true;
+        }
+
+        private @NonNull Map<Integer, Bytes> preferredInputLocked() {
+            final Map<Integer, Bytes> input = new HashMap<>();
+            for (final var nodeId : requireNonNull(policy.preference()).nodeIds()) {
+                final var partyId = requireNonNull(partyIds.get(nodeId));
+                input.put(partyId, requireNonNull(signatures.get(partyId)));
+            }
+            return Map.copyOf(input);
+        }
+
+        private @NonNull Set<Long> signersOf(@NonNull final Set<Integer> partiesSigned) {
+            final Set<Long> signers = new HashSet<>();
+            partyIds.forEach((nodeId, partyId) -> {
+                if (partiesSigned.contains(partyId)) {
+                    signers.add(nodeId);
+                }
+            });
+            return Set.copyOf(signers);
         }
 
         /**

@@ -47,6 +47,16 @@ public class HintsSigningMetrics {
     private final RunningAverageMetric thresholdLeadMicrosAvg;
     private final Counter thresholdBeforeSubmit;
     private final Counter peerSignatureBeforeSubmit;
+    private final Counter preferredSetSignatures;
+    private final Counter fallbackSignatures;
+    private final RunningAverageMetric preferredSetHoldMicrosAvg;
+    private final Counter preferredSetAggregations;
+    private final Counter discardedAggregations;
+    private final Counter holdBypasses;
+    private final Counter preferenceChanges;
+    private final Counter preferredSetAtThreshold;
+    private final Counter preferredSetWithinGrace;
+    private final Counter preferredSetMissed;
 
     @Nullable
     private final LatencyGauges submitToProofReadyLatency;
@@ -108,6 +118,36 @@ public class HintsSigningMetrics {
         peerSignatureBeforeSubmit = metrics.getOrCreate(new Counter.Config(CATEGORY, "hintsPeerSigBeforeSubmit")
                 .withDescription("Number of blocks for which another node's hinTS partial signature arrived before "
                         + "this node submitted its own"));
+        preferredSetSignatures = metrics.getOrCreate(new Counter.Config(CATEGORY, "hintsPrefSetSigs")
+                .withDescription("Number of hinTS signatures published from exactly the preferred signer set"));
+        fallbackSignatures = metrics.getOrCreate(new Counter.Config(CATEGORY, "hintsPrefSetFallbackSigs")
+                .withDescription("Number of hinTS signatures published from another sufficient signer set although "
+                        + "the signing attempt had a preferred signer set"));
+        preferredSetHoldMicrosAvg = metrics.getOrCreate(new RunningAverageMetric.Config(
+                        CATEGORY, "hintsPrefSetHoldUsAvg")
+                .withDescription("Average time (µs) from sufficient signing weight to publication for hinTS signing "
+                        + "attempts that held their ordinary signature for the preferred signer set")
+                .withUnit(MICROS_UNIT)
+                .withFormat(MICROS_FORMAT));
+        preferredSetAggregations = metrics.getOrCreate(new Counter.Config(CATEGORY, "hintsPrefSetAggregations")
+                .withDescription("Number of extra hinTS aggregations of exactly the preferred signer set"));
+        discardedAggregations = metrics.getOrCreate(new Counter.Config(CATEGORY, "hintsDiscardedAggregations")
+                .withDescription("Number of successful hinTS aggregations that were never published"));
+        holdBypasses = metrics.getOrCreate(new Counter.Config(CATEGORY, "hintsPrefSetHoldBypasses")
+                .withDescription("Number of hinTS signing attempts that published their ordinary signature at once, "
+                        + "instead of holding it for the preferred signer set, because of a lifecycle event, "
+                        + "configuration, or resource pressure"));
+        preferenceChanges = metrics.getOrCreate(new Counter.Config(CATEGORY, "hintsPrefSetChanges")
+                .withDescription("Number of changes to the learned preferred hinTS signer set"));
+        preferredSetAtThreshold = metrics.getOrCreate(new Counter.Config(CATEGORY, "hintsPrefSetAtThreshold")
+                .withDescription("Number of this node's blocks whose preferred hinTS signer set had fully signed by "
+                        + "the time sufficient signing weight first arrived"));
+        preferredSetWithinGrace = metrics.getOrCreate(new Counter.Config(CATEGORY, "hintsPrefSetInGrace")
+                .withDescription("Number of this node's blocks whose preferred hinTS signer set fully signed within "
+                        + "the grace period after sufficient signing weight first arrived, but not before"));
+        preferredSetMissed = metrics.getOrCreate(new Counter.Config(CATEGORY, "hintsPrefSetMissed")
+                .withDescription("Number of this node's blocks whose preferred hinTS signer set did not fully sign "
+                        + "within the grace period after sufficient signing weight first arrived"));
         submitToProofReadyLatency = registerSubmitToProofReadyLatency(metrics, platformConfig, time);
     }
 
@@ -194,5 +234,63 @@ public class HintsSigningMetrics {
     public void recordPeerSignatureBeforeSubmit(final long leadNanos) {
         peerSignatureBeforeSubmit.increment();
         peerLeadMicrosAvg.update(Math.max(0L, leadNanos) / NANOS_PER_MICRO);
+    }
+
+    /**
+     * Records the publication of a signature by an attempt that had a preferred signer set.
+     *
+     * @param preferredSet whether the published signature is the aggregate of exactly the preferred signer set
+     * @param heldNanos if the attempt held its ordinary signature, the time from sufficient weight to publication
+     */
+    void recordPreferredSetPublication(final boolean preferredSet, final long heldNanos) {
+        if (preferredSet) {
+            preferredSetSignatures.increment();
+        } else {
+            fallbackSignatures.increment();
+        }
+        if (heldNanos > 0) {
+            preferredSetHoldMicrosAvg.update(heldNanos / NANOS_PER_MICRO);
+        }
+    }
+
+    /**
+     * Records the start of an extra aggregation of exactly a preferred signer set.
+     */
+    void recordPreferredAggregation() {
+        preferredSetAggregations.increment();
+    }
+
+    /**
+     * Records a successful aggregation whose result was never published.
+     */
+    void recordDiscardedAggregation() {
+        discardedAggregations.increment();
+    }
+
+    /**
+     * Records an attempt that published its ordinary signature at once, although it could have held it.
+     */
+    void recordHoldBypass() {
+        holdBypasses.increment();
+    }
+
+    /**
+     * Records a change to the learned preferred signer set.
+     */
+    void recordPreferenceChange() {
+        preferenceChanges.increment();
+    }
+
+    /**
+     * Records how a captured preferred signer set fared for one of this node's blocks.
+     *
+     * @param availability how the preferred signer set fared
+     */
+    void recordPreferredSetAvailability(@NonNull final PreferredSignerSets.Availability availability) {
+        switch (requireNonNull(availability)) {
+            case AT_THRESHOLD -> preferredSetAtThreshold.increment();
+            case WITHIN_GRACE -> preferredSetWithinGrace.increment();
+            case MISSED -> preferredSetMissed.increment();
+        }
     }
 }

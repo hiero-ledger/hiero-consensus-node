@@ -51,6 +51,7 @@ import com.hedera.node.app.blocks.InitialStateHash;
 import com.hedera.node.app.blocks.impl.streaming.FileBlockItemWriter.OnDiskPendingBlock;
 import com.hedera.node.app.blocks.impl.streaming.obs.BlockStreamingObs;
 import com.hedera.node.app.hapi.utils.CommonUtils;
+import com.hedera.node.app.hints.HintsLibrary;
 import com.hedera.node.app.hints.impl.HintsContext;
 import com.hedera.node.app.history.impl.HintsKeyWitnessVerifier;
 import com.hedera.node.app.info.DiskStartupNetworks;
@@ -131,6 +132,10 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
     private static final Logger log = LogManager.getLogger(BlockStreamManagerImpl.class);
 
     private static final long NO_BLOCK_SIGNING_REQUESTED = -1L;
+    /**
+     * With this many blocks awaiting proof, the signer must stop holding back available signatures.
+     */
+    private static final int PENDING_PROOFS_TO_RELEASE_HELD_SIGNATURES = 3;
 
     private final int roundsPerBlock;
     private final Duration blockPeriod;
@@ -306,6 +311,20 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
      * The counter for the number of blocks closed with indirect proofs.
      */
     private final Counter indirectProofCounter;
+    /**
+     * Counts proofs written with a hinTS signature from the same signer set as the previously written proof, which a
+     * verifier can check without authenticating another aggregate public key.
+     */
+    private final Counter signerSetReusedCounter;
+    /**
+     * Counts proofs written with a hinTS signature from a different signer set than the previously written proof.
+     */
+    private final Counter signerSetChangedCounter;
+    /**
+     * The verification key and signer set identity of the last proof written with a hinTS signature, if any.
+     */
+    @Nullable
+    private Bytes lastProofSignerSet;
 
     private final BlockStreamingObs streamingObs;
 
@@ -368,6 +387,12 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
         indirectProofCounter = requireNonNull(metrics)
                 .getOrCreate(new Counter.Config("block", "numIndirectProofs")
                         .withDescription("Number of blocks closed with indirect proofs"));
+        signerSetReusedCounter = metrics.getOrCreate(new Counter.Config("block", "numProofsReusingSignerSet")
+                .withDescription("Number of block proofs whose hinTS signature has the same signer set, and so the "
+                        + "same aggregate public key, as the previously written proof"));
+        signerSetChangedCounter = metrics.getOrCreate(new Counter.Config("block", "numProofsChangingSignerSet")
+                .withDescription("Number of block proofs whose hinTS signature has a different signer set than the "
+                        + "previously written proof"));
         blockSizeCircuitBreakerTripsCounter = metrics.getOrCreate(new Counter.Config(
                         "block", "numBlockSizeCircuitBreakerTrips")
                 .withDescription("Number of preview blocks whose savepoint output was suppressed by the size limit"));
@@ -1078,6 +1103,14 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
             final var signedBlockNumber = blockNumber;
             final var attempt = blockHashSigner.sign(finalBlockRootHash, SUCCINCT_SIGNATURE);
             trackLatestBlockSigningFuture(signedBlockNumber, attempt.submissionFuture());
+            // Neither quiescence nor a growing proof backlog should wait on a signature held for a preferred signer
+            // set; once only block signatures keep this node from quiescing, release any that are held
+            if (quiescenceEnabled && quiescenceController.quiescesOnceFinalizedBlocksAreSigned()) {
+                blockHashSigner.releaseHeldSignatures(BlockHashSigner.HoldRelease.QUIESCENCE);
+            }
+            if (pendingBlockProofCount.get() >= PENDING_PROOFS_TO_RELEASE_HELD_SIGNATURES) {
+                blockHashSigner.releaseHeldSignatures(BlockHashSigner.HoldRelease.PROOF_BACKLOG);
+            }
             attempt.signatureFuture()
                     .thenAcceptAsync(signature -> {
                         if (signature == null || Objects.equals(signature, Bytes.EMPTY)) {
@@ -1466,6 +1499,8 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
         } else {
             effectiveSignature = blockSignature;
         }
+        // Every proof written below carries this signature, so a verifier sees its signer set once per proof
+        final var proofSignerSet = verificationKey == null ? null : signerSetOf(verificationKey, blockSignature);
         // Write proofs for all pending blocks up to and including the signed block number
         final var latestSignedBlockProof = TssSignedBlockProof.newBuilder()
                 .blockSignature(effectiveSignature)
@@ -1522,6 +1557,7 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
             streamingObs.onBlockProofCreate(currentPendingBlock.number());
             currentPendingBlock.writer().writePbjItemAndBytes(proofItem, BlockItem.PROTOBUF.toBytes(proofItem));
             currentPendingBlock.writer().closeCompleteBlock();
+            countProofSignerSet(proofSignerSet);
             // Only report signatures to the quiescence controller if they were created in-memory first
             if (quiescenceEnabled && currentPendingBlock.contentsPath() == null) {
                 quiescenceController.blockFullySigned(currentPendingBlock.number());
@@ -2139,6 +2175,33 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
                 pendingBlockProofsFutureRequested = true;
             }
             return pendingBlockProofsFuture;
+        }
+    }
+
+    /**
+     * Returns the verification key followed by the bytes identifying a hinTS signature's signer set, or null if the
+     * signature has no such bytes.
+     */
+    private static @Nullable Bytes signerSetOf(@NonNull final Bytes verificationKey, @NonNull final Bytes signature) {
+        final var identity = HintsLibrary.signerSetIdentity(signature);
+        return identity == null ? null : verificationKey.append(identity);
+    }
+
+    /**
+     * Counts whether a written proof's signer set is the same as the previously written proof's. Must be called
+     * while holding this object's lock, as from {@link #finishProofWithSignature}.
+     */
+    private void countProofSignerSet(@Nullable final Bytes signerSet) {
+        if (signerSet == null) {
+            return;
+        }
+        if (signerSet.equals(lastProofSignerSet)) {
+            signerSetReusedCounter.increment();
+        } else {
+            if (lastProofSignerSet != null) {
+                signerSetChangedCounter.increment();
+            }
+            lastProofSignerSet = signerSet;
         }
     }
 
