@@ -6,7 +6,6 @@ import static org.hiero.otter.fixtures.OtterAssertions.assertThat;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.util.List;
-import org.hiero.consensus.hashgraph.config.ConsensusConfig_;
 import org.hiero.consensus.main.model.ConsensusLayerConfig_;
 import org.hiero.otter.fixtures.FalconTest;
 import org.hiero.otter.fixtures.Network;
