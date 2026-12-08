@@ -116,9 +116,6 @@ public class DispatchValidator {
         if (creatorError != null) {
             return newCreatorError(dispatch.creatorInfo().accountId(), creatorError);
         }
-        if (dispatch.txnCategory() == USER && isContract(dispatch.readableStoreFactory(), dispatch.payerId())) {
-            return newCreatorError(dispatch.creatorInfo().accountId(), PAYER_ACCOUNT_NOT_FOUND);
-        }
         final var payer = getPayerAccount(dispatch.readableStoreFactory(), dispatch.payerId(), dispatch.txnCategory());
         final var category = dispatch.txnCategory();
         // Check payer signature for all batch inner transactions, scheduled, and user transactions
@@ -221,9 +218,9 @@ public class DispatchValidator {
      * <p>
      * Each inner is checked on its own against the state the batch starts from, exactly as ingest checks it: the
      * pre-handle result (recomputed at handle time, so it reflects that state), the timebox, that the payer exists
-     * and is neither deleted nor a contract, the payer signature, a duplicate submitted by the same node, and the
-     * payer's solvency for that inner's fees, including that its offered fee covers them. The fees are computed the
-     * way the inner's own dispatch computes them, so the two agree.
+     * and is not deleted, the payer signature, a duplicate submitted by the same node, and the payer's solvency for
+     * that inner's fees, including that its offered fee covers them. The fees are computed the way the inner's own
+     * dispatch computes them, so the two agree.
      *
      * @param dispatch the dispatch
      * @return the status of the first inner that fails an ingest-level check, or null if none does
@@ -261,8 +258,6 @@ public class DispatchValidator {
                 return PAYER_ACCOUNT_NOT_FOUND;
             } else if (payer.deleted()) {
                 return PAYER_ACCOUNT_DELETED;
-            } else if (payer.smartContract()) {
-                return PAYER_ACCOUNT_NOT_FOUND;
             }
             // A hollow inner payer's alias signature is checked when the inner itself is dispatched
             if (!isHollow(payer)) {
@@ -374,13 +369,6 @@ public class DispatchValidator {
                 yield account;
             }
         };
-    }
-
-    private static boolean isContract(
-            @NonNull final ReadableStoreFactory storeFactory, @NonNull final AccountID accountId) {
-        final var account =
-                storeFactory.readableStore(ReadableAccountStore.class).getAccountById(accountId);
-        return account != null && account.smartContract();
     }
 
     /**

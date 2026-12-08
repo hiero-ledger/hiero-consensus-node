@@ -568,16 +568,12 @@ class DispatchValidatorTest {
     }
 
     @Test
-    void contractUserPayerIsCreatorError() {
-        givenCreatorInfo();
+    void contractUserPayerIsFailInvalid() {
         givenUserDispatch();
         given(dispatch.preHandleResult()).willReturn(SUCCESSFUL_PREHANDLE);
         givenPayer(payer -> payer.tinybarBalance(1L).smartContract(true));
         given(dispatch.txnInfo()).willReturn(TXN_INFO);
-
-        final var report = subject.validateFeeChargingScenario(dispatch);
-
-        assertEquals(newCreatorError(CREATOR_ACCOUNT_ID, PAYER_ACCOUNT_NOT_FOUND), report);
+        assertThrows(IllegalStateException.class, () -> subject.validateFeeChargingScenario(dispatch));
     }
 
     @Test
@@ -643,16 +639,6 @@ class DispatchValidatorTest {
         final var report = subject.validateFeeChargingScenario(dispatch);
 
         assertEquals(newCreatorError(CREATOR_ACCOUNT_ID, PAYER_ACCOUNT_DELETED), report);
-    }
-
-    @Test
-    void batchInnerWithContractPayerIsCreatorError() {
-        givenBatchDispatch(innerPreHandle(SO_FAR_SO_GOOD, OK, GOOD_INNER_SIG));
-        givenInnerPayer(payer -> payer.smartContract(true));
-
-        final var report = subject.validateFeeChargingScenario(dispatch);
-
-        assertEquals(newCreatorError(CREATOR_ACCOUNT_ID, PAYER_ACCOUNT_NOT_FOUND), report);
     }
 
     @Test
