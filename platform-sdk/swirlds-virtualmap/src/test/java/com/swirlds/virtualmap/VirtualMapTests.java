@@ -1802,7 +1802,7 @@ class VirtualMapTests extends VirtualTestBase {
         final Configuration config = ConfigurationBuilder.create()
                 .autoDiscoverExtensions()
                 .withValue("virtualMap.copyFlushCandidateThreshold", "64000")
-                // Enable flushes, if garbage is less than 55%
+                // Enable flushes, if garbage is less than 5%
                 .withValue("virtualMap.percentFlushGarbageThreshold", "5")
                 .build();
         final VirtualMap map0 = createMap(config);
@@ -1863,16 +1863,15 @@ class VirtualMapTests extends VirtualTestBase {
     }
 
     // This test case is quite similar to garbageAboveThresholdResultsInGC() above, except
-    // the garbage threshold is set to 7% instead of 5%. It should trigger a GC + merge
-    // instead of a flush. Size math for all copies is the same, see comments in the
-    // previous test
+    // the garbage threshold is set to 7% instead of 5%. It should a flush instead of GC +
+    // merge. Size math for all copies is the same, see comments in the previous test
     @Test
     void garbageBelowThresholdResultsInFlush() throws InterruptedException {
         final int size = 63;
         final Configuration config = ConfigurationBuilder.create()
                 .autoDiscoverExtensions()
                 .withValue("virtualMap.copyFlushCandidateThreshold", "64000")
-                // Enable flushes, if garbage is less than 50%
+                // Enable flushes, if garbage is less than 7%
                 .withValue("virtualMap.percentFlushGarbageThreshold", "7")
                 .build();
         final VirtualMap map0 = createMap(config);

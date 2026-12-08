@@ -1296,10 +1296,12 @@ public final class VirtualNodeCache {
      * All removed mutations are marked as filtered, so they can be filtered out later easily.
      *
      * <p>Besides obsolete mutations, this method also marks deleted mutations as filtered. This method
-     * is only called during garbage collection. This means, the current cache copy is the oldest in the
-     * chain, it works in the in-memory mode, so there is no data in the data source. If a mutation is
-     * deleted, no need to store the corresponding key anywhere, that's why deleted mutations are
-     * filtered. If a filtered deleted mutation is the latest, the corresponding entry is removed from
+     * is only called during garbage collection. The current cache copy is the oldest in the chain. If
+     * it is marked as deleted, no need to store the corresponding key anywhere, and the mutation can be
+     * filtered and removed. VirtualMap makes sure such deleted keys are purged from the data source
+     * before node cache garbage collection.
+     *
+     * <p>If a filtered deleted mutation is the latest, the corresponding entry is removed from
      * the map completely.
      */
     private <K, V> void purgeOnGC(final Map<K, Mutation<K, V>> map, final ConcurrentArray<Mutation<K, V>> array) {

@@ -682,7 +682,7 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
             }
 
             final VirtualLeafBytes<V> updated;
-            if ((existing != null) && (existing != VirtualNodeCache.DELETED_LEAF_RECORD)) {
+            if (existing != null) {
                 updated = valueCodec != null
                         ? existing.withValue(value, valueCodec)
                         : existing.withValueBytes(valueBytes);
