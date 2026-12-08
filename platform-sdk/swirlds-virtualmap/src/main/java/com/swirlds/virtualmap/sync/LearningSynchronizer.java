@@ -15,6 +15,7 @@ import com.swirlds.virtualmap.config.VirtualMapReconnectMode;
 import com.swirlds.virtualmap.datasource.VirtualHashChunk;
 import com.swirlds.virtualmap.internal.reconnect.LearnerPullVirtualTreeReceiveTask;
 import com.swirlds.virtualmap.internal.reconnect.LearnerPullVirtualTreeSendTask;
+import com.swirlds.virtualmap.internal.reconnect.NodeGroup;
 import com.swirlds.virtualmap.internal.reconnect.NodeTraversalOrder;
 import com.swirlds.virtualmap.internal.reconnect.ParallelSyncTraversalOrder;
 import com.swirlds.virtualmap.internal.reconnect.PullVirtualTreeRequest;
@@ -27,6 +28,7 @@ import com.swirlds.virtualmap.sync.streams.YieldStrategy;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import org.apache.logging.log4j.LogManager;
@@ -362,7 +364,9 @@ public class LearningSynchronizer {
             LearnerTreeExchanger exchanger, final AsyncInputStream in, final AsyncOutputStream out) {
         logger.info(RECONNECT.getMarker(), "Learner sending root node request to teacher");
         final PullVirtualTreeRequest rootRequest = new PullVirtualTreeRequest(
-                MerklePathUtils.ROOT_PATH, new Hash(Cryptography.DEFAULT_DIGEST_TYPE), hashPrefixLength);
+                NodeGroup.single(MerklePathUtils.ROOT_PATH),
+                List.of(new Hash(Cryptography.DEFAULT_DIGEST_TYPE)),
+                hashPrefixLength);
         final byte[] rootRequestBytes = new byte[rootRequest.getSizeInBytes()];
         rootRequest.writeTo(BufferedData.wrap(rootRequestBytes));
         try {
@@ -380,9 +384,9 @@ public class LearningSynchronizer {
         }
         final PullVirtualTreeResponse rootResponse =
                 PullVirtualTreeResponse.parseFrom(BufferedData.wrap(rootResponseBytes));
-        if (rootResponse.path() != MerklePathUtils.ROOT_PATH) {
+        if (!rootResponse.isRoot()) {
             throw new MerkleSynchronizationException(
-                    "Expected root node response, but received response for path " + rootResponse.path());
+                    "Expected root node response, but received response for " + rootResponse.group());
         }
         logger.info(RECONNECT.getMarker(), "Root node response received from teacher");
 

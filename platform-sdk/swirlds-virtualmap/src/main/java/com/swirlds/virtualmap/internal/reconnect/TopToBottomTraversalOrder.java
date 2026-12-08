@@ -52,6 +52,10 @@ import org.apache.logging.log4j.Logger;
  * the teacher (which means, the teacher has X more leaves than the learner), then
  * all leaves in range [2N+1, 2N+2X] are known to be dirty, no need to send any
  * internals in the corresponding sub-tree.
+ *
+ * <p>Nodes are requested in groups (see {@link NodeGroup}), which this class decides on together anyway:
+ * the grand children of a dirty node, a block of seeded internals under one parent, and consecutive leaves
+ * under one parent {@link NodeGroup#MAX_DEPTH} ranks above them.
  */
 public class TopToBottomTraversalOrder implements NodeTraversalOrder {
 
@@ -222,10 +226,10 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         final Set<Long> someDirtyPaths = ConcurrentHashMap.newKeySet();
 
         /**
-         * Queue of internal node paths to send to the teacher for this chunk. Initially
+         * Queue of internal node groups to send to the teacher for this chunk. Initially
          * populated with the chunk's seed internals, then extended via dirty drill-down.
          */
-        final Queue<Long> internals = new ConcurrentLinkedQueue<>();
+        final Queue<NodeGroup> internals = new ConcurrentLinkedQueue<>();
 
         /**
          * Creates a fully-initialized chunk state with its initial internals already seeded.
@@ -249,14 +253,23 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             final int chunkHeight = chunkLastRank - chunkRootRank;
             final int skipRanks = seedRankOffset(chunkHeight);
             this.chunkFirstCheckedRank = chunkRootRank + skipRanks;
-            final long firstPath = MerklePathUtils.getLeftGrandChildPath(chunkRootPath, skipRanks);
-            final long lastPath = MerklePathUtils.getRightGrandChildPath(chunkRootPath, skipRanks);
-            for (long path = firstPath; path <= lastPath; path++) {
-                // Seed an internal only if part of its leaf subtree is within the old range. If its
-                // leaves are entirely before oldFirstLeafPath or after oldLastLeafPath they are sent
-                // dirty by position (fast path) and this internal's response is never consulted.
-                if (!allLeavesOutsideOldRange(path, chunkLastRank, oldFirstLeafPath, oldLastLeafPath)) {
-                    internals.add(path);
+            // Seeds are grouped under their parents a few ranks up, which are all within the chunk
+            final int groupDepth = Math.min(NodeGroup.MAX_DEPTH, skipRanks);
+            final long firstParent = MerklePathUtils.getLeftGrandChildPath(chunkRootPath, skipRanks - groupDepth);
+            final long lastParent = MerklePathUtils.getRightGrandChildPath(chunkRootPath, skipRanks - groupDepth);
+            for (long parent = firstParent; parent <= lastParent; parent++) {
+                final long firstPath = MerklePathUtils.getLeftGrandChildPath(parent, groupDepth);
+                int mask = 0;
+                for (int bit = 0; bit < (1 << groupDepth); bit++) {
+                    // Seed an internal only if part of its leaf subtree is within the old range. If its
+                    // leaves are entirely before oldFirstLeafPath or after oldLastLeafPath they are sent
+                    // dirty by position (fast path) and this internal's response is never consulted.
+                    if (!allLeavesOutsideOldRange(firstPath + bit, chunkLastRank, oldFirstLeafPath, oldLastLeafPath)) {
+                        mask |= 1 << bit;
+                    }
+                }
+                if (mask != 0) {
+                    internals.add(new NodeGroup(parent, groupDepth, mask));
                 }
             }
         }
@@ -290,7 +303,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
 
     /**
      * Leaf path tracker. Leaf requests are sent to the teacher in ascending path order.
-     * When {@link #getNextLeafPathToSend()} is called, it checks a leaf at this current
+     * When {@link #getNextLeafGroupToSend()} is called, it checks a leaf at this current
      * path. If the leaf is clean (has a clean parent), the current path is increased to
      * skip all clean leaves. If the leaf has a dirty parent in someDirtyPaths, it's sent
      * to the teacher. Otherwise, no leaf requests are sent, and this traversal order is
@@ -308,15 +321,15 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
 
     /**
      * Set to {@code true} when the current chunk's leaf phase stalls (parent status unknown);
-     * cleared to {@code false} only inside {@link #getNextLeafPathToSend()}, when a leaf becomes
+     * cleared to {@code false} only inside {@link #getNextLeafGroupToSend()}, when a leaf becomes
      * sendable or the chunk completes.
      *
-     * <p>Read by {@link #getNextInternalPathToSend()} to gate access to pre-fetched chunks'
+     * <p>Read by {@link #getNextInternalGroupToSend()} to gate access to pre-fetched chunks'
      * internals. The current chunk's own internals (including dirty drill-down) always have
      * priority; pre-fetched chunks' internals are returned only while this flag is {@code true}.
      *
-     * <p>Priority is soft, not immediate: the sender exhausts {@link #getNextInternalPathToSend()}
-     * before it calls {@link #getNextLeafPathToSend()}, and only the latter clears this flag. So
+     * <p>Priority is soft, not immediate: the sender exhausts {@link #getNextInternalGroupToSend()}
+     * before it calls {@link #getNextLeafGroupToSend()}, and only the latter clears this flag. So
      * once the current chunk's own internals are drained, the sender returns <em>every</em>
      * pre-fetched internal currently queued before the next leaf call clears the flag — not just
      * one. Current-chunk leaves therefore regain priority only after that queued pre-fetch backlog
@@ -325,7 +338,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
      *
      * <p>Concurrency: a stale {@code true} lets the sender drain the queued pre-fetch internals
      * before the flag clears; a stale {@code false} skips pre-fetch for one internal check and is
-     * re-set on the next {@link #getNextLeafPathToSend()}. Both are benign.
+     * re-set on the next {@link #getNextLeafGroupToSend()}. Both are benign.
      */
     private volatile boolean currentChunkStalled = false;
 
@@ -403,7 +416,8 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
      * {@inheritDoc}
      *
      * <p>Reports the number of active chunks (the current chunk plus pre-fetched ones) and the total sizes of
-     * their state, which is kept until each chunk's leaves are processed: internals not sent yet, clean
+     * their state, which is kept until each chunk's leaves are processed: internals not sent yet (nodes, not
+     * groups), clean
      * internals, and dirty internals near the leaf rank. Example: {@code activeChunks=3, queuedInternals=120,
      * cleanPaths=5321, someDirtyPaths=874}. Counting queued internals takes time proportional to their number,
      * the other sizes are cheap.
@@ -419,7 +433,9 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         long someDirtyPathCount = 0;
         for (final ChunkState chunk : activeChunks) {
             chunkCount++;
-            queuedInternals += chunk.internals.size();
+            for (final NodeGroup group : chunk.internals) {
+                queuedInternals += group.size();
+            }
             cleanPathCount += chunk.cleanPaths.size();
             someDirtyPathCount += chunk.someDirtyPaths.size();
         }
@@ -522,84 +538,101 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         } else if (rank >= chunk.chunkLastRank - RANK_STEP) {
             chunk.someDirtyPaths.add(path);
         } else {
+            // All grand children RANK_STEP ranks below are requested in one group
             final long left = MerklePathUtils.getLeftGrandChildPath(path, RANK_STEP);
-            final long right = MerklePathUtils.getRightGrandChildPath(path, RANK_STEP);
             final long lastChunkInternal =
                     Math.min(firstLeafPath - 1, MerklePathUtils.getParentPath(chunk.chunkLastLeafPath));
-            for (long p = left; p <= right; p++) {
+            int mask = 0;
+            for (int bit = 0; bit < (1 << RANK_STEP); bit++) {
+                final long p = left + bit;
                 // Also skip drill-down children whose subtree is entirely outside the old range —
                 // a dirty internal straddling a boundary produces children on both sides, and the
                 // out-of-range ones classify only fast-path leaves.
                 if (p <= lastChunkInternal
                         && !allLeavesOutsideOldRange(p, chunk.chunkLastRank, oldFirstLeafPath, oldLastLeafPath)) {
-                    chunk.internals.add(p);
+                    mask |= 1 << bit;
                 }
+            }
+            if (mask != 0) {
+                chunk.internals.add(new NodeGroup(path, RANK_STEP, mask));
             }
         }
     }
 
     @Override
-    public long getNextInternalPathToSend() {
+    @Nullable
+    public NodeGroup getNextInternalGroupToSend() {
         if (simpleMode) {
-            return MerklePathUtils.INVALID_PATH;
+            return null;
         }
         long leafPath = currentLeafPath.get();
         if (leafPath < oldFirstLeafPath) {
             // Proceed to leaves
-            return MerklePathUtils.INVALID_PATH;
+            return null;
         }
         if (leafPath > oldLastLeafPath) {
             // Proceed to leaves
-            return MerklePathUtils.INVALID_PATH;
+            return null;
         }
         // The current chunk's own internals are always sent first, regardless of currentChunkStalled.
         // This is not just stall handling: on chunk entry (and right after promotion) the flag is false
         // but no leaf can yet be classified clean/dirty — the chunk's seeded internals must go out and be
-        // answered before getNextLeafPathToSend can make progress. This queue also carries dirty
+        // answered before getNextLeafGroupToSend can make progress. This queue also carries dirty
         // drill-down children (added by nodeReceived), which confirm the next band of leaves and so must
         // precede leaf sends to keep the pipeline full. Sending leaves ahead of these would force an
         // unnecessary stall per chunk.
         final ChunkState current = activeChunks.peekFirst();
         if (current != null) {
-            final Long internal = current.internals.poll();
-            if (internal != null) {
-                return internal;
+            final NodeGroup internals = current.internals.poll();
+            if (internals != null) {
+                return internals;
             }
         }
         // Pre-fetched chunks' internals: returned only while the current chunk's leaf phase is
-        // stalled. The flag is cleared only in getNextLeafPathToSend(), and the sender exhausts this
+        // stalled. The flag is cleared only in getNextLeafGroupToSend(), and the sender exhausts this
         // method before calling that one — so once the current chunk's own internals are drained,
         // every queued pre-fetch internal is returned before the next leaf call clears the flag, not
         // just one. Current-chunk leaves regain priority only after that backlog drains. Harmless:
-        // internal send order is unconstrained and leaf FIFO order is unaffected.`
+        // internal send order is unconstrained and leaf FIFO order is unaffected.
         if (!currentChunkStalled) {
-            return MerklePathUtils.INVALID_PATH;
+            return null;
         }
         for (final ChunkState chunk : activeChunks) {
-            final Long internal = chunk.internals.poll();
-            if (internal != null) {
-                return internal;
+            final NodeGroup internals = chunk.internals.poll();
+            if (internals != null) {
+                return internals;
             }
         }
         // Proceed to leaves
-        return MerklePathUtils.INVALID_PATH;
+        return null;
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Leaves are sent in groups of consecutive leaves under one parent up to {@link NodeGroup#MAX_DEPTH}
+     * ranks above them. A group starts at the first leaf known to be dirty and takes the following leaves of
+     * the same parent while their status is known: dirty leaves are added to the group, clean ones are left
+     * out. The group ends at the first leaf whose status isn't known yet.
+     */
     @Override
-    public long getNextLeafPathToSend() {
+    @Nullable
+    public NodeGroup getNextLeafGroupToSend() {
         long leafPath = currentLeafPath.get();
-        if (leafPath > lastLeafPath) {
-            // Processing is over, this method must return INVALID_PATH
-            return MerklePathUtils.INVALID_PATH;
+        if ((leafPath > lastLeafPath) || (leafPath <= 0)) {
+            // Processing is over (or the tree is empty), this method must return null
+            return null;
         }
         if (simpleMode) {
-            currentLeafPath.set(leafPath + 1);
-            return leafPath;
+            return takeLeafGroup(leafPath, lastLeafPath, null);
         }
-        if ((leafPath < oldFirstLeafPath) || (leafPath > oldLastLeafPath)) {
-            // Leaves before or after the old path range are all known to be dirty
-            currentLeafPath.set(leafPath + 1);
-            return leafPath;
+        if (leafPath < oldFirstLeafPath) {
+            // Leaves before the old path range are all known to be dirty
+            return takeLeafGroup(leafPath, Math.min(oldFirstLeafPath - 1, lastLeafPath), null);
+        }
+        if (leafPath > oldLastLeafPath) {
+            // Leaves after the old path range are all known to be dirty
+            return takeLeafGroup(leafPath, lastLeafPath, null);
         }
         final ChunkState chunk = activeChunks.peekFirst();
         assert chunk != null : "activeChunks must not be empty outside simpleMode";
@@ -624,7 +657,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
                 // This was the last chunk. Advance past the end so the next call terminates at the
                 // top-of-method guard (the deque is now empty).
                 currentLeafPath.set(leafPath);
-                return MerklePathUtils.INVALID_PATH;
+                return null;
             }
             // Current chunk complete; its leaf stall (if any) is over.
             currentChunkStalled = false;
@@ -636,7 +669,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             }
             currentLeafPath.set(leafPath);
             // Proceed to internal nodes of the new chunk
-            return PATH_NOT_AVAILABLE_YET;
+            return NodeGroup.NOT_AVAILABLE_YET;
         }
         // leafPath is not clean: either dirty (a parent is in someDirtyPaths) or unknown.
         if (!hasDirtyParentWithinRankStep(chunk, leafPath)) {
@@ -645,12 +678,51 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             currentChunkStalled = true;
             seedNextPrefetchChunk();
             currentLeafPath.set(leafPath);
-            return PATH_NOT_AVAILABLE_YET;
+            return NodeGroup.NOT_AVAILABLE_YET;
         }
         // Leaf has a dirty parent — send it. End any active stall.
         currentChunkStalled = false;
-        currentLeafPath.set(leafPath + 1);
-        return leafPath;
+        // Leaves after the old range are sent by the branch above, so the group stops at the old range end
+        final long limit = Math.min(Math.min(chunk.chunkLastLeafPath, lastLeafPath), oldLastLeafPath);
+        return takeLeafGroup(leafPath, limit, chunk);
+    }
+
+    /**
+     * Returns a group of leaves, which starts at the given leaf, and moves {@link #currentLeafPath} past it.
+     * The group takes the following leaves under the same parent up to {@link NodeGroup#MAX_DEPTH} ranks
+     * above, but not past the limit. If a chunk is given, the following leaves are classified with the
+     * chunk's clean and dirty internals: clean leaves are left out of the group, and the group ends at the
+     * first leaf whose status is unknown. Without a chunk, all leaves up to the limit are dirty.
+     *
+     * @param firstLeaf the first leaf of the group, known to be dirty
+     * @param limit the last leaf the group may take
+     * @param chunk the current chunk, or null if all leaves up to the limit are dirty
+     * @return the leaf group
+     */
+    private NodeGroup takeLeafGroup(final long firstLeaf, final long limit, @Nullable final ChunkState chunk) {
+        final int depth = Math.min(NodeGroup.MAX_DEPTH, MerklePathUtils.getRank(firstLeaf));
+        final long parent = MerklePathUtils.getGrandParentPath(firstLeaf, depth);
+        final long firstPath = MerklePathUtils.getLeftGrandChildPath(parent, depth);
+        // The rightmost grand child of the parent is the last one at its rank under the parent, so a group
+        // never crosses ranks or chunks
+        final long last = Math.min(firstPath + (1L << depth) - 1, limit);
+        int mask = 1 << (firstLeaf - firstPath);
+        long next = firstLeaf + 1;
+        for (; next <= last; next++) {
+            if (chunk != null) {
+                if (skipCleanPath(chunk, next) != next) {
+                    // Clean, it isn't sent
+                    continue;
+                }
+                if (!hasDirtyParentWithinRankStep(chunk, next)) {
+                    // Unknown yet, a later call handles it
+                    break;
+                }
+            }
+            mask |= 1 << (next - firstPath);
+        }
+        currentLeafPath.set(next);
+        return new NodeGroup(parent, depth, mask);
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -811,7 +883,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
     /**
      * Returns {@code true} if every leaf beneath {@code internalPath} lies entirely outside the old
      * leaf range {@code [oldFirstLeafPath, oldLastLeafPath]} — all such leaves are sent dirty by
-     * position via the fast path in {@link #getNextLeafPathToSend()} and never trigger an internal
+     * position via the fast path in {@link #getNextLeafGroupToSend()} and never trigger an internal
      * query, so the teacher's response for this internal is never consulted and requesting it only
      * wastes bandwidth.
      *

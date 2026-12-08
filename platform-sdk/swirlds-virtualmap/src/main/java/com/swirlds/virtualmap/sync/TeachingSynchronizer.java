@@ -10,6 +10,7 @@ import com.swirlds.virtualmap.MerklePathUtils;
 import com.swirlds.virtualmap.RecordAccessor;
 import com.swirlds.virtualmap.VirtualMap;
 import com.swirlds.virtualmap.config.VirtualMapTeacherSyncConfig;
+import com.swirlds.virtualmap.internal.reconnect.NodeGroup;
 import com.swirlds.virtualmap.internal.reconnect.PullVirtualTreeRequest;
 import com.swirlds.virtualmap.internal.reconnect.PullVirtualTreeResponse;
 import com.swirlds.virtualmap.internal.reconnect.TeacherPullVirtualTreeReceiveTask;
@@ -180,16 +181,17 @@ public class TeachingSynchronizer {
         }
         final PullVirtualTreeRequest rootRequest =
                 PullVirtualTreeRequest.parseFrom(BufferedData.wrap(rootRequestBytes));
-        if (rootRequest.path() != MerklePathUtils.ROOT_PATH) {
-            throw new MerkleSynchronizationException("Expected root request (path 0), got path " + rootRequest.path());
+        if (!rootRequest.group().equals(NodeGroup.single(MerklePathUtils.ROOT_PATH))) {
+            throw new MerkleSynchronizationException("Expected root request (path 0), got " + rootRequest.group());
         }
 
         final Hash teacherRootHash = teacherView.findHash(MerklePathUtils.ROOT_PATH);
-        final boolean isClean = (teacherRootHash == null) || rootRequest.matches(teacherRootHash);
+        // The teacher has no root hash only if the tree is empty
+        final boolean isClean = (teacherRootHash == null) || rootRequest.matches(0, teacherRootHash);
         final long firstLeafPath = teacherView.getMetadata().getFirstLeafPath();
         final long lastLeafPath = teacherView.getMetadata().getLastLeafPath();
         final PullVirtualTreeResponse rootResponse =
-                new PullVirtualTreeResponse(MerklePathUtils.ROOT_PATH, isClean, firstLeafPath, lastLeafPath, null);
+                PullVirtualTreeResponse.single(MerklePathUtils.ROOT_PATH, isClean, firstLeafPath, lastLeafPath, null);
 
         logger.info(
                 RECONNECT.getMarker(),
