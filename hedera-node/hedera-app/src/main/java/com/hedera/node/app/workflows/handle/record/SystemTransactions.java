@@ -753,6 +753,7 @@ public class SystemTransactions {
      * {@code max_gas_per_message} is capped at the effective gas limit of the upgraded configuration.
      * Skipped when CLPR is disabled (the handler would fail), when the
      * ledger configuration does not exist yet (it is seeded from the same file right after post-upgrade setup),
+     * while the effective gas limit is not positive (the handler would reject any {@code max_gas_per_message}),
      * and when the throttles are unchanged (every update sets a new timestamp, which queues a config update on
      * every channel).
      *
@@ -783,18 +784,19 @@ public class SystemTransactions {
                 clprConfig.upgradeLedgerConfigurationFile(),
                 ClprLedgerConfigurationFile::parse);
         if (!autoClprLedgerConfigurationUpdate.tryIfPresent(upgradeSysFilesLoc, systemContext)) {
-            // apply default throttles properly capped in case of failures.
+            // No upgrade file was applied, so re-apply the stored throttles: the upgrade may have lowered the
+            // effective gas limit below the advertised max_gas_per_message
             applyClprThrottles(systemContext, existing, existing.throttlesOrElse(ClprThrottles.DEFAULT), config);
         }
     }
 
     /**
-     * Dispatches a synthetic {@code ClprUpdateLedgerConfiguration} with the given throttles from the upgrade
-     * file, unless they match the existing ones.
+     * Dispatches a synthetic {@code ClprUpdateLedgerConfiguration} with the given throttles, unless they match
+     * the existing ones once capped.
      *
      * @param systemContext the system context to dispatch in
      * @param existing the existing ledger configuration
-     * @param throttles the validated throttles from the upgrade file
+     * @param throttles the validated throttles from the upgrade file, or the existing ones to re-cap them
      * @param config the current configuration
      */
     private static void applyClprThrottles(
@@ -804,9 +806,13 @@ public class SystemTransactions {
             @NonNull final Configuration config) {
         final var maybeUpdate = ClprLedgerConfigurationFile.upgradeConfiguration(existing, throttles, config);
         if (maybeUpdate.isEmpty()) {
-            log.info("CLPR ledger configuration throttles unchanged, not updating");
+            log.info("CLPR ledger configuration throttles left unchanged at upgrade");
             return;
         }
+        log.info(
+                "Updating CLPR ledger configuration throttles at upgrade from {} to {}",
+                existing.throttles(),
+                maybeUpdate.get().throttles());
         final var body = ClprUpdateLedgerConfigurationTransactionBody.newBuilder()
                 .configuration(maybeUpdate.get())
                 .build();
@@ -1216,7 +1222,7 @@ public class SystemTransactions {
          * Attempts to update the system file using the given system context if the corresponding upgrade file is
          * present at the given location and can be parsed with this update's parser.
          *
-         * @return whether the upgrade file was present and parsed, so its update was applied
+         * @return whether the upgrade file was present and parsed, so its update was attempted
          */
         boolean tryIfPresent(@NonNull final String postUpgradeLoc, @NonNull final SystemContext systemContext) {
             final var path = Paths.get(postUpgradeLoc, updateFileName);
@@ -1225,21 +1231,27 @@ public class SystemTransactions {
                         "No post-upgrade file for {} found at {}, not updating", updateFileName, path.toAbsolutePath());
                 return false;
             }
+            T update = null;
             try (final var fin = Files.newInputStream(path)) {
-                final T update;
                 try {
                     update = updateParser.apply(fin);
                 } catch (Exception e) {
                     log.error("Failed to parse update file at {}", path.toAbsolutePath(), e);
                     return false;
                 }
-                log.info("Dispatching synthetic update based on contents of {}", path.toAbsolutePath());
-                autoUpdate.doUpdate(systemContext, update);
-                return true;
             } catch (IOException e) {
-                log.error("Failed to read update file at {}", path.toAbsolutePath(), e);
-                return false;
+                if (update == null) {
+                    log.error("Failed to read update file at {}", path.toAbsolutePath(), e);
+                    return false;
+                }
+                // A failure to close the file after parsing it does not invalidate the parsed update
+                log.warn("Failed to close update file at {}, applying its parsed update", path.toAbsolutePath(), e);
             }
+            // Dispatch only after the file is closed, so every node that parsed the file dispatches its update
+            // exactly once, whatever happens on close
+            log.info("Dispatching synthetic update based on contents of {}", path.toAbsolutePath());
+            autoUpdate.doUpdate(systemContext, update);
+            return true;
         }
     }
 

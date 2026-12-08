@@ -16,6 +16,7 @@ import static com.hedera.node.app.service.token.impl.schemas.V0490TokenSchema.AC
 import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.INTERNAL_SYSTEM_TRANSACTION;
 import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.SYSTEM_TXN_CREATION_ENTITY_NUM;
 import static com.hedera.node.app.spi.workflows.HandleContext.TransactionCategory.NODE;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hiero.consensus.roster.RosterStateId.ROSTER_STATE_STATE_ID;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -131,6 +132,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -162,6 +164,7 @@ class SystemTransactionsTest {
             .maxQueueDepth(10_000)
             .maxSyncBytes(4_194_304L)
             .build();
+    private static final long MAX_GAS_PER_SEC = 8_000_000L;
     private static final ClprLedgerConfiguration CLPR_LEDGER_CONFIGURATION = ClprLedgerConfiguration.newBuilder()
             .chainId("eip155:298")
             .throttles(CLPR_THROTTLES)
@@ -986,6 +989,18 @@ class SystemTransactionsTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void postUpgradeWithoutClprLedgerConfigurationFileSkipsReCapOfStoredGasWithinLimit(@TempDir final Path upgradeDir) {
+        given(givenAccountsState().get(CLPR_STAKING_ACCOUNT_ID)).willReturn(Account.DEFAULT);
+
+        // The stored 15M already fits the default limit; an update would queue a config update on every channel
+        final var systemContext =
+                doPostUpgradeSetupWithMockContext(true, CLPR_LEDGER_CONFIGURATION, upgradeDir.toString());
+
+        verify(systemContext, never()).dispatchAdmin(any(Consumer.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void postUpgradeSkipsUnchangedClprLedgerConfigurationFile(@TempDir final Path upgradeDir) throws IOException {
         given(givenAccountsState().get(CLPR_STAKING_ACCOUNT_ID)).willReturn(Account.DEFAULT);
         writeClprLedgerConfigurationFile(upgradeDir, CLPR_THROTTLES.maxMessagesPerBundle());
@@ -1063,50 +1078,90 @@ class SystemTransactionsTest {
         verify(systemContext, never()).dispatchAdmin(any(Consumer.class));
     }
 
-    @Test
-    @SuppressWarnings("unchecked")
-    void postUpgradeWithoutClprLedgerConfigurationFileCapsStoredGasAtEffectiveMaxGasPerTransaction() {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"not json"})
+    void postUpgradeWithoutApplicableClprLedgerConfigurationFileCapsStoredGasAtEffectiveMaxGasPerTransaction(
+            @Nullable final String fileContents, @TempDir final Path upgradeDir) throws IOException {
         given(givenAccountsState().get(CLPR_STAKING_ACCOUNT_ID)).willReturn(Account.DEFAULT);
+        if (fileContents != null) {
+            Files.writeString(upgradeDir.resolve("clprLedgerConfiguration.json"), fileContents);
+        }
 
         // The stored 15M max_gas_per_message exceeds the 8M the gas throttle now lets a contract call request
         final var systemContext = doPostUpgradeSetupWithMockContext(
                 true,
                 CLPR_LEDGER_CONFIGURATION,
-                "data/config",
+                upgradeDir.toString(),
                 DISABLED_CLPR_ADMIN_ACCOUNT_NUM,
-                builder -> builder.withValue("contracts.throttle.throttleByGas", true)
-                        .withValue("contracts.maxGasPerSec", 8_000_000L));
+                withGasThrottle(MAX_GAS_PER_SEC));
 
-        final ArgumentCaptor<Consumer<TransactionBody.Builder>> spec = ArgumentCaptor.forClass(Consumer.class);
-        verify(systemContext).dispatchAdmin(spec.capture());
-        final var builder = TransactionBody.newBuilder();
-        spec.getValue().accept(builder);
-        final var update =
-                builder.build().clprUpdateLedgerConfigurationOrThrow().configurationOrThrow();
-        assertEquals(
-                ClprLedgerConfiguration.newBuilder()
+        assertThat(capturedClprLedgerConfigurationUpdate(systemContext))
+                .isEqualTo(ClprLedgerConfiguration.newBuilder()
                         .throttles(CLPR_THROTTLES
                                 .copyBuilder()
-                                .maxGasPerMessage(8_000_000L)
+                                .maxGasPerMessage(MAX_GAS_PER_SEC)
                                 .build())
-                        .build(),
-                update);
+                        .build());
     }
 
     @Test
-    @SuppressWarnings("unchecked")
-    void postUpgradeWithoutClprLedgerConfigurationFileKeepsStoredGasWhenEffectiveMaxGasPerTransactionIsZero() {
+    void postUpgradeAppliesClprLedgerConfigurationFileWithoutReCappingStoredThrottles(@TempDir final Path upgradeDir)
+            throws IOException {
         given(givenAccountsState().get(CLPR_STAKING_ACCOUNT_ID)).willReturn(Account.DEFAULT);
+        final var fileThrottles =
+                CLPR_THROTTLES.copyBuilder().maxGasPerMessage(5_000_000L).build();
+        Files.writeString(
+                upgradeDir.resolve("clprLedgerConfiguration.json"),
+                ClprLedgerConfiguration.JSON.toJSON(ClprLedgerConfiguration.newBuilder()
+                        .throttles(fileThrottles)
+                        .build()));
 
         final var systemContext = doPostUpgradeSetupWithMockContext(
                 true,
                 CLPR_LEDGER_CONFIGURATION,
-                "data/config",
+                upgradeDir.toString(),
                 DISABLED_CLPR_ADMIN_ACCOUNT_NUM,
-                builder -> builder.withValue("contracts.throttle.throttleByGas", true)
-                        .withValue("contracts.maxGasPerSec", 0L));
+                withGasThrottle(MAX_GAS_PER_SEC));
+
+        // A single update with the file's 5M, not a second one re-capping the stored 15M at 8M
+        assertThat(capturedClprLedgerConfigurationUpdate(systemContext))
+                .isEqualTo(ClprLedgerConfiguration.newBuilder()
+                        .throttles(fileThrottles)
+                        .build());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void postUpgradeWithoutClprLedgerConfigurationFileSkipsReCapWhenEffectiveMaxGasPerTransactionIsZero(
+            @TempDir final Path upgradeDir) {
+        given(givenAccountsState().get(CLPR_STAKING_ACCOUNT_ID)).willReturn(Account.DEFAULT);
+
+        // contracts.maxGasPerTransaction is below the stored 15M, but with no contract call admitted the handler
+        // would reject any positive max_gas_per_message, so nothing is dispatched
+        final var systemContext = doPostUpgradeSetupWithMockContext(
+                true,
+                CLPR_LEDGER_CONFIGURATION,
+                upgradeDir.toString(),
+                DISABLED_CLPR_ADMIN_ACCOUNT_NUM,
+                builder -> withGasThrottle(0L).apply(builder).withValue("contracts.maxGasPerTransaction", 10_000_000L));
 
         verify(systemContext, never()).dispatchAdmin(any(Consumer.class));
+    }
+
+    private static UnaryOperator<TestConfigBuilder> withGasThrottle(final long maxGasPerSec) {
+        return builder -> builder.withValue("contracts.throttle.throttleByGas", true)
+                .withValue("contracts.maxGasPerSec", maxGasPerSec);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ClprLedgerConfiguration capturedClprLedgerConfigurationUpdate(
+            @NonNull final SystemContext systemContext) {
+        final ArgumentCaptor<Consumer<TransactionBody.Builder>> spec = ArgumentCaptor.forClass(Consumer.class);
+        verify(systemContext).dispatchAdmin(spec.capture());
+        final var builder = TransactionBody.newBuilder();
+        spec.getValue().accept(builder);
+        return builder.build().clprUpdateLedgerConfigurationOrThrow().configurationOrThrow();
     }
 
     private static void writeClprLedgerConfigurationFile(@NonNull final Path dir, final int maxMessagesPerBundle)

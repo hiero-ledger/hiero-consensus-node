@@ -88,7 +88,7 @@ public class ClprUpdateLedgerConfigurationHandler extends AbstractClprHandler {
         // contracts.maxGasPerSec when lower and the gas throttle is on). Reject such a value instead of
         // storing and advertising a per-message budget this ledger can never grant.
         final ContractsConfig contractsConfig = context.configuration().getConfigData(ContractsConfig.class);
-        final var effectiveMaxGasPerTransaction = contractsConfig.effectiveMaxGasPerTransaction();
+        final long effectiveMaxGasPerTransaction = contractsConfig.effectiveMaxGasPerTransaction();
         validateTrue(requested.maxGasPerMessage() <= effectiveMaxGasPerTransaction, INVALID_CLPR_CONFIGURATION);
 
         final var storeFactory = context.storeFactory();

@@ -155,13 +155,22 @@ of them is rejected:
   It is skipped while CLPR is disabled (and applied at the next upgrade with CLPR enabled),
   and when `LEDGER_CONFIGURATION` does not exist yet (it is then seeded from the same file).
   Without a valid file, the stored throttles are re-applied the same way, so an upgrade that
-  lowers the effective gas limit also lowers the advertised `max_gas_per_message`.
+  lowers the effective gas limit also lowers the advertised `max_gas_per_message`. Raising the
+  limit again does not raise it back: that needs an upgrade file or `CLPR_UPDATE_LEDGER_CONFIGURATION`.
 - `max_gas_per_message` is capped at the effective gas limit per transaction in both cases, and the
   throttles are validated like `CLPR_UPDATE_LEDGER_CONFIGURATION` validates them. The effective
   limit is the most gas the EVM lets one contract call request: `contracts.maxGasPerTransaction`,
   lowered to `contracts.maxGasPerSec` while `contracts.throttle.throttleByGas` is on. If that limit
-  is zero (the gas throttle admits no contract call), `max_gas_per_message` is not capped, since
-  a zero would fail validation and outlive the corrected gas limit.
+  is zero (the gas throttle admits no contract call), seeding the ledger configuration (at genesis,
+  or at an upgrade that finds none) caps `max_gas_per_message` at
+  `contracts.maxGasPerTransaction` instead (and leaves it uncapped if that is zero too), since a
+  zero would fail validation and outlive the corrected gas limit. Until the limit is positive
+  again, an upgrade does not update an existing ledger configuration (neither from a file nor by
+  re-capping), and `CLPR_UPDATE_LEDGER_CONFIGURATION` is rejected, since any
+  `max_gas_per_message` would exceed the limit.
+- A `0.0.121` update to these gas properties between upgrades takes effect immediately, but the
+  advertised `max_gas_per_message` is only re-capped at the next upgrade. Until then it may exceed
+  the effective limit; callbacks still receive at most the effective limit.
 - Local `max_queue_depth`, `max_message_payload_bytes`, `max_sync_bytes` and `max_messages_per_bundle`
   are expand-only. Lowering any one rejects the entire admin transaction with
   `INVALID_CLPR_CONFIGURATION`. Queue depth increases must also fit the positive
@@ -257,7 +266,8 @@ compensation; absent or underfunded source connectors skip best-effort delivery.
 Callbacks rejected by consensus throttling before execution incur no gas charge,
 so their entire gas reimbursement is returned to the connector.
 
-Verification and callback execution share `contracts.maxGasPerTransaction`. A successful
+Verification and callback execution share the effective gas limit per transaction
+(`contracts.maxGasPerTransaction`, lowered to `contracts.maxGasPerSec` while the gas throttle is on). A successful
 verifier releases unused root-frame gas after accounting for intrinsic gas, the calldata floor
 and the fee owed. EVM billing refunds leave execution capacity unchanged. Remaining callbacks share the
 available gas, with each grant capped by `maxGasPerMessage`. See [E-10](clpr-hiero-spec.md#e-10-application-execution-gas-and-endpoint-compensation)

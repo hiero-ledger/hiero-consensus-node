@@ -169,11 +169,22 @@ class ClprLedgerConfigurationFileTest {
     }
 
     @Test
-    void initialThrottlesKeepGasWhenEffectiveMaxGasPerTransactionIsZero() throws IOException {
-        final var file = writeFile(jsonOf(BUNDLED_THROTTLES));
+    void initialThrottlesCapGasAtMaxGasPerTransactionWhenEffectiveLimitIsZero() throws IOException {
+        final var file = writeFile(jsonOf(OVER_GAS_THROTTLES));
 
         assertThat(ClprLedgerConfigurationFile.initialThrottles(configWithGasLimits(file, true, 0L)))
-                .isEqualTo(BUNDLED_THROTTLES);
+                .isEqualTo(OVER_GAS_THROTTLES
+                        .copyBuilder()
+                        .maxGasPerMessage(MAX_GAS_PER_TRANSACTION)
+                        .build());
+    }
+
+    @Test
+    void initialThrottlesKeepGasWhenMaxGasPerTransactionIsZero() throws IOException {
+        final var file = writeFile(jsonOf(OVER_GAS_THROTTLES));
+
+        assertThat(ClprLedgerConfigurationFile.initialThrottles(configWithFile(file, 0L)))
+                .isEqualTo(OVER_GAS_THROTTLES);
     }
 
     @ParameterizedTest
@@ -371,11 +382,13 @@ class ClprLedgerConfigurationFileTest {
     }
 
     @Test
-    void upgradeConfigurationKeepsExistingGasWhenEffectiveMaxGasPerTransactionIsZero() {
-        final var existing = existingWith(BUNDLED_THROTTLES);
+    void upgradeConfigurationIsEmptyWhenEffectiveMaxGasPerTransactionIsZero() {
+        final var existing = existingWith(
+                BUNDLED_THROTTLES.copyBuilder().maxGasPerMessage(1_000_000L).build());
 
+        // The handler would reject any positive max_gas_per_message, so nothing is dispatched
         assertThat(ClprLedgerConfigurationFile.upgradeConfiguration(
-                        existing, BUNDLED_THROTTLES, configWithGasLimits(tempDir, true, 0L)))
+                        existing, OVER_GAS_THROTTLES, configWithGasLimits(tempDir, true, 0L)))
                 .isEmpty();
     }
 

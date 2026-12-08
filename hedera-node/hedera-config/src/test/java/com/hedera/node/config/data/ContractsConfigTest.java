@@ -32,7 +32,10 @@ class ContractsConfigTest {
         "false, 8000000, 15000000, 15000000",
         // The gas throttle is on: a transaction cannot exceed the bucket of maxGasPerSec
         "true, 8000000, 15000000, 8000000",
-        "true, 20000000, 15000000, 15000000"
+        "true, 15000000, 15000000, 15000000",
+        "true, 20000000, 15000000, 15000000",
+        // A zero gas throttle admits no contract call at all
+        "true, 0, 15000000, 0"
     })
     void effectiveMaxGasPerTransactionHonorsGasThrottle(
             final boolean throttleByGas,
