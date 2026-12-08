@@ -3,13 +3,14 @@ package com.swirlds.virtualmap.sync;
 
 import static com.swirlds.logging.legacy.LogMarker.RECONNECT;
 
-import com.swirlds.virtualmap.MerklePathUtils;
 import com.swirlds.virtualmap.VirtualMap;
 import com.swirlds.virtualmap.VirtualMapLearner;
 import com.swirlds.virtualmap.datasource.VirtualLeafBytes;
+import com.swirlds.virtualmap.internal.reconnect.NodeGroup;
 import com.swirlds.virtualmap.internal.reconnect.NodeTraversalOrder;
 import com.swirlds.virtualmap.internal.reconnect.PullVirtualTreeResponse;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
@@ -29,7 +30,8 @@ import org.hiero.base.crypto.Hash;
 /**
  * Class for learner handle merkle tree node exchanges.
  * <p>
- * It uses {@link NodeTraversalOrder} to provide next path to request from teacher via {@link #getNextPathToSend()}.
+ * It uses {@link NodeTraversalOrder} to provide the next node group to request from teacher via
+ * {@link #getNextGroupToSend()}.
  * Responses from teacher should be handled via {@link #responseReceived(PullVirtualTreeResponse)}.
  */
 public final class LearnerTreeExchanger {
@@ -50,22 +52,23 @@ public final class LearnerTreeExchanger {
 
     /**
      * Responses from teacher may come in a different order than they are sent by learner. The order
-     * is important for hashing, so it's restored using this queue. Once hashing is improved to work
-     * with unsorted dirty leaves stream, this code may be cleaned up.
+     * is important for hashing, so it's restored using this queue of requested leaf groups. Leaf groups
+     * are requested in ascending path order. Once hashing is improved to work with unsorted dirty leaves
+     * stream, this code may be cleaned up.
      */
-    private final Queue<Long> anticipatedLeafPaths = new ConcurrentLinkedDeque<>();
+    private final Queue<NodeGroup> anticipatedLeafGroups = new ConcurrentLinkedDeque<>();
 
-    /// Related to [#anticipatedLeafPaths]. If a response is received out of order, it's temporarily stored
+    /// Related to [#anticipatedLeafGroups]. If a response is received out of order, it's temporarily stored
     /// in this map.
     ///
     /// This map can't hold more than [#leafBacklogThrottleThreshold] responses, since it only holds responses
     /// to leaf requests that are not applied yet. Its size is reported as `responsesWaiting` in the
     /// periodic status log.
-    private final Map<Long, PullVirtualTreeResponse> responses = new ConcurrentHashMap<>();
+    private final Map<NodeGroup, PullVirtualTreeResponse> responses = new ConcurrentHashMap<>();
 
     private final AtomicBoolean lastLeafSent = new AtomicBoolean(false);
 
-    /// While the [#leafBacklog] is at this threshold or above, [#getNextPathToSend()] doesn't return leaf paths.
+    /// While the [#leafBacklog] is at this threshold or above, [#getNextGroupToSend()] doesn't return leaf groups.
     /// Flusher backpressure throttles both receiving and hashing, but it doesn't keep hashing up with receiving.
     /// Without this threshold, leaves that are received faster than they are hashed pile up in memory, either in
     /// [#responses] or in the hasher. Dirty leaves leave the backlog only when they are flushed, so the threshold
@@ -152,38 +155,56 @@ public final class LearnerTreeExchanger {
         return teacherMetadata.isLeaf(path);
     }
 
-    // This method is called concurrently from multiple threads
-    public long getNextPathToSend() {
-        // If the last leaf path request has been sent, don't send anything else
+    /**
+     * Returns the next node group to request from the teacher. Internal groups are returned first. A leaf group
+     * holds only leaves, and is added to the queue of anticipated leaf groups.
+     *
+     * <p>This method is called concurrently from multiple threads.
+     *
+     * @return the next group to request, {@link NodeGroup#NOT_AVAILABLE_YET} if a group may be available later,
+     *     or null if there is nothing left to request
+     */
+    @Nullable
+    public NodeGroup getNextGroupToSend() {
+        // If the last leaf group request has been sent, don't send anything else
         if (lastLeafSent.get()) {
-            return MerklePathUtils.INVALID_PATH;
+            return null;
         }
-        final long intPath = traversalOrder.getNextInternalPathToSend();
-        if (intPath != MerklePathUtils.INVALID_PATH) {
-            assert (intPath < 0) || !isLeafOnTeacher(intPath);
-            return intPath;
+        final NodeGroup internals = traversalOrder.getNextInternalGroupToSend();
+        if (internals != null) {
+            assert (internals == NodeGroup.NOT_AVAILABLE_YET) || !isLeafGroup(internals);
+            return internals;
         }
         synchronized (this) {
             // Backpressure: don't request more leaves until some of the requested ones are stored. Checked
-            // under the lock, so concurrent senders can't overshoot the threshold
+            // under the lock, so concurrent senders overshoot the threshold by less than one group
             if (leafBacklog.sum() >= leafBacklogThrottleThreshold) {
-                return NodeTraversalOrder.PATH_NOT_AVAILABLE_YET;
+                return NodeGroup.NOT_AVAILABLE_YET;
             }
-            // If the last leaf path is sent, all subsequent calls to getNextPathToSend()
-            // are expected to return INVALID_PATH, so there is no need to check
-            // lastLeafPath.get() here again
-            final long leafPath = traversalOrder.getNextLeafPathToSend();
-            if (leafPath == MerklePathUtils.INVALID_PATH) {
+            // If the last leaf group is sent, all subsequent calls to getNextGroupToSend()
+            // are expected to return null, so there is no need to check
+            // lastLeafSent.get() here again
+            final NodeGroup leaves = traversalOrder.getNextLeafGroupToSend();
+            if (leaves == null) {
                 lastLeafSent.set(true);
-            } else {
-                assert (leafPath < 0) || isLeafOnTeacher(leafPath);
-                if (leafPath > 0) {
-                    anticipatedLeafPaths.add(leafPath);
-                    leafBacklog.increment();
-                }
+            } else if (leaves != NodeGroup.NOT_AVAILABLE_YET) {
+                assert isLeafGroup(leaves);
+                anticipatedLeafGroups.add(leaves);
+                leafBacklog.add(leaves.size());
             }
-            return leafPath;
+            return leaves;
         }
+    }
+
+    /**
+     * Determines if a node group holds leaves of the teacher tree. Traversal orders return groups of either
+     * leaves only or internal nodes only, so only the first node of the group is checked.
+     *
+     * @param group a node group
+     * @return true if the group holds leaves, false if internal nodes
+     */
+    private boolean isLeafGroup(final NodeGroup group) {
+        return isLeafOnTeacher(group.firstPath() + Integer.numberOfTrailingZeros(group.mask()));
     }
 
     /**
@@ -201,34 +222,33 @@ public final class LearnerTreeExchanger {
 
     // This method is called concurrently from multiple threads and called for non-root nodes (internal and leaves)
     public void responseReceived(final PullVirtualTreeResponse response) {
-        final long responsePath = response.path();
-        if (!isLeafOnTeacher(responsePath)) {
+        if (!isLeafGroup(response.group())) {
             handleResponse(response);
         } else {
             // The ordered hash-feed is performed by the dedicated applier thread (see applierLoop),
-            // which drains this map in anticipatedLeafPaths FIFO order. Receiver threads stay free to
+            // which drains this map in anticipatedLeafGroups FIFO order. Receiver threads stay free to
             // keep draining the socket instead of blocking on a long contiguous-backlog drain.
             //
             // Publish before the store below: the store may block on flusher backpressure until the running
             // flush completes. If the response were published after that, the applier would stall on this
             // path for the whole flush, while other receivers keep filling the map.
-            responses.put(responsePath, response);
+            responses.put(response.group(), response);
             // Eager, order-independent store: stale-key tracking + leaf store, done in parallel on this
             // receiver the moment the leaf arrives. Only the ordered hash-feed (dirtyLeafReceived, on the
             // applier) is deferred. nodeReceived is a no-op for leaf paths, so it is not needed here.
             // storeDirtyLeaf() may block, while the flusher is busy and the next batch is already full.
             // This backpressure intentionally throttles receiving to the disk write rate.
-            if (!response.isClean() && teacherMetadata.getLastLeafPath() > 0) {
-                final VirtualLeafBytes<?> leaf = response.leafData();
-                assert leaf != null && leaf.path() == responsePath;
-                vmapLearner.storeDirtyLeaf(leaf);
+            if (teacherMetadata.getLastLeafPath() > 0) {
+                for (final VirtualLeafBytes<?> leaf : response.leaves()) {
+                    vmapLearner.storeDirtyLeaf(leaf);
+                }
             }
         }
     }
 
     /**
      * Dedicated, single-threaded loop that feeds leaf responses to the hasher in
-     * {@link #anticipatedLeafPaths} FIFO order. Exactly one thread (this one) ever drains the FIFO,
+     * {@link #anticipatedLeafGroups} FIFO order. Exactly one thread (this one) ever drains the FIFO,
      * so leaf apply remains single-threaded — identical to the previous inline behaviour, just
      * relocated off the receiver threads so a long contiguous-backlog drain can no longer block a
      * receiver from reading the socket (which would stall the TCP window and throttle the teacher).
@@ -244,7 +264,7 @@ public final class LearnerTreeExchanger {
         // the terminal condition: each receiver publishes into `responses` before counting the latch
         // down, so once the count is zero every response that will ever arrive is already in the map.
         while (!Thread.currentThread().isInterrupted() && (!lastLeafSent.get() || receiveTasksDone.getCount() != 0)) {
-            final Long head = anticipatedLeafPaths.peek();
+            final NodeGroup head = anticipatedLeafGroups.peek();
             final PullVirtualTreeResponse r = (head == null) ? null : responses.remove(head);
             if (r == null) {
                 final long parkStart = System.nanoTime();
@@ -254,7 +274,7 @@ public final class LearnerTreeExchanger {
             }
             final long applyStart = System.nanoTime();
             handleResponse(r);
-            anticipatedLeafPaths.remove();
+            anticipatedLeafGroups.remove();
             status.applied(applyStart, System.nanoTime());
         }
 
@@ -265,14 +285,14 @@ public final class LearnerTreeExchanger {
         }
 
         // Phase 2 — drain the tail. The terminal condition held on exit, so both maps are frozen: no
-        // receiver can publish again. Every remaining anticipated path must therefore already have its
+        // receiver can publish again. Every remaining anticipated group must therefore already have its
         // response in the map. A missing one is a lost response / protocol violation — fail the
         // reconnect rather than leave a leaf unsupplied (a silently corrupt tree).
-        for (Long path = anticipatedLeafPaths.poll(); path != null; path = anticipatedLeafPaths.poll()) {
-            final PullVirtualTreeResponse r = responses.remove(path);
+        for (NodeGroup group = anticipatedLeafGroups.poll(); group != null; group = anticipatedLeafGroups.poll()) {
+            final PullVirtualTreeResponse r = responses.remove(group);
             if (r == null) {
                 throw new MerkleSynchronizationException(
-                        "Reconnect ended with an undrained leaf path " + path + " whose response was never received");
+                        "Reconnect ended with an undrained leaf group " + group + " whose response was never received");
             }
             final long applyStart = System.nanoTime();
             handleResponse(r);
@@ -287,53 +307,52 @@ public final class LearnerTreeExchanger {
      * the hashing buffer (most of the apply time), or the flusher. Only accessed by the applier thread.
      */
     private final class ApplierStatus {
-        private long appliedLeaves;
+        private long appliedGroups;
         private long applyNanos;
         private long parkedNanos;
         private long lastLogNanos = System.nanoTime();
-        // The head path the applier is waiting for, and since when; INVALID_PATH if not waiting
-        private long waitingHeadPath = MerklePathUtils.INVALID_PATH;
+        // The head group the applier is waiting for, and since when; null if not waiting
+        private NodeGroup waitingHead;
         private long waitingSinceNanos;
 
-        void parked(final Long head, final long parkStart, final long now) {
+        void parked(@Nullable final NodeGroup head, final long parkStart, final long now) {
             parkedNanos += now - parkStart;
-            final long headPath = (head == null) ? MerklePathUtils.INVALID_PATH : head;
-            if (headPath != waitingHeadPath) {
-                waitingHeadPath = headPath;
+            if (!Objects.equals(head, waitingHead)) {
+                waitingHead = head;
                 waitingSinceNanos = parkStart;
             }
             maybeLog(now);
         }
 
         void applied(final long applyStart, final long now) {
-            appliedLeaves++;
+            appliedGroups++;
             applyNanos += now - applyStart;
-            waitingHeadPath = MerklePathUtils.INVALID_PATH;
+            waitingHead = null;
             maybeLog(now);
         }
 
         private void maybeLog(final long now) {
             if (now - lastLogNanos >= STATUS_LOG_INTERVAL_NANOS) {
-                log(now, (waitingHeadPath == MerklePathUtils.INVALID_PATH) ? null : waitingHeadPath, waitingSinceNanos);
+                log(now, waitingHead, waitingSinceNanos);
             }
         }
 
-        void log(final long now, final Long headPath, final long headWaitStart) {
+        void log(final long now, @Nullable final NodeGroup head, final long headWaitStart) {
             lastLogNanos = now;
             logger.info(
                     RECONNECT.getMarker(),
-                    "Learner leaf pipeline: appliedLeaves={}, leafBacklog={} (throttle threshold {}), "
+                    "Learner leaf pipeline: appliedGroups={}, leafBacklog={} (throttle threshold {}), "
                             + "responsesWaiting={}, "
-                            + "applyMillis={}, parkedMillis={}, waitingForPath={}, waitingMillis={}, "
+                            + "applyMillis={}, parkedMillis={}, waitingForGroup={}, waitingMillis={}, "
                             + "hashingBuffer={}, chunk status: {}, flusher: {}",
-                    appliedLeaves,
+                    appliedGroups,
                     leafBacklog.sum(),
                     leafBacklogThrottleThreshold,
                     responses.size(),
                     TimeUnit.NANOSECONDS.toMillis(applyNanos),
                     TimeUnit.NANOSECONDS.toMillis(parkedNanos),
-                    headPath,
-                    (headPath == null) ? 0 : TimeUnit.NANOSECONDS.toMillis(now - headWaitStart),
+                    head,
+                    (head == null) ? 0 : TimeUnit.NANOSECONDS.toMillis(now - headWaitStart),
                     vmapLearner.getHashingBufferSize(),
                     traversalOrder.getStatus(),
                     vmapLearner.getFlusherStatus());
@@ -343,24 +362,24 @@ public final class LearnerTreeExchanger {
     private void handleResponse(final PullVirtualTreeResponse response) {
         // Root node was exchanged synchronously in exchangeRootNode() before any tasks started,
         // so by the time this is called from parallel tasks the root has already been processed.
-        final long path = response.path();
         if (teacherMetadata.getLastLeafPath() <= 0) {
             return;
         }
-        final boolean isClean = response.isClean();
-        final boolean isLeaf = isLeafOnTeacher(path);
-        traversalOrder.nodeReceived(path, isClean);
         stats.incrementTransfersFromTeacher();
+        response.forEachNode(this::handleNode);
+    }
 
-        if (isLeaf) {
+    private void handleNode(final long path, final boolean isClean, @Nullable final VirtualLeafBytes<?> leafData) {
+        traversalOrder.nodeReceived(path, isClean);
+        if (isLeafOnTeacher(path)) {
             if (!isClean) {
-                final VirtualLeafBytes<?> leaf = response.leafData();
-                assert leaf != null;
-                assert path == leaf.path();
+                if (leafData == null) {
+                    throw new MerkleSynchronizationException("No leaf data in the response for dirty leaf " + path);
+                }
                 // The store (stale-key tracking + updateLeaf) already ran eagerly in responseReceived.
                 // Here, on the applier in FIFO order, do only the ordered hash-feed. May block if
                 // hashing is slower than ingest.
-                vmapLearner.dirtyLeafReceived(leaf);
+                vmapLearner.dirtyLeafReceived(leafData);
             } else {
                 // A clean leaf is already on disk, so it leaves the backlog here
                 leafBacklog.decrement();

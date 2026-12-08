@@ -10,6 +10,8 @@ import com.swirlds.virtualmap.sync.MerkleSynchronizationException;
 import com.swirlds.virtualmap.sync.streams.AsyncInputStream;
 import com.swirlds.virtualmap.sync.streams.AsyncOutputStream;
 import com.swirlds.virtualmap.sync.streams.YieldStrategy;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -67,26 +69,7 @@ public class TeacherPullVirtualTreeReceiveTask implements Runnable {
                 final PullVirtualTreeRequest request =
                         PullVirtualTreeRequest.parseFrom(BufferedData.wrap(requestBytes));
                 requestCounter++;
-
-                if (request.path() < 0) {
-                    throw new IllegalStateException("Invalid path received from learner: " + request.path());
-                }
-
-                final long path = request.path();
-                final Hash teacherHash = teacherView.findHash(path);
-                // The only valid scenario, when teacherHash may be null, is the empty tree
-                if ((teacherHash == null) && (path != 0)) {
-                    throw new MerkleSynchronizationException(
-                            "Cannot load node hash (bad request from learner?), path=" + path);
-                }
-                final boolean isClean = (teacherHash == null) || request.matches(teacherHash);
-                final VirtualLeafBytes<?> leafData =
-                        (!isClean && teacherView.isLeaf(path)) ? teacherView.findLeafRecord(path) : null;
-                final long firstLeafPath = teacherView.getMetadata().getFirstLeafPath();
-                final long lastLeafPath = teacherView.getMetadata().getLastLeafPath();
-                final PullVirtualTreeResponse response =
-                        new PullVirtualTreeResponse(path, isClean, firstLeafPath, lastLeafPath, leafData);
-                out.sendAsync(serializeMessage(response));
+                out.sendAsync(serializeMessage(createResponse(request)));
             }
             final long end = System.currentTimeMillis();
             final double requestRate = (end == start) ? 0.0 : (double) requestCounter / (end - start);
@@ -102,6 +85,43 @@ public class TeacherPullVirtualTreeReceiveTask implements Runnable {
         } finally {
             tasksDone.countDown();
         }
+    }
+
+    /**
+     * Creates the response to a request: compares the learner's hash prefix of every node in the group with the
+     * teacher's hash, and loads the data of every dirty leaf.
+     *
+     * @param request the request from the learner
+     * @return the response for the same group
+     */
+    private PullVirtualTreeResponse createResponse(final PullVirtualTreeRequest request) {
+        final NodeGroup group = request.group();
+        if (group.path() < 0) {
+            throw new IllegalStateException("Invalid path received from learner: " + group.path());
+        }
+        final long firstPath = group.firstPath();
+        int cleanMask = 0;
+        final List<VirtualLeafBytes<?>> leaves = new ArrayList<>(0);
+        int index = 0;
+        for (int bit = 0; bit < (1 << group.depth()); bit++) {
+            if ((group.mask() & (1 << bit)) == 0) {
+                continue;
+            }
+            final long path = firstPath + bit;
+            final int nodeIndex = index++;
+            final Hash teacherHash = teacherView.findHash(path);
+            // The only valid scenario, when teacherHash may be null, is the empty tree
+            if ((teacherHash == null) && (path != 0)) {
+                throw new MerkleSynchronizationException(
+                        "Cannot load node hash (bad request from learner?), path=" + path);
+            }
+            if ((teacherHash == null) || request.matches(nodeIndex, teacherHash)) {
+                cleanMask |= 1 << bit;
+            } else if (teacherView.isLeaf(path)) {
+                leaves.add(teacherView.findLeafRecord(path));
+            }
+        }
+        return new PullVirtualTreeResponse(group, cleanMask, 0, 0, leaves);
     }
 
     /**

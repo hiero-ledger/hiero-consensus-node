@@ -6,6 +6,7 @@ import static com.swirlds.virtualmap.internal.reconnect.NodeTraversalOrder.PATH_
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -20,6 +21,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongConsumer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -74,7 +76,7 @@ class TopToBottomTraversalOrderTest {
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /** Collect every path currently available from getNextInternalPathToSend(). */
-    private static List<Long> drainInternals(final TopToBottomTraversalOrder order) {
+    private static List<Long> drainInternals(final FlatTopToBottomTraversalOrder order) {
         final List<Long> result = new ArrayList<>();
         long path;
         while ((path = order.getNextInternalPathToSend()) != INVALID_PATH) {
@@ -87,7 +89,7 @@ class TopToBottomTraversalOrderTest {
      * Drive the algorithm to INVALID_PATH, feeding every internal response as dirty.
      * Returns the ordered list of leaf paths that were sent to the teacher.
      */
-    private static List<Long> driveAllDirty(final TopToBottomTraversalOrder order) {
+    private static List<Long> driveAllDirty(final FlatTopToBottomTraversalOrder order) {
         final List<Long> leaves = new ArrayList<>();
         int stalls = 0;
         while (true) {
@@ -115,7 +117,7 @@ class TopToBottomTraversalOrderTest {
      * Drive the algorithm to INVALID_PATH, feeding every internal response as clean.
      * Returns the ordered list of leaf paths that were sent to the teacher (usually empty).
      */
-    private static List<Long> driveAllClean(final TopToBottomTraversalOrder order) {
+    private static List<Long> driveAllClean(final FlatTopToBottomTraversalOrder order) {
         final List<Long> leaves = new ArrayList<>();
         int stalls = 0;
         while (true) {
@@ -150,7 +152,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("1.1 — All leaves returned in order, no internals ever returned")
         void allLeavesReturnedNoInternals() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(SIMPLE_FIRST, SIMPLE_LAST, SIMPLE_FIRST, SIMPLE_LAST);
 
             assertEquals(
@@ -173,12 +175,12 @@ class TopToBottomTraversalOrderTest {
         @DisplayName("1.2 — Boundary: rank 9 is simple mode, rank 10 is chunk mode")
         void simpleModeThreshold() {
             // rank-9 firstLeafPath → simple mode
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(SIMPLE_FIRST, SIMPLE_LAST, SIMPLE_FIRST, SIMPLE_LAST);
             assertEquals(INVALID_PATH, order.getNextInternalPathToSend(), "Rank-9 tree must be in simple mode");
 
             // rank-10 firstLeafPath → chunk mode (initial internals are available)
-            var chunk = new TopToBottomTraversalOrder();
+            var chunk = new FlatTopToBottomTraversalOrder();
             chunk.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
             assertNotEquals(
                     INVALID_PATH,
@@ -189,7 +191,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("1.3 — nodeReceived() calls are ignored in simple mode, internal responses aren't expected")
         void nodeReceivedIgnoredInSimpleMode() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(SIMPLE_FIRST, SIMPLE_LAST, SIMPLE_FIRST, SIMPLE_LAST);
 
             // Root and leaf responses must not affect leaf output
@@ -221,7 +223,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("2.1 — Initial internals seeded at correct rank with correct count")
         void initialInternalsCorrectRankAndCount() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             final List<Long> internals = drainInternals(order);
@@ -240,7 +242,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("2.2 — Leaf iteration starts at firstLeafPath")
         void leafIterationStartsAtFirstLeaf() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             // Use ranges where all leaves before oldFirstLeafPath are sent immediately
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
@@ -255,7 +257,7 @@ class TopToBottomTraversalOrderTest {
         @DisplayName("2.3 — Leaves before old range sent immediately without internal queries")
         void leavesBeforeOldRangeSentImmediately() {
             // oldFirstLeafPath = 1100, so leaves 1023-1099 are before old range
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(1100L, 2200L, CHUNK_FIRST, CHUNK_LAST);
 
             assertEquals(
@@ -275,7 +277,7 @@ class TopToBottomTraversalOrderTest {
         void leavesAfterOldRangeSentImmediately() {
             // Learner had [767, 1534] (= 2*767); teacher has [1023, 2046].
             // Teacher leaves 1535-2046 are after the old range and must be sent immediately.
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(OTHER_FIRST_LEAF, OTHER_LAST_LEAF, CHUNK_FIRST, CHUNK_LAST);
 
             List<Long> leaves = driveAllDirty(order);
@@ -298,7 +300,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("3.1 — Returns INVALID_PATH after all initial internals drained (no dirty responses)")
         void invalidPathWhenQueueEmpty() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             drainInternals(order); // drain 31-46
@@ -312,7 +314,7 @@ class TopToBottomTraversalOrderTest {
         @DisplayName("3.2 — Returns INVALID_PATH when currentLeafPath is before old range")
         void invalidPathWhenLeafBeforeOldRange() {
             // currentLeafPath starts at CHUNK_FIRST=1023 < oldFirstLeafPath=1100
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(1100L, 2200L, CHUNK_FIRST, CHUNK_LAST);
 
             assertEquals(
@@ -326,7 +328,7 @@ class TopToBottomTraversalOrderTest {
         void invalidPathWhenLeafAfterOldRange() {
             // oldLastLeafPath=500 is entirely below CHUNK_FIRST=1023
             // so currentLeafPath (1023) > oldLastLeafPath (200) from the start
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(100L, 200L, CHUNK_FIRST, CHUNK_LAST);
 
             assertEquals(
@@ -338,7 +340,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("3.4 — Dirty response enqueues grand-children returned by subsequent calls")
         void dirtyResponseEnqueuesGrandChildren() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             // Drain and discard initial internals, then inject a dirty response for path 31
@@ -367,7 +369,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("4.1 — Root response (path=0) is silently ignored")
         void rootResponseIgnored() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             drainInternals(order); // empty the queue
@@ -382,7 +384,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("4.2 — Leaf response is silently ignored")
         void leafResponseIgnored() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             drainInternals(order);
@@ -397,7 +399,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("4.3 — Clean internal added to cleanPaths, causing its leaves to be skipped")
         void cleanInternalSkipsLeaves() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             drainInternals(order);
@@ -416,7 +418,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("4.4 — Dirty internal far from leaf rank enqueues RANK_STEP grand-children")
         void dirtyFarFromLeafEnqueuesGrandChildren() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             drainInternals(order);
@@ -434,7 +436,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("4.5 — Dirty internal near leaf rank added to someDirtyPaths, leaf becomes sendable")
         void dirtyNearLeafRankEnableSendingLeaf() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             drainInternals(order);
@@ -456,7 +458,7 @@ class TopToBottomTraversalOrderTest {
         @DisplayName("4.6 — Boundary: rank == chunkLastRank-RANK_STEP goes to someDirtyPaths, rank below goes to queue")
         void rankBoundaryRouting() {
             // rank 7 (= 10-3) → someDirtyPaths (no new internals)
-            final var order7 = new TopToBottomTraversalOrder();
+            final var order7 = new FlatTopToBottomTraversalOrder();
             order7.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
             drainInternals(order7);
             order7.nodeReceived(127L, false); // rank 7
@@ -466,7 +468,7 @@ class TopToBottomTraversalOrderTest {
                     "Rank 7 (==threshold) must go to someDirtyPaths, not enqueue children");
 
             // rank 6 (= 10-4, below threshold) → enqueue grand-children
-            final var order6 = new TopToBottomTraversalOrder();
+            final var order6 = new FlatTopToBottomTraversalOrder();
             order6.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
             drainInternals(order6);
             order6.nodeReceived(63L, false); // rank 6
@@ -488,7 +490,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("5.1 — Unknown parent status returns PATH_NOT_AVAILABLE_YET")
         void unknownParentReturnsNotAvailable() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             drainInternals(order); // no nodeReceived calls, so no dirty/clean info
@@ -503,7 +505,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("5.2 — Dirty parent within RANK_STEP causes leaf to be sent")
         void dirtyParentWithinRankStepSendsLeaf() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             drainInternals(order);
@@ -517,7 +519,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("5.3 — Clean parent causes leaf to be skipped")
         void cleanParentSkipsLeaf() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             drainInternals(order);
@@ -534,7 +536,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("5.4 — Clean grandparent skips a larger leaf range")
         void cleanGrandparentSkipsLargerRange() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             drainInternals(order);
@@ -550,7 +552,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("5.5 — PATH_NOT_AVAILABLE_YET resolves after dirty nodeReceived")
         void notAvailableResolvesAfterDirtyResponse() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             drainInternals(order);
@@ -569,7 +571,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("5.6 — INVALID_PATH returned after lastLeafPath, and is idempotent")
         void invalidPathAfterLastLeaf() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             driveAllDirty(order);
@@ -591,7 +593,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("6.1 — Clean internal skips exactly its own subtree leaves")
         void cleanInternalSkipsExactSubtree() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             drainInternals(order);
@@ -609,7 +611,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("6.2 — Two non-overlapping clean internals each skip only their own subtrees")
         void twoNonOverlappingCleanInternals() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             drainInternals(order);
@@ -649,7 +651,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("6.3 — Entire chunk skipped when initial internals all clean")
         void entireChunkSkippedWhenInitialInternalsClean() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             // Feed all 16 chunk-1 initial internals (31-46, rank 5) as clean.
@@ -685,7 +687,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("7.1 — cleanPaths cleared after chunk transition")
         void cleanPathsClearedOnChunkTransition() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             // Cause chunk-1 to complete by feeding all its initial internals clean
@@ -709,7 +711,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("7.2 — PATH_NOT_AVAILABLE_YET returned exactly once at chunk boundary")
         void pathNotAvailableReturnedOnceAtChunkBoundary() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             final List<Long> chunk1Internals = drainInternals(order);
@@ -729,7 +731,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("7.3 — Chunk-2 initial internals seeded immediately after chunk-1 transition")
         void chunk2InternalsSeededAfterTransition() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             final List<Long> chunk1 = drainInternals(order);
@@ -750,7 +752,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("7.4 — Correct chunkLastLeafPath for chunk-2")
         void correctChunkLastLeafPathForChunk2() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             // Transition to chunk 2
@@ -779,7 +781,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("7.5 — Last chunk transitions to INVALID_PATH, not another chunk")
         void lastChunkTransitionsToInvalidPath() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             final List<Long> leaves = driveAllClean(order);
@@ -796,7 +798,7 @@ class TopToBottomTraversalOrderTest {
             long mixedFirst = 1023L; // rank 10
             long mixedLast = 4094L; // rank 11 (= 2^12 - 2)
 
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(mixedFirst, mixedLast, mixedFirst, mixedLast);
 
             // Drive to completion under all-dirty; must not throw and must terminate
@@ -819,7 +821,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("8.1 — Zero leaves sent when all responses are clean")
         void noLeavesSentWhenAllClean() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             final List<Long> leaves = driveAllClean(order);
@@ -829,7 +831,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("8.2 — No new internals enqueued after clean responses")
         void noInternalsEnqueuedAfterCleanResponses() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             final List<Long> chunk1 = drainInternals(order);
@@ -861,7 +863,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("9.1 — All leaves sent when all responses are dirty")
         void allLeavesSentWhenAllDirty() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             final List<Long> leaves = driveAllDirty(order);
@@ -873,7 +875,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("9.2 — No leaf is skipped in fully dirty tree")
         void noLeafSkippedWhenAllDirty() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             final List<Long> leaves = driveAllDirty(order);
@@ -899,7 +901,7 @@ class TopToBottomTraversalOrderTest {
         @DisplayName("10.1 — Single-leaf tree returns exactly one leaf then INVALID_PATH")
         void singleLeafTree() {
             // Single leaf at path 1 (rank 1): firstLeafRank=1 < 10 → simple mode
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(1L, 1L, 1L, 1L);
 
             assertEquals(INVALID_PATH, order.getNextInternalPathToSend());
@@ -910,7 +912,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("10.2 — Identical learner and teacher ranges with all clean: zero leaves sent")
         void identicalRangesAllClean() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             List<Long> leaves = driveAllClean(order);
@@ -922,7 +924,7 @@ class TopToBottomTraversalOrderTest {
         void learnerEmptyAllLeavesSentImmediately() {
             // Old range [5000, 10000] is entirely outside teacher range [1023, 2046]
             // → all teacher leaves are after old range, sent without internal queries
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(5000L, 10000L, CHUNK_FIRST, CHUNK_LAST);
 
             // All leaves must be returned without any nodeReceived calls
@@ -943,7 +945,7 @@ class TopToBottomTraversalOrderTest {
             // Teacher: [767, 1534] (768 leaves; 1534 = 2*767).
             // Learner had: [1023, 2046] (1024 leaves).
             // Teacher has fewer leaves; algorithm must stop at teacher's lastLeafPath=1534.
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, OTHER_FIRST_LEAF, OTHER_LAST_LEAF);
 
             List<Long> leaves = driveAllDirty(order);
@@ -958,7 +960,7 @@ class TopToBottomTraversalOrderTest {
         @DisplayName("10.5 — firstLeafPath == oldFirstLeafPath: chunk root computed correctly")
         void sameFirstLeafPath() {
             // No asymmetry at the start; chunk root must equal path 1
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             final List<Long> initInternals = drainInternals(order);
@@ -980,9 +982,9 @@ class TopToBottomTraversalOrderTest {
     class ConcurrencyTests {
 
         @Test
-        @DisplayName("11.1 — No duplicate paths from concurrent getNextInternalPathToSend()")
+        @DisplayName("11.1 — No duplicate paths from concurrent getNextInternalGroupToSend()")
         void noDuplicateInternalsUnderConcurrentDrain() throws Exception {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             // Drain initial internals (31-46) and feed all dirty to populate queue
@@ -1005,10 +1007,15 @@ class TopToBottomTraversalOrderTest {
                 pool.submit(() -> {
                     try {
                         start.await();
-                        long p;
-                        while ((p = order.getNextInternalPathToSend()) != INVALID_PATH) {
-                            if (!collected.add(p)) {
-                                duplicates.add(p);
+                        // Groups, since the flattening order isn't thread safe. The learner sends a whole
+                        // group in one request
+                        NodeGroup group;
+                        while ((group = order.getNextInternalGroupToSend()) != null) {
+                            for (int bit = 0; bit < (1 << group.depth()); bit++) {
+                                final long p = group.firstPath() + bit;
+                                if (((group.mask() & (1 << bit)) != 0) && !collected.add(p)) {
+                                    duplicates.add(p);
+                                }
                             }
                         }
                     } catch (InterruptedException e) {
@@ -1025,7 +1032,7 @@ class TopToBottomTraversalOrderTest {
 
             assertTrue(
                     duplicates.isEmpty(),
-                    "Duplicate paths returned by concurrent getNextInternalPathToSend(): " + duplicates);
+                    "Duplicate paths returned by concurrent getNextInternalGroupToSend(): " + duplicates);
             // All 128 rank-8 paths must be accounted for
             assertEquals(128, collected.size(), "All 128 rank-8 paths must be returned across threads");
         }
@@ -1033,7 +1040,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("11.2 — Concurrent nodeReceived and getNextLeafPathToSend do not corrupt state")
         void concurrentNodeReceivedAndGetNextLeaf() throws Exception {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             drainInternals(order); // clear initial internals
@@ -1093,7 +1100,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("11.3 — Concurrent nodeReceived calls produce correct cumulative queue entries")
         void concurrentNodeReceivedProducesCorrectEntries() throws Exception {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             // Drain initial internals first
@@ -1190,7 +1197,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("12.2 — All leaves in [firstLeafPath, lastLeafPath] sent for P1 (fully-dirty)")
         void allLeavesInP1RangeSentWhenDirty() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(P1_FIRST, P1_LAST, P1_FIRST, P1_LAST);
 
             final List<Long> leaves = driveAllDirty(order);
@@ -1203,7 +1210,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("12.3 — No leaf below firstLeafPath is ever returned")
         void noLeafBelowFirstLeafPath() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(P1_FIRST, P1_LAST, P1_FIRST, P1_LAST);
 
             final List<Long> leaves = driveAllDirty(order);
@@ -1216,7 +1223,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("12.4 — No leaf above lastLeafPath is ever returned")
         void noLeafAboveLastLeafPath() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(P1_FIRST, P1_LAST, P1_FIRST, P1_LAST);
 
             final List<Long> leaves = driveAllDirty(order);
@@ -1231,7 +1238,7 @@ class TopToBottomTraversalOrderTest {
         void initialInternalsForFirstLeafInChunk1() {
             // P1: firstLeaf=1100 is under path 1 (chunk-1 covers 1023–1534).
             // Initial internals must be 31–46 (rank-5 descendants of path 1).
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(P1_FIRST, P1_LAST, P1_FIRST, P1_LAST);
 
             final List<Long> init = drainInternals(order);
@@ -1254,7 +1261,7 @@ class TopToBottomTraversalOrderTest {
         void initialInternalsForFirstLeafInChunk2() {
             // P3: firstLeaf=1700 is under path 2 (chunk-2 covers 1535–2046).
             // Chunk-1 (paths 31–46) must be skipped; initial internals must be 47–62.
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(P3_FIRST, P3_LAST, P3_FIRST, P3_LAST);
 
             final List<Long> init = drainInternals(order);
@@ -1277,7 +1284,7 @@ class TopToBottomTraversalOrderTest {
         void partialFirstChunkLeavesProcessed() {
             // P2: firstLeaf=1500. Chunk-1 covers 1023–1534 but only leaves 1500–1534 (35 leaves)
             // are in scope. After those 35 leaves, algorithm must advance to chunk-2.
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(P2_FIRST, P2_LAST, P2_FIRST, P2_LAST);
 
             final List<Long> leaves = driveAllDirty(order);
@@ -1298,7 +1305,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("12.8 — All-clean partial tree sends zero leaves")
         void allCleanPartialTreeSendsZeroLeaves() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(P1_FIRST, P1_LAST, P1_FIRST, P1_LAST);
 
             final List<Long> leaves = driveAllClean(order);
@@ -1309,7 +1316,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("12.9 — All leaves in [P3_FIRST, P3_LAST] sent when dirty (chunk-2-first)")
         void allLeavesInP3RangeSentWhenDirty() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(P3_FIRST, P3_LAST, P3_FIRST, P3_LAST);
 
             final List<Long> leaves = driveAllDirty(order);
@@ -1327,7 +1334,7 @@ class TopToBottomTraversalOrderTest {
             // Teacher: [1100, 2200]. Learner had oldFirst=1300, oldLast=2600 (=2*1300).
             // Teacher leaves 1100–1299 are before old range → sent immediately.
             // Teacher leaves 1300–2200 are within old range → normal clean/dirty logic.
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(1300L, 2600L, P1_FIRST, P1_LAST);
 
             final List<Long> leaves = driveAllDirty(order);
@@ -1346,7 +1353,7 @@ class TopToBottomTraversalOrderTest {
         void firstLeafOfP1SentAfterDirtyAncestor() {
             // P1 firstLeaf=1100. Ancestry chain: rank-9=549, rank-8=274.
             // Path 274 is a grand-child of dirty initial internal path 33 (→ children 271–278).
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(P1_FIRST, P1_LAST, P1_FIRST, P1_LAST);
 
             drainInternals(order); // remove initial internals 31–46 from queue
@@ -1363,7 +1370,7 @@ class TopToBottomTraversalOrderTest {
         void firstLeafOfP3SentAfterDirtyAncestor() {
             // P3 firstLeaf=1700. Ancestry chain: rank-9=849, rank-8=424.
             // Path 424 is a grand-child of dirty initial internal path 52 (→ children 423–430).
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(P3_FIRST, P3_LAST, P3_FIRST, P3_LAST);
 
             drainInternals(order); // remove initial internals 47–62 from queue
@@ -1378,7 +1385,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("12.13 — Last leaf of partial range is the last leaf sent, followed by INVALID_PATH")
         void lastLeafIsLastSentThenInvalidPath() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(P1_FIRST, P1_LAST, P1_FIRST, P1_LAST);
 
             final List<Long> leaves = driveAllDirty(order);
@@ -1439,7 +1446,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("13.1 — Rank-28 tree is not in simple mode")
         void notInSimpleMode() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(L13_FIRST, L13_LAST, L13_FIRST, L13_LAST);
 
             assertNotEquals(
@@ -1451,7 +1458,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("13.2 — Initial internals are 4096 paths at rank 17 in [131071, 135166]")
         void initialInternalsAtRank17() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(L13_FIRST, L13_LAST, L13_FIRST, L13_LAST);
 
             final List<Long> init = drainInternals(order);
@@ -1480,7 +1487,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("13.4 — Dirty rank-17 internal enqueues 8 rank-20 grand-children (RANK_STEP=3)")
         void dirtyRank17InternalEnqueuesRank20GrandChildren() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(L13_FIRST, L13_LAST, L13_FIRST, L13_LAST);
 
             drainInternals(order); // remove initial internals from queue
@@ -1501,7 +1508,7 @@ class TopToBottomTraversalOrderTest {
         void dirtyRank25NodeEnablesLeaf() {
             // chunkLastRank=28, threshold = 28 - RANK_STEP(3) = 25.
             // Rank-25 node goes to someDirtyPaths; leaf within RANK_STEP ancestors is then sent.
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(L13_FIRST, L13_LAST, L13_FIRST, L13_LAST);
 
             drainInternals(order); // drain initial internals so queue is empty
@@ -1517,7 +1524,7 @@ class TopToBottomTraversalOrderTest {
         void cleanRank17InternalSkipsSubtree() {
             // Clean path 131071 (rank 17) covers leaves 268435455–268437502 (2^11 = 2048 leaves).
             // Next leaf 268437503 must be returned once its rank-26 ancestor is in someDirtyPaths.
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(L13_FIRST, L13_LAST, L13_FIRST, L13_LAST);
 
             drainInternals(order);
@@ -1534,7 +1541,7 @@ class TopToBottomTraversalOrderTest {
             // Teacher range: [268435455, 536870910]. Learner old range: [400000000, 800000000].
             // Leaves 268435455–399999999 are before old first leaf → sent immediately.
             final long oldFirst = 400_000_000L;
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(oldFirst, 2L * oldFirst, L13_FIRST, L13_LAST);
 
             // getNextInternalPathToSend must return INVALID_PATH while current leaf < oldFirst
@@ -1574,7 +1581,7 @@ class TopToBottomTraversalOrderTest {
         void endToEndAllChunksAllClean() {
             final long first = 100_000_000L; // rank 26, not leftmost (leftmost = 67108863)
             final long last = 200_000_000L; // rank 27, = 2 * first
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(first, last, first, last); // oldFirst == first (original)
 
             // ── First chunk (root=22, rank-4, rank-15 seed span [47103..49150]) ──────
@@ -1676,7 +1683,7 @@ class TopToBottomTraversalOrderTest {
             //   skips all remaining leaves in the chunk in one call → chunk transition.
             final long first = 100_000_000L;
             final long last = 200_000_000L;
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(first, last, first, last);
 
             int chunkTransitions = 0;
@@ -1786,7 +1793,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("14.1 — Simple mode reports no statistics")
         void simpleMode() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(SIMPLE_FIRST, SIMPLE_LAST, SIMPLE_FIRST, SIMPLE_LAST);
             assertEquals("simple mode", order.getStatistics());
         }
@@ -1794,7 +1801,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("14.2 — Fully dirty tree: internal responses are counted by distance to the leaf rank")
         void fullyDirtyTree() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             final List<Long> leaves = driveAllDirty(order);
@@ -1814,7 +1821,7 @@ class TopToBottomTraversalOrderTest {
         @DisplayName("14.3 — Leaves outside the old leaf range are counted separately")
         void outOfRangeLeaves() {
             // Old range [767, 1534]: teacher leaves 1023–1534 are checked, 1535–2046 are sent by position
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(OTHER_FIRST_LEAF, OTHER_LAST_LEAF, CHUNK_FIRST, CHUNK_LAST);
 
             final List<Long> leaves = driveAllDirty(order);
@@ -1830,7 +1837,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("14.4 — Internal responses for completed chunks are counted as stale")
         void staleInternals() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             driveAllClean(order);
@@ -1847,7 +1854,7 @@ class TopToBottomTraversalOrderTest {
             // Same tree as 13.8: both rank-27 and rank-26 chunks are seeded 11 ranks above the leaves
             final long first = 100_000_000L;
             final long last = 200_000_000L;
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(first, last, first, last);
 
             driveAllClean(order);
@@ -1912,7 +1919,7 @@ class TopToBottomTraversalOrderTest {
         @Test
         @DisplayName("15.2 — Dirty rank-23 node drills down to rank 26, dirty rank-26 node enables 4 leaves")
         void drillDownEndsTwoRanksAboveLeaves() {
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(L15_FIRST, L15_LAST, L15_FIRST, L15_LAST);
             drainInternals(order);
 
@@ -1941,7 +1948,7 @@ class TopToBottomTraversalOrderTest {
             // are checked 5 and 2 ranks above the leaves
             final long first = 1500L;
             final long last = 3000L;
-            final var order = new TopToBottomTraversalOrder();
+            final var order = new FlatTopToBottomTraversalOrder();
             order.start(first, last, first, last);
 
             final List<Long> leaves = driveAllDirty(order);
@@ -1967,5 +1974,117 @@ class TopToBottomTraversalOrderTest {
             list.add(v);
         }
         return list;
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // Node groups
+    // ═════════════════════════════════════════════════════════════════════════
+
+    @Nested
+    @DisplayName("Node groups")
+    class NodeGroupTests {
+
+        /** Returns all leaf groups, answering every internal node as dirty. */
+        private static List<NodeGroup> leafGroupsAllDirty(final TopToBottomTraversalOrder order) {
+            final List<NodeGroup> groups = new ArrayList<>();
+            int stalls = 0;
+            while (true) {
+                final NodeGroup internals = order.getNextInternalGroupToSend();
+                if (internals != null) {
+                    forEachPath(internals, path -> order.nodeReceived(path, false));
+                    continue;
+                }
+                final NodeGroup leaves = order.getNextLeafGroupToSend();
+                if (leaves == null) {
+                    return groups;
+                }
+                if (leaves == NodeGroup.NOT_AVAILABLE_YET) {
+                    assertTrue(++stalls <= 100_000, "Algorithm stalled waiting for leaf group");
+                } else {
+                    groups.add(leaves);
+                    stalls = 0;
+                }
+            }
+        }
+
+        private static void forEachPath(final NodeGroup group, final LongConsumer consumer) {
+            for (int bit = 0; bit < (1 << group.depth()); bit++) {
+                if ((group.mask() & (1 << bit)) != 0) {
+                    consumer.accept(group.firstPath() + bit);
+                }
+            }
+        }
+
+        private static List<Long> paths(final List<NodeGroup> groups) {
+            final List<Long> paths = new ArrayList<>();
+            groups.forEach(group -> forEachPath(group, paths::add));
+            return paths;
+        }
+
+        @Test
+        @DisplayName("Leaves are sent in groups of 8 under the parent 3 ranks above")
+        void simpleModeLeafGroups() {
+            final var order = new TopToBottomTraversalOrder();
+            order.start(SIMPLE_FIRST, SIMPLE_LAST, SIMPLE_FIRST, SIMPLE_LAST);
+
+            final List<NodeGroup> groups = leafGroupsAllDirty(order);
+
+            assertEquals(64, groups.size());
+            for (int i = 0; i < groups.size(); i++) {
+                // Leaves 511 to 518 are the grand children of path 63, 3 ranks above
+                assertEquals(new NodeGroup(63 + i, 3, 0xFF), groups.get(i));
+            }
+        }
+
+        @Test
+        @DisplayName("A leaf group doesn't cross ranks, and the last group ends at the last leaf")
+        void leafGroupsAtTheEdges() {
+            // 510 leaves: 509 and 510 at rank 8, then 511 to 1018 at rank 9
+            final var order = new TopToBottomTraversalOrder();
+            order.start(509, 1018, 509, 1018);
+
+            final List<NodeGroup> groups = leafGroupsAllDirty(order);
+
+            // Leaves 509 and 510 are the last 2 of the 8 grand children of path 62
+            assertEquals(new NodeGroup(62, 3, 0b1100_0000), groups.getFirst());
+            assertEquals(new NodeGroup(63, 3, 0xFF), groups.get(1));
+            // Leaves 1015 to 1018 are the first 4 of the 8 grand children of path 126
+            assertEquals(new NodeGroup(126, 3, 0b0000_1111), groups.getLast());
+            assertEquals(1 + 63 + 1, groups.size());
+            assertEquals(rangeClosed(509, 1018), paths(groups));
+        }
+
+        @Test
+        @DisplayName("All dirty: every leaf is sent once, in order, in groups of 8")
+        void chunkModeAllDirtyLeafGroups() {
+            final var order = new TopToBottomTraversalOrder();
+            order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
+
+            final List<NodeGroup> groups = leafGroupsAllDirty(order);
+
+            assertEquals(rangeClosed(CHUNK_FIRST, CHUNK_LAST), paths(groups));
+            assertEquals((CHUNK_LAST - CHUNK_FIRST + 1) / 8, groups.size());
+        }
+
+        @Test
+        @DisplayName("Internal nodes are requested in groups: seeds under a common parent, then 8 grand children")
+        void internalGroups() {
+            final var order = new TopToBottomTraversalOrder();
+            order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
+
+            final List<NodeGroup> seeds = new ArrayList<>();
+            NodeGroup group;
+            while ((group = order.getNextInternalGroupToSend()) != null) {
+                seeds.add(group);
+            }
+            // The chunk seeds, paths 31 to 46 at rank 5, are requested in 2 groups of 8
+            assertEquals(rangeClosed(CHUNK1_INIT_LO, CHUNK1_INIT_HI), paths(seeds));
+            assertEquals(2, seeds.size());
+
+            // A dirty node: its 8 grand children 3 ranks below are requested in one group
+            order.nodeReceived(31, false);
+            assertEquals(new NodeGroup(31, 3, 0xFF), order.getNextInternalGroupToSend());
+            assertNull(order.getNextInternalGroupToSend());
+        }
     }
 }
