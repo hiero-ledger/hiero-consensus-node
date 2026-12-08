@@ -10,6 +10,7 @@ import com.swirlds.config.api.validation.annotation.Max;
 import com.swirlds.config.api.validation.annotation.Min;
 import com.swirlds.config.api.validation.annotation.Positive;
 import com.swirlds.config.extensions.validators.DefaultConfigViolation;
+import com.swirlds.virtualmap.internal.reconnect.PullVirtualTreeRequest;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
@@ -64,6 +65,13 @@ import java.time.Duration;
  *                                               the next reconnect from the same state sends full hashes. At least 8,
  *                                               since shorter prefixes match by chance too often in a large state. A
  *                                               value of the hash length or more sends full hashes.
+ * @param maxPathsPerRequest                     The largest number of nodes the learner requests from the teacher in
+ *                                               one request. The learner takes nodes for a request from its traversal
+ *                                               order one after another, as long as they are available, so a request
+ *                                               may have fewer. Fewer, larger messages cost less to send, receive and
+ *                                               process on both sides. At most 32, since the response marks the dirty
+ *                                               nodes in a 32-bit mask. A response may have a leaf for every requested
+ *                                               node, so {@code maxMessageSizeBytes} must fit that many leaves.
  */
 // spotless:off
 @ConfigData("reconnect.learner")
@@ -76,7 +84,8 @@ public record VirtualMapLearnerSyncConfig(
         @ConfigProperty(defaultValue = "8ms") Duration asyncOutputStreamFlush,
         @ConfigProperty(defaultValue = "2000000") @Positive int flushInterval,
         @ConfigProperty(defaultValue = "4000000") @Positive @ConstraintMethod("validateLeafBacklogThrottleThreshold") int leafBacklogThrottleThreshold,
-        @ConfigProperty(defaultValue = "16") @Min(MIN_HASH_PREFIX_LENGTH) int hashPrefixLength) {
+        @ConfigProperty(defaultValue = "16") @Min(MIN_HASH_PREFIX_LENGTH) int hashPrefixLength,
+        @ConfigProperty(defaultValue = "8") @Positive @Max(PullVirtualTreeRequest.MAX_PATHS) int maxPathsPerRequest) {
 // spotless:on
 
     /// The shortest hash prefix a learner sends. Shorter prefixes match by chance too often in a large state.

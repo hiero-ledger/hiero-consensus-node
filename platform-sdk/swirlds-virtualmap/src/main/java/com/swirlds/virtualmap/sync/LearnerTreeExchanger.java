@@ -8,9 +8,12 @@ import com.swirlds.virtualmap.VirtualMap;
 import com.swirlds.virtualmap.VirtualMapLearner;
 import com.swirlds.virtualmap.datasource.VirtualLeafBytes;
 import com.swirlds.virtualmap.internal.reconnect.NodeTraversalOrder;
+import com.swirlds.virtualmap.internal.reconnect.PullVirtualTreeRequest;
 import com.swirlds.virtualmap.internal.reconnect.PullVirtualTreeResponse;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
@@ -29,7 +32,7 @@ import org.hiero.base.crypto.Hash;
 /**
  * Class for learner handle merkle tree node exchanges.
  * <p>
- * It uses {@link NodeTraversalOrder} to provide next path to request from teacher via {@link #getNextPathToSend()}.
+ * It uses {@link NodeTraversalOrder} to provide the next paths to request from teacher via {@link #getNextPathsToSend()}.
  * Responses from teacher should be handled via {@link #responseReceived(PullVirtualTreeResponse)}.
  */
 public final class LearnerTreeExchanger {
@@ -50,13 +53,14 @@ public final class LearnerTreeExchanger {
 
     /**
      * Responses from teacher may come in a different order than they are sent by learner. The order
-     * is important for hashing, so it's restored using this queue. Once hashing is improved to work
-     * with unsorted dirty leaves stream, this code may be cleaned up.
+     * is important for hashing, so it's restored using this queue of the first paths of leaf requests.
+     * Leaves are requested in ascending path order. Once hashing is improved to work with unsorted dirty
+     * leaves stream, this code may be cleaned up.
      */
     private final Queue<Long> anticipatedLeafPaths = new ConcurrentLinkedDeque<>();
 
     /// Related to [#anticipatedLeafPaths]. If a response is received out of order, it's temporarily stored
-    /// in this map.
+    /// in this map, by its first path.
     ///
     /// This map can't hold more than [#leafBacklogThrottleThreshold] responses, since it only holds responses
     /// to leaf requests that are not applied yet. Its size is reported as `responsesWaiting` in the
@@ -65,7 +69,13 @@ public final class LearnerTreeExchanger {
 
     private final AtomicBoolean lastLeafSent = new AtomicBoolean(false);
 
-    /// While the [#leafBacklog] is at this threshold or above, [#getNextPathToSend()] doesn't return leaf paths.
+    /// Returned by [#getNextPathsToSend()] when no path is available at the moment.
+    private static final long[] NO_PATHS = new long[0];
+
+    /// The largest number of nodes requested in one request.
+    private final int maxPathsPerRequest;
+
+    /// While the [#leafBacklog] is at this threshold or above, [#getNextPathsToSend()] doesn't return leaf paths.
     /// Flusher backpressure throttles both receiving and hashing, but it doesn't keep hashing up with receiving.
     /// Without this threshold, leaves that are received faster than they are hashed pile up in memory, either in
     /// [#responses] or in the hasher. Dirty leaves leave the backlog only when they are flushed, so the threshold
@@ -97,12 +107,16 @@ public final class LearnerTreeExchanger {
      * @param leafBacklogThrottleThreshold
      *      the leaf backlog at which the learner stops requesting leaves, see
      *      {@code reconnect.learner.leafBacklogThrottleThreshold}
+     * @param maxPathsPerRequest
+     *      the largest number of nodes to request in one request, see
+     *      {@code reconnect.learner.maxPathsPerRequest}
      */
     public LearnerTreeExchanger(
             @NonNull final VirtualMapLearner vmapLearner,
             @NonNull final NodeTraversalOrder traversalOrder,
             @NonNull final LearnerSyncMetrics stats,
-            final int leafBacklogThrottleThreshold) {
+            final int leafBacklogThrottleThreshold,
+            final int maxPathsPerRequest) {
         this.vmapLearner = Objects.requireNonNull(vmapLearner, "vmapLearner is null");
         this.traversalOrder = Objects.requireNonNull(traversalOrder, "traversalOrder is null");
         this.stats = Objects.requireNonNull(stats, "mapStats is null");
@@ -111,6 +125,11 @@ public final class LearnerTreeExchanger {
                     "leafBacklogThrottleThreshold must be positive: " + leafBacklogThrottleThreshold);
         }
         this.leafBacklogThrottleThreshold = leafBacklogThrottleThreshold;
+        if ((maxPathsPerRequest <= 0) || (maxPathsPerRequest > PullVirtualTreeRequest.MAX_PATHS)) {
+            throw new IllegalArgumentException("maxPathsPerRequest must be from 1 to "
+                    + PullVirtualTreeRequest.MAX_PATHS + ": " + maxPathsPerRequest);
+        }
+        this.maxPathsPerRequest = maxPathsPerRequest;
     }
 
     /**
@@ -152,38 +171,78 @@ public final class LearnerTreeExchanger {
         return teacherMetadata.isLeaf(path);
     }
 
-    // This method is called concurrently from multiple threads
-    public long getNextPathToSend() {
-        // If the last leaf path request has been sent, don't send anything else
+    /**
+     * Returns the next paths to request from the teacher in one request, up to {@link #maxPathsPerRequest}. They
+     * are taken from the traversal order one after another, and are either internal nodes only or leaves only:
+     * internal nodes while the traversal order has them, then leaves. A request for leaves is added to the queue
+     * of anticipated leaf requests.
+     *
+     * <p>This method is called concurrently from multiple threads.
+     *
+     * @return the next paths to request, an empty array if no path is available at the moment, but may be later,
+     *     or null if there is nothing left to request
+     */
+    @Nullable
+    public long[] getNextPathsToSend() {
+        // If the last leaf request has been sent, don't send anything else
         if (lastLeafSent.get()) {
-            return MerklePathUtils.INVALID_PATH;
+            return null;
         }
-        final long intPath = traversalOrder.getNextInternalPathToSend();
-        if (intPath != MerklePathUtils.INVALID_PATH) {
-            assert (intPath < 0) || !isLeafOnTeacher(intPath);
-            return intPath;
+        long[] paths = null;
+        int count = 0;
+        while (count < maxPathsPerRequest) {
+            final long intPath = traversalOrder.getNextInternalPathToSend();
+            if (intPath == MerklePathUtils.INVALID_PATH) {
+                break;
+            }
+            if (intPath < 0) {
+                // More internal nodes may be available later
+                return (count == 0) ? NO_PATHS : trim(paths, count);
+            }
+            assert !isLeafOnTeacher(intPath);
+            if (paths == null) {
+                paths = new long[maxPathsPerRequest];
+            }
+            paths[count++] = intPath;
+        }
+        if (count > 0) {
+            return trim(paths, count);
         }
         synchronized (this) {
             // Backpressure: don't request more leaves until some of the requested ones are stored. Checked
-            // under the lock, so concurrent senders can't overshoot the threshold
+            // under the lock, so concurrent senders overshoot the threshold by less than one request
             if (leafBacklog.sum() >= leafBacklogThrottleThreshold) {
-                return NodeTraversalOrder.PATH_NOT_AVAILABLE_YET;
+                return NO_PATHS;
             }
-            // If the last leaf path is sent, all subsequent calls to getNextPathToSend()
-            // are expected to return INVALID_PATH, so there is no need to check
-            // lastLeafPath.get() here again
-            final long leafPath = traversalOrder.getNextLeafPathToSend();
-            if (leafPath == MerklePathUtils.INVALID_PATH) {
-                lastLeafSent.set(true);
-            } else {
-                assert (leafPath < 0) || isLeafOnTeacher(leafPath);
-                if (leafPath > 0) {
-                    anticipatedLeafPaths.add(leafPath);
-                    leafBacklog.increment();
+            while (count < maxPathsPerRequest) {
+                final long leafPath = traversalOrder.getNextLeafPathToSend();
+                if (leafPath == MerklePathUtils.INVALID_PATH) {
+                    // All subsequent calls to getNextPathsToSend() return null, so there is no need to check
+                    // lastLeafSent.get() here again
+                    lastLeafSent.set(true);
+                    break;
                 }
+                if (leafPath < 0) {
+                    // More leaves may be available later
+                    break;
+                }
+                assert isLeafOnTeacher(leafPath);
+                if (paths == null) {
+                    paths = new long[maxPathsPerRequest];
+                }
+                paths[count++] = leafPath;
             }
-            return leafPath;
+            if (count == 0) {
+                return lastLeafSent.get() ? null : NO_PATHS;
+            }
+            anticipatedLeafPaths.add(paths[0]);
+            leafBacklog.add(count);
         }
+        return trim(paths, count);
+    }
+
+    private static long[] trim(final long[] paths, final int count) {
+        return (count == paths.length) ? paths : Arrays.copyOf(paths, count);
     }
 
     /**
@@ -201,7 +260,7 @@ public final class LearnerTreeExchanger {
 
     // This method is called concurrently from multiple threads and called for non-root nodes (internal and leaves)
     public void responseReceived(final PullVirtualTreeResponse response) {
-        final long responsePath = response.path();
+        final long responsePath = response.paths()[0];
         if (!isLeafOnTeacher(responsePath)) {
             handleResponse(response);
         } else {
@@ -218,10 +277,10 @@ public final class LearnerTreeExchanger {
             // applier) is deferred. nodeReceived is a no-op for leaf paths, so it is not needed here.
             // storeDirtyLeaf() may block, while the flusher is busy and the next batch is already full.
             // This backpressure intentionally throttles receiving to the disk write rate.
-            if (!response.isClean() && teacherMetadata.getLastLeafPath() > 0) {
-                final VirtualLeafBytes<?> leaf = response.leafData();
-                assert leaf != null && leaf.path() == responsePath;
-                vmapLearner.storeDirtyLeaf(leaf);
+            if (teacherMetadata.getLastLeafPath() > 0) {
+                for (final VirtualLeafBytes<?> leaf : response.leaves()) {
+                    vmapLearner.storeDirtyLeaf(leaf);
+                }
             }
         }
     }
@@ -255,7 +314,7 @@ public final class LearnerTreeExchanger {
             final long applyStart = System.nanoTime();
             handleResponse(r);
             anticipatedLeafPaths.remove();
-            status.applied(applyStart, System.nanoTime());
+            status.applied(applyStart, System.nanoTime(), r.paths().length);
         }
 
         // If we exited because of an interrupt (sibling failure), the work group is tearing down —
@@ -276,7 +335,7 @@ public final class LearnerTreeExchanger {
             }
             final long applyStart = System.nanoTime();
             handleResponse(r);
-            status.applied(applyStart, System.nanoTime());
+            status.applied(applyStart, System.nanoTime(), r.paths().length);
         }
         status.log(System.nanoTime(), null, 0);
     }
@@ -305,8 +364,8 @@ public final class LearnerTreeExchanger {
             maybeLog(now);
         }
 
-        void applied(final long applyStart, final long now) {
-            appliedLeaves++;
+        void applied(final long applyStart, final long now, final int leaves) {
+            appliedLeaves += leaves;
             applyNanos += now - applyStart;
             waitingHeadPath = MerklePathUtils.INVALID_PATH;
             maybeLog(now);
@@ -343,24 +402,24 @@ public final class LearnerTreeExchanger {
     private void handleResponse(final PullVirtualTreeResponse response) {
         // Root node was exchanged synchronously in exchangeRootNode() before any tasks started,
         // so by the time this is called from parallel tasks the root has already been processed.
-        final long path = response.path();
         if (teacherMetadata.getLastLeafPath() <= 0) {
             return;
         }
-        final boolean isClean = response.isClean();
-        final boolean isLeaf = isLeafOnTeacher(path);
-        traversalOrder.nodeReceived(path, isClean);
         stats.incrementTransfersFromTeacher();
+        response.forEachNode(this::handleNode);
+    }
 
-        if (isLeaf) {
+    private void handleNode(final long path, final boolean isClean, @Nullable final VirtualLeafBytes<?> leafData) {
+        traversalOrder.nodeReceived(path, isClean);
+        if (isLeafOnTeacher(path)) {
             if (!isClean) {
-                final VirtualLeafBytes<?> leaf = response.leafData();
-                assert leaf != null;
-                assert path == leaf.path();
+                if (leafData == null) {
+                    throw new MerkleSynchronizationException("No leaf data in the response for dirty leaf " + path);
+                }
                 // The store (stale-key tracking + updateLeaf) already ran eagerly in responseReceived.
                 // Here, on the applier in FIFO order, do only the ordered hash-feed. May block if
                 // hashing is slower than ingest.
-                vmapLearner.dirtyLeafReceived(leaf);
+                vmapLearner.dirtyLeafReceived(leafData);
             } else {
                 // A clean leaf is already on disk, so it leaves the backlog here
                 leafBacklog.decrement();
