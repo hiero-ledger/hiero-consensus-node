@@ -2,8 +2,8 @@
 package com.swirlds.virtualmap.internal.reconnect;
 
 import com.hedera.pbj.runtime.ProtoWriterTools;
-import com.hedera.pbj.runtime.io.ReadableSequentialData;
 import com.hedera.pbj.runtime.io.WritableSequentialData;
+import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.virtualmap.sync.streams.AsyncOutputStream;
 import edu.umd.cs.findbugs.annotations.NonNull;
@@ -123,15 +123,16 @@ public record PullVirtualTreeRequest(long path, @NonNull Bytes hashBytes, int ha
     }
 
     /**
-     * Reads a request from the given sequential data.
+     * Reads a request from the given buffer. The hash prefix is the rest of the request, so the buffer must hold
+     * exactly one request, up to its limit. A buffer is used rather than any sequential data, since a stream may not
+     * know where the message ends.
      *
-     * @param in sequential data to read from, which holds exactly one request: the hash prefix is the rest of the
-     *     data
+     * @param in the buffer to read from, which holds exactly one request
      * @return the parsed request
      * @throws IllegalArgumentException if the data isn't a valid request
      */
     @NonNull
-    public static PullVirtualTreeRequest parseFrom(@NonNull final ReadableSequentialData in) {
+    public static PullVirtualTreeRequest parseFrom(@NonNull final BufferedData in) {
         final long path = in.readVarLong(false);
         final long prefixLength = in.remaining();
         // Our learner never sends an empty prefix, which would match every hash, or one longer than a hash

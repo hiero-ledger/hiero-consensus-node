@@ -452,11 +452,11 @@ class AsyncInputStreamTest {
         }
 
         @ParameterizedTest
-        @ValueSource(longs = {-2, Integer.MIN_VALUE, Long.MIN_VALUE})
+        @ValueSource(ints = {-2, Integer.MIN_VALUE})
         @DisplayName("A negative message length other than the end of stream marker is rejected")
-        void negativeLengthIsRejected(final long length) throws InterruptedException {
+        void negativeLengthIsRejected(final int length) throws InterruptedException {
             final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
-            new WritableStreamingData(byteOut).writeVarLong(length, false);
+            new WritableStreamingData(byteOut).writeVarInt(length, false);
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
                 final DataInputStream inputStream =
                         new DataInputStream(new ByteArrayInputStream(byteOut.toByteArray()));

@@ -2,8 +2,8 @@
 package com.swirlds.virtualmap.internal.reconnect;
 
 import com.hedera.pbj.runtime.ProtoWriterTools;
-import com.hedera.pbj.runtime.io.ReadableSequentialData;
 import com.hedera.pbj.runtime.io.WritableSequentialData;
+import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.virtualmap.MerklePathUtils;
 import com.swirlds.virtualmap.datasource.VirtualLeafBytes;
@@ -24,7 +24,7 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  *
  * <pre>
  * varint path           unsigned
- * byte   kind           KIND_DIRTY, KIND_CLEAN, KIND_DIRTY_LEAF or KIND_DIRTY_LEAF_WITHOUT_VALUE
+ * byte   kind           KIND_DIRTY_INTERNAL, KIND_CLEAN, KIND_DIRTY_LEAF or KIND_DIRTY_LEAF_WITHOUT_VALUE
  * long   firstLeafPath  only for the root path. 8 bytes, since it's -1 for an empty tree
  * long   lastLeafPath   only for the root path. 8 bytes, since it's -1 for an empty tree
  * varint keyLength      only for dirty leaves, unsigned
@@ -39,8 +39,8 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 public record PullVirtualTreeResponse(
         long path, boolean isClean, long firstLeafPath, long lastLeafPath, VirtualLeafBytes<?> leafData) {
 
-    /** The node is dirty, and no leaf data follows: an internal node, or the root. */
-    static final int KIND_DIRTY = 0;
+    /** The node is a dirty internal node, including the root. No leaf data follows. */
+    static final int KIND_DIRTY_INTERNAL = 0;
 
     /** The node is clean. No leaf data follows. */
     static final int KIND_CLEAN = 1;
@@ -107,7 +107,7 @@ public record PullVirtualTreeResponse(
         if (isClean) {
             kind = KIND_CLEAN;
         } else if (leafData == null) {
-            kind = KIND_DIRTY;
+            kind = KIND_DIRTY_INTERNAL;
         } else {
             kind = (valueBytes != null) ? KIND_DIRTY_LEAF : KIND_DIRTY_LEAF_WITHOUT_VALUE;
         }
@@ -128,14 +128,16 @@ public record PullVirtualTreeResponse(
     }
 
     /**
-     * Reads a response from the given sequential data.
+     * Reads a response from the given buffer. The value is the rest of the response, so the buffer must hold exactly
+     * one response, up to its limit. A buffer is used rather than any sequential data, since a stream may not know
+     * where the message ends.
      *
-     * @param in sequential data to read from, which holds exactly one response: the value is the rest of the data
+     * @param in the buffer to read from, which holds exactly one response
      * @return the parsed response
      * @throws IllegalArgumentException if the data isn't a valid response
      */
     @NonNull
-    public static PullVirtualTreeResponse parseFrom(@NonNull final ReadableSequentialData in) {
+    public static PullVirtualTreeResponse parseFrom(@NonNull final BufferedData in) {
         final long path = in.readVarLong(false);
         final int kind = in.readUnsignedByte();
         if (kind > KIND_DIRTY_LEAF_WITHOUT_VALUE) {

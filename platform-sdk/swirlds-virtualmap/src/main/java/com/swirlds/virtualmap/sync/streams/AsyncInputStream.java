@@ -87,7 +87,7 @@ public class AsyncInputStream {
 
     private final long timeoutNanos;
 
-    private final long maxMessageSizeBytes;
+    private final int maxMessageSizeBytes;
 
     /**
      * Create a new async input stream.
@@ -153,7 +153,7 @@ public class AsyncInputStream {
 
         try {
             while (!Thread.currentThread().isInterrupted()) {
-                final long len = readLength();
+                final int len = readLength();
                 if (len == AsyncOutputStream.END_OF_STREAM) {
                     logger.info(RECONNECT.getMarker(), "Async input stream is done");
                     return;
@@ -164,7 +164,7 @@ public class AsyncInputStream {
                             "Message size exceeds maximum size of " + maxMessageSizeBytes + " bytes");
                 }
 
-                final byte[] messageBytes = new byte[(int) len];
+                final byte[] messageBytes = new byte[len];
                 inputStream.readFully(messageBytes);
                 inputQueue.add(messageBytes);
 
@@ -197,9 +197,9 @@ public class AsyncInputStream {
      * @throws EOFException if the stream ends inside the length
      * @throws DataEncodingException if the length isn't a varint
      */
-    private long readLength() throws EOFException {
+    private int readLength() throws EOFException {
         try {
-            return lengthInput.readVarLong(false);
+            return lengthInput.readVarInt(false);
         } catch (final BufferUnderflowException e) {
             // PBJ signals the end of the data with an unchecked exception that has no message
             final EOFException eof = new EOFException("Stream ended inside a message length");
