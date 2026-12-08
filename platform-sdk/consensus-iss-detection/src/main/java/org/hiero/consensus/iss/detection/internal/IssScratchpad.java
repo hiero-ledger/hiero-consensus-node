@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.iss.detection.internal;
 
-import org.hiero.consensus.scratchpad.ScratchpadType;
+import org.hiero.consensus.adapter.scratchpad.ScratchpadType;
 
 /**
  * Describes the data held in the ISS scratchpad.

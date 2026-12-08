@@ -23,7 +23,6 @@ module org.hiero.consensus.transaction.handling {
     requires org.hiero.base.concurrent;
     requires org.hiero.base.crypto;
     requires org.hiero.consensus.event.stream;
-    requires org.hiero.consensus.hashgraph;
     requires org.hiero.consensus.metrics;
     requires org.hiero.consensus.platformstate;
     requires org.apache.logging.log4j;

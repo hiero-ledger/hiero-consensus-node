@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.consensus.scratchpad;
+package org.hiero.consensus.adapter.scratchpad;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
@@ -7,8 +7,8 @@ import java.util.Map;
 import java.util.function.Function;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.base.io.SelfSerializable;
+import org.hiero.consensus.adapter.scratchpad.internal.StandardScratchpad;
 import org.hiero.consensus.main.model.NodeId;
-import org.hiero.consensus.scratchpad.internal.StandardScratchpad;
 
 /**
  * A utility for "taking notes" that are preserved across restart boundaries.
