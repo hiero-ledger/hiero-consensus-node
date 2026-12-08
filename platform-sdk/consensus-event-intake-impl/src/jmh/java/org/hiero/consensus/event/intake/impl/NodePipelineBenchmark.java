@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import org.hiero.base.crypto.SigningSchema;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.base.file.FileUtils;
 import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
@@ -21,9 +22,14 @@ import org.hiero.consensus.hashgraph.HashgraphModule;
 import org.hiero.consensus.io.SimpleRecycleBin;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.model.hashgraph.EventWindow;
+import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.pces.PcesModule;
 import org.hiero.consensus.status.monitor.StatusMonitorModule;
 import org.hiero.consensus.wiring.framework.wires.output.OutputWire;
+import org.hiero.otter.fixtures.falcon.recording.FalconRecorder;
+import org.hiero.otter.fixtures.falcon.recording.NodeRecording;
+import org.hiero.otter.fixtures.falcon.recording.Recording;
+import org.hiero.otter.fixtures.falcon.recording.RecordingSpec;
 import org.hiero.otter.fixtures.falcon.recording.Step;
 import org.hiero.otter.fixtures.falcon.recording.Step.CreationAttempt;
 import org.hiero.otter.fixtures.falcon.recording.Step.NewEventWindow;
@@ -48,11 +54,11 @@ import org.openjdk.jmh.annotations.Warmup;
  * between these components and the engine's work per event, but not the wait for later events that decide the event's
  * round. The consensus engine runs on one sequential scheduler behind a concurrent intake, so it limits the whole path.
  *
- * <p>{@link RecordedNode} records a simulated network of 28 nodes once per trial. The benchmark replays what the first
- * node got from outside, at the recorded times: the events received from other nodes and the events the node created.
- * A {@link PipelineTimer} hands each of them to the intake at its due time, without waiting for earlier events to
- * finish, so the latency includes the time an event waits in the queues and for its parents. A replay at a higher rate
- * would shorten that waiting.
+ * <p>The benchmark records a simulated network of 28 nodes once per trial and replays what the first node got from
+ * outside, at the recorded times: the events it received and the events the node created. A {@link PipelineTimer}
+ * hands each of them to the intake at its due time, without waiting for earlier events to finish, so the latency
+ * includes the time an event waits in the queues and for its parents. A replay at a higher rate would shorten that
+ * waiting.
  *
  * <p>The components are wired as in production. PCES passes on the events it has written, and the engine passes on
  * every event it has added as a pre-consensus event; that output is the timer's exit point. The rounds the engine
@@ -108,11 +114,20 @@ import org.openjdk.jmh.annotations.Warmup;
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
 public class NodePipelineBenchmark {
 
+    /** The seed of the simulation. The same seed produces the same events. */
+    private static final long SEED = 0;
+
+    /** The number of nodes in the simulated network. */
+    private static final int NUMBER_OF_NODES = 28;
+
+    /** The number of events the recorded node releases from its orphan buffer, its own included. */
+    private static final int NUMBER_OF_EVENTS = 115_000;
+
     /** The number of received events whose latencies a replay records. */
-    private static final int EXPECTED_ARRIVALS = 104_902;
+    private static final int EXPECTED_ARRIVALS = 105_556;
 
     /** The number of rounds the engine decides in a replay. */
-    private static final long EXPECTED_DECIDED_ROUNDS = 661;
+    private static final long EXPECTED_DECIDED_ROUNDS = 672;
 
     /** The ancient threshold of the genesis event window; the first window above it starts the measurement. */
     private static final long GENESIS_ANCIENT_THRESHOLD =
@@ -121,8 +136,11 @@ public class NodePipelineBenchmark {
     /** The round of a genesis state, from which a new node's PCES starts. */
     private static final long GENESIS_STATE_ROUND = 0L;
 
-    /** The recorded node whose pipeline the benchmark replays. */
-    private RecordedNode recordedNode;
+    /** The recording that is going to be replayed. It is recorded once per trial. */
+    private NodeRecording nodeRecording;
+
+    /** The roster of the recording. */
+    private RosterWrapper roster;
 
     /** The recorded time of the first event window that moves the ancient threshold; the measurement starts there. */
     private Instant measurementStart;
@@ -153,9 +171,13 @@ public class NodePipelineBenchmark {
      */
     @Setup(Level.Trial)
     public void recordNetwork() {
-        recordedNode = RecordedNode.record();
+        final Recording recording = FalconRecorder.record(RecordingSpec.builder(NUMBER_OF_NODES, SEED, NUMBER_OF_EVENTS)
+                .signingSchema(SigningSchema.RSA)
+                .build());
+        nodeRecording = recording.nodes().getFirst();
+        roster = recording.roster();
         measurementStart =
-                firstWindowMovingAncientThreshold(recordedNode.steps()).time();
+                firstWindowMovingAncientThreshold(nodeRecording.steps()).time();
     }
 
     /**
@@ -165,9 +187,9 @@ public class NodePipelineBenchmark {
      */
     @Setup(Level.Invocation)
     public void prepareInvocation() throws IOException {
-        context = NodeContext.create(recordedNode.nodeId(), recordedNode.roster());
+        context = NodeContext.create(nodeRecording.nodeId(), roster);
 
-        for (final Step step : recordedNode.steps()) {
+        for (final Step step : nodeRecording.steps()) {
             if (step instanceof final Received received) {
                 context.intakeEventCounter().eventEnteredIntakePipeline(received.sender());
             }
@@ -186,7 +208,7 @@ public class NodePipelineBenchmark {
 
         // PCES reports its replay of the files on disk to the status monitor, so it needs one.
         final StatusMonitorModule statusMonitor = new StatusMonitorModule(
-                context.model(), context.configuration(), context.metrics(), context.time(), recordedNode.nodeId());
+                context.model(), context.configuration(), context.metrics(), context.time(), nodeRecording.nodeId());
         pcesDirectory = Files.createTempDirectory("NodePipelineBenchmark");
         // PCES and the engine are loaded as in production: their implementations are not exported to this module.
         final ModulesConfig modulesConfig = context.configuration().getConfigData(ModulesConfig.class);
@@ -196,7 +218,7 @@ public class NodePipelineBenchmark {
                 context.configuration(),
                 context.metrics(),
                 context.time(),
-                recordedNode.nodeId(),
+                nodeRecording.nodeId(),
                 new SimpleRecycleBin(),
                 new FileSystemManager(pcesDirectory),
                 GENESIS_STATE_ROUND,
@@ -212,8 +234,8 @@ public class NodePipelineBenchmark {
                 context.configuration(),
                 context.metrics(),
                 context.time(),
-                recordedNode.roster(),
-                recordedNode.nodeId(),
+                roster,
+                nodeRecording.nodeId(),
                 timestamp -> false,
                 context.eventPipelineTracker(),
                 0L);
@@ -227,7 +249,7 @@ public class NodePipelineBenchmark {
         rounds.solderForMonitoring(round -> decidedRounds.incrementAndGet());
 
         // The exit point must be attached before the wiring model starts.
-        timer = PipelineTimer.builder(recordedNode.steps())
+        timer = PipelineTimer.builder(nodeRecording.steps())
                 .entryPoint(Received.class, Received::event, intake.unhashedEventsInputWire())
                 .entryPoint(
                         CreationAttempt.class, CreationAttempt::created, intake.nonValidatedEventsInputWire(), INJECT)
@@ -263,16 +285,13 @@ public class NodePipelineBenchmark {
     @TearDown(Level.Invocation)
     public void verifyInvocation() throws IOException {
         context.exceptions().throwIfAny();
-        // disabled for now (2026-12-01), as it requires re-pinning after major network changes are done
-        //        if (timer.arrivals() != EXPECTED_ARRIVALS) {
-        //            throw new IllegalStateException("Expected " + EXPECTED_ARRIVALS + " arrivals, but got " +
-        // timer.arrivals());
-        //        }
-        //        if (decidedRounds.get() != EXPECTED_DECIDED_ROUNDS) {
-        //            throw new IllegalStateException(
-        //                    "Expected " + EXPECTED_DECIDED_ROUNDS + " decided rounds, but got " +
-        // decidedRounds.get());
-        //        }
+        if (timer.arrivals() != EXPECTED_ARRIVALS) {
+            throw new IllegalStateException("Expected " + EXPECTED_ARRIVALS + " arrivals, but got " + timer.arrivals());
+        }
+        if (decidedRounds.get() != EXPECTED_DECIDED_ROUNDS) {
+            throw new IllegalStateException(
+                    "Expected " + EXPECTED_DECIDED_ROUNDS + " decided rounds, but got " + decidedRounds.get());
+        }
         context.stop();
         pces.destroy();
         FileUtils.deleteDirectory(pcesDirectory);
