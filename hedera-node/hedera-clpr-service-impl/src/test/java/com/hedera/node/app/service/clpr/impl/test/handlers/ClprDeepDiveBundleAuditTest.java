@@ -580,8 +580,8 @@ class ClprDeepDiveBundleAuditTest {
     }
 
     @Test
-    @DisplayName("duplicate bundle — second submission is a no-op, channel state unchanged")
-    void duplicateBundleIsNoOp() {
+    @DisplayName("duplicate bundle — second submission is rejected as no progress without penalty")
+    void duplicateBundleIsRejectedAsNoProgressWithoutPenalty() {
         putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
         putConnector();
 
@@ -596,9 +596,14 @@ class ClprDeepDiveBundleAuditTest {
         final var runningHashAfterFirst = connAfterFirst.receivedRunningHash();
         final var nextMsgIdAfterFirst = connAfterFirst.nextMessageId();
 
-        // Second submission of the exact same bundle — replay-defense skips all messages
+        // Second submission of the exact same bundle, e.g. by another node — it makes no progress
         setupHandleContext(bundle, true);
-        subject.handle(handleContext);
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_NO_PROGRESS))
+                .satisfies(e -> ((HandleException) e).maybeReplay(feeChargingContext, handleContext));
+        // Losing the race to submit a bundle is not misbehavior
+        verify(feeChargingContext, never()).charge(any(), any(), any());
 
         final var connAfterSecond = channelStore.getChannel(CHANNEL_ID);
         assertThat(connAfterSecond.receivedMessageId()).isEqualTo(receivedIdAfterFirst);
