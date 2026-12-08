@@ -406,6 +406,13 @@ public class RpcPeerProtocol implements PeerProtocol, GossipRpcSender {
                     output.flush();
                 }
             }
+            // From now on the peer must answer with its own END_OF_CONVERSATION. Start the finish deadline that the
+            // read loop enforces, unless breakConversation() has already started it, so a peer that keeps sending
+            // data without ever ending the conversation cannot hold this connection (and its permit) forever. This
+            // matters most when gossip is halted, since pause() waits for that permit.
+            if (conversationFinishPending <= 0) {
+                conversationFinishPending = time.currentTimeMillis();
+            }
             output.writeShort(END_OF_CONVERSATION);
             output.flush();
         } finally {

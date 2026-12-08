@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import org.awaitility.Awaitility;
 import org.hiero.base.concurrent.pool.CachedPoolParallelExecutor;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
@@ -32,6 +33,7 @@ import org.hiero.consensus.gossip.impl.gossip.Utilities;
 import org.hiero.consensus.gossip.impl.gossip.permits.SyncPermitProvider;
 import org.hiero.consensus.gossip.impl.gossip.rpc.GossipRpcReceiverHandler;
 import org.hiero.consensus.gossip.impl.gossip.rpc.SyncData;
+import org.hiero.consensus.gossip.impl.gossip.shadowgraph.SyncTimeoutException;
 import org.hiero.consensus.gossip.impl.gossip.sync.SyncMetrics;
 import org.hiero.consensus.gossip.impl.network.Connection;
 import org.hiero.consensus.gossip.impl.network.NetworkMetrics;
@@ -229,6 +231,91 @@ public class RpcPeerProtocolTests {
     }
 
     /**
+     * Once we have sent END_OF_CONVERSATION, the peer must answer with its own within {@code maxSyncTime}. A peer that
+     * keeps the connection busy with empty batches but never ends the conversation must not be able to hold the
+     * conversation, and its sync permit, forever; otherwise it could block {@code pause()} indefinitely.
+     */
+    @Test
+    @Timeout(60)
+    void peerThatNeverEndsConversationIsDisconnectedAfterWeEnd() throws Exception {
+        startExecutor();
+
+        final Randotron randotron = Randotron.create();
+        final RosterWrapper roster = RosterWrapperFactory.randomRoster(randotron, ROSTER_SIZE);
+        final Configuration configuration = new TestConfigBuilder()
+                .withValue(SyncConfig_.MAX_SYNC_TIME, "500ms")
+                .getOrCreateConfig();
+        final NoOpMetrics metrics = new NoOpMetrics();
+
+        final NodeId selfId = roster.rosterEntries().get(0).nodeId();
+        final List<PeerInfo> peers = Utilities.createPeerInfoList(roster, selfId);
+        final NodeId otherPeer = peers.get(0).nodeId();
+
+        final Time time = Time.getCurrent();
+        final SyncPermitProvider permits = new SyncPermitProvider(configuration, metrics, time, ROSTER_SIZE);
+        // gossip is halted, so our side ends the conversation straight away
+        final RpcPeerProtocol protocol = newProtocol(
+                configuration,
+                metrics,
+                time,
+                peers,
+                selfId,
+                otherPeer,
+                permits,
+                new CountingSyncMetrics(metrics, time, peers),
+                () -> true);
+        protocol.setRpcPeerHandler(new NoOpHandler());
+
+        final Pair<Connection, Connection> connections = ConnectionFactory.createLocalConnections(selfId, otherPeer);
+        final Connection victim = connections.left();
+        final Connection attacker = connections.right();
+
+        final Thread drainer = startDaemon("attacker-drain", () -> {
+            try {
+                while (running.get() && attacker.getDis().read() >= 0) {
+                    // discard
+                }
+            } catch (final IOException ignored) {
+                // expected once the connection is closed
+            }
+        });
+        // empty batches keep the read loop going without ever sending END_OF_CONVERSATION
+        final Thread keepAlive = startDaemon("attacker-keep-alive", () -> {
+            try {
+                while (running.get()) {
+                    attacker.getDos().writeShort(0);
+                    attacker.getDos().flush();
+                    Thread.sleep(20);
+                }
+            } catch (final IOException ignored) {
+                // expected once the connection is closed
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        assertThat(permits.acquire()).isTrue();
+        final Thread victimThread = startDaemon("victim", () -> {
+            try {
+                protocol.runProtocol(victim);
+            } catch (final Exception e) {
+                failure.set(e);
+            }
+        });
+
+        Awaitility.await().atMost(Duration.ofSeconds(20)).until(() -> !victimThread.isAlive());
+        assertThat(handledExceptions).anyMatch(RpcPeerProtocolTests::causedBySyncTimeout);
+        // the permit was released, so pause() would not be blocked
+        permits.waitForAllPermitsToBeReleased();
+
+        running.set(false);
+        victim.disconnect();
+        attacker.disconnect();
+        drainer.join(TimeUnit.SECONDS.toMillis(5));
+        keepAlive.join(TimeUnit.SECONDS.toMillis(5));
+    }
+
+    /**
      * With enforcement on and a byte budget far below what the exchange needs, reads are paused, but the two nodes
      * still make progress. This is the guard against the shaper wedging an otherwise healthy exchange.
      *
@@ -370,11 +457,24 @@ public class RpcPeerProtocolTests {
             @NonNull final NodeId otherPeer,
             @NonNull final SyncPermitProvider permits,
             @NonNull final SyncMetrics syncMetrics) {
+        return newProtocol(configuration, metrics, time, peers, selfId, otherPeer, permits, syncMetrics, () -> false);
+    }
+
+    private RpcPeerProtocol newProtocol(
+            @NonNull final Configuration configuration,
+            @NonNull final NoOpMetrics metrics,
+            @NonNull final Time time,
+            @NonNull final List<PeerInfo> peers,
+            @NonNull final NodeId selfId,
+            @NonNull final NodeId otherPeer,
+            @NonNull final SyncPermitProvider permits,
+            @NonNull final SyncMetrics syncMetrics,
+            @NonNull final Supplier<Boolean> gossipHalted) {
 
         return new RpcPeerProtocol(
                 otherPeer,
                 executor,
-                () -> false,
+                gossipHalted,
                 () -> PlatformStatus.ACTIVE,
                 permits,
                 new NetworkMetrics(metrics, selfId, peers),
@@ -477,6 +577,18 @@ public class RpcPeerProtocolTests {
             if (t instanceof IllegalStateException
                     && t.getMessage() != null
                     && t.getMessage().contains("ERROR")) {
+                return true;
+            }
+            if (t.getCause() == t) {
+                break;
+            }
+        }
+        return false;
+    }
+
+    private static boolean causedBySyncTimeout(final Throwable throwable) {
+        for (Throwable t = throwable; t != null; t = t.getCause()) {
+            if (t instanceof SyncTimeoutException) {
                 return true;
             }
             if (t.getCause() == t) {
