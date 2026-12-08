@@ -17,11 +17,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
-import org.hiero.consensus.model.event.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
+import org.hiero.consensus.main.model.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.model.roster.RosterEntryWrapper;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.model.test.fixtures.event.TestingEventBuilder;
@@ -64,7 +64,7 @@ class TipsetTrackerTests {
 
         final DefaultTipsetTracker tracker = new DefaultTipsetTracker(Time.getCurrent(), selfId, roster);
 
-        long birthRound = ConsensusConstants.ROUND_FIRST;
+        long birthRound = ConsensusLayerConstants.ROUND_FIRST;
 
         for (int eventIndex = 0; eventIndex < 1000; eventIndex++) {
 
@@ -143,7 +143,7 @@ class TipsetTrackerTests {
         }
 
         // Slowly advance the ancient threshold, we should see tipsets disappear as we go.
-        long ancientThreshold = ConsensusConstants.ROUND_FIRST;
+        long ancientThreshold = ConsensusLayerConstants.ROUND_FIRST;
         while (tracker.size() > 0) {
             ancientThreshold += random.nextInt(1, 5);
             final EventWindow eventWindow = EventWindowBuilder.builder()

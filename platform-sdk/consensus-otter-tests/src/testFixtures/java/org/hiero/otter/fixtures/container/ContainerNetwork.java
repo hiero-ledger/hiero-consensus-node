@@ -16,9 +16,9 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.consensus.gossip.config.GossipConfig_;
 import org.hiero.consensus.gossip.config.NetworkEndpoint;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.model.quiescence.QuiescenceCommand;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.otter.fixtures.InstrumentedNode;
 import org.hiero.otter.fixtures.MiniNode;
 import org.hiero.otter.fixtures.Node;
@@ -53,6 +53,7 @@ public class ContainerNetwork extends AbstractNetwork {
     private NetworkBehavior networkBehavior;
     private final boolean proxyEnabled;
     private final boolean gcLoggingEnabled;
+    private final boolean debugEnabled;
     private final List<String> jvmArgs;
 
     /**
@@ -64,6 +65,8 @@ public class ContainerNetwork extends AbstractNetwork {
      * @param useRandomNodeIds     {@code true} if the node IDs should be selected randomly; {@code false} otherwise
      * @param proxyEnabled         {@code true} if the toxiproxy should be enabled; {@code false} otherwise
      * @param gcLoggingEnabled     {@code true} if GC logging should be enabled for all node processes; {@code false} otherwise
+     * @param debugEnabled         {@code true} if a debugger should be able to attach to the processes in the containers;
+     *                             {@code false} otherwise
      * @param jvmArgs              additional JVM arguments to pass to all node processes
      */
     public ContainerNetwork(
@@ -73,6 +76,7 @@ public class ContainerNetwork extends AbstractNetwork {
             final boolean useRandomNodeIds,
             final boolean proxyEnabled,
             final boolean gcLoggingEnabled,
+            final boolean debugEnabled,
             @NonNull final List<String> jvmArgs) {
         super(new Random(), useRandomNodeIds);
         this.timeManager = requireNonNull(timeManager);
@@ -83,6 +87,7 @@ public class ContainerNetwork extends AbstractNetwork {
         transactionGenerator.setNodesSupplier(this::nodes);
         this.proxyEnabled = proxyEnabled;
         this.gcLoggingEnabled = gcLoggingEnabled;
+        this.debugEnabled = debugEnabled;
         this.jvmArgs = List.copyOf(requireNonNull(jvmArgs));
     }
 
@@ -142,6 +147,7 @@ public class ContainerNetwork extends AbstractNetwork {
                 networkConfiguration,
                 consensusRoundPool,
                 gcLoggingEnabled,
+                debugEnabled,
                 jvmArgs);
         timeManager.addTimeTickReceiver(node);
         return node;
@@ -165,6 +171,7 @@ public class ContainerNetwork extends AbstractNetwork {
                 networkConfiguration,
                 consensusRoundPool,
                 gcLoggingEnabled,
+                debugEnabled,
                 jvmArgs);
         timeManager.addTimeTickReceiver(node);
         return node;

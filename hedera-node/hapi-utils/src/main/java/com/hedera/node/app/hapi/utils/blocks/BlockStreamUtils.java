@@ -115,9 +115,12 @@ public final class BlockStreamUtils {
             case STATE_ID_CLPR_PENDING_COMMITMENTS -> "ClprService.PENDING_COMMITMENTS";
             case STATE_ID_CLPR_MESSAGE_QUEUE -> "ClprService.MESSAGE_QUEUE";
             case STATE_ID_CLPR_CONNECTORS -> "ClprService.CONNECTORS";
-            case STATE_ID_CLPR_PENDING_CONNECTOR_COMMITMENTS -> "ClprService.PENDING_CONNECTOR_COMMITMENTS";
+            case STATE_ID_CLPR_CONNECTOR_REGISTRATION_HISTORY -> "ClprService.CONNECTOR_REGISTRATION_HISTORY";
             case STATE_ID_CLPR_ENDPOINT_MANIFEST -> "ClprService.ENDPOINT_MANIFEST";
             case STATE_ID_CLPR_ENDPOINT_MANIFEST_CONSTRUCTION -> "ClprService.ENDPOINT_MANIFEST_CONSTRUCTION";
+            case STATE_ID_CLPR_CHANNEL_SEQUENCE -> "ClprService.CHANNEL_SEQUENCE";
+            case STATE_ID_CLPR_INDEXED_CHANNELS -> "ClprService.INDEXED_CHANNELS";
+            case STATE_ID_CLPR_CHANNEL_INDEX_NUMS -> "ClprService.CHANNEL_INDEX_NUMS";
         };
     }
 
@@ -148,6 +151,7 @@ public final class BlockStreamUtils {
             case CLPR_ENDPOINT_MANIFEST_VALUE -> singletonUpdateChange.clprEndpointManifestValueOrThrow();
             case CLPR_ENDPOINT_MANIFEST_CONSTRUCTION_VALUE ->
                 singletonUpdateChange.clprEndpointManifestConstructionValueOrThrow();
+            case CLPR_CHANNEL_SEQUENCE_VALUE -> singletonUpdateChange.clprChannelSequenceValueOrThrow();
         };
     }
 
@@ -232,6 +236,7 @@ public final class BlockStreamUtils {
             case CLPR_MESSAGE_VALUE -> mapChangeValue.clprMessageValueOrThrow();
             case CLPR_CONNECTOR_VALUE -> mapChangeValue.clprConnectorValueOrThrow();
             case HINTS_KEY_WITNESS_RECORD_VALUE -> mapChangeValue.hintsKeyWitnessRecordValueOrThrow();
+            case PROTO_LONG_VALUE -> new ProtoLong(mapChangeValue.protoLongValueOrThrow());
         };
     }
 

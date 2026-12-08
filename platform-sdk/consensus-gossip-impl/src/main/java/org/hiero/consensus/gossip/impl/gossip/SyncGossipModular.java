@@ -30,11 +30,11 @@ import org.hiero.consensus.gossip.impl.network.protocol.HeartbeatProtocol;
 import org.hiero.consensus.gossip.impl.network.protocol.Protocol;
 import org.hiero.consensus.gossip.impl.network.protocol.ProtocolRunnable;
 import org.hiero.consensus.gossip.impl.network.protocol.rpc.RpcProtocol;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.gossip.SyncProgress;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.model.roster.RosterEntryWrapper;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.model.status.PlatformStatus;
@@ -175,6 +175,16 @@ public class SyncGossipModular implements Gossip {
             rpcProtocol.adjustTotalPermits(
                     added.size() - removed.size()); // Review, needs to make sure that the removed are part of the AB?
             network.addRemovePeers(added, removed);
+        }
+    }
+
+    /**
+     * Stop all gossip threads and close all sockets. After this call, this object must not be used anymore.
+     */
+    public void destroy() {
+        synchronized (this) {
+            network.destroy();
+            rpcProtocol.destroy();
         }
     }
 

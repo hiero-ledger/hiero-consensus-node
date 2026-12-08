@@ -5,11 +5,12 @@ import static java.util.Objects.requireNonNull;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Instant;
+import java.util.List;
 
 /**
  * What the simulated network has transmitted but not yet delivered, held in a separate queue for every directed
- * connection. This is the storage that {@link InFlightEvents} and {@link InFlightEventWindows} share; how the queues are
- * drained into a receiver is up to each of them.
+ * connection. This is the storage that {@link InFlightEvents} and {@link InFlightEventWindows} share; how the queues
+ * are drained into a receiver is up to each of them.
  *
  * <p>Nodes are identified by their rank, which is their index in the roster. Delivery walks
  * the senders in rank order, so that what arrives at the same instant is always handled in the same order and the
@@ -45,9 +46,9 @@ abstract class InFlightConnections<T extends InTransit> {
     private final ConnectionCheck connected;
 
     /**
-     * What is in flight, indexed by the rank of the node that will receive it and then by the rank of the node that sent
-     * it. A node does not send to itself, so the slot of a node's own rank is {@code null}. Fixed when this instance is
-     * created.
+     * What is in flight, indexed by the rank of the node that will receive it and then by the rank of the node that
+     * sent it. A node does not send to itself, so the slot of a node's own rank is {@code null}. Fixed when this
+     * instance is created.
      */
     private final InFlightQueue<T>[][] connectionsByReceiver;
 
@@ -95,6 +96,31 @@ abstract class InFlightConnections<T extends InTransit> {
     }
 
     /**
+     * Removes everything in flight on a connection and hands it out, in no particular order.
+     *
+     * @param senderRank   the rank of the node at the sending end of the connection
+     * @param receiverRank the rank of the node at the receiving end of the connection
+     * @return what was in flight on the connection
+     */
+    @NonNull
+    List<T> drain(final int senderRank, final int receiverRank) {
+        return connectionsByReceiver[receiverRank][senderRank].drain();
+    }
+
+    /**
+     * Gets what is in flight on a connection, to be read without being taken off it. It is handed out in no particular
+     * order, and the connection must not be changed while it is iterated over.
+     *
+     * @param senderRank   the rank of the node at the sending end of the connection
+     * @param receiverRank the rank of the node at the receiving end of the connection
+     * @return what is in flight on the connection
+     */
+    @NonNull
+    Iterable<T> getInFlight(final int senderRank, final int receiverRank) {
+        return connectionsByReceiver[receiverRank][senderRank];
+    }
+
+    /**
      * Discards everything in flight towards a node. Used when the node restarts and is about to be sent everything it
      * needs again.
      *
@@ -130,13 +156,13 @@ abstract class InFlightConnections<T extends InTransit> {
     }
 
     /**
-     * Converts an instant to the form the queues compare arrival times in.
+     * Gets the instant every queue measures arrival times from, see {@link SimulationTime}.
      *
-     * @param time the instant to convert
-     * @return the nanoseconds since the instant the queues measure arrival times from
+     * @return the start
      */
-    final long nanosSinceStart(@NonNull final Instant time) {
-        return InFlightQueue.nanosSince(start, time);
+    @NonNull
+    final Instant start() {
+        return start;
     }
 
     /**

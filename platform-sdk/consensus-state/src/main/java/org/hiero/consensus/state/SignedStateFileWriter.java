@@ -7,9 +7,9 @@ import static java.util.Objects.requireNonNull;
 import static org.hiero.base.file.FileUtils.executeAndRename;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.ancientThresholdOf;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.getInfoString;
-import static org.hiero.consensus.state.SignedStateFileConstants.ACTIVE_ROSTER_FILE_NAME;
-import static org.hiero.consensus.state.SignedStateFileConstants.HASH_INFO_FILE_NAME;
-import static org.hiero.consensus.state.SignedStateFileConstants.SIGNATURE_SET_FILE_NAME;
+import static org.hiero.consensus.state.SignedStateFileUtils.ACTIVE_ROSTER_FILE_NAME;
+import static org.hiero.consensus.state.SignedStateFileUtils.HASH_INFO_FILE_NAME;
+import static org.hiero.consensus.state.SignedStateFileUtils.SIGNATURE_SET_FILE_NAME;
 
 import com.hedera.hapi.node.state.roster.Roster;
 import com.hedera.hapi.platform.state.ConsensusSnapshot;
@@ -41,7 +41,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.crypto.Mnemonics;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.pces.PcesModule;
 import org.hiero.consensus.pces.impl.DefaultPcesModule;
 import org.hiero.consensus.platformstate.PlatformStateUtils;
@@ -319,7 +319,7 @@ public final class SignedStateFileWriter {
      */
     private static void writeConsensusSnapshotFile(
             @NonNull final Path directory, @NonNull final SignedState signedState) {
-        final Path consensusSnapshotFile = directory.resolve(SignedStateFileConstants.CONSENSUS_SNAPSHOT_FILE_NAME);
+        final Path consensusSnapshotFile = directory.resolve(SignedStateFileUtils.CONSENSUS_SNAPSHOT_FILE_NAME);
         final ConsensusSnapshot snapshot = PlatformStateUtils.consensusSnapshotOf(signedState.getState());
         if (snapshot == null) {
             logger.error(
@@ -454,12 +454,14 @@ public final class SignedStateFileWriter {
                             reservedSignedState,
                             stateLifecycleManager));
 
-            logger.info(STATE_TO_DISK.getMarker(), () -> new StateSavedToDiskPayload(
-                            round,
-                            signedState.isFreezeState(),
-                            stateToDiskReason == null ? "UNKNOWN" : stateToDiskReason.toString(),
-                            savedStateDirectory)
-                    .toString());
+            logger.info(
+                    STATE_TO_DISK.getMarker(),
+                    () -> new StateSavedToDiskPayload(
+                                    round,
+                                    signedState.isFreezeState(),
+                                    stateToDiskReason == null ? "UNKNOWN" : stateToDiskReason.toString(),
+                                    savedStateDirectory)
+                            .toString());
         } catch (final Throwable e) {
             logger.error(
                     EXCEPTION.getMarker(), "Exception when writing the signed state for round {} to disk:", round, e);

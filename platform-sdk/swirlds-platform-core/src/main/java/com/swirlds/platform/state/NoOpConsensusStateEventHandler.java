@@ -9,9 +9,9 @@ import com.swirlds.state.State;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.function.Consumer;
-import org.hiero.consensus.model.event.Event;
-import org.hiero.consensus.model.hashgraph.Round;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.main.model.Event;
+import org.hiero.consensus.main.model.Round;
 
 /**
  * A no-op implementation of {@link ConsensusStateEventHandler} that does nothing.

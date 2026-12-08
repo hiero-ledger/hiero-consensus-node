@@ -17,36 +17,25 @@ on:
         description: "Which Solo test scenario to run."
         required: true
         type: choice
-        default: "jumpstart"
+        default: "three-stage-block-stream-cutover"
         options:
-          - "jumpstart"
           - "three-stage-block-stream-cutover"
           - "e2e-backpressure"
       cluster-target:
-        description: "Where to run. kind = ephemeral cluster on the runner; remote = Chewie-allocated namespace on the perf cluster via Teleport (jumpstart only)."
+        description: "Where to run. kind = ephemeral cluster on the runner; remote = Chewie-allocated namespace on the perf cluster via Teleport (no scenario supports it yet, so every scenario runs on Kind)."
         required: true
         type: choice
         default: "kind"
         options:
           - "kind"
           - "remote"
-      jumpstart-starting-tag:
-        description: "[Jumpstart] Consensus-node release tag for the initial network deploy. Blank → v0.74.0."
-        required: false
-        type: string
-        default: ""
-      jumpstart-upgrade-tag:
-        description: "[Jumpstart] Consensus-node release tag to upgrade to. Blank → v0.75.0-rc.5; 'local' → the local build from the checked-out ref; or any release tag."
-        required: false
-        type: string
-        default: ""
       cutover-enable-tck:
         description: "[three-stage-block-stream-cutover] Run SDK TCK before the final continuity checks."
         required: true
         type: boolean
         default: true
       three-stage-block-stream-cutover-starting-tag:
-        description: "[three-stage-block-stream-cutover] Optional published CN tag for the stage 0 genesis baseline. Blank → v0.78.1; all three stages use the checkout local build."
+        description: "[three-stage-block-stream-cutover] Optional published CN tag for the stage 0 genesis baseline. Blank → v0.79.2; must be 0.79 or later. All three stages use the checkout local build."
         required: false
         type: string
         default: ""
@@ -95,24 +84,28 @@ jobs:
   # cluster-target=kind runs a scenario on an ephemeral Kind cluster on the runner (the default).
   # cluster-target=remote runs it on the perf cluster in a Chewie-allocated namespace, via Teleport;
   # only the scenarios listed in get-chewie-jwt's `if:` support it, the rest always use Kind.
+  # No scenario is listed today, so the Chewie jobs below are always skipped.
   #
   # To make a scenario remote-capable:
   #   1. Add it to the scenario list in get-chewie-jwt's `if:` below — the only place the list lives;
   #      every other Chewie job is skipped when that one is.
-  #   2. In its job: add `needs: acquire-kubernetes-resources` and copy the `if:` from
-  #      solo-jumpstart-wrb (the need is skipped on Kind runs, so results are checked explicitly).
+  #   2. In its job: add `needs: acquire-kubernetes-resources` and check results explicitly, because
+  #      the need is skipped on Kind runs and a skipped need would otherwise skip the job:
+  #        if: ${{ !cancelled() && inputs.scenario == '<scenario>' && <its other needs succeeded>
+  #          && (inputs.cluster-target == 'kind' || needs.acquire-kubernetes-resources.result == 'success') }}
   #      Remote runs use `runs-on: hl-cn-sdlt-lin-lg`, the only runner with Teleport reach.
-  #   3. Copy the remote-only Install KubeCtl / Teleport / Render Chewie Scheduling steps and the
-  #      CN_/AUX_ scheduling env from solo-jumpstart-wrb; the K8S step takes `kubernetes-cluster` from
-  #      the allocation's `fqdn`. Gate Kind setup/teardown on kind.
+  #   3. Add remote-only steps: install kubectl, set up Teleport (the K8S auth step takes
+  #      `kubernetes-cluster` from the allocation's `fqdn`), and render the allocation's cn-/aux-
+  #      labels and tolerations into the scenario's values files with
+  #      support/chewie/apply-allocation-scheduling.sh. Gate Kind setup/teardown on kind.
   #   4. On remote, set SOLO_NAMESPACE from the allocation's `namespace` output and pass the script
   #      CLUSTER_TARGET=remote and KUBE_CONTEXT=hashgraph.teleport.sh-<fqdn>. The script must
-  #      support remote mode (see start_remote_toleration_patcher in solo-wrb-jumpstart.sh).
+  #      support remote mode itself, including keeping non-consensus pods on the aux group.
   #   5. Add the job to release-chewie-allocation's `needs` so the allocation is released after it.
   # Allocation size comes from support/chewie/solo-adhoc-config.json.
   get-chewie-jwt:
     name: Get Chewie JWT
-    if: ${{ inputs.cluster-target == 'remote' && contains(fromJSON('["jumpstart"]'), inputs.scenario) }}
+    if: ${{ inputs.cluster-target == 'remote' && contains(fromJSON('[]'), inputs.scenario) }}
     uses: ./.github/workflows/858-call-get-chewie-jwt.yaml
     secrets:
       chewie-key: ${{ secrets.CHEWIE_REPO_IDENTITY_KEY }}
@@ -171,240 +164,6 @@ jobs:
       chewie-token: ${{ needs.get-chewie-jwt.outputs.jwt }}
       chewie-host: ${{ secrets.CHEWIE_HOST }}
 
-  solo-jumpstart-wrb:
-    name: "Solo Jumpstart for Wrapped Record Blocks (WRB)"
-    needs:
-      - extract-jdk-version
-      - extract-citr-vars
-      - acquire-kubernetes-resources
-    # acquire-kubernetes-resources is skipped on Kind runs, so status must be checked explicitly.
-    if: ${{ !cancelled() && inputs.scenario == 'jumpstart'
-      && needs.extract-jdk-version.result == 'success'
-      && needs.extract-citr-vars.result == 'success'
-      && (inputs.cluster-target == 'kind' || needs.acquire-kubernetes-resources.result == 'success') }}
-    # Kind runs on the relay runner; the remote cluster is only reachable from the SDLT runner (Teleport).
-    runs-on: ${{ inputs.cluster-target == 'remote' && 'hl-cn-sdlt-lin-lg' || 'hl-cn-rpc-relay-lin-lg' }}
-    timeout-minutes: 120
-    env:
-      # On remote the network lives in the Chewie-allocated namespace; on Kind it is the default
-      # "solo". This job-level override also applies to the diagnostics/cleanup steps.
-      SOLO_NAMESPACE: ${{ inputs.cluster-target == 'remote' && needs.acquire-kubernetes-resources.outputs.namespace || 'solo' }}
-      # The allocation's scheduling constraints, for the remote values files and toleration patcher;
-      # empty on Kind runs.
-      CN_LABELS: ${{ needs.acquire-kubernetes-resources.outputs.cn-labels }}
-      CN_TOLERATIONS: ${{ needs.acquire-kubernetes-resources.outputs.cn-tolerations }}
-      AUX_LABELS: ${{ needs.acquire-kubernetes-resources.outputs.aux-labels }}
-      AUX_TOLERATIONS: ${{ needs.acquire-kubernetes-resources.outputs.aux-tolerations }}
-    steps:
-      - name: Prepare Runner
-        id: prepare-runner
-        uses: pandaswhocode/initialize-github-job@5dbfbc4329ceab48a57d983325dadbd3ec8123e9 # v1.2.2
-        with:
-          checkout: "true"
-          checkout-ref: "${{ inputs.ref }}"
-          checkout-token: "${{ secrets.GITHUB_TOKEN }}"
-          checkout-fetch-depth: "0"
-          setup-java: "true"
-          java-version: "${{ needs.extract-jdk-version.outputs.jdk-version }}"
-          java-distribution: "temurin"
-          setup-gradle: "true"
-          gradle-cache-read-only: "false"
-          setup-node: "true"
-          node-version: "24"
-
-      - name: Checkout Block Node (main)
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          repository: hiero-ledger/hiero-block-node
-          ref: main
-          path: hiero-block-node
-          fetch-depth: 0
-          token: ${{ github.token }}
-
-      - name: Install Solo
-        env:
-          SOLO_VERSION: ${{ inputs.solo-version || needs.extract-citr-vars.outputs.adhoc-solo-version }}
-        run: |
-          set -eo pipefail
-          if [[ -z "${SOLO_VERSION}" ]]; then
-            echo "::error::No Solo version resolved: 'solo-version' input is blank and adhoc-solo-version is missing from .citr-env."
-            exit 1
-          fi
-          npm install -g "@hiero-ledger/solo@${SOLO_VERSION}"
-          solo --version
-
-      - name: Setup Kind
-        if: ${{ inputs.cluster-target == 'kind' }}
-        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
-        with:
-          install_only: true
-          node_image: kindest/node:v1.32.0
-          version: v0.29.0
-          kubectl_version: v1.32.2
-          verbosity: 3
-          wait: 120s
-
-      # Remote-only: Kind normally provides kubectl, so install it explicitly here.
-      - name: Install KubeCtl
-        if: ${{ inputs.cluster-target == 'remote' }}
-        uses: step-security/setup-kubectl@fdd30c5ae990e05271b3bde363e8b9cdeb1eb400 # v5.2.0
-        with:
-          version: v1.32.5
-
-      - name: Install Teleport Client
-        if: ${{ inputs.cluster-target == 'remote' }}
-        uses: teleport-actions/setup@176c25dfcd19cd31a252f275d579822b243e7b9c # v1.0.6
-        with:
-          version: 18.4.0
-
-      - name: Authorize Teleport SSH Access
-        if: ${{ inputs.cluster-target == 'remote' }}
-        id: auth-ssh
-        uses: teleport-actions/auth@3b365df2b4f64891358392a444ff34929ba0d0b1 # v2.1.2
-        with:
-          proxy: hashgraph.teleport.sh:443
-          token: gh-citr-performance-svcs-bot
-          certificate-ttl: 24h
-
-      - name: Authorize Teleport K8S Access
-        if: ${{ inputs.cluster-target == 'remote' }}
-        id: auth-k8s
-        uses: teleport-actions/auth-k8s@0f46164469ae4fcd4d359d40e06bab17d4be17c9 # v2.0.6
-        with:
-          proxy: hashgraph.teleport.sh:443
-          token: gh-citr-performance-svcs-bot
-          kubernetes-cluster: ${{ needs.acquire-kubernetes-resources.outputs.fqdn }}
-          certificate-ttl: 24h
-
-      # Remote-only: render the allocation's scheduling constraints into copies of the scenario's
-      # remote values files, and point the scripts at the copies (each path is env-overridable).
-      - name: Render Chewie Scheduling
-        if: ${{ inputs.cluster-target == 'remote' }}
-        run: |
-          set -eo pipefail
-          SOLO_SCRIPTS="hedera-node/test-clients/scripts/solo"
-          RENDERED="${RUNNER_TEMP}/chewie-scheduling"
-          mkdir -p "${RENDERED}"
-          cp "${SOLO_SCRIPTS}/wrapped-record-block-jumpstart/resources/remote/network-values.yaml" "${RENDERED}/jumpstart-network-values.yaml"
-          cp "${SOLO_SCRIPTS}/wrapped-record-block-jumpstart/resources/remote/mirror-values.yaml" "${RENDERED}/jumpstart-mirror-values.yaml"
-          .github/workflows/support/chewie/apply-allocation-scheduling.sh "${RENDERED}"/*.yaml
-          {
-            echo "REMOTE_NETWORK_VALUES_TEMPLATE=${RENDERED}/jumpstart-network-values.yaml"
-            echo "REMOTE_MIRROR_VALUES_TEMPLATE=${RENDERED}/jumpstart-mirror-values.yaml"
-          } >> "${GITHUB_ENV}"
-
-      - name: Install Helm v3.14.2
-        run: |
-          set -eo pipefail
-          HELM_VERSION="v3.14.2"
-          ARCHIVE="helm-${HELM_VERSION}-linux-amd64.tar.gz"
-          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20 --max-time 300 \
-            "https://get.helm.sh/${ARCHIVE}" -o "${RUNNER_TEMP}/${ARCHIVE}"
-          tar -xzf "${RUNNER_TEMP}/${ARCHIVE}" -C "${RUNNER_TEMP}"
-          cp -f "${RUNNER_TEMP}/linux-amd64/helm" "${RUNNER_TEMP}/helm"
-          chmod +x "${RUNNER_TEMP}/helm"
-          export PATH="${RUNNER_TEMP}:${PATH}"
-          echo "${RUNNER_TEMP}" >> "${GITHUB_PATH}"
-          "${RUNNER_TEMP}/helm" version --short
-
-      - name: Verify Solo Dependency Versions
-        run: |
-          set -eo pipefail
-          helm version --short
-          if command -v kind >/dev/null 2>&1; then kind --version; fi
-          kubectl version --client=true
-
-      - name: Build Consensus Node Local Artifacts
-        # Only the explicit local-build opt-in (jumpstart-upgrade-tag=local) needs a local build; the
-        # default (v0.75.0-rc.5) and any release tag pull the published image instead.
-        if: ${{ inputs.jumpstart-upgrade-tag == 'local' }}
-        run: ${GRADLE_EXEC} assemble
-
-      - name: Run WRB Solo Jumpstart Scenario
-        env:
-          INITIAL_RELEASE_TAG: ${{ inputs.jumpstart-starting-tag || 'v0.74.0' }}
-          # Raw input; the run step resolves blank → v0.75.0-rc.5 and the "local" sentinel → local build.
-          RAW_UPGRADE_TAG: ${{ inputs.jumpstart-upgrade-tag }}
-          CLUSTER_TARGET: ${{ inputs.cluster-target }}
-          KUBE_CONTEXT: ${{ inputs.cluster-target == 'remote' && format('hashgraph.teleport.sh-{0}', needs.acquire-kubernetes-resources.outputs.fqdn) || '' }}
-          # Remote MinIO record downloads are slow; the migration-vote comparison already validates the
-          # jumpstart, so skip the optional, time-consuming saved-state re-wrap on remote (it re-downloads
-          # all records 0..lastBlock and otherwise blows the job timeout). Kind keeps the full check.
-          VERIFY_STATE_BLOCK_INFO: ${{ inputs.cluster-target == 'remote' && 'false' || 'true' }}
-        run: |
-          set -eo pipefail
-          # Resolve the upgrade target: blank → pinned v0.75.0-rc.5; "local" → local build (empty
-          # UPGRADE_TAG makes the script take its --local-build-path path); else → that release tag.
-          if [[ "${RAW_UPGRADE_TAG}" == "local" ]]; then
-            UPGRADE_TAG=""
-          else
-            UPGRADE_TAG="${RAW_UPGRADE_TAG:-v0.75.0-rc.5}"
-          fi
-          SCRIPT_PATH="hedera-node/test-clients/scripts/solo/wrapped-record-block-jumpstart/solo-wrb-jumpstart.sh"
-          chmod +x "${SCRIPT_PATH}"
-          timeout --signal=SIGINT --kill-after=5m 75m \
-            env \
-              BLOCK_NODE_REPO_PATH="${GITHUB_WORKSPACE}/hiero-block-node" \
-              INITIAL_RELEASE_TAG="${INITIAL_RELEASE_TAG}" \
-              UPGRADE_TAG="${UPGRADE_TAG}" \
-              CLUSTER_TARGET="${CLUSTER_TARGET}" \
-              KUBE_CONTEXT="${KUBE_CONTEXT}" \
-              SOLO_NAMESPACE="${SOLO_NAMESPACE}" \
-              VERIFY_STATE_BLOCK_INFO="${VERIFY_STATE_BLOCK_INFO}" \
-              KEEP_NETWORK="false" \
-            "${SCRIPT_PATH}" --nodes 3 | tee "${RUNNER_TEMP}/wrb-script.log"
-
-      - name: Collect Diagnostics On Failure
-        if: ${{ !cancelled() && failure() }}
-        run: |
-          set +e
-          OUT_DIR="${RUNNER_TEMP}/wrb-diagnostics"
-          mkdir -p "${OUT_DIR}"
-
-          kubectl get pods -A -o wide > "${OUT_DIR}/kubectl-pods.txt" 2>&1
-          kubectl get svc -A > "${OUT_DIR}/kubectl-services.txt" 2>&1
-          kubectl get events -A --sort-by=.lastTimestamp > "${OUT_DIR}/kubectl-events.txt" 2>&1
-
-          for node in node1 node2 node3 node4; do
-            pod="network-${node}-0"
-            kubectl -n "${SOLO_NAMESPACE}" logs "${pod}" -c root-container --tail=-1 > "${OUT_DIR}/${pod}-root-container.log" 2>&1
-            kubectl -n "${SOLO_NAMESPACE}" exec "${pod}" -c root-container -- sh -lc \
-              "cat /opt/hgcapp/services-hedera/HapiApp2.0/output/hgcaa.log" \
-              > "${OUT_DIR}/${pod}-hgcaa.log" 2>&1
-          done
-
-          if [[ -d "${HOME}/.solo/logs" ]]; then
-            mkdir -p "${OUT_DIR}/solo-logs"
-            cp -R "${HOME}/.solo/logs/." "${OUT_DIR}/solo-logs/" || true
-            # Strip ONLY the multi-GB WRAPS proving key (data/keys/wraps*) from the copied
-            # per-node log-config bundles. Everything else — swirlds.log, hgcaa.log,
-            # swirlds-hashstream, block-node-comms, configs — is retained for debugging;
-            # the proving key is a reproducible ~4 GB download, not a log.
-            find "${OUT_DIR}/solo-logs" -type f -name '*-log-config.zip' | while IFS= read -r z; do
-              zip -d "${z}" 'data/keys/wraps*' 'data/keys/wraps-archive/*' >/dev/null 2>&1 || true
-            done
-          fi
-
-      - name: Upload WRB Failure Artifacts
-        if: ${{ !cancelled() && failure() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: WRB Solo Jumpstart Failure Artifacts
-          path: |
-            ${{ runner.temp }}/wrb-script.log
-            ${{ runner.temp }}/wrb-diagnostics/**
-            hedera-node/test-clients/scripts/solo/wrapped-record-block-jumpstart/generated/**
-          if-no-files-found: warn
-          retention-days: 7
-
-      # Kind-only: on remote the script's own KEEP_NETWORK=false cleanup tears down the consensus
-      # network, and the Chewie allocation is released by release-chewie-allocation.
-      - name: Always Destroy Kind Cluster
-        if: ${{ always() && inputs.cluster-target == 'kind' }}
-        continue-on-error: true
-        run: |
-          kind delete cluster -n "wrb-jumpstart"
-
   solo-three-stage-block-stream-cutover:
     name: "Solo Three-Stage Block Stream Cutover"
     needs:
@@ -439,7 +198,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: hiero-ledger/hiero-block-node
-          ref: ${{ needs.extract-citr-vars.outputs.block-node-version }}
+          ref: ${{ needs.extract-citr-vars.outputs.bn-release-version }}
           path: hiero-block-node
           fetch-depth: 0
           token: ${{ github.token }}
@@ -674,7 +433,6 @@ jobs:
     runs-on: hl-cn-default-lin-sm
     needs:
       - acquire-kubernetes-resources
-      - solo-jumpstart-wrb
     # Release regardless of the scenario result: KEEP_NETWORK=false has already torn the network down.
     if: ${{ always() && needs.acquire-kubernetes-resources.outputs.allocation-id != '' }}
     continue-on-error: true # best-effort early release; Chewie's own reaper/expiry remains the fallback

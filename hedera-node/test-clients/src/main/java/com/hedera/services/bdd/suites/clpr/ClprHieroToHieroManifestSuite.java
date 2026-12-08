@@ -117,7 +117,7 @@ public class ClprHieroToHieroManifestSuite extends HieroToHieroBase {
     @DisplayName("Manifest-enabled round-trip (HAPI TLS): both ledgers self-derive manifests, complete a "
             + "TLS channel, and exchange messages both ways")
     Stream<DynamicTest> manifestEnabledRoundTrip(final SubProcessNetwork ledgerA, final SubProcessNetwork ledgerB) {
-        final var crypto = new ClprCrypto();
+        final var crypto = new ClprCrypto(ledgerA, ledgerB);
         return multiNetworkHapiTest(
                 "manifestEnabledRoundTrip",
                 Stream.concat(
@@ -167,7 +167,7 @@ public class ClprHieroToHieroManifestSuite extends HieroToHieroBase {
             + "proof while B keeps syncing through A's remaining node, and no messages are lost")
     Stream<DynamicTest> partialRotationPropagatesToPeer(
             final SubProcessNetwork ledgerA, final SubProcessNetwork ledgerB) {
-        final var crypto = new ClprCrypto();
+        final var crypto = new ClprCrypto(ledgerA, ledgerB);
         final AtomicLong aVersionBaseline = new AtomicLong();
         final AtomicLong aVersionRotated = new AtomicLong();
         final List<Long> addedNodeIds = new ArrayList<>();
@@ -190,6 +190,7 @@ public class ClprHieroToHieroManifestSuite extends HieroToHieroBase {
                                         // B applies it (Step 1b), and it carries A's new node's endpoint
                                         awaitManifestAppliedOnPeer(
                                                 ledgerB,
+                                                crypto.channelId,
                                                 aVersionRotated,
                                                 () -> tlsPorts(HAPI_TLS_PORT_A, addedNodeIds)),
                                         awaitReceivedMessage(ledgerB, crypto.channelId, 1),
@@ -239,7 +240,7 @@ public class ClprHieroToHieroManifestSuite extends HieroToHieroBase {
             + "recovers A's manifest automatically from A's next bundle, with no gRPC to A's old nodes")
     Stream<DynamicTest> completeTurnoverOneSideRecoversAutomatically(
             final SubProcessNetwork ledgerA, final SubProcessNetwork ledgerB) {
-        final var crypto = new ClprCrypto();
+        final var crypto = new ClprCrypto(ledgerA, ledgerB);
         // A's manifest version B cached at connection time; the recovery is expressed relative to it
         final AtomicLong aVersionBaseline = new AtomicLong();
         final AtomicLong aVersionTurnedOver = new AtomicLong();
@@ -266,6 +267,7 @@ public class ClprHieroToHieroManifestSuite extends HieroToHieroBase {
                                         // proof of it, and B applies it. B never reaches A's old nodes, all gone.
                                         awaitManifestAppliedOnPeer(
                                                 ledgerB,
+                                                crypto.channelId,
                                                 aVersionTurnedOver,
                                                 () -> tlsPorts(HAPI_TLS_PORT_A, addedNodeIds)),
                                         // B -> A reaches only A's new nodes; then A -> B
@@ -315,7 +317,7 @@ public class ClprHieroToHieroManifestSuite extends HieroToHieroBase {
             + "automatically from A's next bundle")
     Stream<DynamicTest> simultaneousTurnoverBothSidesRecoverIndependently(
             final SubProcessNetwork ledgerA, final SubProcessNetwork ledgerB) {
-        final var crypto = new ClprCrypto();
+        final var crypto = new ClprCrypto(ledgerA, ledgerB);
         final AtomicLong aVersionBaseline = new AtomicLong();
         final AtomicLong bVersionBaseline = new AtomicLong();
         final AtomicLong aVersionTurnedOver = new AtomicLong();
@@ -363,6 +365,7 @@ public class ClprHieroToHieroManifestSuite extends HieroToHieroBase {
                                                         ResponseCodeEnum.SUCCESS)),
                                         awaitManifestAppliedOnPeer(
                                                 ledgerA,
+                                                crypto.channelId,
                                                 bVersionTurnedOver,
                                                 () -> tlsPorts(HAPI_TLS_PORT_B, addedNodeIdsB)),
                                         // Automatic recovery (spec §8.1.2): A now reaches B's new nodes, and B's view
@@ -371,6 +374,7 @@ public class ClprHieroToHieroManifestSuite extends HieroToHieroBase {
                                         sendMessages(ledgerA, crypto, "callerA2", "post-turnover"),
                                         awaitManifestAppliedOnPeer(
                                                 ledgerB,
+                                                crypto.channelId,
                                                 aVersionTurnedOver,
                                                 () -> tlsPorts(HAPI_TLS_PORT_A, addedNodeIdsA)),
                                         deferredAwaitReceivedMessage(ledgerB, crypto, 1),

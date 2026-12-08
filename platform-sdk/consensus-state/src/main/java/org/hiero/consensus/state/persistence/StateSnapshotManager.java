@@ -3,8 +3,8 @@ package org.hiero.consensus.state.persistence;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
-import org.hiero.consensus.model.state.StateSavingResult;
 import org.hiero.consensus.state.saved.StateDumpRequest;
+import org.hiero.consensus.state.saved.StateSavingResult;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 
 /**
@@ -57,15 +57,4 @@ public interface StateSnapshotManager {
      *                by the caller; this method takes ownership and will release the reservation
      */
     void dumpStateTask(@NonNull StateDumpRequest request);
-
-    /**
-     * Extract the oldest minimum birth round on disk from a {@link StateSavingResult}.
-     *
-     * @param result the result of the state saving operation
-     * @return the oldest minimum birth round on disk
-     */
-    @NonNull
-    default Long extractOldestMinimumBirthRoundOnDisk(@NonNull final StateSavingResult result) {
-        return result.oldestMinimumBirthRoundOnDisk();
-    }
 }

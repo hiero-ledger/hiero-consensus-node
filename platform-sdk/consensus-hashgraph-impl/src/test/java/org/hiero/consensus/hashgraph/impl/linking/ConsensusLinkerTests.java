@@ -2,7 +2,7 @@
 package org.hiero.consensus.hashgraph.impl.linking;
 
 import static org.hiero.base.utility.test.fixtures.RandomUtils.getRandomPrintSeed;
-import static org.hiero.consensus.model.hashgraph.ConsensusConstants.ROUND_FIRST;
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.ROUND_FIRST;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -33,10 +33,10 @@ import org.hiero.consensus.hashgraph.impl.test.fixtures.event.source.StandardEve
 import org.hiero.consensus.hashgraph.impl.test.fixtures.graph.SimpleGraph;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.graph.SimpleGraphs;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.graph.SimplePlatformEventGraph;
-import org.hiero.consensus.model.event.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.model.test.fixtures.event.TestingEventBuilder;
 import org.hiero.consensus.model.test.fixtures.hashgraph.EventWindowBuilder;
 import org.junit.jupiter.api.BeforeEach;

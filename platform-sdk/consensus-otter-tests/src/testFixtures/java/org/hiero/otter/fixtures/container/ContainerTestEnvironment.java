@@ -50,7 +50,7 @@ public class ContainerTestEnvironment implements TestEnvironment {
      * Constructor with default values for using random node-ids and default directory for container logs.
      */
     public ContainerTestEnvironment() {
-        this(true, getDefaultOutputDirectory(ENV_NAME), true, false, List.of());
+        this(true, getDefaultOutputDirectory(ENV_NAME), true, false, false, List.of());
     }
 
     /**
@@ -60,6 +60,8 @@ public class ContainerTestEnvironment implements TestEnvironment {
      * @param rootOutputDirectory the root directory where container logs will be written per test
      * @param proxyEnabled        {@code true} if the toxiproxy should be enabled; {@code false} otherwise
      * @param gcLoggingEnabled    {@code true} if GC logging should be enabled for all node processes; {@code false} otherwise
+     * @param debugEnabled        {@code true} if a debugger should be able to attach to the processes in the containers;
+     *                            {@code false} otherwise
      * @param jvmArgs             additional JVM arguments to pass to all node processes
      */
     public ContainerTestEnvironment(
@@ -67,6 +69,7 @@ public class ContainerTestEnvironment implements TestEnvironment {
             @NonNull final Path rootOutputDirectory,
             final boolean proxyEnabled,
             final boolean gcLoggingEnabled,
+            final boolean debugEnabled,
             @NonNull final List<String> jvmArgs) {
         ContainerLogConfigBuilder.configure();
 
@@ -85,6 +88,7 @@ public class ContainerTestEnvironment implements TestEnvironment {
                 useRandomNodeIds,
                 proxyEnabled,
                 gcLoggingEnabled,
+                debugEnabled,
                 jvmArgs);
     }
 
