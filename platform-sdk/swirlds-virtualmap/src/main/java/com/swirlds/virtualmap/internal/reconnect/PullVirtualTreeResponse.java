@@ -15,8 +15,8 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  * Used during the synchronization protocol to send data needed to reconstruct a single virtual node.
  *
  * <p>The teacher sends one response for every {@link PullVirtualTreeRequest} received from the
- * learner. Every response includes a path followed by a flag that indicates if the node is clean (node
- * hash on the teacher starts with the hash prefix sent by the learner), or not. If the path is the root
+ * learner. Every response includes a path followed by the response kind, which tells if the node is clean
+ * (node hash on the teacher starts with the hash prefix sent by the learner), or not, and what follows. If the path is the root
  * path, the response also includes first and last leaf paths. If the path corresponds to a dirty leaf
  * node, a {@link VirtualLeafBytes} for the node is included.
  *
@@ -24,12 +24,12 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  *
  * <pre>
  * varint path           unsigned
- * byte   flags          FLAG_CLEAN, FLAG_LEAF, FLAG_VALUE
+ * byte   kind           KIND_DIRTY, KIND_CLEAN, KIND_DIRTY_LEAF or KIND_DIRTY_LEAF_WITHOUT_VALUE
  * long   firstLeafPath  only for the root path. 8 bytes, since it's -1 for an empty tree
  * long   lastLeafPath   only for the root path. 8 bytes, since it's -1 for an empty tree
- * varint keyLength      only with FLAG_LEAF, unsigned
- * bytes  key            only with FLAG_LEAF, keyLength bytes
- * bytes  value          only with FLAG_VALUE, the rest of the message
+ * varint keyLength      only for dirty leaves, unsigned
+ * bytes  key            only for dirty leaves, keyLength bytes
+ * bytes  value          only for KIND_DIRTY_LEAF, the rest of the message
  * </pre>
  *
  * <p>This isn't a protobuf message, there are no field tags. Both nodes in a reconnect run the same version,
@@ -39,16 +39,17 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 public record PullVirtualTreeResponse(
         long path, boolean isClean, long firstLeafPath, long lastLeafPath, VirtualLeafBytes<?> leafData) {
 
-    /** The node is clean. */
-    static final int FLAG_CLEAN = 1;
+    /** The node is dirty, and no leaf data follows: an internal node, or the root. */
+    static final int KIND_DIRTY = 0;
 
-    /** Leaf data follows: a key, and a value if {@link #FLAG_VALUE} is set. */
-    static final int FLAG_LEAF = 1 << 1;
+    /** The node is clean. No leaf data follows. */
+    static final int KIND_CLEAN = 1;
 
-    /** The leaf has a value, which is the rest of the message. Set only together with {@link #FLAG_LEAF}. */
-    static final int FLAG_VALUE = 1 << 2;
+    /** The node is a dirty leaf. Its key follows, then its value, which is the rest of the message. */
+    static final int KIND_DIRTY_LEAF = 2;
 
-    private static final int ALL_FLAGS = FLAG_CLEAN | FLAG_LEAF | FLAG_VALUE;
+    /** The node is a dirty leaf without a value. Only its key follows. */
+    static final int KIND_DIRTY_LEAF_WITHOUT_VALUE = 3;
 
     /**
      * Constructs a response with all fields.
@@ -71,6 +72,7 @@ public record PullVirtualTreeResponse(
         this.lastLeafPath = lastLeafPath;
         this.leafData = leafData;
         assert (leafData == null) || (leafData.path() == path) : "leafData.path() != path";
+        assert !isClean || (leafData == null) : "a clean node has no leaf data";
     }
 
     /**
@@ -100,16 +102,17 @@ public record PullVirtualTreeResponse(
      * @param out the sequential data to write to
      */
     public void writeTo(@NonNull final WritableSequentialData out) {
-        int flags = isClean ? FLAG_CLEAN : 0;
         final Bytes valueBytes = (leafData != null) ? leafData.valueBytes() : null;
-        if (leafData != null) {
-            flags |= FLAG_LEAF;
-            if (valueBytes != null) {
-                flags |= FLAG_VALUE;
-            }
+        final int kind;
+        if (isClean) {
+            kind = KIND_CLEAN;
+        } else if (leafData == null) {
+            kind = KIND_DIRTY;
+        } else {
+            kind = (valueBytes != null) ? KIND_DIRTY_LEAF : KIND_DIRTY_LEAF_WITHOUT_VALUE;
         }
         out.writeVarLong(path, false);
-        out.writeByte((byte) flags);
+        out.writeByte((byte) kind);
         if (path == MerklePathUtils.ROOT_PATH) {
             out.writeLong(firstLeafPath);
             out.writeLong(lastLeafPath);
@@ -134,9 +137,9 @@ public record PullVirtualTreeResponse(
     @NonNull
     public static PullVirtualTreeResponse parseFrom(@NonNull final ReadableSequentialData in) {
         final long path = in.readVarLong(false);
-        final int flags = in.readUnsignedByte();
-        if (((flags & ~ALL_FLAGS) != 0) || (((flags & FLAG_VALUE) != 0) && ((flags & FLAG_LEAF) == 0))) {
-            throw new IllegalArgumentException("Wrong flags: " + flags + ", path=" + path);
+        final int kind = in.readUnsignedByte();
+        if (kind > KIND_DIRTY_LEAF_WITHOUT_VALUE) {
+            throw new IllegalArgumentException("Wrong response kind: " + kind + ", path=" + path);
         }
         long firstLeafPath = 0;
         long lastLeafPath = 0;
@@ -145,18 +148,18 @@ public record PullVirtualTreeResponse(
             lastLeafPath = in.readLong();
         }
         VirtualLeafBytes<?> leafData = null;
-        if ((flags & FLAG_LEAF) != 0) {
+        if ((kind == KIND_DIRTY_LEAF) || (kind == KIND_DIRTY_LEAF_WITHOUT_VALUE)) {
             final long keyLength = in.readVarLong(false);
             if ((keyLength < 0) || (keyLength > in.remaining())) {
                 throw new IllegalArgumentException("Wrong key length: " + keyLength + ", path=" + path);
             }
             final Bytes keyBytes = in.readBytes((int) keyLength);
-            final Bytes valueBytes = ((flags & FLAG_VALUE) != 0) ? in.readBytes(Math.toIntExact(in.remaining())) : null;
+            final Bytes valueBytes = (kind == KIND_DIRTY_LEAF) ? in.readBytes(Math.toIntExact(in.remaining())) : null;
             leafData = new VirtualLeafBytes<>(path, keyBytes, valueBytes);
         }
         if (in.hasRemaining()) {
             throw new IllegalArgumentException("Unexpected " + in.remaining() + " bytes at the end, path=" + path);
         }
-        return new PullVirtualTreeResponse(path, (flags & FLAG_CLEAN) != 0, firstLeafPath, lastLeafPath, leafData);
+        return new PullVirtualTreeResponse(path, kind == KIND_CLEAN, firstLeafPath, lastLeafPath, leafData);
     }
 }

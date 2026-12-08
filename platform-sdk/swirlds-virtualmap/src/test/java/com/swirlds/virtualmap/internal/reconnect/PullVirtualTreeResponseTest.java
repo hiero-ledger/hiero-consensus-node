@@ -236,7 +236,7 @@ class PullVirtualTreeResponseTest {
         final BufferedData out = BufferedData.wrap(bytes);
         original.writeTo(out);
         assertEquals(bytes.length, out.position());
-        // path: varint; flags: 1 byte
+        // path: varint; kind: 1 byte
         assertEquals(pathSize + 1, bytes.length);
 
         final PullVirtualTreeResponse deserialized = PullVirtualTreeResponse.parseFrom(BufferedData.wrap(bytes));
@@ -279,17 +279,17 @@ class PullVirtualTreeResponseTest {
     }
 
     @Test
-    @DisplayName("A response is the path as a varint, the flags, then the leaf data")
+    @DisplayName("A response is the path as a varint, the kind, then the leaf data")
     void layout() {
-        // path 300: two varint bytes; flags: clean
+        // path 300: two varint bytes; kind: clean
         assertArrayEquals(
                 HexFormat.of().parseHex("AC0201"), write(new PullVirtualTreeResponse(300, true, -1, -1, null)));
-        // path 5; flags: leaf, value; key length 1; key "k"; value "v", the rest
+        // path 5; kind: dirty leaf; key length 1; key "k"; value "v", the rest
         final VirtualLeafBytes<?> leaf =
                 new VirtualLeafBytes<>(5, Bytes.wrap("k".getBytes()), Bytes.wrap("v".getBytes()));
         assertArrayEquals(
-                HexFormat.of().parseHex("0506016B76"), write(new PullVirtualTreeResponse(5, false, -1, -1, leaf)));
-        // root path; flags: none; leaf paths as 8-byte longs
+                HexFormat.of().parseHex("0502016B76"), write(new PullVirtualTreeResponse(5, false, -1, -1, leaf)));
+        // root path; kind: dirty; leaf paths as 8-byte longs
         assertArrayEquals(
                 HexFormat.of().parseHex("0000" + "FFFFFFFFFFFFFFFF" + "FFFFFFFFFFFFFFFF"),
                 write(new PullVirtualTreeResponse(MerklePathUtils.ROOT_PATH, false, -1, -1, null)));
@@ -298,16 +298,15 @@ class PullVirtualTreeResponseTest {
     @ParameterizedTest
     @ValueSource(
             strings = {
-                // unknown flag
-                "0508",
-                // a value without leaf data
+                // unknown kinds
                 "0504",
+                "05FF",
                 // a key longer than the rest of the response
                 "0502056B",
                 // bytes after the response
                 "0500FF",
                 // bytes after a leaf without a value
-                "0502016B76"
+                "0503016B76"
             })
     @DisplayName("Parsing rejects malformed responses")
     void malformedResponseRejected(final String hex) {
