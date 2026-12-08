@@ -6,10 +6,10 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Objects;
 import org.hiero.base.io.SerializableLong;
 import org.hiero.consensus.adapter.IssNotification;
+import org.hiero.consensus.adapter.scratchpad.Scratchpad;
+import org.hiero.consensus.adapter.system.SystemExitCode;
 import org.hiero.consensus.iss.detection.FatalErrorConsumer;
-import org.hiero.consensus.scratchpad.Scratchpad;
 import org.hiero.consensus.state.config.StateConfig;
-import org.hiero.consensus.system.SystemExitCode;
 
 /**
  * A standard implementation of {@link IssHandler}.

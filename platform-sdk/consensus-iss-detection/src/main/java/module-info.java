@@ -17,7 +17,6 @@ module org.hiero.consensus.iss.detection {
     requires transitive org.hiero.consensus.adapter;
     requires transitive org.hiero.consensus.main.model;
     requires transitive org.hiero.consensus.state;
-    requires transitive org.hiero.consensus.utility;
     requires transitive org.hiero.consensus.wiring.framework;
     requires com.hedera.pbj.runtime;
     requires com.swirlds.logging;

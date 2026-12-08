@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.scratchpad;
 
+import org.hiero.consensus.adapter.scratchpad.ScratchpadType;
+
 /**
  * A scratchpad type for testing.
  */
