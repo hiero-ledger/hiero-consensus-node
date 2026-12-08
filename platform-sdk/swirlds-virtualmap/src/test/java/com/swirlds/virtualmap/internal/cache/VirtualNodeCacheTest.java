@@ -2524,11 +2524,12 @@ class VirtualNodeCacheTest extends VirtualTestBase {
                 cache1.getEstimatedSize());
 
         cache1.merge();
+        assertEquals(0, cache1.getEstimatedSize());
         // Cache2 is empty, all its concurrent arrays / sub-arrays are empty. During merge, no new sub-arrays
-        // should be created
+        // should be created. Concurrent array overhead for cache2 still contributes
         assertEquals(
-                concurrentArraySubArrayCapacity * 6 * Long.BYTES + cache0EstimatedSize + cache1EstimatedSize,
-                cache1.getEstimatedSize());
+                concurrentArraySubArrayCapacity * 9 * Long.BYTES + cache0EstimatedSize + cache1EstimatedSize,
+                cache2.getEstimatedSize());
     }
 
     /**

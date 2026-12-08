@@ -1352,7 +1352,10 @@ public final class VirtualNodeCache {
         final LongAdder gs = new LongAdder();
         final BiConsumer<Integer, Mutation<K, V>> action = (_, mutation) -> {
             final Mutation<K, V> nextMutation = mutation.next;
-            if ((nextMutation != null) && !nextMutation.isDeleted() && (nextMutation.value != null)) {
+            if ((nextMutation != null) // older mutation exists
+                    && (nextMutation.version > lastReleased.get()) // will not be purged after the current flush
+                    && !nextMutation.isDeleted() // was not considered garbage in the older version
+                    && (nextMutation.value != null)) {
                 gs.add(getSize.apply(nextMutation.value));
             }
             if (mutation.isDeleted() && (mutation.value != null)) {
