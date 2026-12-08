@@ -18,6 +18,7 @@ import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.Objects;
+import java.util.Optional;
 import javax.net.ssl.SSLHandshakeException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -107,30 +108,37 @@ public class OutboundConnectionManager implements ConnectionManager {
         return currentConn;
     }
 
-    private Connection createConnection() {
-
+    /**
+     * Determines the endpoint to connect to. The hostname from the roster is resolved on every call, so a peer whose
+     * address changes is reached at its new address on the next connection attempt.
+     *
+     * @return the endpoint of the peer
+     * @throws UnknownHostException if the hostname of the peer cannot be resolved
+     */
+    @NonNull
+    private NetworkEndpoint resolveEndpoint() throws UnknownHostException {
         // NOTE: we always connect to the first ServiceEndpoint, which for now represents a legacy "external" address
         // (which may change in the future as new Rosters get installed).
         // There's no longer a distinction between "internal" and "external" endpoints in Roster,
         // and it would be complex and error-prone to build logic to guess which one is which.
         // Ideally, this code should use a randomized and/or round-robin approach to choose an appropriate endpoint.
         // For now, we default to the very first one at all times.
-        final NetworkEndpoint networkEndpoint = gossipConfig
-                .getEndpointOverride(otherPeer.nodeId().id())
-                .orElseGet(() -> {
-                    try {
-                        return new NetworkEndpoint(
-                                otherPeer.nodeId().id(), InetAddress.getByName(otherPeer.hostname()), otherPeer.port());
-                    } catch (UnknownHostException e) {
-                        throw new RuntimeException("Host '" + otherPeer.hostname() + "' not found", e);
-                    }
-                });
+        final Optional<NetworkEndpoint> override =
+                gossipConfig.getEndpointOverride(otherPeer.nodeId().id());
+        if (override.isPresent()) {
+            return override.get();
+        }
+        return new NetworkEndpoint(
+                otherPeer.nodeId().id(), InetAddress.getByName(otherPeer.hostname()), otherPeer.port());
+    }
 
+    private Connection createConnection() {
         Socket clientSocket = null;
         SyncOutputStream dos = null;
         SyncInputStream dis = null;
 
         try {
+            final NetworkEndpoint networkEndpoint = resolveEndpoint();
             clientSocket = socketFactory.createClientSocket(
                     networkEndpoint.hostname().getHostAddress(), networkEndpoint.port());
 
