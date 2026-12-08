@@ -22,7 +22,7 @@ import com.swirlds.virtualmap.config.VirtualMapLearnerSyncConfig_;
 import com.swirlds.virtualmap.config.VirtualMapTeacherSyncConfig_;
 import com.swirlds.virtualmap.datasource.VirtualDataSourceBuilder;
 import com.swirlds.virtualmap.internal.VirtualMapStatistics;
-import com.swirlds.virtualmap.sync.streams.FrameHeader;
+import com.swirlds.virtualmap.sync.streams.AsyncOutputStream;
 import com.swirlds.virtualmap.test.fixtures.TestKey;
 import com.swirlds.virtualmap.test.fixtures.TestValue;
 import com.swirlds.virtualmap.test.fixtures.TestValueCodec;
@@ -342,9 +342,9 @@ class VirtualMapReconnectTest extends VirtualMapReconnectTestBase {
         final int expectedLength = Math.min(hashPrefixLength, Cryptography.DEFAULT_DIGEST_TYPE.digestLength());
         final BufferedData in = BufferedData.wrap(teacherInput.toByteArray());
         int requests = 0;
-        for (int len = FrameHeader.read(in); len != FrameHeader.END_OF_STREAM; len = FrameHeader.read(in)) {
+        for (int len = in.readVarInt(false); len != AsyncOutputStream.END_OF_STREAM; len = in.readVarInt(false)) {
             final byte[] message = new byte[len];
-            assertEquals(len, in.readBytes(message), "the whole request should follow its header");
+            assertEquals(len, in.readBytes(message), "the whole request should follow its length");
             final PullVirtualTreeRequest request = PullVirtualTreeRequest.parseFrom(BufferedData.wrap(message));
             assertEquals(expectedLength, request.hashPrefixLength(), "path=" + request.path());
             requests++;

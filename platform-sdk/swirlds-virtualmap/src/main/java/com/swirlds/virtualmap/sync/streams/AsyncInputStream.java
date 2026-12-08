@@ -9,8 +9,10 @@ import com.swirlds.virtualmap.sync.MerkleSynchronizationException;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.BufferUnderflowException;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Queue;
@@ -41,8 +43,9 @@ import org.hiero.base.concurrent.pool.StandardWorkGroup;
  * <p>
  * Lifecycle is tracked by {@link Status}: {@link Status#NOT_STARTED} → {@link Status#RUNNING} (set by a successful
  * {@link #start(StandardWorkGroup)}) → {@link Status#DONE} (set by the background thread when it exits — end of
- * stream header, read failure, or interrupt). Shutdown is driven by the end of stream header (see {@link FrameHeader}),
- * by a read failure (the stream ends early, a socket timeout, a malformed frame header, etc.), or by an interrupt
+ * stream marker, read failure, or interrupt). Shutdown is driven by the end of stream marker (see
+ * {@link AsyncOutputStream#END_OF_STREAM}), by a read failure (the stream ends early, a socket timeout, a malformed
+ * message length, etc.), or by an interrupt
  * delivered through {@link StandardWorkGroup}.
  * A read failure is reported through the work group rather than the status, so {@link Status#DONE} does not
  * distinguish clean shutdown from a failure.
@@ -66,9 +69,9 @@ public class AsyncInputStream {
 
     private final DataInputStream inputStream;
 
-    // Reads frame headers from the same stream. It doesn't buffer, so message bodies can still be read from
+    // Reads message lengths from inputStream. It doesn't buffer, so messages can still be read from
     // inputStream directly.
-    private final ReadableStreamingData headerInput;
+    private final ReadableStreamingData lengthInput;
 
     private final Queue<byte[]> inputQueue = new ConcurrentLinkedQueue<>();
 
@@ -100,7 +103,7 @@ public class AsyncInputStream {
             @NonNull final Duration timeout,
             final int maxMessageSizeBytes) {
         this.inputStream = Objects.requireNonNull(inputStream, "inputStream must not be null");
-        this.headerInput = new ReadableStreamingData(inputStream);
+        this.lengthInput = new ReadableStreamingData(inputStream);
         Objects.requireNonNull(timeout, "timeout must not be null");
 
         if (queueSizeThreshold <= 0) {
@@ -142,24 +145,27 @@ public class AsyncInputStream {
 
     /**
      * Background thread loop. Continuously reads length-prefixed messages from the stream and
-     * enqueues them, until the end of stream header. See {@link FrameHeader} for the frame format.
+     * enqueues them, until {@link AsyncOutputStream#END_OF_STREAM}. See {@link AsyncOutputStream} for the frame
+     * format.
      */
     private void run() {
         logger.debug(RECONNECT.getMarker(), "Background reader thread started");
 
         try {
             while (!Thread.currentThread().isInterrupted()) {
-                final int len = FrameHeader.read(headerInput);
-                if (len == FrameHeader.END_OF_STREAM) {
+                final long len = readLength();
+                if (len == AsyncOutputStream.END_OF_STREAM) {
                     logger.info(RECONNECT.getMarker(), "Async input stream is done");
                     return;
+                } else if (len < 0) {
+                    throw new MerkleSynchronizationException("Wrong message size: " + len);
                 } else if (len > maxMessageSizeBytes) {
                     throw new MerkleSynchronizationException(
                             "Message size exceeds maximum size of " + maxMessageSizeBytes + " bytes");
                 }
 
-                final byte[] messageBytes = new byte[len];
-                inputStream.readFully(messageBytes, 0, len);
+                final byte[] messageBytes = new byte[(int) len];
+                inputStream.readFully(messageBytes);
                 inputQueue.add(messageBytes);
 
                 if (inputQueueSize.incrementAndGet() >= queueSizeThreshold) {
@@ -176,11 +182,29 @@ public class AsyncInputStream {
             logger.warn(RECONNECT.getMarker(), "Async input stream failed due to I/O error", e);
             throw e;
         } catch (final DataEncodingException e) {
-            logger.warn(RECONNECT.getMarker(), "Async input stream read a malformed frame header", e);
+            logger.warn(RECONNECT.getMarker(), "Async input stream read a malformed message length", e);
             throw e;
         } finally {
             status.set(Status.DONE);
             logger.debug(RECONNECT.getMarker(), "Background reader thread stopped");
+        }
+    }
+
+    /**
+     * Reads a message length, a protobuf varint, or {@link AsyncOutputStream#END_OF_STREAM}.
+     *
+     * @return the message length or the end of stream marker. Other values are invalid
+     * @throws EOFException if the stream ends inside the length
+     * @throws DataEncodingException if the length isn't a varint
+     */
+    private long readLength() throws EOFException {
+        try {
+            return lengthInput.readVarLong(false);
+        } catch (final BufferUnderflowException e) {
+            // PBJ signals the end of the data with an unchecked exception that has no message
+            final EOFException eof = new EOFException("Stream ended inside a message length");
+            eof.initCause(e);
+            throw eof;
         }
     }
 
