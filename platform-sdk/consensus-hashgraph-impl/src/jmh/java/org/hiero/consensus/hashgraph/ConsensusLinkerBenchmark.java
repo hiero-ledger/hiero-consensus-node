@@ -4,12 +4,13 @@ package org.hiero.consensus.hashgraph;
 import com.swirlds.base.time.Time;
 import com.swirlds.config.api.Configuration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import org.hiero.consensus.benchmark.tools.histogram.LappingLatencyHistogramRecorder;
 import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
-import org.hiero.consensus.benchmark.tools.histogram.LatencyRecorder;
 import org.hiero.consensus.hashgraph.impl.ConsensusEngine;
 import org.hiero.consensus.hashgraph.impl.ConsensusEngineOutput;
 import org.hiero.consensus.hashgraph.impl.DefaultConsensusEngine;
@@ -58,8 +59,8 @@ import org.openjdk.jmh.annotations.Warmup;
  * included, in that order. Where each event window goes comes from a {@link DefaultConsensusEngine} that the trial
  * setup runs over copies of these events: the window of the last round an event completed follows that event. The
  * recording's own event windows are not used: the event creator, which records them, gets them through the wiring, a
- * few events later than the engine gives them to the linker. Linking only reads the events, so every pass replays the
- * same event objects.
+ * few events later than the engine gives them to the linker. Linking only reads the events, so every invocation
+ * replays the same event objects.
  *
  * <p>The linker's maps are hash tables, and one of them keeps a set for each birth round in its window, which it reuses
  * in turn as the window moves. A table grows when entries are added and keeps its size when entries are removed, so in
@@ -72,27 +73,33 @@ import org.openjdk.jmh.annotations.Warmup;
  *   <li>{@link #linkEvent()} times every call of {@link ConsensusLinker#linkEvent(PlatformEvent)};</li>
  *   <li>{@link #setEventWindow()} times every call of {@link ConsensusLinker#setEventWindow(EventWindow)}.</li>
  * </ul>
- * Each method runs the other calls of the replay paused ({@link LatencyRecorder#pause()}), so they count neither in
- * its latencies nor in its allocation.
+ * The replay runs in segments of consecutive calls of one kind. Each method times the segments of its kind, each as one
+ * stretch of laps ({@link LappingLatencyHistogramRecorder#startLaps()}), and runs the other segments outside the laps,
+ * so they count neither in its latencies nor in its allocation.
  *
  * <p>Each latency includes the counting of the call's output for the check and one clock read
- * ({@link LatencyRecorder#lap()}). On an Apple M4 laptop, one more clock read after each call added about 10 ns, 5% of
- * the latency of {@link #linkEvent()}. A call of {@link #setEventWindow()} takes several microseconds, so the clock read
- * is well under 1% of it. The read costs nearly the same for every call, so it does not hide a regression, but it makes
- * one look smaller: by about a twentieth for {@link #linkEvent()}.
+ * ({@link LappingLatencyHistogramRecorder#lap()}). A call of {@link #linkEvent()} takes only a few hundred
+ * nanoseconds, so the clock read is a noticeable part of its latency. On an Apple M4 laptop, one more clock read after
+ * each call added about 10 ns, 5% of the latency of {@link #linkEvent()}. In a CPU profile (async-profiler) on an Apple
+ * M1 Max laptop, the clock read took about 15% of the samples of the timed calls of {@link #linkEvent()}, and about 1%
+ * of those of {@link #setEventWindow()}, whose calls take several microseconds. Which share holds on the benchmark
+ * machine is unmeasured. The read costs nearly the same for every call, so it does not hide a regression, but it makes
+ * one look smaller: by a twentieth to a seventh for {@link #linkEvent()}. A clock read per batch of calls would cost
+ * less, but the percentiles would then be those of the batches and miss the slow single calls.
  *
  * <p>The linker updates the production metrics implementation, {@link DefaultPlatformMetrics}, through
  * {@link DefaultLinkerLogsAndMetrics}. The metrics are not started: in production, their periodic updaters and
  * snapshots run on other threads.
  *
  * <p>The recording runs the event creator and the consensus code, so a change to them can change the events. The check
- * after every pass then fails, and the expected values change in the same pull request.
+ * after every invocation then fails, and the expected values change in the same pull request.
  *
  * <p>{@link LatencyProfiler} reports the mean, the percentiles, and the allocation per timed call. JMH's primary score
- * is the time of a whole pass, the paused calls included; the number of timed calls per pass differs between the
- * parameter sets. Each invocation's setup ends with {@code System.gc()}; a pass during which a garbage collection runs
- * is discarded and replaced by the next invocation. The heap is sized for the recording of 28 nodes, which keeps up to
- * 1.5 GB live: in a local heap sweep, it needed no full collection at 2 GB or more.
+ * is the time of a whole invocation, the untimed calls included; the number of timed calls per invocation differs
+ * between the parameter sets. Each invocation's setup ends with {@code System.gc()}; an invocation during whose
+ * measured part a garbage collection runs is discarded and replaced by the next invocation. The heap is sized for the
+ * recording of 28 nodes, which keeps up to 1.5 GB live: in a local heap sweep, it needed no full collection at 2 GB or
+ * more.
  *
  * <p>The two benchmark methods differ in how many calls they time per second, so each has its own {@code @Fork},
  * {@code @Warmup}, and {@code @Measurement}, and its calibration block in its Javadoc. On the benchmark machine, each
@@ -133,7 +140,7 @@ public class ConsensusLinkerBenchmark {
     private record Call(Kind kind, PlatformEvent event, EventWindow window) {}
 
     /**
-     * The work of a pass, the calls before the measured region included.
+     * The work of an invocation, the calls before the measured region included.
      *
      * @param linkedEvents         the number of events the linker linked
      * @param linkedParents        the number of parents it linked them to
@@ -143,6 +150,14 @@ public class ConsensusLinkerBenchmark {
      */
     private record Result(
             int linkedEvents, long linkedParents, int removedEvents, int heldEvents, long lastAncientThreshold) {}
+
+    /**
+     * Consecutive calls of the replay of one kind.
+     *
+     * @param kind  the kind of all calls
+     * @param calls the calls, in order
+     */
+    private record Segment(Kind kind, Call[] calls) {}
 
     /** The configuration of the recorded node. */
     private Configuration configuration;
@@ -158,6 +173,9 @@ public class ConsensusLinkerBenchmark {
 
     /** The number of calls that each invocation's setup makes: those before the first window that removes events. */
     private int numCallsBeforeFirstRemoval;
+
+    /** The calls after those of the setup, in segments of consecutive calls of one kind. */
+    private Segment[] segments;
 
     /** The executor the metrics require. It stays idle, because the metrics are not started. */
     private ScheduledExecutorService metricsExecutor;
@@ -175,7 +193,7 @@ public class ConsensusLinkerBenchmark {
     private int removedEvents;
 
     /** The latency recorder of the invocation. */
-    private LatencyRecorder recorder;
+    private LappingLatencyHistogramRecorder recorder;
 
     /**
      * Records the network, turns the events that the recorded node's orphan buffer released, with the event windows the
@@ -200,6 +218,7 @@ public class ConsensusLinkerBenchmark {
         calls = buildCalls(releasedEvents, recording.roster()).toArray(new Call[0]);
         linkCalls = count(Kind.LINK_EVENT);
         numCallsBeforeFirstRemoval = firstRemovingWindow();
+        segments = segmentsFrom(numCallsBeforeFirstRemoval);
 
         linker = new ConsensusLinker(new DefaultLinkerLogsAndMetrics(createMetrics(), Time.getCurrent()));
         for (final Call call : calls) {
@@ -258,7 +277,7 @@ public class ConsensusLinkerBenchmark {
         for (int i = 0; i < numCallsBeforeFirstRemoval; i++) {
             execute(calls[i]);
         }
-        recorder = LatencyProfiler.recorder();
+        recorder = LatencyProfiler.lappingRecorder();
 
         // Collect the garbage of the setup and of the previous invocation now, so that it is not collected during the
         // measured calls.
@@ -267,7 +286,7 @@ public class ConsensusLinkerBenchmark {
 
     /**
      * Verifies the invocation: the linker linked every event, it holds exactly the events that no window removed, and
-     * the pass did the expected work. This method is called once per invocation.
+     * it did the expected work. This method is called once per invocation.
      */
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
@@ -290,7 +309,7 @@ public class ConsensusLinkerBenchmark {
         recorder = null;
     }
 
-    /** The work of a pass. It depends on the recording. */
+    /** The work of an invocation. It depends on the recording. */
     private Result expectedResult() {
         return switch (numNodes) {
             case 10 -> new Result(100_000, 497_898, 98_518, 1_482, 1_855);
@@ -354,32 +373,27 @@ public class ConsensusLinkerBenchmark {
     }
 
     /**
-     * Replays the calls after the fill, times the calls of the measured kind, and pauses the recorder for the others.
+     * Replays the calls after the fill, segment by segment, and times the calls of the measured kind.
      *
      * @param measured the kind of call to time
      */
     private void replay(final Kind measured) {
-        recorder.startMeasurement();
-        recorder.pause();
-        for (int i = numCallsBeforeFirstRemoval; i < calls.length; i++) {
-            final Call call = calls[i];
-            if (call.kind() == measured) {
-                if (recorder.isPaused()) {
-                    recorder.resume();
+        recorder.prepareToMeasure();
+        for (final Segment segment : segments) {
+            if (segment.kind() == measured) {
+                recorder.startLaps();
+                for (final Call call : segment.calls()) {
+                    execute(call);
+                    recorder.lap();
                 }
-                execute(call);
-                recorder.lap();
+                recorder.stopLaps();
             } else {
-                if (!recorder.isPaused()) {
-                    recorder.pause();
+                for (final Call call : segment.calls()) {
+                    execute(call);
                 }
-                execute(call);
             }
         }
-        if (recorder.isPaused()) {
-            recorder.resume();
-        }
-        recorder.stopMeasurement();
+        recorder.finalizeMeasurement();
     }
 
     /** Calls the linker as the recorded call does, and counts its output. */
@@ -417,6 +431,22 @@ public class ConsensusLinkerBenchmark {
         copy.setNGen(event.getNGen());
         copy.setSequenceNumber(event.getSequenceNumber());
         return copy;
+    }
+
+    /** Splits the calls from the given index on into segments of consecutive calls of one kind. */
+    private Segment[] segmentsFrom(final int from) {
+        final List<Segment> result = new ArrayList<>();
+        int start = from;
+        while (start < calls.length) {
+            final Kind kind = calls[start].kind();
+            int end = start + 1;
+            while (end < calls.length && calls[end].kind() == kind) {
+                end++;
+            }
+            result.add(new Segment(kind, Arrays.copyOfRange(calls, start, end)));
+            start = end;
+        }
+        return result.toArray(new Segment[0]);
     }
 
     /** Returns the index of the first event window that moves past the genesis window, and so removes events. */
