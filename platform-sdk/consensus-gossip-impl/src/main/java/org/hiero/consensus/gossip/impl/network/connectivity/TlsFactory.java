@@ -97,14 +97,23 @@ public class TlsFactory implements SocketFactory {
         requireNonNull(hostname);
         synchronized (this) {
             final SSLSocket clientSocket = (SSLSocket) sslSocketFactory.createSocket();
-            // ensure the connection is ALWAYS the exact cipher suite we've chosen
-            clientSocket.setEnabledCipherSuites(new String[] {CryptoConstants.TLS_SUITE});
-            clientSocket.setWantClientAuth(true);
-            clientSocket.setNeedClientAuth(true);
-            final SocketConfig socketConfig = configuration.getConfigData(SocketConfig.class);
-            SocketFactory.configureAndConnect(clientSocket, socketConfig, hostname, port);
-            clientSocket.startHandshake();
-            return clientSocket;
+            try {
+                // ensure the connection is ALWAYS the exact cipher suite we've chosen
+                clientSocket.setEnabledCipherSuites(new String[] {CryptoConstants.TLS_SUITE});
+                clientSocket.setWantClientAuth(true);
+                clientSocket.setNeedClientAuth(true);
+                final SocketConfig socketConfig = configuration.getConfigData(SocketConfig.class);
+                SocketFactory.configureAndConnect(clientSocket, socketConfig, hostname, port);
+                clientSocket.startHandshake();
+                return clientSocket;
+            } catch (final IOException | RuntimeException e) {
+                try {
+                    clientSocket.close();
+                } catch (final IOException closeException) {
+                    e.addSuppressed(closeException);
+                }
+                throw e;
+            }
         }
     }
 
