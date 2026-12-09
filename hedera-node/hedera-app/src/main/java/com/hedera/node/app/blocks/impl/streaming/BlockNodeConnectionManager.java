@@ -85,16 +85,10 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
     private final ConcurrentMap<BlockNode, BlockNodeObservingConnection> activeObservingConnections =
             new ConcurrentHashMap<>();
     /**
-     * Makes a candidate's close notification atomic with the monitor publishing it, and orders shutdown against the
-     * monitor's checks of {@link #isConnectionManagerActive}. Nothing that may call back into this manager is invoked
-     * while holding it.
+     * Makes a streaming candidate's close notification atomic with the monitor publishing it. Nothing that may call
+     * back into this manager is invoked while holding it.
      */
     private final Object registrationLock = new Object();
-    /**
-     * The streaming connections currently being activated; each is removed by its own close notification. Guarded by
-     * {@link #registrationLock}.
-     */
-    private final Set<BlockNodeStreamingConnection> activatingStreamers = ConcurrentHashMap.newKeySet();
     /**
      * Factory for creating new block node clients.
      */
@@ -222,11 +216,9 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
      * Gracefully shuts down the connection manager, closing the active connection.
      */
     public void shutdown() {
-        synchronized (registrationLock) {
-            if (!isConnectionManagerActive.compareAndSet(true, false)) {
-                logger.info("Attempted to shutdown block node connection manager, but it is already shutdown");
-                return;
-            }
+        if (!isConnectionManagerActive.compareAndSet(true, false)) {
+            logger.info("Attempted to shutdown block node connection manager, but it is already shutdown");
+            return;
         }
         logger.info("Shutting down block node connection manager...");
 
@@ -472,14 +464,13 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
     public void notifyConnectionClosed(@NonNull final BlockNodePublisherConnection connection) {
         final BlockNodeEndpoint streamingEndpoint = connection.configuration().streamingEndpoint();
 
-        synchronized (registrationLock) {
-            // Remove from active connection if it is the current active
-            if (connection instanceof final BlockNodeStreamingConnection streamingConnection) {
+        // Remove from active connection if it is the current active
+        if (connection instanceof final BlockNodeStreamingConnection streamingConnection) {
+            synchronized (registrationLock) {
                 activeStreamingConnectionRef.compareAndSet(streamingConnection, null);
-                activatingStreamers.remove(streamingConnection);
-            } else if (connection instanceof final BlockNodeObservingConnection observingConnection) {
-                activeObservingConnections.remove(observingConnection.blockNode(), observingConnection);
             }
+        } else if (connection instanceof final BlockNodeObservingConnection observingConnection) {
+            activeObservingConnections.remove(observingConnection.blockNode(), observingConnection);
         }
 
         // regardless of whether the node is in the local node map, always notify the block buffer of the disconnect
@@ -1248,14 +1239,7 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
             return false; // exit, try again later or with a different node
         }
 
-        final boolean lifecycleEndedWhileOpening;
-        synchronized (registrationLock) {
-            lifecycleEndedWhileOpening = !isConnectionManagerActive.get();
-            if (!lifecycleEndedWhileOpening) {
-                activatingStreamers.add(newConnection);
-            }
-        }
-        if (lifecycleEndedWhileOpening) {
+        if (!isConnectionManagerActive.get()) {
             // the manager shut down while this connection was opening, so nothing else would close it
             newConnection.close(CloseReason.SHUTDOWN, true, EndStream.Code.RESET);
             return false;
@@ -1265,15 +1249,9 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
             newConnection.updateConnectionState(ConnectionState.ACTIVE);
         } catch (final IllegalConnectionStateTransition e) {
             // already closed (e.g. by a stream error), so there is nothing to activate
-            synchronized (registrationLock) {
-                activatingStreamers.remove(newConnection);
-            }
             logger.debug("{} Streaming connection was closed before it could be activated", newConnection);
             return false;
         } catch (final Exception e) {
-            synchronized (registrationLock) {
-                activatingStreamers.remove(newConnection);
-            }
             logger.warn("{} Failed to activate streaming connection", newConnection, e);
             blockStreamMetrics.recordConnectionCreateFailure(newConnection.connectionType());
             newConnection.close(CloseReason.INTERNAL_ERROR, true, EndStream.Code.ERROR);
@@ -1281,20 +1259,16 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
         }
 
         // Activation can close the new connection (e.g. from its worker), so it is only published if it is still open
-        final boolean lifecycleEnded;
+        final boolean lifecycleEnded = !isConnectionManagerActive.get();
         final boolean closedDuringActivation;
         BlockNodeStreamingConnection displacedConnection = null;
-        BlockNodeObservingConnection observingConnection = null;
         synchronized (registrationLock) {
-            lifecycleEnded = !isConnectionManagerActive.get();
             final ConnectionState stateAfterActivation = newConnection.currentState();
-            // a close that has started but not yet notified this manager also keeps the current streamer in place
-            closedDuringActivation = !activatingStreamers.remove(newConnection)
-                    || stateAfterActivation == ConnectionState.CLOSING
-                    || stateAfterActivation == ConnectionState.CLOSED;
+            // close() moves to CLOSING first and notifies under this lock, so checking the state is enough
+            closedDuringActivation =
+                    stateAfterActivation == ConnectionState.CLOSING || stateAfterActivation == ConnectionState.CLOSED;
             if (!lifecycleEnded && !closedDuringActivation) {
                 displacedConnection = activeStreamingConnectionRef.getAndSet(newConnection);
-                observingConnection = activeObservingConnections.remove(streamingNode);
             }
         }
 
@@ -1314,6 +1288,7 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
 
         // if this new node was previously an observer, close the observer
         // do this AFTER successfully establishing the streaming connection
+        final BlockNodeObservingConnection observingConnection = activeObservingConnections.remove(streamingNode);
         if (observingConnection != null) {
             try {
                 observingConnection.close(CloseReason.NEW_CONNECTION, true, EndStream.Code.RESET);
@@ -1376,19 +1351,13 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
             return false;
         }
 
-        final boolean lifecycleEnded;
-        BlockNodeObservingConnection oldConnection = null;
-        synchronized (registrationLock) {
-            lifecycleEnded = !isConnectionManagerActive.get();
-            if (!lifecycleEnded) {
-                oldConnection = activeObservingConnections.put(node, newConnection);
-            }
-        }
-        if (lifecycleEnded) {
+        if (!isConnectionManagerActive.get()) {
             // the manager shut down while this connection was opening, so nothing else would close it
             newConnection.close(CloseReason.SHUTDOWN, true, EndStream.Code.RESET);
             return false;
         }
+
+        final BlockNodeObservingConnection oldConnection = activeObservingConnections.put(node, newConnection);
 
         boolean wasSuccessful;
         // activating the connection should happen AFTER the connection has been inserted into the connection map
@@ -1414,9 +1383,7 @@ public class BlockNodeConnectionManager extends BlockStreamingBase {
 
         if (!wasSuccessful) {
             // an observer that closed before the put above has already notified us, so its entry is removed here
-            synchronized (registrationLock) {
-                activeObservingConnections.remove(node, newConnection);
-            }
+            activeObservingConnections.remove(node, newConnection);
         }
 
         if (wasSuccessful && !isConnectionManagerActive.get()) {

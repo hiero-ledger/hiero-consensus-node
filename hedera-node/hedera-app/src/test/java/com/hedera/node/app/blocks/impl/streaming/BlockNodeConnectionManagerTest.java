@@ -63,7 +63,6 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
@@ -99,7 +98,6 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
     private static final VarHandle connectionMonitorThreadRefHandle;
     private static final VarHandle activeObservingConnectionsHandle;
     private static final VarHandle idealObserversLastAttemptTimestampRefHandle;
-    private static final VarHandle activatingStreamersHandle;
 
     private static final VarHandle retrieveBlockNodeStatusTask_svcConnectionHandle;
 
@@ -144,7 +142,6 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
                     lookup.findVarHandle(cls, "activeObservingConnections", ConcurrentMap.class);
             idealObserversLastAttemptTimestampRefHandle =
                     lookup.findVarHandle(cls, "idealObserversLastAttemptTimestampRef", AtomicReference.class);
-            activatingStreamersHandle = lookup.findVarHandle(cls, "activatingStreamers", Set.class);
 
             retrieveBlockNodeStatusTask_svcConnectionHandle = lookup.findVarHandle(
                     RetrieveBlockNodeStatusTask.class, "svcConnection", BlockNodeServiceConnection.class);
@@ -3833,7 +3830,10 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
         try (final MockedConstruction<BlockNodeStreamingConnection> ignored =
                 mockConstruction(BlockNodeStreamingConnection.class, (candidate, _) -> {
                     when(candidate.configuration()).thenReturn(config);
+                    final AtomicReference<ConnectionState> state = new AtomicReference<>(ConnectionState.READY);
+                    when(candidate.currentState()).thenAnswer(_ -> state.get());
                     doAnswer(_ -> {
+                                state.set(ConnectionState.CLOSED);
                                 connectionManager.notifyConnectionClosed(candidate);
                                 return null;
                             })
@@ -3870,7 +3870,6 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
 
         assertThat(activeStreamingConnectionRef()).hasValue(existing);
         verify(existing, never()).closeAtBlockBoundary(any());
-        assertThat(activatingStreamers()).isEmpty();
     }
 
     @Test
@@ -4101,7 +4100,6 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
         assertThat(activeStreamingConnectionRef()).hasValue(existing);
         verify(existing, never()).closeAtBlockBoundary(any());
         verify(metrics).recordConnectionCreateFailure(ConnectionType.BLOCK_STREAMING);
-        assertThat(activatingStreamers()).isEmpty();
     }
 
     @Test
@@ -4125,7 +4123,6 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
         assertThat(activeStreamingConnectionRef()).hasValue(existing);
         verify(existing, never()).closeAtBlockBoundary(any());
         verify(metrics, never()).recordConnectionCreateFailure(any());
-        assertThat(activatingStreamers()).isEmpty();
     }
 
     @Test
@@ -4159,7 +4156,6 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
             verify(first, never()).closeAtBlockBoundary(any());
             verify(first, never()).close(any(), anyBoolean(), any());
         }
-        assertThat(activatingStreamers()).isEmpty();
     }
 
     @Test
@@ -4392,11 +4388,6 @@ class BlockNodeConnectionManagerTest extends BlockNodeCommunicationTestBase {
 
     AtomicBoolean isConnectionManagerActive() {
         return (AtomicBoolean) isConnectionManagerActiveHandle.get(connectionManager);
-    }
-
-    @SuppressWarnings("unchecked")
-    Set<BlockNodeStreamingConnection> activatingStreamers() {
-        return (Set<BlockNodeStreamingConnection>) activatingStreamersHandle.get(connectionManager);
     }
 
     void resetMocks() {
