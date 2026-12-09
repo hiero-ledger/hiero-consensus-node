@@ -334,24 +334,14 @@ class ClprBundlePrevalidatorTest {
     }
 
     @Test
-    void laterDataOnlyFrameWaitsForCapacityAndIsReconsideredOnTheNextSync() throws PreCheckException {
+    void bundleStartingPastTheReceivedMessageIsRejectedBeforeSubmission() {
+        // Messages 3 and later, while this node has received none: submitting it could leave a gap at consensus.
         final var content = bundle(List.of(dataPayload()));
         givenLocalReturn(content.copyBuilder()
                 .metadata(content.metadataOrThrow().copyBuilder().nextMessageId(4))
                 .build());
-        when(ledgerConfig.get())
-                .thenReturn(
-                        LEDGER_CONFIG
-                                .copyBuilder()
-                                .throttles(LEDGER_CONFIG
-                                        .throttlesOrThrow()
-                                        .copyBuilder()
-                                        .maxQueueDepth(1))
-                                .build(),
-                        LEDGER_CONFIG);
 
-        assertRejected(PAYLOAD, CLPR_QUEUE_FULL);
-        subject.validate(PAYLOAD, configuration);
+        assertRejected(PAYLOAD, CLPR_BUNDLE_VERIFICATION_FAILED);
         verifyNoInteractions(queue);
     }
 

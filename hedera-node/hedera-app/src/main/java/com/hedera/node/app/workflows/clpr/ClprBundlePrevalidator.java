@@ -120,9 +120,9 @@ public class ClprBundlePrevalidator {
      * and {@link ClprBundleValidator#prevalidate} passes.
      *
      * <p>This runs on the working state while the handle thread changes it, so the channel read here can be older than
-     * the state consensus applies the bundle to. When the proof aligns with that view, a full queue
-     * defers submission until a later sync. DATA-only frames ahead of a full queue can also wait if they
-     * carry no independent progress. Consensus decides reply ordering and inconclusive queue reads.
+     * the state consensus applies the bundle to. A bundle that starts past this view's received message is not
+     * submitted (see {@link ClprBundleValidator#prevalidate}). A full queue defers submission until a later sync.
+     * Consensus decides reply ordering and inconclusive queue reads.
      *
      * <p>As at consensus, once the proof and the trust-anchor invariant pass, the peer's proven view of this ledger's
      * endpoint-manifest version is recorded, even if a later check rejects the bundle. Idle peers send pure
