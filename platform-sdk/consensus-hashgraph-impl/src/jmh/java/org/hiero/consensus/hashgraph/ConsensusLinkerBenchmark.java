@@ -58,9 +58,10 @@ import org.openjdk.jmh.annotations.Warmup;
  * mainnet, and records one of its nodes. The benchmark replays the events that its orphan buffer released, its own
  * included, in that order. Where each event window goes comes from a {@link DefaultConsensusEngine} that the trial
  * setup runs over copies of these events: the window of the last round an event completed follows that event. The
- * recording's own event windows are not used: the event creator, which records them, gets them through the wiring, a
- * few events later than the engine gives them to the linker. Linking only reads the events, so every invocation
- * replays the same event objects.
+ * recording's own event windows are not used: the event creator, which records them, gets them after the engine gives
+ * them to the linker, and it gets the window of every round, while the engine gives the linker only the window of the
+ * last round an event completed. The {@link ConsensusLinker} does not modify the events, so every invocation replays
+ * the same event objects.
  *
  * <p>The linker's maps are hash tables, and one of them keeps a set for each birth round in its window, which it reuses
  * in turn as the window moves. A table grows when entries are added and keeps its size when entries are removed, so in
