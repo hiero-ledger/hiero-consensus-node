@@ -126,6 +126,47 @@ class EthTxDataTest {
     }
 
     @Test
+    void effectiveOfferedGasPriceIsCappedAtLongMaxValueTinybars() {
+        final var base = EthTxData.populateEthTxData(HexFormat.of().parseHex(RAW_TX_TYPE_0));
+        final var largestLongPrice = BigInteger.valueOf(Long.MAX_VALUE)
+                .multiply(WEIBARS_IN_A_TINYBAR)
+                .toByteArray();
+        final var firstPriceBeyondLongRange = BigInteger.valueOf(Long.MAX_VALUE)
+                .add(BigInteger.ONE)
+                .multiply(WEIBARS_IN_A_TINYBAR)
+                .toByteArray();
+        assertEquals(
+                Long.MAX_VALUE,
+                withGasPrice(base, largestLongPrice).effectiveOfferedGasPriceInTinybars(TINYBAR_GAS_PRICE));
+        assertEquals(
+                Long.MAX_VALUE,
+                withGasPrice(base, firstPriceBeyondLongRange).effectiveOfferedGasPriceInTinybars(TINYBAR_GAS_PRICE));
+    }
+
+    private static EthTxData withGasPrice(final EthTxData base, final byte[] gasPrice) {
+        return new EthTxData(
+                base.rawTx(),
+                base.type(),
+                base.chainId(),
+                base.nonce(),
+                gasPrice,
+                base.maxPriorityGas(),
+                base.maxGas(),
+                base.gasLimit(),
+                base.to(),
+                base.value(),
+                base.callData(),
+                base.accessList(),
+                base.accessListAsRlp(),
+                base.authorizationList(),
+                base.authorizationListAsRlp(),
+                base.recId(),
+                base.v(),
+                base.r(),
+                base.s());
+    }
+
+    @Test
     void effectiveOfferedGasPriceAvoidsOverflow() {
         final var subject = EthTxData.populateEthTxData(HexFormat.of().parseHex(RAW_TX_TYPE_0))
                 .replaceValue(

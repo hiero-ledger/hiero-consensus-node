@@ -60,6 +60,8 @@ public record EthTxData(
      */
     public static final BigInteger WEIBARS_IN_A_TINYBAR = BigInteger.valueOf(10_000_000_000L);
 
+    private static final BigInteger LONG_MAX = BigInteger.valueOf(Long.MAX_VALUE);
+
     // Copy of constants from besu-native, remove when next besu-native publishes
     static final int SECP256K1_FLAGS_TYPE_COMPRESSION = 1 << 1;
     static final int SECP256K1_FLAGS_BIT_COMPRESSION = 1 << 8;
@@ -312,8 +314,7 @@ public record EthTxData(
      * @return the effective offered gas price in tinybars
      */
     public long effectiveOfferedGasPriceInTinybars(final long tinybarGasPrice) {
-        return BigInteger.valueOf(Long.MAX_VALUE)
-                .min(getMaxGasAsBigInteger(tinybarGasPrice).divide(WEIBARS_IN_A_TINYBAR))
+        return LONG_MAX.min(getMaxGasAsBigInteger(tinybarGasPrice).divide(WEIBARS_IN_A_TINYBAR))
                 .longValueExact();
     }
 
@@ -327,9 +328,7 @@ public record EthTxData(
      * @return the effective tinybar value
      */
     public long effectiveTinybarValue() {
-        return BigInteger.valueOf(Long.MAX_VALUE)
-                .min(value.divide(WEIBARS_IN_A_TINYBAR))
-                .longValueExact();
+        return LONG_MAX.min(value.divide(WEIBARS_IN_A_TINYBAR)).longValueExact();
     }
 
     public byte[] getEthereumHash() {
@@ -860,7 +859,7 @@ public record EthTxData(
     private static long asLong(@NonNull final RLPItem rlpItem) {
         final var v = rlpItem.asBigInt(false);
         if (v.compareTo(BigInteger.ZERO) < 0) throwOutOfRange();
-        if (v.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0) throwOutOfRange();
+        if (v.compareTo(LONG_MAX) > 0) throwOutOfRange();
         return v.longValueExact();
     }
 
