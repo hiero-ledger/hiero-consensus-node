@@ -253,8 +253,8 @@ class PullVirtualTreeResponseTest {
         final BufferedData out = BufferedData.wrap(bytes);
         original.writeTo(out);
         assertEquals(bytes.length, out.position());
-        // path: tag + varint; isClean: tag + 1 byte
-        assertEquals(1 + pathSize + 1 + 1, bytes.length);
+        // path: tag + varint; a clean node has no other fields
+        assertEquals(1 + pathSize, bytes.length);
 
         final PullVirtualTreeResponse deserialized = PullVirtualTreeResponse.parseFrom(BufferedData.wrap(bytes));
         assertEquals(path, deserialized.path());
@@ -276,6 +276,25 @@ class PullVirtualTreeResponseTest {
         final PullVirtualTreeResponse deserialized = PullVirtualTreeResponse.parseFrom(BufferedData.wrap(bytes));
         assertEquals(leafPath, deserialized.firstLeafPath());
         assertEquals(leafPath, deserialized.lastLeafPath());
+    }
+
+    @Test
+    @DisplayName("Only a dirty node without leaf data carries the dirty flag")
+    void dirtyFlagOnlyWithoutLeafData() {
+        // path 5: tag + 1-byte varint
+        final int pathSize = 2;
+        assertEquals(pathSize, new PullVirtualTreeResponse(5, true, -1, -1, null).getSizeInBytes());
+        // the flag: tag + 1 byte
+        assertEquals(pathSize + 2, new PullVirtualTreeResponse(5, false, -1, -1, null).getSizeInBytes());
+        // key "k" and value "v": tag + length + 1 byte each, no flag
+        final VirtualLeafBytes<?> leaf =
+                new VirtualLeafBytes<>(5, Bytes.wrap("k".getBytes()), Bytes.wrap("v".getBytes()));
+        final PullVirtualTreeResponse dirtyLeaf = new PullVirtualTreeResponse(5, false, -1, -1, leaf);
+        assertEquals(pathSize + 3 + 3, dirtyLeaf.getSizeInBytes());
+
+        final byte[] bytes = new byte[dirtyLeaf.getSizeInBytes()];
+        dirtyLeaf.writeTo(BufferedData.wrap(bytes));
+        assertFalse(PullVirtualTreeResponse.parseFrom(BufferedData.wrap(bytes)).isClean());
     }
 
     @ParameterizedTest
