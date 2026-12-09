@@ -36,7 +36,7 @@ import java.util.List;
  */
 public record HandleOutput(
         @Nullable BlockRecordSource blockRecordSource,
-        @Nullable RecordSource recordSource,
+        @Nullable LegacyListRecordSource recordSource,
         @NonNull Instant lastAssignedConsensusTime) {
     public HandleOutput {
         if (blockRecordSource == null) {
@@ -67,7 +67,7 @@ public record HandleOutput(
         // The stack for the user txn should never be committed
         parentTxn.stack().rollbackFullStack();
 
-        final RecordSource recordSource;
+        final LegacyListRecordSource recordSource;
         if (streamMode != BLOCKS) {
             final var failInvalidBuilder = new RecordStreamBuilder(REVERSIBLE, NOOP_SIGNED_TX_CUSTOMIZER, USER);
             HandleWorkflow.initializeBuilderInfo(failInvalidBuilder, parentTxn.txnInfo(), exchangeRates)
@@ -104,7 +104,7 @@ public record HandleOutput(
         return handleOutput;
     }
 
-    public @NonNull RecordSource recordSourceOrThrow() {
+    public @NonNull LegacyListRecordSource recordSourceOrThrow() {
         return requireNonNull(recordSource);
     }
 
@@ -132,8 +132,8 @@ public record HandleOutput(
      * In BLOCKS mode, translates block outputs into {@link SingleTransactionRecord}s.
      */
     public @NonNull List<SingleTransactionRecord> singleTransactionRecords() {
-        if (recordSource instanceof LegacyListRecordSource legacy) {
-            return legacy.precomputedRecords();
+        if (recordSource != null) {
+            return recordSource.precomputedRecords();
         }
         return requireNonNull(blockRecordSource).precomputedRecords();
     }
