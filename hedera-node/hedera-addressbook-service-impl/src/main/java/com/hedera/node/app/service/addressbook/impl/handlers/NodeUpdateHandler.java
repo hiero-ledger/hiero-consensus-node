@@ -129,11 +129,6 @@ public class NodeUpdateHandler implements TransactionHandler {
         validateFalse(existingNode == null, INVALID_NODE_ID);
         if (op.hasGossipCaCertificate()) {
             validateX509Certificate(op.gossipCaCertificateOrThrow(), handleContext.consensusNow());
-            // System-dispatched updates apply a trusted network definition and are not checked here
-            if (!isInternalSystemTransaction(handleContext)) {
-                addressBookValidator.validateGossipCaCertificateSubjectIsUnique(
-                        op.gossipCaCertificateOrThrow(), nodeStore, op.nodeId());
-            }
         }
         if (op.hasAccountId()) {
             final var accountId = op.accountIdOrThrow();
@@ -175,6 +170,13 @@ public class NodeUpdateHandler implements TransactionHandler {
                     op.associatedRegisteredNodeListOrThrow().associatedRegisteredNode(),
                     registeredNodeStore,
                     nodeConfig);
+        }
+
+        // Checked after every other validation, so an update that already fails keeps its status.
+        // System-dispatched updates apply a trusted network definition and are not checked here
+        if (op.hasGossipCaCertificate() && !isInternalSystemTransaction(handleContext)) {
+            addressBookValidator.validateGossipCaCertificateSubjectIsUnique(
+                    op.gossipCaCertificateOrThrow(), nodeStore, op.nodeId());
         }
 
         final var nodeBuilder = updateNode(op, requireNonNull(existingNode), proxyIsSentinelValue);

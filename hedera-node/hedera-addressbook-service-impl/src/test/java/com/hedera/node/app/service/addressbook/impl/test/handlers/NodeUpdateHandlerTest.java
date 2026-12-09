@@ -506,6 +506,22 @@ class NodeUpdateHandlerTest extends AddressBookTestBase {
         assertDoesNotThrow(() -> subject.handle(handleContext));
     }
 
+    @Test
+    void handleKeepsEarlierFailureWhenGossipCaCertificateSubjectIsAlsoUsedByAnotherNode()
+            throws CertificateEncodingException {
+        givenNodesInState(node, otherNodeWithGossipCaCertificate(certList.get(1), false));
+        txn = new NodeUpdateBuilder()
+                .withNodeId(WELL_KNOWN_NODE_ID)
+                .withGossipCaCertificate(
+                        Bytes.wrap(certificateWithSameSubjectAs(certList.get(1)).getEncoded()))
+                .withAssociatedRegisteredNodeList(List.of(-1L))
+                .build();
+        setupMinimalHandle();
+
+        final var msg = assertThrows(HandleException.class, () -> subject.handle(handleContext));
+        assertEquals(ResponseCodeEnum.INVALID_REGISTERED_NODE_ID, msg.getStatus());
+    }
+
     private Node otherNodeWithGossipCaCertificate(final X509Certificate cert, final boolean deleted)
             throws CertificateEncodingException {
         return Node.newBuilder()

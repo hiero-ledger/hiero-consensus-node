@@ -114,11 +114,6 @@ public class NodeCreateHandler implements TransactionHandler {
         addressBookValidator.validateServiceEndpoint(op.serviceEndpoint(), nodeConfig);
         if (!op.gossipCaCertificate().equals(Bytes.EMPTY)) {
             validateX509Certificate(op.gossipCaCertificate(), handleContext.consensusNow());
-            // System-dispatched creations apply a trusted network definition and are not checked here
-            if (!isInternalSystemTransaction(handleContext)) {
-                addressBookValidator.validateGossipCaCertificateSubjectIsUnique(
-                        op.gossipCaCertificate(), nodeStore, -1L);
-            }
         }
         if (op.hasGrpcProxyEndpoint()) {
             validateTrue(nodeConfig.webProxyEndpointsEnabled(), GRPC_WEB_PROXY_NOT_SUPPORTED);
@@ -128,6 +123,12 @@ public class NodeCreateHandler implements TransactionHandler {
 
         addressBookValidator.validateAssociatedRegisteredNodes(
                 op.associatedRegisteredNode(), registeredNodeStore, nodeConfig);
+
+        // Checked after every other validation, so a creation that already fails keeps its status.
+        // System-dispatched creations apply a trusted network definition and are not checked here
+        if (!op.gossipCaCertificate().equals(Bytes.EMPTY) && !isInternalSystemTransaction(handleContext)) {
+            addressBookValidator.validateGossipCaCertificateSubjectIsUnique(op.gossipCaCertificate(), nodeStore, -1L);
+        }
 
         final var nodeBuilder = new Node.Builder()
                 .accountId(op.accountId())

@@ -601,6 +601,7 @@ class NodeCreateHandlerTest extends AddressBookTestBase {
                 .gossipCaCertificate(Bytes.wrap(certList.get(1).getEncoded()))
                 .build());
         givenCreateWithGossipCaCertificate(certificateWithSameSubjectAs(certList.get(1)));
+        given(handleContext.attributeValidator()).willReturn(validator);
 
         final var msg = assertThrows(HandleException.class, () -> subject.handle(handleContext));
         assertEquals(INVALID_GOSSIP_CA_CERTIFICATE, msg.getStatus());
@@ -643,6 +644,32 @@ class NodeCreateHandlerTest extends AddressBookTestBase {
 
         assertDoesNotThrow(() -> subject.handle(handleContext));
         assertNotNull(writableStore.get(WELL_KNOWN_NODE_ID + 1));
+    }
+
+    @Test
+    void handleKeepsEarlierFailureWhenGossipCaCertificateSubjectIsAlsoUsedByAnotherNode()
+            throws CertificateEncodingException {
+        givenNodesInState(node.copyBuilder()
+                .gossipCaCertificate(Bytes.wrap(certList.get(1).getEncoded()))
+                .build());
+        txn = new NodeCreateBuilder()
+                .withAccountId(accountId)
+                .withGossipEndpoint(List.of(endpoint1, endpoint2))
+                .withServiceEndpoint(List.of(endpoint1, endpoint3))
+                .withGossipCaCertificate(
+                        Bytes.wrap(certificateWithSameSubjectAs(certList.get(1)).getEncoded()))
+                .withAdminKey(key)
+                .withAssociatedRegisteredNode(List.of(-1L))
+                .build(payerId);
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("nodes.maxGossipEndpoint", 4)
+                .withValue("nodes.maxServiceEndpoint", 3)
+                .getOrCreateConfig();
+        setupHandle(config);
+        given(handleContext.attributeValidator()).willReturn(validator);
+
+        final var msg = assertThrows(HandleException.class, () -> subject.handle(handleContext));
+        assertEquals(ResponseCodeEnum.INVALID_REGISTERED_NODE_ID, msg.getStatus());
     }
 
     private void givenCreateWithGossipCaCertificate(final X509Certificate cert) throws CertificateEncodingException {
