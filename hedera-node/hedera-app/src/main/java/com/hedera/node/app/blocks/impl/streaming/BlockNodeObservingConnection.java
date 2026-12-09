@@ -9,8 +9,6 @@ import com.hedera.node.app.blocks.impl.streaming.ConnectionId.ConnectionType;
 import com.hedera.node.app.metrics.BlockStreamMetrics;
 import com.hedera.node.config.ConfigProvider;
 import edu.umd.cs.findbugs.annotations.NonNull;
-import java.time.Duration;
-import java.time.Instant;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -143,18 +141,11 @@ public class BlockNodeObservingConnection extends BlockNodePublisherConnection {
         bufferService.acknowledgeBlock(
                 lastVerifiedBlock, blockNode().configuration().streamingEndpoint());
 
-        final boolean limitExceeded = countEndOfStreamAndCheckLimit();
-
         switch (responseCode) {
             case Code.TIMEOUT, Code.DUPLICATE_BLOCK, Code.BAD_BLOCK_PROOF, Code.INVALID_REQUEST -> {
                 // A transient issue happened on the BN, so still close the connection but don't force the block node
-                // to enter a cool-down period. Past the observer limit, only observing the block node pauses.
-                close(
-                        limitExceeded
-                                ? CloseReason.OBSERVER_END_STREAM_LIMIT
-                                : CloseReason.TRANSIENT_END_STREAM_RECEIVED,
-                        true,
-                        null);
+                // to enter a cool-down period.
+                close(CloseReason.TRANSIENT_END_STREAM_RECEIVED, true, null);
             }
             default -> {
                 // A non-transient close reason was received, so close the connection and let the block node go into
@@ -162,38 +153,6 @@ public class BlockNodeObservingConnection extends BlockNodePublisherConnection {
                 close(CloseReason.END_STREAM_RECEIVED, true, null);
             }
         }
-    }
-
-    /**
-     * Counts an EndOfStream response against the limit for observing connections, which is separate from the streaming
-     * connection's limit. A response that arrives while this connection is already closing is not counted. Once the
-     * limit is exceeded, this block node is not observed for a while, but it can still be streamed to.
-     *
-     * @return true if the observing connections to this block node have exceeded the allowed number of EndOfStream
-     * responses, else false
-     */
-    private boolean countEndOfStreamAndCheckLimit() {
-        if (currentState().isTerminal()) {
-            return false;
-        }
-
-        final int maxEndStreamsAllowed = bncConfig().maxEndOfStreamsAllowed();
-        final Duration eosTimeframe = bncConfig().endOfStreamTimeFrame();
-        if (!blockNode()
-                .stats()
-                .addObserverEndOfStreamAndCheckLimit(Instant.now(), maxEndStreamsAllowed, eosTimeframe)) {
-            return false;
-        }
-
-        logger.info(
-                "{} Block node has exceeded the number of allowed EndOfStream responses on observing connections (received: {}, permitted: {}, timeWindow: {})",
-                this,
-                blockNode().stats().getObserverEndOfStreamCount(),
-                maxEndStreamsAllowed,
-                eosTimeframe);
-        metrics().recordObserverEndOfStreamLimitExceeded();
-        blockNode().applyObserverCoolDown();
-        return true;
     }
 
     @Override

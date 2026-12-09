@@ -98,11 +98,6 @@ frequently, but it is scoped to just a specific block node. Depending on the clo
 down period may be used. These periods are configured by `blockNode.basicNodeCoolDownSeconds` and
 `blockNode.extendedNodeCoolDownSeconds`, respectively.
 
-Observing connections count EndOfStream responses separately from the streaming connection. If the observing connections
-to a block node receive more than `blockNode.maxEndOfStreamsAllowed` EndOfStream responses within
-`blockNode.endOfStreamTimeFrame`, the block node is not selected as an observer for `blockNode.extendedNodeCoolDownSeconds`.
-This observer cool down does not stop the block node from being selected for streaming.
-
 Thus, for selecting which block node to connect to, we first read which block nodes are configured in the `block-nodes.json`
 file and then filter out block nodes that are in a cool down. Once a set of candidates nodes is chosen, these nodes are
 grouped by configured priority (lower number = higher priority), and each group is evaluated in ascending priority order.

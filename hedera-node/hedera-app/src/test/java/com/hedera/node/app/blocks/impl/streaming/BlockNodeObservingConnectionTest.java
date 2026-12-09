@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -14,7 +13,6 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -30,10 +28,8 @@ import com.hedera.node.app.blocks.impl.streaming.BlockNodePublisherConnection.Pu
 import com.hedera.node.app.blocks.impl.streaming.BlockNodePublisherConnection.SendRequestResult;
 import com.hedera.node.app.blocks.impl.streaming.ConnectionId.ConnectionType;
 import com.hedera.node.app.blocks.impl.streaming.config.BlockNodeConfiguration;
-import com.hedera.node.app.blocks.impl.streaming.obs.BlockStreamingObs;
 import com.hedera.node.app.metrics.BlockStreamMetrics;
 import com.hedera.node.config.ConfigProvider;
-import com.hedera.node.config.data.BlockNodeConnectionConfig;
 import com.hedera.node.config.types.BlockStreamGrpcCompressionType;
 import com.hedera.pbj.runtime.grpc.GrpcCall;
 import java.lang.invoke.MethodHandle;
@@ -43,7 +39,6 @@ import java.lang.invoke.VarHandle;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -67,7 +62,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -78,7 +72,6 @@ public class BlockNodeObservingConnectionTest extends BlockNodeCommunicationTest
 
     private static final VarHandle connectionStateHandle;
     private static final VarHandle workerThreadRefHandle;
-    private static final VarHandle streamingWorkerThreadRefHandle;
     private static final VarHandle latestAckUpdateMillisHandle;
     private static final VarHandle localHighestAckedBlockHandle;
 
@@ -94,8 +87,6 @@ public class BlockNodeObservingConnectionTest extends BlockNodeCommunicationTest
                     .findVarHandle(AbstractBlockNodeConnection.class, "stateRef", AtomicReference.class);
             workerThreadRefHandle = MethodHandles.privateLookupIn(observingCls, lookup)
                     .findVarHandle(observingCls, "workerThreadRef", AtomicReference.class);
-            streamingWorkerThreadRefHandle = MethodHandles.privateLookupIn(BlockNodeStreamingConnection.class, lookup)
-                    .findVarHandle(BlockNodeStreamingConnection.class, "workerThreadRef", AtomicReference.class);
             latestAckUpdateMillisHandle = MethodHandles.privateLookupIn(observingCls, lookup)
                     .findVarHandle(observingCls, "latestAckUpdateMillis", AtomicLong.class);
             localHighestAckedBlockHandle = MethodHandles.privateLookupIn(observingCls, lookup)
@@ -325,121 +316,6 @@ public class BlockNodeObservingConnectionTest extends BlockNodeCommunicationTest
         }
 
         return args.stream();
-    }
-
-    @ParameterizedTest
-    @EnumSource(EndOfStream.Code.class)
-    void testOnNext_handleEndStream_observerLimitExceeded(final EndOfStream.Code eosCode) {
-        final long blockNumber = 10L;
-        final BlockNodeConnectionConfig bncConfig =
-                configProvider.getConfiguration().getConfigData(BlockNodeConnectionConfig.class);
-
-        activateConnection();
-        blockNode.onActive(connection);
-        closesNotifyBlockNode(blockNode);
-        when(blockNodeStats.addObserverEndOfStreamAndCheckLimit(any(Instant.class), anyInt(), any(Duration.class)))
-                .thenReturn(true);
-
-        connection.onNext(createEndOfStreamResponse(eosCode, blockNumber));
-
-        final boolean isTransient = switch (eosCode) {
-            case Code.TIMEOUT, Code.DUPLICATE_BLOCK, Code.BAD_BLOCK_PROOF, Code.INVALID_REQUEST -> true;
-            default -> false;
-        };
-        // over the limit, only observing pauses; a non-transient code still cools the whole block node down
-        final CloseReason expectedCloseReason =
-                isTransient ? CloseReason.OBSERVER_END_STREAM_LIMIT : CloseReason.END_STREAM_RECEIVED;
-        assertThat(connectionState()).hasValue(ConnectionState.CLOSED);
-        assertThat(connection.closeReason()).isEqualTo(expectedCloseReason);
-        assertThat(blockNode.isObservingCandidate()).isFalse();
-        assertThat(blockNode.isStreamingCandidate()).isEqualTo(isTransient);
-
-        verify(blockNodeStats)
-                .addObserverEndOfStreamAndCheckLimit(
-                        any(Instant.class),
-                        eq(bncConfig.maxEndOfStreamsAllowed()),
-                        eq(bncConfig.endOfStreamTimeFrame()));
-        verify(blockNodeStats, never()).addEndOfStreamAndCheckLimit(any(Instant.class), anyInt(), any(Duration.class));
-        verify(metrics).recordResponseEndOfStreamReceived(ConnectionType.ACK_OBSERVING, eosCode);
-        verify(metrics).recordLatestBlockEndOfStream(blockNumber);
-        verify(metrics).recordObserverEndOfStreamLimitExceeded();
-        verify(metrics).recordConnectionClosed(ConnectionType.ACK_OBSERVING, expectedCloseReason);
-        verify(bufferService)
-                .acknowledgeBlock(blockNumber, connection.configuration().streamingEndpoint());
-        verify(requestCall).completeRequests();
-        verify(connectionManager).notifyConnectionClosed(connection);
-        verifyNoMoreInteractions(metrics);
-        verifyNoMoreInteractions(bufferService);
-        verifyNoMoreInteractions(connectionManager);
-        verifyNoMoreInteractions(requestCall);
-    }
-
-    @Test
-    void testOnNext_handleEndStream_whileClosingIsNotCounted() {
-        activateConnection();
-        // e.g. a reply to this connection's own EndStream, received while it closes
-        connectionState().set(ConnectionState.CLOSING);
-
-        connection.onNext(createEndOfStreamResponse(Code.TIMEOUT, 10L));
-
-        assertThat(connectionState()).hasValue(ConnectionState.CLOSING);
-        verify(blockNodeStats, never())
-                .addObserverEndOfStreamAndCheckLimit(any(Instant.class), anyInt(), any(Duration.class));
-        verify(blockNodeStats, never()).addEndOfStreamAndCheckLimit(any(Instant.class), anyInt(), any(Duration.class));
-        verify(metrics, never()).recordObserverEndOfStreamLimitExceeded();
-    }
-
-    @Test
-    void testOnNext_handleEndStream_beforeActivationIsCounted() {
-        // the block node can end the stream before the connection manager activates the observer
-        connection.initialize();
-        resetMocks();
-        when(blockNodeStats.addObserverEndOfStreamAndCheckLimit(any(Instant.class), anyInt(), any(Duration.class)))
-                .thenReturn(true);
-
-        connection.onNext(createEndOfStreamResponse(Code.TIMEOUT, 10L));
-
-        assertThat(connection.closeReason()).isEqualTo(CloseReason.OBSERVER_END_STREAM_LIMIT);
-        assertThat(blockNode.isObservingCandidate()).isFalse();
-        verify(metrics).recordObserverEndOfStreamLimitExceeded();
-    }
-
-    @Test
-    void observerEndOfStreamLimitPausesObservingOnly() {
-        final int maxAllowed = configProvider
-                .getConfiguration()
-                .getConfigData(BlockNodeConnectionConfig.class)
-                .maxEndOfStreamsAllowed();
-        final BlockNode node = new BlockNode(
-                configProvider,
-                newBlockNodeConfig(8081, 1),
-                new AtomicInteger(),
-                new AtomicInteger(),
-                new BlockNodeStats());
-        closesNotifyBlockNode(node);
-        lenient().doReturn(requestCall).when(publishBytesClient).publishBlockStream(any());
-
-        // the block node ends every observing stream with a transient code, which closes the observer each time
-        for (int i = 0; i < maxAllowed; i++) {
-            final BlockNodeObservingConnection observer = newActiveObserver(node);
-            observer.onNext(createEndOfStreamResponse(Code.TIMEOUT, 10L));
-            assertThat(observer.closeReason()).isEqualTo(CloseReason.TRANSIENT_END_STREAM_RECEIVED);
-            assertThat(node.isObservingCandidate()).isTrue();
-        }
-        final BlockNodeObservingConnection lastObserver = newActiveObserver(node);
-        lastObserver.onNext(createEndOfStreamResponse(Code.TIMEOUT, 10L));
-
-        assertThat(lastObserver.closeReason()).isEqualTo(CloseReason.OBSERVER_END_STREAM_LIMIT);
-        assertThat(node.isObservingCandidate()).isFalse();
-        assertThat(node.isStreamingCandidate()).isTrue();
-
-        // once promoted to streamer, its first transient EndOfStream is not over the streaming limit
-        final BlockNodeStreamingConnection streamer = newActiveStreamer(node);
-        streamer.onNext(createEndOfStreamResponse(Code.TIMEOUT, 10L));
-
-        assertThat(streamer.closeReason()).isEqualTo(CloseReason.TRANSIENT_END_STREAM_RECEIVED);
-        assertThat(node.isStreamingCandidate()).isTrue();
-        assertThat(node.stats().getEndOfStreamCount()).isOne();
     }
 
     @ParameterizedTest
@@ -901,76 +777,14 @@ public class BlockNodeObservingConnectionTest extends BlockNodeCommunicationTest
         reset(connectionManager, requestCall, bufferService, metrics);
     }
 
-    /**
-     * Makes the mocked connection manager pass every closed connection on to the specified block node, as the real one
-     * does.
-     */
-    private void closesNotifyBlockNode(final BlockNode node) {
-        doAnswer(inv -> {
-                    node.onClose(inv.getArgument(0));
-                    return null;
-                })
-                .when(connectionManager)
-                .notifyConnectionClosed(any());
-    }
-
-    /**
-     * Opens a new observing connection to the specified block node and registers it as active, as the connection
-     * manager does.
-     */
-    private BlockNodeObservingConnection newActiveObserver(final BlockNode node) {
-        final BlockNodeObservingConnection observer = new BlockNodeObservingConnection(
-                configProvider,
-                node,
-                connectionManager,
-                bufferService,
-                metrics,
-                Executors.newVirtualThreadPerTaskExecutor(),
-                clientFactory,
-                0L);
-        workerThreadRef(observer).set(FAKE_WORKER_THREAD);
-        observer.initialize();
-        observer.updateConnectionState(ConnectionState.ACTIVE);
-        node.onActive(observer);
-        return observer;
-    }
-
-    /**
-     * Opens a new streaming connection to the specified block node and registers it as active, as the connection
-     * manager does.
-     */
-    @SuppressWarnings("unchecked")
-    private BlockNodeStreamingConnection newActiveStreamer(final BlockNode node) {
-        final BlockNodeStreamingConnection streamer = new BlockNodeStreamingConnection(
-                configProvider,
-                node,
-                connectionManager,
-                bufferService,
-                metrics,
-                Executors.newVirtualThreadPerTaskExecutor(),
-                null,
-                clientFactory,
-                0L,
-                mock(BlockStreamingObs.class));
-        ((AtomicReference<Thread>) streamingWorkerThreadRefHandle.get(streamer)).set(FAKE_WORKER_THREAD);
-        streamer.initialize();
-        streamer.updateConnectionState(ConnectionState.ACTIVE);
-        node.onActive(streamer);
-        return streamer;
-    }
-
     @SuppressWarnings("unchecked")
     private AtomicReference<ConnectionState> connectionState() {
         return (AtomicReference<ConnectionState>) connectionStateHandle.get(connection);
     }
 
-    private AtomicReference<Thread> workerThreadRef() {
-        return workerThreadRef(connection);
-    }
-
     @SuppressWarnings("unchecked")
-    private AtomicReference<Thread> workerThreadRef(final BlockNodeObservingConnection observer) {
-        return (AtomicReference<Thread>) workerThreadRefHandle.get(observer);
+    private AtomicReference<Thread> workerThreadRef() {
+        return (AtomicReference<Thread>) workerThreadRefHandle.get(connection);
     }
 
     private SendRequestResult sendRequest(

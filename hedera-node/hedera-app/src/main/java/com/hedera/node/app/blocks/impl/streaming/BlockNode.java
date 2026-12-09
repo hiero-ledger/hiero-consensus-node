@@ -53,11 +53,6 @@ public class BlockNode extends BlockStreamingBase {
      */
     private final AtomicReference<Instant> nodeCoolDownTimestampRef = new AtomicReference<>();
     /**
-     * Timestamp of when this block node may be observed again, after its observing connections received too many
-     * EndOfStream responses. Unlike the node cool down, it does not stop this block node from being streamed to.
-     */
-    private final AtomicReference<Instant> observerCoolDownTimestampRef = new AtomicReference<>();
-    /**
      * Set of the most recent connections associated with this block node. This is for debugging purposes.
      */
     private final ConcurrentMap<ConnectionId, ConnectionHistory> connectionHistories = new ConcurrentHashMap<>();
@@ -175,7 +170,6 @@ public class BlockNode extends BlockStreamingBase {
         requireNonNull(sb, "StringBuilder is required");
         final BlockNodeConfiguration configuration = configurationRef.get();
         final Instant nodeCoolDownTimestamp = nodeCoolDownTimestampRef.get();
-        final Instant observerCoolDownTimestamp = observerCoolDownTimestampRef.get();
         final BlockNodeEndpoint streamingEndpoint = configuration.streamingEndpoint();
 
         sb.append("Block Node (");
@@ -185,8 +179,6 @@ public class BlockNode extends BlockStreamingBase {
         sb.append(", isStreamingCandidate: ").append(isStreamingCandidate());
         sb.append(", isObservingCandidate: ").append(isObservingCandidate());
         sb.append(", coolDownTimestamp: ").append(nodeCoolDownTimestamp == null ? NIL : nodeCoolDownTimestamp);
-        sb.append(", observerCoolDownTimestamp: ")
-                .append(observerCoolDownTimestamp == null ? NIL : observerCoolDownTimestamp);
         sb.append(", activeStreamingConnections: ").append(localActiveStreamingConnectionCount);
         sb.append(", activeObservingConnections: ").append(localActiveObservingConnectionCount);
         sb.append(")\n  Connection History");
@@ -255,8 +247,8 @@ public class BlockNode extends BlockStreamingBase {
 
     /**
      * Retrieves whether this block node may be used as an observer with a new connection. If this block node is marked
-     * as terminated, currently in cool down (including the observer cool down), or there is already an active streaming
-     * or observing connection, then this block node will not be considered as a candidate to observe.
+     * as terminated, currently in cool down, or there is already an active streaming or observing connection, then this
+     * block node will not be considered as a candidate to observe.
      *
      * @return true if this block node can be used as an observer, else false
      */
@@ -265,8 +257,7 @@ public class BlockNode extends BlockStreamingBase {
         return !isTerminated.get()
                 && activeStreamingConnectionRef.get() == null
                 && activeObservingConnectionRef.get() == null
-                && !isNodeInCoolDown()
-                && !isObserverInCoolDown();
+                && !isNodeInCoolDown();
     }
 
     /**
@@ -278,7 +269,6 @@ public class BlockNode extends BlockStreamingBase {
     void onConfigUpdate(@NonNull final BlockNodeConfiguration configuration) {
         configurationRef.set(requireNonNull(configuration, "Configuration is required"));
         nodeCoolDownTimestampRef.set(null);
-        observerCoolDownTimestampRef.set(null);
 
         closeStreamingConnection(CloseReason.CONFIG_UPDATE);
         closeObservingConnection(CloseReason.CONFIG_UPDATE);
@@ -312,7 +302,6 @@ public class BlockNode extends BlockStreamingBase {
     void onRevive(@NonNull final BlockNodeConfiguration configuration) {
         configurationRef.set(requireNonNull(configuration, "Configuration is required"));
         nodeCoolDownTimestampRef.set(null);
-        observerCoolDownTimestampRef.set(null);
         isTerminated.set(false);
     }
 
@@ -375,14 +364,6 @@ public class BlockNode extends BlockStreamingBase {
     private boolean isNodeInCoolDown() {
         final Instant nodeCoolDownTimestamp = nodeCoolDownTimestampRef.get();
         return nodeCoolDownTimestamp != null && nodeCoolDownTimestamp.isAfter(Instant.now(clock));
-    }
-
-    /**
-     * @return true if this block node is currently in an observer cool down period, else false
-     */
-    private boolean isObserverInCoolDown() {
-        final Instant observerCoolDownTimestamp = observerCoolDownTimestampRef.get();
-        return observerCoolDownTimestamp != null && observerCoolDownTimestamp.isAfter(Instant.now(clock));
     }
 
     /**
@@ -726,28 +707,6 @@ public class BlockNode extends BlockStreamingBase {
                 endpoint.port(),
                 actualCoolDownTimestamp,
                 reason);
-    }
-
-    /**
-     * Stops this block node from being selected as an observer for the extended cool down period, because its observing
-     * connections received too many EndOfStream responses. Streaming to this block node is not affected.
-     */
-    void applyObserverCoolDown() {
-        final int coolDownSeconds = bncConfig().extendedNodeCoolDownSeconds();
-        if (coolDownSeconds == 0) {
-            return;
-        }
-
-        final Instant newCoolDownTimestamp = Instant.now(clock).plusSeconds(coolDownSeconds);
-        final Instant actualCoolDownTimestamp = observerCoolDownTimestampRef.updateAndGet(existing ->
-                existing == null || existing.isBefore(newCoolDownTimestamp) ? newCoolDownTimestamp : existing);
-
-        final BlockNodeEndpoint endpoint = configuration().streamingEndpoint();
-        logger.warn(
-                "[{}:{}] Block node will not be observed until {} (reason: too many EndOfStream responses on observing connections); streaming to it is not affected",
-                endpoint.host(),
-                endpoint.port(),
-                actualCoolDownTimestamp);
     }
 
     /**

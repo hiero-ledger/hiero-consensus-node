@@ -43,12 +43,6 @@ public enum CloseReason {
      */
     TRANSIENT_END_STREAM_RECEIVED(CoolDownType.NONE),
     /**
-     * An observing connection received a transient end stream response after the observing connections to its block
-     * node had already received the allowed number of end stream responses in a short period of time. Only observing
-     * the block node pauses for a while; it can still be streamed to.
-     */
-    OBSERVER_END_STREAM_LIMIT(CoolDownType.NONE),
-    /**
      * The connection was closed because another block node with higher priority is eligible for streaming and it is
      * preferred over the existing connection.
      */
