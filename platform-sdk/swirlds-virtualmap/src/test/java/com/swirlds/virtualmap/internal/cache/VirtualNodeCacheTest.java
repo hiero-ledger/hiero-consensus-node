@@ -2802,6 +2802,54 @@ class VirtualNodeCacheTest extends VirtualTestBase {
         }
     }
 
+    @Test
+    @Tags({@Tag("VirtualMerkle"), @Tag("VirtualNodeCache")})
+    @DisplayName("Repeated puts of one key in a version, across a move, a copy and a delete")
+    void repeatedPutsOfOneKey() {
+        final VirtualNodeCache cache0 = cache;
+        VirtualLeafBytes<TestValue> apple = appleLeaf(1);
+        cache0.putLeaf(apple);
+        cache0.putLeaf(bananaLeaf(2));
+        for (int i = 0; i < 5; i++) {
+            // same version, same path, same key instance: the fast path
+            apple = apple.withValue(new TestValue("v" + i), TestValueCodec.INSTANCE);
+            cache0.putLeaf(apple);
+            assertEquals(apple, cache0.lookupLeafByKey(apple.keyBytes()));
+            assertEquals(apple, cache0.lookupLeafByPath(1));
+        }
+
+        // move: the old path reads as cleared, the new path finds the key
+        apple = apple.withPath(3);
+        cache0.clearLeafPath(1);
+        cache0.putLeaf(apple);
+        cache0.putLeaf(apple);
+        assertEquals(DELETED_LEAF_RECORD, cache0.lookupLeafByPath(1));
+        assertEquals(apple, cache0.lookupLeafByPath(3));
+        assertEquals(apple, cache0.lookupLeafByKey(apple.keyBytes()));
+
+        // next version: the first put creates a new mutation, later ones update it; the old version is untouched
+        final VirtualLeafBytes<TestValue> before = apple;
+        nextRound();
+        final VirtualNodeCache cache1 = cache;
+        VirtualLeafBytes<TestValue> later = apple;
+        for (int i = 0; i < 3; i++) {
+            later = later.withValue(new TestValue("w" + i), TestValueCodec.INSTANCE);
+            cache1.putLeaf(later);
+            assertEquals(later, cache1.lookupLeafByKey(later.keyBytes()));
+            assertEquals(later, cache1.lookupLeafByPath(3));
+            assertEquals(before, cache0.lookupLeafByKey(later.keyBytes()));
+            assertEquals(before, cache0.lookupLeafByPath(3));
+        }
+
+        // delete, then put again in the same version
+        cache1.deleteLeaf(later);
+        assertEquals(DELETED_LEAF_RECORD, cache1.lookupLeafByKey(later.keyBytes()));
+        cache1.putLeaf(later);
+        assertEquals(later, cache1.lookupLeafByKey(later.keyBytes()));
+        assertEquals(later, cache1.lookupLeafByPath(3));
+        assertEquals(before, cache0.lookupLeafByKey(later.keyBytes()));
+    }
+
     private record CacheInfo(VirtualNodeCache cache, long firstLeafPath, long lastLeafPath) {}
 
     private static class TrackingHashChunkLoader implements CheckedFunction<Long, VirtualHashChunk, IOException> {
