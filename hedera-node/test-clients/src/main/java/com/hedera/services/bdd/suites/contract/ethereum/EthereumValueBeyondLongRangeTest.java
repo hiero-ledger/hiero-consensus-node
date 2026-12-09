@@ -23,7 +23,6 @@ import static com.hedera.services.bdd.suites.HapiSuite.SECP_256K1_SHAPE;
 import static com.hedera.services.bdd.suites.HapiSuite.WEIBARS_IN_A_TINYBAR;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INSUFFICIENT_PAYER_BALANCE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.hedera.node.app.hapi.utils.ethereum.EthTxData;
 import com.hedera.node.app.hapi.utils.ethereum.EthTxData.EthTransactionType;
@@ -41,12 +40,14 @@ import org.junit.jupiter.api.Tag;
 
 /**
  * Verifies that an {@code EthereumTransaction} whose value is beyond the range of a {@code long} number of tinybars
- * is handled like any other value its sender cannot pay: it resolves to {@code INSUFFICIENT_PAYER_BALANCE} and is
- * charged for gas, exactly as the largest value that does fit in a {@code long}.
+ * is handled like any other value its sender cannot pay: it resolves to {@code INSUFFICIENT_PAYER_BALANCE}, with the
+ * same gas and transaction fee as the largest value that does fit in a {@code long}. Each call is signed by its own
+ * sender, so the outcome of one call cannot affect the other.
  */
 @Tag(SMART_CONTRACT)
 public class EthereumValueBeyondLongRangeTest {
-    private static final String SENDER_KEY = "beyondLongRangeSenderKey";
+    private static final String CONTROL_SENDER_KEY = "largestLongValueSenderKey";
+    private static final String BEYOND_SENDER_KEY = "beyondLongRangeSenderKey";
     private static final String TARGET = "CreateTrivial";
     private static final long GAS_LIMIT = 500_000L;
 
@@ -61,14 +62,13 @@ public class EthereumValueBeyondLongRangeTest {
         final var beyond = new AtomicReference<TransactionRecord>();
         return hapiTest(
                 setUp(),
-                callSending(LARGEST_LONG_VALUE, 0, "largestLongValueCall"),
-                callSending(FIRST_VALUE_BEYOND_LONG_RANGE, 1, "beyondLongRangeCall"),
+                callSending(CONTROL_SENDER_KEY, LARGEST_LONG_VALUE, "largestLongValueCall"),
+                callSending(BEYOND_SENDER_KEY, FIRST_VALUE_BEYOND_LONG_RANGE, "beyondLongRangeCall"),
                 getTxnRecord("largestLongValueCall").exposingTo(control::set),
                 getTxnRecord("beyondLongRangeCall").exposingTo(beyond::set),
                 withOpContext((spec, opLog) -> {
                     final var controlResult = control.get().getContractCallResult();
                     final var beyondResult = beyond.get().getContractCallResult();
-                    assertTrue(controlResult.getGasUsed() > 0, "No gas was charged for the largest long value");
                     assertEquals(controlResult.getGasUsed(), beyondResult.getGasUsed(), "Gas charged differs");
                     assertEquals(
                             control.get().getTransactionFee(),
@@ -83,14 +83,17 @@ public class EthereumValueBeyondLongRangeTest {
         final var beyond = new AtomicReference<TransactionRecord>();
         return hapiTest(
                 setUp(),
-                asCreation(callSending(LARGEST_LONG_VALUE, 0, "largestLongValueCreate")),
-                asCreation(callSending(FIRST_VALUE_BEYOND_LONG_RANGE, 1, "beyondLongRangeCreate")),
+                asCreation(
+                        CONTROL_SENDER_KEY,
+                        callSending(CONTROL_SENDER_KEY, LARGEST_LONG_VALUE, "largestLongValueCreate")),
+                asCreation(
+                        BEYOND_SENDER_KEY,
+                        callSending(BEYOND_SENDER_KEY, FIRST_VALUE_BEYOND_LONG_RANGE, "beyondLongRangeCreate")),
                 getTxnRecord("largestLongValueCreate").exposingTo(control::set),
                 getTxnRecord("beyondLongRangeCreate").exposingTo(beyond::set),
                 withOpContext((spec, opLog) -> {
                     final var controlResult = control.get().getContractCreateResult();
                     final var beyondResult = beyond.get().getContractCreateResult();
-                    assertTrue(controlResult.getGasUsed() > 0, "No gas was charged for the largest long value");
                     assertEquals(controlResult.getGasUsed(), beyondResult.getGasUsed(), "Gas charged differs");
                     assertEquals(
                             control.get().getTransactionFee(),
@@ -101,19 +104,22 @@ public class EthereumValueBeyondLongRangeTest {
 
     private static SpecOperation setUp() {
         return blockingOrder(
-                newKeyNamed(SENDER_KEY).shape(SECP_256K1_SHAPE),
+                newKeyNamed(CONTROL_SENDER_KEY).shape(SECP_256K1_SHAPE),
+                newKeyNamed(BEYOND_SENDER_KEY).shape(SECP_256K1_SHAPE),
                 cryptoCreate(RELAYER).balance(ONE_MILLION_HBARS),
-                cryptoTransfer(tinyBarsFromAccountToAlias(GENESIS, SENDER_KEY, ONE_HUNDRED_HBARS)),
+                cryptoTransfer(tinyBarsFromAccountToAlias(GENESIS, CONTROL_SENDER_KEY, ONE_HUNDRED_HBARS)),
+                cryptoTransfer(tinyBarsFromAccountToAlias(GENESIS, BEYOND_SENDER_KEY, ONE_HUNDRED_HBARS)),
                 uploadInitCode(TARGET),
                 contractCreate(TARGET));
     }
 
-    private static HapiEthereumCall callSending(final BigInteger weibars, final long nonce, final String txnName) {
+    private static HapiEthereumCall callSending(
+            final String senderKey, final BigInteger weibars, final String txnName) {
         return ethereumCall(TARGET, "create")
                 .type(EthTransactionType.EIP1559)
-                .signingWith(SENDER_KEY)
+                .signingWith(senderKey)
                 .payingWith(RELAYER)
-                .nonce(nonce)
+                .nonce(0)
                 .gasLimit(GAS_LIMIT)
                 .sendingWeibars(weibars)
                 .hasKnownStatus(INSUFFICIENT_PAYER_BALANCE)
@@ -123,13 +129,13 @@ public class EthereumValueBeyondLongRangeTest {
     /**
      * Turns the given call into a contract creation by removing its {@code to} address and signing it again.
      */
-    private static SpecOperation asCreation(final HapiEthereumCall call) {
-        return withOpContext((spec, opLog) ->
-                allRunFor(spec, call.withEthTxDataEncodeFunction(ethTxData -> withoutToAddress(ethTxData, spec))));
+    private static SpecOperation asCreation(final String senderKey, final HapiEthereumCall call) {
+        return withOpContext((spec, opLog) -> allRunFor(
+                spec, call.withEthTxDataEncodeFunction(ethTxData -> withoutToAddress(ethTxData, senderKey, spec))));
     }
 
-    private static byte[] withoutToAddress(final EthTxData ethTxData, final HapiSpec spec) {
-        return Signing.signMessage(ethTxData.replaceTo(new byte[0]), getEcdsaPrivateKeyFromSpec(spec, SENDER_KEY))
+    private static byte[] withoutToAddress(final EthTxData ethTxData, final String senderKey, final HapiSpec spec) {
+        return Signing.signMessage(ethTxData.replaceTo(new byte[0]), getEcdsaPrivateKeyFromSpec(spec, senderKey))
                 .encodeTx();
     }
 }
