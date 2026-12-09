@@ -11,7 +11,6 @@ dependencies {
 val besu = "26.7.1"
 val bouncycastle = "1.85"
 val dagger = "2.59.2"
-val eclipseCollections = "13.0.0"
 val grpc = "1.81.0"
 val hederaCryptography = "3.29.1"
 val helidon = "4.5.6"
@@ -115,12 +114,6 @@ dependencies.constraints {
     api("org.assertj:assertj-core:3.27.7") { because("org.assertj.core") }
     api("org.bouncycastle:bcpkix-jdk18on:$bouncycastle") { because("org.bouncycastle.pkix") }
     api("org.bouncycastle:bcprov-jdk18on:$bouncycastle") { because("org.bouncycastle.provider") }
-    api("org.eclipse.collections:eclipse-collections-api:$eclipseCollections") {
-        because("org.eclipse.collections.api")
-    }
-    api("org.eclipse.collections:eclipse-collections:$eclipseCollections") {
-        because("org.eclipse.collections.impl")
-    }
     api("org.hyperledger.besu:besu-datatypes:$besu") { because("org.hyperledger.besu.datatypes") }
     api("org.hyperledger.besu:besu-evm:$besu") { because("org.hyperledger.besu.evm") }
     api("org.hyperledger.besu:gnark:2.0.0")

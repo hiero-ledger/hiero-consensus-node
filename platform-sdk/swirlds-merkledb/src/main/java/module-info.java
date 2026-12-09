@@ -28,8 +28,6 @@ open module com.swirlds.merkledb {
     requires jdk.management;
     requires jdk.unsupported;
     requires org.apache.logging.log4j;
-    requires org.eclipse.collections.api;
-    requires org.eclipse.collections.impl;
     requires static transitive com.github.spotbugs.annotations;
 
     provides com.swirlds.config.api.ConfigurationExtension with

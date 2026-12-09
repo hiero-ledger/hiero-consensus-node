@@ -17,12 +17,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.stream.IntStream;
-import org.eclipse.collections.impl.list.mutable.primitive.LongArrayList;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.TestMethodOrder;
@@ -44,7 +45,7 @@ class DataFileLowLevelTest {
 
     private static final Map<FilesTestType, DataFileMetadata> dataFileMetadataMap = new HashMap<>();
     private static final Map<FilesTestType, Path> dataFileMap = new HashMap<>();
-    private static final Map<FilesTestType, LongArrayList> listOfDataItemLocationsMap = new HashMap<>();
+    private static final Map<FilesTestType, List<Long>> listOfDataItemLocationsMap = new HashMap<>();
 
     // =================================================================================================================
     // Helper Methods
@@ -118,13 +119,12 @@ class DataFileLowLevelTest {
         // open file and write data
         DataFileWriter writer = new DataFileWriter(
                 "test_" + testType.name(), tempFileDir, DATA_FILE_INDEX, TEST_START, INITIAL_COMPACTION_LEVEL);
-        LongArrayList listOfDataItemLocations = new LongArrayList(ITEMS_SIZE);
+        List<Long> listOfDataItemLocations = new ArrayList<>(ITEMS_SIZE);
         for (int i = 0; i < ITEMS_SIZE; i++) {
-            long[] dataValue =
-                    switch (testType) {
-                        case variable -> getVariableSizeDataForI(i);
-                        default -> new long[] {i, i + 10_000};
-                    };
+            long[] dataValue = switch (testType) {
+                case variable -> getVariableSizeDataForI(i);
+                default -> new long[] {i, i + 10_000};
+            };
 
             listOfDataItemLocations.add(storeDataItem(writer, dataValue));
         }
@@ -222,7 +222,7 @@ class DataFileLowLevelTest {
     void readBackWithReader(FilesTestType testType) throws IOException {
         final Path dataFile = dataFileMap.get(testType);
         final DataFileMetadata dataFileMetadata = dataFileMetadataMap.get(testType);
-        final LongArrayList listOfDataItemLocations = listOfDataItemLocationsMap.get(testType);
+        final List<Long> listOfDataItemLocations = listOfDataItemLocationsMap.get(testType);
         DataFileReader dataFileReader = new DataFileReader(DEFAULT_MERKLE_DB_CONFIG, dataFile, dataFileMetadata);
 
         // check by locations returned by write
@@ -294,7 +294,7 @@ class DataFileLowLevelTest {
     void readBackWithIterator(FilesTestType testType) throws IOException {
         final Path dataFile = dataFileMap.get(testType);
         final DataFileMetadata dataFileMetadata = dataFileMetadataMap.get(testType);
-        final LongArrayList listOfDataItemLocations = listOfDataItemLocationsMap.get(testType);
+        final List<Long> listOfDataItemLocations = listOfDataItemLocationsMap.get(testType);
 
         int i = 0;
         try (DataFileIterator fileIterator =
@@ -332,11 +332,11 @@ class DataFileLowLevelTest {
 
         final Path dataFile = dataFileMap.get(testType);
         final DataFileMetadata dataFileMetadata = dataFileMetadataMap.get(testType);
-        final LongArrayList newDataLocations;
+        final List<Long> newDataLocations;
 
         try (DataFileIterator fileIterator =
                 new DataFileIterator(DEFAULT_MERKLE_DB_CONFIG, dataFile, dataFileMetadata)) {
-            newDataLocations = new LongArrayList(ITEMS_SIZE);
+            newDataLocations = new ArrayList<>(ITEMS_SIZE);
             while (fileIterator.next()) {
                 final BufferedData itemData = fileIterator.getDataItemData();
                 newDataLocations.add(newDataFileWriter.storeDataItem(itemData));
