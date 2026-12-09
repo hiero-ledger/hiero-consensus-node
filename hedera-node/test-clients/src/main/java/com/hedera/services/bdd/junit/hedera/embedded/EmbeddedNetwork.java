@@ -223,10 +223,12 @@ public class EmbeddedNetwork extends AbstractNetwork {
         // Initialize the working directory
         embeddedNode.initWorkingDir(network);
 
-        // Apply the per-task build.gradle.kts overrides (hapi.spec.test.overrides) as the base layer so
-        // embedded specs honor the same node config as subprocess specs do (subprocess gets them as env
-        // vars via ProcessUtils). Without this, e.g. the CLPR tasks' clpr.enabled=true never reaches an
-        // embedded @Tag(CLPR) spec, which then runs with CLPR at its config default (false on this repo).
+        // Apply the per-task build.gradle.kts overrides (hapi.spec.test.defaultOverrides, then
+        // hapi.spec.test.overrides) as the base layer so embedded specs honor the same node config as
+        // subprocess specs do (subprocess gets them via application.properties and env vars). Without
+        // this, e.g. hapiTestClprEmbedded's clpr.additionalPeerEndpointCidrs=10.0.0.0/24 never reaches the
+        // embedded node, so fixture-manifest peers in 10.0.0.0/24 are rejected as destinations rather than
+        // failing as UNAVAILABLE.
         // The test's own bootstrapOverrides layer on top (per-test wins), then the embedded-mandatory
         // settings below: embedded networks have no block node, so they write block files only, and
         // require mocked TSS signatures and a 1-min staking period.
