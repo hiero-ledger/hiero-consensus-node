@@ -30,7 +30,6 @@ module com.hedera.node.app.service.token.impl {
     requires transitive com.esaulpaugh.headlong;
     requires transitive dagger;
     requires transitive javax.inject;
-    requires transitive org.apache.commons.lang3;
     requires com.hedera.node.app.hapi.utils;
     requires com.swirlds.base;
     requires org.hiero.base.utility;

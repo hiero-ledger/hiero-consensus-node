@@ -5,6 +5,7 @@ import static java.nio.file.Files.delete;
 import static java.nio.file.Files.exists;
 import static java.nio.file.Files.isDirectory;
 import static org.hiero.base.concurrent.interrupt.Uninterruptable.abortAndThrowIfInterrupted;
+import static org.hiero.base.file.FileUtils.cleanDirectory;
 import static org.hiero.base.file.FileUtils.deleteDirectoryAndLog;
 import static org.hiero.base.file.FileUtils.executeAndRename;
 import static org.hiero.base.file.FileUtils.getAbsolutePath;
@@ -612,5 +613,48 @@ class FileUtilsTests {
 
         assertThrows(IOException.class, () -> FileUtils.moveDirectory(source, target));
         assertFalse(Files.exists(target), "target directory should not be created on failure");
+    }
+
+    @Test
+    @DisplayName("cleanDirectory() deletes contents but keeps the directory")
+    void cleanDirectoryDeletesContentsTest() throws IOException {
+        final Path dir = testDirectory.resolve("clean");
+        Files.createDirectories(dir.resolve("a/b"));
+        Files.writeString(dir.resolve("top.txt"), "top");
+        Files.writeString(dir.resolve("a/b/nested.txt"), "nested");
+
+        cleanDirectory(dir);
+
+        assertTrue(isDirectory(dir));
+        try (final Stream<Path> children = Files.list(dir)) {
+            assertEquals(0, children.count());
+        }
+    }
+
+    @Test
+    @DisplayName("cleanDirectory() does not follow symbolic links")
+    void cleanDirectoryDoesNotFollowLinksTest() throws IOException {
+        final Path outside = testDirectory.resolve("outside");
+        Files.createDirectories(outside);
+        final Path keep = Files.writeString(outside.resolve("keep.txt"), "keep");
+        final Path dir = testDirectory.resolve("cleanWithLink");
+        Files.createDirectories(dir);
+        try {
+            Files.createSymbolicLink(dir.resolve("link"), outside);
+        } catch (final UnsupportedOperationException | IOException e) {
+            return; // symbolic links not supported on this file system
+        }
+
+        cleanDirectory(dir);
+
+        assertFalse(exists(dir.resolve("link"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertTrue(exists(keep));
+    }
+
+    @Test
+    @DisplayName("cleanDirectory() rejects a regular file")
+    void cleanDirectoryRejectsFileTest() throws IOException {
+        final Path file = Files.writeString(testDirectory.resolve("notADir.txt"), "x");
+        assertThrows(IOException.class, () -> cleanDirectory(file));
     }
 }

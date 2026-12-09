@@ -14,6 +14,7 @@ import com.hederahashgraph.api.proto.java.AccountID;
 import com.hederahashgraph.api.proto.java.NftTransfer;
 import com.hederahashgraph.api.proto.java.TokenID;
 import com.hederahashgraph.api.proto.java.TokenTransferList;
+import com.swirlds.base.utility.Pair;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -26,7 +27,6 @@ import java.util.Objects;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.tuple.Pair;
 
 public abstract class HapiBaseTransfer<T extends HapiTxnOp<T>> extends HapiTxnOp<T> {
     protected List<TokenMovement> tokenAwareProviders = Collections.emptyList();
@@ -73,10 +73,10 @@ public abstract class HapiBaseTransfer<T extends HapiTxnOp<T>> extends HapiTxnOp
                 .map(entry -> {
                     final var builder = TokenTransferList.newBuilder()
                             .setToken(entry.getKey())
-                            .addAllTransfers(entry.getValue().getRight());
-                    if (entry.getValue().getLeft() > 0) {
+                            .addAllTransfers(entry.getValue().right());
+                    if (entry.getValue().left() > 0) {
                         builder.setExpectedDecimals(
-                                UInt32Value.of(entry.getValue().getLeft().intValue()));
+                                UInt32Value.of(entry.getValue().left().intValue()));
                     }
                     return builder.build();
                 })
@@ -92,12 +92,12 @@ public abstract class HapiBaseTransfer<T extends HapiTxnOp<T>> extends HapiTxnOp
 
                 if (map.containsKey(list.getToken())) {
                     final var existingVal = map.get(list.getToken());
-                    final List<AccountAmount> newList = Stream.of(existingVal.getRight(), list.getTransfersList())
+                    final List<AccountAmount> newList = Stream.of(existingVal.right(), list.getTransfersList())
                             .flatMap(Collection::stream)
                             .sorted(ACCOUNT_AMOUNT_COMPARATOR)
                             .toList();
 
-                    map.put(list.getToken(), Pair.of(existingVal.getLeft(), newList));
+                    map.put(list.getToken(), Pair.of(existingVal.left(), newList));
                 } else {
                     map.put(list.getToken(), Pair.of(list.getExpectedDecimals().getValue(), list.getTransfersList()));
                 }
@@ -114,12 +114,12 @@ public abstract class HapiBaseTransfer<T extends HapiTxnOp<T>> extends HapiTxnOp
 
                 if (map.containsKey(list.getToken())) {
                     final var existingVal = map.get(list.getToken());
-                    final List<AccountAmount> newList = Stream.of(existingVal.getRight(), list.getTransfersList())
+                    final List<AccountAmount> newList = Stream.of(existingVal.right(), list.getTransfersList())
                             .flatMap(Collection::stream)
                             .sorted(ACCOUNT_AMOUNT_COMPARATOR)
                             .toList();
 
-                    map.put(list.getToken(), Pair.of(existingVal.getLeft(), aggregateTransfers(newList)));
+                    map.put(list.getToken(), Pair.of(existingVal.left(), aggregateTransfers(newList)));
                 } else {
                     map.put(
                             list.getToken(),

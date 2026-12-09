@@ -19,6 +19,7 @@ import static com.hedera.services.bdd.suites.crypto.AutoAccountCreationSuite.LAZ
 import static com.hedera.services.bdd.suites.crypto.AutoAccountUpdateSuite.INITIAL_BALANCE;
 import static com.hedera.services.bdd.suites.token.TokenTransactSpecs.TRANSFER_TXN;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.SUCCESS;
+import static org.hiero.base.utility.test.fixtures.RandomUtils.randomString;
 import static org.hyperledger.besu.datatypes.Address.contractAddress;
 
 import com.google.protobuf.ByteString;
@@ -29,8 +30,8 @@ import com.hedera.services.bdd.spec.queries.meta.HapiGetTxnRecord;
 import com.hederahashgraph.api.proto.java.AccountID;
 import com.hederahashgraph.api.proto.java.Key;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicReference;
-import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.tuweni.bytes.Bytes;
 import org.hyperledger.besu.datatypes.Address;
 
@@ -39,7 +40,7 @@ public class AutoCreateUtils {
     private static final String TRANSFER_TXN_FOR_CREATE_1 = "transferTxnForCreate1";
 
     public static ByteString randomValidEd25519Alias() {
-        final var alias = RandomStringUtils.random(128, true, true);
+        final var alias = randomString(ThreadLocalRandom.current(), 128);
         return Key.newBuilder()
                 .setEd25519(ByteString.copyFromUtf8(alias))
                 .build()
@@ -47,7 +48,7 @@ public class AutoCreateUtils {
     }
 
     public static ByteString randomValidECDSAAlias() {
-        final var alias = RandomStringUtils.random(128, true, true);
+        final var alias = randomString(ThreadLocalRandom.current(), 128);
         return Key.newBuilder()
                 .setECDSASecp256K1(ByteString.copyFromUtf8(alias))
                 .build()

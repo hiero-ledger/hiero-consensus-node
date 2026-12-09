@@ -2,6 +2,7 @@
 package org.hiero.base.utility;
 
 import com.hedera.pbj.runtime.io.buffer.Bytes;
+import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Arrays;
 
@@ -93,5 +94,47 @@ public class ArrayUtils {
             return -1;
         }
         return 0;
+    }
+
+    /**
+     * Concatenates two byte arrays into a new array.
+     *
+     * @param first the bytes to place first
+     * @param second the bytes to place after {@code first}
+     * @return a new array holding the bytes of {@code first} followed by the bytes of {@code second}
+     */
+    public static @NonNull byte[] concat(@NonNull final byte[] first, @NonNull final byte[] second) {
+        final byte[] result = Arrays.copyOf(first, first.length + second.length);
+        System.arraycopy(second, 0, result, first.length, second.length);
+        return result;
+    }
+
+    /**
+     * Concatenates two arrays into a new array with the same component type as {@code first}.
+     *
+     * @param first the elements to place first
+     * @param second the elements to place after {@code first}
+     * @param <T> the element type
+     * @return a new array holding the elements of {@code first} followed by the elements of {@code second}
+     */
+    public static <T> @NonNull T[] concat(@NonNull final T[] first, @NonNull final T[] second) {
+        final T[] result = Arrays.copyOf(first, first.length + second.length);
+        System.arraycopy(second, 0, result, first.length, second.length);
+        return result;
+    }
+
+    /**
+     * Returns a new array with {@code element} appended to the elements of {@code array}. The new array has the
+     * same component type as {@code array}.
+     *
+     * @param array the original elements
+     * @param element the element to append
+     * @param <T> the element type
+     * @return a new array one element longer than {@code array}
+     */
+    public static <T> @NonNull T[] append(@NonNull final T[] array, @Nullable final T element) {
+        final T[] result = Arrays.copyOf(array, array.length + 1);
+        result[array.length] = element;
+        return result;
     }
 }

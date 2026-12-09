@@ -7,16 +7,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import com.hederahashgraph.api.proto.java.AccountID;
 import com.hederahashgraph.api.proto.java.TokenAssociation;
 import com.hederahashgraph.api.proto.java.TokenID;
+import com.swirlds.base.utility.Pair;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
-import org.apache.commons.lang3.tuple.Pair;
 
 public class AutoAssocAsserts {
     private static final Comparator<Pair<AccountID, TokenID>> ASSOC_CMP = Comparator.comparing(
-                    Pair<AccountID, TokenID>::getLeft, Comparator.comparingLong(AccountID::getAccountNum))
-            .thenComparing(Pair::getRight, Comparator.comparingLong(TokenID::getTokenNum));
+                    Pair<AccountID, TokenID>::left, Comparator.comparingLong(AccountID::getAccountNum))
+            .thenComparing(Pair::right, Comparator.comparingLong(TokenID::getTokenNum));
 
     public static ErroringAssertsProvider<List<TokenAssociation>> accountTokenPairsInAnyOrder(
             final List<Pair<String, String>> expectedAssociations) {
@@ -49,8 +49,7 @@ public class AutoAssocAsserts {
                     actualPairs.add(actualPair);
 
                     final var expectedPair = Pair.of(
-                            asIdForKeyLookUp(expectedAssoc.getLeft(), spec),
-                            registry.getTokenID(expectedAssoc.getRight()));
+                            asIdForKeyLookUp(expectedAssoc.left(), spec), registry.getTokenID(expectedAssoc.right()));
                     expectedPairs.add(expectedPair);
                 }
 

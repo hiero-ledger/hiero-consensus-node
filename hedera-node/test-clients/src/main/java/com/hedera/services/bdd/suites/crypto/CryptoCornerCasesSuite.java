@@ -20,7 +20,6 @@ import com.hederahashgraph.api.proto.java.Transaction;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.RandomStringUtils;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Tag;
 
@@ -74,7 +73,7 @@ public class CryptoCornerCasesSuite {
     }
 
     private static Transaction replaceTxnMemo(Transaction txn) {
-        String newMemo = RandomStringUtils.randomAlphanumeric(120);
+        String newMemo = TxnUtils.randomAlphaNumeric(120);
         return TxnUtils.replaceTxnMemo(txn, newMemo);
     }
 

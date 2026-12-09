@@ -100,7 +100,7 @@ public final class RcdFileBlockHashReplay {
             for (final var sf : sidecarFiles) {
                 final var pair = RecordStreamingUtils.parseSidecarFileConsensusTimeAndSequenceNo(sf);
                 sidecarsByTime
-                        .computeIfAbsent(pair.getLeft(), k -> new ArrayList<>())
+                        .computeIfAbsent(pair.left(), k -> new ArrayList<>())
                         .add(sf);
             }
             log.info(

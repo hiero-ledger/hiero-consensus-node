@@ -139,6 +139,42 @@ public final class FileUtils {
     }
 
     /**
+     * Deletes all contents of a directory, but not the directory itself. Unlike {@link #deleteDirectory(Path)},
+     * symbolic links are deleted themselves and never followed, so nothing outside {@code directory} is touched.
+     *
+     * @param directory the directory to clean
+     * @throws IOException if {@code directory} is not a directory or anything in it cannot be deleted
+     */
+    public static void cleanDirectory(@NonNull final Path directory) throws IOException {
+        requireNonNull(directory);
+        if (!Files.isDirectory(directory)) {
+            throw new IOException(directory + " is not a directory");
+        }
+        Files.walkFileTree(directory, new SimpleFileVisitor<>() {
+            @NonNull
+            @Override
+            public FileVisitResult visitFile(@NonNull final Path file, @NonNull final BasicFileAttributes attrs)
+                    throws IOException {
+                Files.delete(file);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @NonNull
+            @Override
+            public FileVisitResult postVisitDirectory(@NonNull final Path dir, @Nullable final IOException e)
+                    throws IOException {
+                if (e != null) {
+                    throw e;
+                }
+                if (!dir.equals(directory)) {
+                    Files.delete(dir);
+                }
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+
+    /**
      * Similar to {@link #deleteDirectory(Path)} but with additional logging. If there is a problem deleting a file or
      * subdirectory, no more files or directories are attempted to be deleted.
      *

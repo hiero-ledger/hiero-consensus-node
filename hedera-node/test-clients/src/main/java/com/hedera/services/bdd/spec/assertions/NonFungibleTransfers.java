@@ -9,11 +9,11 @@ import com.hedera.services.bdd.spec.HapiSpec;
 import com.hederahashgraph.api.proto.java.AccountID;
 import com.hederahashgraph.api.proto.java.TokenID;
 import com.hederahashgraph.api.proto.java.TokenTransferList;
+import com.swirlds.base.utility.Triple;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import org.apache.commons.lang3.tuple.Triple;
 import org.junit.jupiter.api.Assertions;
 
 public class NonFungibleTransfers implements ErroringAssertsProvider<List<TokenTransferList>> {
@@ -40,9 +40,9 @@ public class NonFungibleTransfers implements ErroringAssertsProvider<List<TokenT
             final var tokenName = entry.getKey();
             tokenNameLookup.put(registry.getTokenID(tokenName), tokenName);
             for (var change : entry.getValue()) {
-                final var sender = change.getLeft();
+                final var sender = change.left();
                 accountNameLookup.put(registry.getAccountID(sender), sender);
-                final var receiver = change.getMiddle();
+                final var receiver = change.middle();
                 accountNameLookup.put(asId(receiver, spec), receiver);
             }
         }
@@ -143,8 +143,8 @@ public class NonFungibleTransfers implements ErroringAssertsProvider<List<TokenT
                     + "'");
         }
         for (var change : expectations) {
-            if (change.getLeft().equals(sender) && change.getMiddle().equals(receiver)) {
-                return change.getRight();
+            if (change.left().equals(sender) && change.middle().equals(receiver)) {
+                return change.right();
             }
         }
         throw new IllegalStateException("No expected NFT change in account '" + sender + "' for token '" + token + "'");
@@ -164,7 +164,7 @@ public class NonFungibleTransfers implements ErroringAssertsProvider<List<TokenT
         }
         for (var iter = expectations.iterator(); iter.hasNext(); ) {
             final var change = iter.next();
-            if (change.getLeft().equals(sender) && change.getMiddle().equals(receiver)) {
+            if (change.left().equals(sender) && change.middle().equals(receiver)) {
                 iter.remove();
                 break;
             }

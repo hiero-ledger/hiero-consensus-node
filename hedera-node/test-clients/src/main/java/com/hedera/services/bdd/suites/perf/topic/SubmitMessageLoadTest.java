@@ -34,7 +34,6 @@ import java.util.List;
 import java.util.Random;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.ArrayUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.junit.jupiter.api.DynamicTest;
@@ -166,11 +165,10 @@ public class SubmitMessageLoadTest extends LoadTest {
             log.debug("{} will submit a message of size {} to topic {}", senderId, msgSize, topicId);
         }
         var op = submitMessageTo(topicId)
-                .message(ArrayUtils.addAll(
-                        ByteBuffer.allocate(8)
-                                .putLong(Instant.now().toEpochMilli())
-                                .array(),
-                        randomUtf8Bytes(msgSize - 8)))
+                .message(ByteBuffer.allocate(msgSize)
+                        .putLong(Instant.now().toEpochMilli())
+                        .put(randomUtf8Bytes(msgSize - 8))
+                        .array())
                 .noLogging()
                 .payingWith(senderId)
                 .signedBy(senderKey, submitKey)

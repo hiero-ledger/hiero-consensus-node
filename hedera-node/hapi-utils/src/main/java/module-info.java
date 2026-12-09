@@ -27,7 +27,6 @@ module com.hedera.node.app.hapi.utils {
     requires transitive com.google.protobuf;
     requires transitive java.compiler;
     requires transitive net.i2p.crypto.eddsa;
-    requires transitive org.apache.commons.lang3;
     requires transitive org.hyperledger.besu.evm;
     requires transitive tuweni.bytes;
     requires com.hedera.cryptography.libsecp256k1;
