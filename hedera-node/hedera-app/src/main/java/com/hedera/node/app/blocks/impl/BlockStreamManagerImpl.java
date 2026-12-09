@@ -72,6 +72,7 @@ import com.hedera.node.config.data.StakingConfig;
 import com.hedera.node.config.data.TssConfig;
 import com.hedera.node.config.data.VersionConfig;
 import com.hedera.node.config.types.DiskNetworkExport;
+import com.hedera.node.config.types.PreferredSignerSetMode;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.metrics.api.Counter;
@@ -968,6 +969,24 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
         }
     }
 
+    /**
+     * Neither a growing proof backlog nor quiescence should wait on a signature held for a preferred signer set, so
+     * releases any that are held when proofs back up, or when only block signatures keep this node from quiescing.
+     * Signatures are only ever held with preferred signer sets enabled, so otherwise there is nothing to check.
+     */
+    private void releaseHeldSignaturesIfWaitingCosts() {
+        final var tssConfig = configProvider.getConfiguration().getConfigData(TssConfig.class);
+        if (tssConfig.preferredSignerSetMode() != PreferredSignerSetMode.ENABLED) {
+            return;
+        }
+        if (pendingBlockProofCount.get() >= PENDING_PROOFS_TO_RELEASE_HELD_SIGNATURES) {
+            // This also stops new holds for a while, which covers quiescence as well
+            blockHashSigner.releaseHeldSignatures(BlockHashSigner.HoldRelease.PROOF_BACKLOG);
+        } else if (quiescenceEnabled && quiescenceController.quiescesOnceFinalizedBlocksAreSigned()) {
+            blockHashSigner.releaseHeldSignatures(BlockHashSigner.HoldRelease.QUIESCENCE);
+        }
+    }
+
     private boolean endRoundInternal(@NonNull final State state, final long roundNum) {
         final var storeFactory = new ReadableStoreFactoryImpl(state);
         final var platformStateStore = storeFactory.readableStore(ReadablePlatformStateStore.class);
@@ -1103,14 +1122,7 @@ public class BlockStreamManagerImpl implements BlockStreamManager {
             final var signedBlockNumber = blockNumber;
             final var attempt = blockHashSigner.sign(finalBlockRootHash, SUCCINCT_SIGNATURE);
             trackLatestBlockSigningFuture(signedBlockNumber, attempt.submissionFuture());
-            // Neither quiescence nor a growing proof backlog should wait on a signature held for a preferred signer
-            // set; once only block signatures keep this node from quiescing, release any that are held
-            if (quiescenceEnabled && quiescenceController.quiescesOnceFinalizedBlocksAreSigned()) {
-                blockHashSigner.releaseHeldSignatures(BlockHashSigner.HoldRelease.QUIESCENCE);
-            }
-            if (pendingBlockProofCount.get() >= PENDING_PROOFS_TO_RELEASE_HELD_SIGNATURES) {
-                blockHashSigner.releaseHeldSignatures(BlockHashSigner.HoldRelease.PROOF_BACKLOG);
-            }
+            releaseHeldSignaturesIfWaitingCosts();
             attempt.signatureFuture()
                     .thenAcceptAsync(signature -> {
                         if (signature == null || Objects.equals(signature, Bytes.EMPTY)) {

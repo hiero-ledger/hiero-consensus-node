@@ -4,6 +4,10 @@ package com.hedera.node.app.hints.impl;
 import static com.hedera.node.app.hints.impl.HintsContext.INVALID_AGGREGATE_SIGNATURE_MESSAGE;
 import static com.hedera.node.app.hints.impl.HintsContext.MAX_HELD_ATTEMPTS;
 import static com.hedera.node.app.hints.impl.HintsContext.PRESSURE_RECOVERY_BLOCKS;
+import static com.hedera.node.app.hints.impl.PreferredSignerSets.Availability.AT_THRESHOLD;
+import static com.hedera.node.app.hints.impl.PreferredSignerSets.Availability.MISSED;
+import static com.hedera.node.app.hints.impl.PreferredSignerSets.Availability.WITHIN_GRACE;
+import static com.hedera.node.app.hints.impl.PreferredSignerSets.MAX_PROVISIONAL_ATTEMPTS;
 import static com.hedera.node.config.types.PreferredSignerSetMode.DISABLED;
 import static com.hedera.node.config.types.PreferredSignerSetMode.ENABLED;
 import static com.hedera.node.config.types.PreferredSignerSetMode.SHADOW;
@@ -18,10 +22,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.hedera.hapi.node.state.hints.CRSStage;
 import com.hedera.hapi.node.state.hints.CRSState;
@@ -56,6 +63,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -102,6 +110,8 @@ class HintsContextPreferredSignerSetTest {
 
     private final AtomicLong nanos = new AtomicLong(1_000_000_000L);
     private final AtomicReference<Configuration> config = new AtomicReference<>(configWith(ENABLED, GRACE));
+    // Time that passes while the next configuration read runs, as if its thread were delayed there
+    private final AtomicLong delayOfNextConfigRead = new AtomicLong();
     private final ManualScheduler scheduler = new ManualScheduler(nanos::get);
     private final ManualExecutor executor = new ManualExecutor();
     private final Set<Set<Integer>> failingAggregations = ConcurrentHashMap.newKeySet();
@@ -109,6 +119,7 @@ class HintsContextPreferredSignerSetTest {
             parties -> failingAggregations.contains(parties) ? null : aggregateOf(parties);
     private long blockNumber;
     private int nextBlockHash;
+    private PreferredSignerSets learner;
     private HintsContext subject;
 
     @BeforeEach
@@ -118,8 +129,16 @@ class HintsContextPreferredSignerSetTest {
             final Map<Integer, Bytes> partials = invocation.getArgument(3);
             return aggregation.apply(Set.copyOf(partials.keySet()));
         });
+        learner = spy(new PreferredSignerSets(HintsContext.metricsListener(signingMetrics)));
         subject = new HintsContext(
-                library, config::get, signingMetrics, () -> selfNodeInfo, nanos::get, scheduler, executor);
+                library,
+                this::readConfig,
+                signingMetrics,
+                () -> selfNodeInfo,
+                nanos::get,
+                scheduler,
+                executor,
+                learner);
         subject.setConstruction(CONSTRUCTION, CRS_STATE, HintsGenerationTestUtils.weightsFor(CONSTRUCTION));
         startBlock();
     }
@@ -298,7 +317,9 @@ class HintsContextPreferredSignerSetTest {
         assertFailed(signing);
         executor.runAll();
 
-        verify(signingMetrics).recordDiscardedAggregation();
+        // The attempt had already failed, so its queued preferred aggregation never ran
+        verify(signingMetrics, never()).recordPreferredAggregation();
+        verify(signingMetrics, never()).recordDiscardedAggregation();
     }
 
     @Test
@@ -503,7 +524,9 @@ class HintsContextPreferredSignerSetTest {
         assertEquals(0, scheduler.liveHoldDeadlines());
         executor.runAll();
         assertTrue(signing.future().isCancelled());
-        verify(signingMetrics, times(2)).recordDiscardedAggregation();
+        // Only the held ordinary signature was discarded; the queued preferred aggregation never ran
+        verify(signingMetrics).recordDiscardedAggregation();
+        verify(signingMetrics, never()).recordPreferredAggregation();
         assertHoldsUpToTheCap();
     }
 
@@ -551,6 +574,348 @@ class HintsContextPreferredSignerSetTest {
         assertHoldsUpToTheCap();
     }
 
+    @Test
+    void preferredAggregationNeverDelaysTheNextBlockStart() throws Exception {
+        learnPreference(1, 2, 3);
+        final var preferredStarted = new CountDownLatch(1);
+        final var preferredMayFinish = new CountDownLatch(1);
+        final var preferredParties = parties(1, 2, 3);
+        aggregation = parties -> {
+            if (parties.equals(preferredParties)) {
+                preferredStarted.countDown();
+                awaitOrFail(preferredMayFinish, "The test never let the preferred aggregation finish");
+            }
+            return aggregateOf(parties);
+        };
+        final var signing = open();
+        sign(signing, 1, 2, 4, 3);
+        final var preferredRun = CompletableFuture.runAsync(executor::runAll);
+        try {
+            assertTrue(preferredStarted.await(10, SECONDS));
+            // The deadline publishes the ordinary signature while the preferred aggregation is still running
+            advance(GRACE_NANOS);
+            scheduler.runDue();
+            assertEquals(aggregateOf(parties(1, 2, 4)), publishedBy(signing));
+            // And the next block starts before that aggregation returns
+            CompletableFuture.runAsync(this::startBlock).get(10, SECONDS);
+            assertFalse(preferredRun.isDone());
+        } finally {
+            preferredMayFinish.countDown();
+        }
+        preferredRun.get(10, SECONDS);
+
+        assertEquals(aggregateOf(parties(1, 2, 4)), publishedBy(signing));
+        verify(signingMetrics).recordDiscardedAggregation();
+    }
+
+    @Test
+    void neverPublishesAPreferredAggregateWhoseConstructionWasRetiredWhileItRan() throws Exception {
+        learnPreference(1, 2, 3);
+        config.set(configWith(ENABLED, GRACE, true));
+        final var ordinaryVerifying = new CountDownLatch(1);
+        final var ordinaryMayFinish = verificationWaitsFor(aggregateOf(parties(1, 2, 4)), ordinaryVerifying);
+        final var preferredStarted = new CountDownLatch(1);
+        final var preferredMayFinish = new CountDownLatch(1);
+        final var preferredParties = parties(1, 2, 3);
+        aggregation = parties -> {
+            if (parties.equals(preferredParties)) {
+                preferredStarted.countDown();
+                awaitOrFail(preferredMayFinish, "The test never let the preferred aggregation finish");
+            }
+            return aggregateOf(parties);
+        };
+        final var signing = open();
+        // Sufficient weight arrives, but the ordinary aggregate is not ready until it has been verified
+        final var ordinaryRun = CompletableFuture.runAsync(() -> sign(signing, 1, 2, 4));
+        try {
+            assertTrue(ordinaryVerifying.await(10, SECONDS));
+            sign(signing, 3);
+            final var preferredRun = CompletableFuture.runAsync(executor::runAll);
+            try {
+                assertTrue(preferredStarted.await(10, SECONDS));
+                // A reconnect retires the construction while the preferred aggregation runs
+                subject.clear();
+            } finally {
+                preferredMayFinish.countDown();
+            }
+            preferredRun.get(10, SECONDS);
+            assertFalse(signing.future().isDone());
+        } finally {
+            ordinaryMayFinish.countDown();
+        }
+        ordinaryRun.get(10, SECONDS);
+
+        // Only the ordinary aggregate, whose construction was still accepted when it was aggregated, is published
+        assertEquals(aggregateOf(parties(1, 2, 4)), publishedBy(signing));
+    }
+
+    @Test
+    void neverStartsAQueuedPreferredAggregationOnceItsConstructionIsRetired() throws Exception {
+        learnPreference(1, 2, 3);
+        config.set(configWith(ENABLED, GRACE, true));
+        final var ordinaryVerifying = new CountDownLatch(1);
+        final var ordinaryMayFinish = verificationWaitsFor(aggregateOf(parties(1, 2, 4)), ordinaryVerifying);
+        final var preferredAggregated = new AtomicBoolean();
+        final var preferredParties = parties(1, 2, 3);
+        aggregation = parties -> {
+            if (parties.equals(preferredParties)) {
+                preferredAggregated.set(true);
+            }
+            return aggregateOf(parties);
+        };
+        final var signing = open();
+        final var ordinaryRun = CompletableFuture.runAsync(() -> sign(signing, 1, 2, 4));
+        try {
+            assertTrue(ordinaryVerifying.await(10, SECONDS));
+            sign(signing, 3);
+            assertEquals(1, executor.queued());
+            // A reconnect retires the construction while the preferred aggregation is still queued
+            subject.clear();
+            executor.runAll();
+            assertFalse(signing.future().isDone());
+        } finally {
+            ordinaryMayFinish.countDown();
+        }
+        ordinaryRun.get(10, SECONDS);
+
+        assertEquals(aggregateOf(parties(1, 2, 4)), publishedBy(signing));
+        assertFalse(preferredAggregated.get());
+        verify(signingMetrics, never()).recordPreferredAggregation();
+    }
+
+    @Test
+    void skipsAQueuedPreferredAggregationOnceTheAttemptHasEnded() {
+        learnPreference(1, 2, 3);
+        final var signing = open();
+        sign(signing, 1, 2, 4, 3);
+        assertEquals(1, executor.queued());
+
+        subject.releaseHeldSignatures(BlockHashSigner.HoldRelease.QUIESCENCE);
+        assertEquals(aggregateOf(parties(1, 2, 4)), publishedBy(signing));
+        executor.runAll();
+
+        // Only the block that taught the preference and this attempt's ordinary signature were aggregated
+        verify(library, times(2)).aggregateSignatures(any(), any(), any(), any());
+        verify(signingMetrics, never()).recordPreferredAggregation();
+        verify(signingMetrics, never()).recordDiscardedAggregation();
+    }
+
+    @Test
+    void aQueuedPreferredAggregationYieldsToAReadyOrdinarySignatureOnceTheDeadlinePasses() {
+        learnPreference(1, 2, 3);
+        final var signing = open();
+        sign(signing, 1, 2, 4);
+        advance(GRACE_NANOS / 2);
+        sign(signing, 3);
+        assertEquals(1, executor.queued());
+        // The deadline passes before the queued aggregation starts, and before the hold's timer runs
+        advance(GRACE_NANOS - GRACE_NANOS / 2);
+
+        executor.runAll();
+
+        assertEquals(aggregateOf(parties(1, 2, 4)), publishedBy(signing));
+        verify(library, times(2)).aggregateSignatures(any(), any(), any(), any());
+        verify(signingMetrics).recordPreferredSetPublication(false, GRACE_NANOS);
+    }
+
+    @Test
+    void aPreferredAggregationStillPublishesAfterTheDeadlineIfTheOrdinaryIsNotReady() throws Exception {
+        learnPreference(1, 2, 3);
+        final var ordinaryStarted = new CountDownLatch(1);
+        final var ordinaryMayFinish = new CountDownLatch(1);
+        final var ordinaryParties = parties(1, 2, 4);
+        aggregation = parties -> {
+            if (parties.equals(ordinaryParties)) {
+                ordinaryStarted.countDown();
+                awaitOrFail(ordinaryMayFinish, "The test never let the ordinary aggregation finish");
+            }
+            return aggregateOf(parties);
+        };
+        final var signing = open();
+        sign(signing, 1, 2);
+        final var crossing = CompletableFuture.runAsync(() -> sign(signing, 4));
+        try {
+            assertTrue(ordinaryStarted.await(10, SECONDS));
+            sign(signing, 3);
+            assertEquals(1, executor.queued());
+            advance(GRACE_NANOS);
+            executor.runAll();
+            assertEquals(aggregateOf(parties(1, 2, 3)), publishedBy(signing));
+        } finally {
+            ordinaryMayFinish.countDown();
+        }
+        crossing.get(10, SECONDS);
+
+        assertEquals(aggregateOf(parties(1, 2, 3)), publishedBy(signing));
+        verify(signingMetrics).recordDiscardedAggregation();
+    }
+
+    @Test
+    void measuresTheHoldFromSufficientWeightNotFromArmingItsTimer() {
+        learnPreference(1, 2, 3);
+        final var signing = open();
+        final long admissionDelay = Duration.ofMillis(50).toNanos();
+        delayOfNextConfigRead.set(admissionDelay);
+
+        sign(signing, 1, 2, 4);
+        assertFalse(signing.future().isDone());
+        advance(GRACE_NANOS - admissionDelay - 1);
+        scheduler.runDue();
+        assertFalse(signing.future().isDone());
+        advance(1);
+        scheduler.runDue();
+
+        assertEquals(aggregateOf(parties(1, 2, 4)), publishedBy(signing));
+        verify(signingMetrics).recordPreferredSetPublication(false, GRACE_NANOS);
+    }
+
+    @Test
+    void neverStartsAHoldWhoseDeadlinePassedBeforeItsTimerCouldBeArmed() {
+        learnPreference(1, 2, 3);
+        final var signing = open();
+        delayOfNextConfigRead.set(GRACE_NANOS);
+
+        sign(signing, 1, 2, 4);
+
+        assertEquals(aggregateOf(parties(1, 2, 4)), publishedBy(signing));
+        assertEquals(0, scheduler.liveHoldDeadlines());
+        verify(signingMetrics).recordHoldBypass();
+        // Nothing was under pressure, so the next attempt holds
+        assertHolds();
+    }
+
+    @Test
+    void publishesAReadyOrdinarySignatureOnceItsDeadlinePassesEvenIfItsTimerIsLate() {
+        learnPreference(1, 2, 3);
+        final var signing = open();
+        sign(signing, 1, 2, 4);
+        advance(GRACE_NANOS);
+        // The timer has not run, but the deadline has passed, so the last preferred member's signature is too late
+        assertFalse(signing.needsSignatureFrom(3));
+
+        sign(signing, 3);
+
+        assertEquals(aggregateOf(parties(1, 2, 4)), publishedBy(signing));
+        assertEquals(0, executor.queued());
+        assertEquals(0, scheduler.liveHoldDeadlines());
+        verify(signingMetrics).recordPreferredSetPublication(false, GRACE_NANOS);
+    }
+
+    @Test
+    void anAttemptOpeningAcrossAHandoffNeverHoldsForTheRetiringConstruction() {
+        learnPreference(1, 2, 3);
+        // The handoff completes right after the opening attempt reads the retiring construction's preference
+        doAnswer(invocation -> {
+                    final var preference = invocation.callRealMethod();
+                    subject.setConstruction(
+                            NEXT_CONSTRUCTION, CRS_STATE, HintsGenerationTestUtils.weightsFor(NEXT_CONSTRUCTION));
+                    return preference;
+                })
+                .doCallRealMethod()
+                .when(learner)
+                .preferenceFor(anyLong(), any(), anyLong());
+        final var signing = open();
+        assertEquals(CONSTRUCTION.constructionId(), signing.constructionId());
+        assertTrue(subject.acceptsConstruction(CONSTRUCTION.constructionId()));
+
+        sign(signing, 1, 2, 4);
+
+        assertEquals(aggregateOf(parties(1, 2, 4)), publishedBy(signing));
+        assertEquals(0, scheduler.liveHoldDeadlines());
+    }
+
+    @Test
+    void aSignatureIsTimelyThroughItsDeadlineAndAMissRightAfterEvenBeforeItsBlockSettles() {
+        config.set(configWith(SHADOW, GRACE));
+        learnPreference(1, 2, 3);
+
+        final var onTime = open();
+        onTime.markLocalBlock();
+        sign(onTime, 1, 2, 4);
+        advance(GRACE_NANOS);
+        sign(onTime, 3);
+        final var late = open();
+        late.markLocalBlock();
+        sign(late, 1, 2, 4);
+        advance(GRACE_NANOS + 1);
+        sign(late, 3);
+        startBlock();
+
+        verify(signingMetrics).recordPreferredSetAvailability(WITHIN_GRACE);
+        verify(signingMetrics).recordPreferredSetAvailability(MISSED);
+    }
+
+    @Test
+    void forgetsObservationsOnceSettled() {
+        config.set(configWith(SHADOW, GRACE));
+        final var local = open();
+        local.markLocalBlock();
+        sign(local, 1, 2, 3, 4);
+        assertTrue(local.isObserving());
+        advance(GRACE_NANOS);
+        startBlock();
+
+        assertFalse(local.isObserving());
+        assertEquals(Set.of(1L, 2L, 3L), subject.preferredNodeIds());
+        // A late signature neither records anything nor teaches anything
+        sign(local, 5);
+        assertFalse(local.isObserving());
+    }
+
+    @Test
+    void boundsObservationsOfAttemptsNotYetKnownToSignThisNodesBlocks() {
+        final List<HintsContext.Signing> peerFirst = new ArrayList<>();
+        for (int i = 0; i <= MAX_PROVISIONAL_ATTEMPTS; i++) {
+            final var signing = open();
+            sign(signing, 2);
+            peerFirst.add(signing);
+        }
+        assertFalse(peerFirst.getFirst().isObserving());
+        peerFirst.subList(1, peerFirst.size()).forEach(signing -> assertTrue(signing.isObserving()));
+
+        // The oldest turns out to sign this node's block, but forgot what it saw, so it teaches nothing
+        final var oldest = peerFirst.getFirst();
+        oldest.markLocalBlock();
+        sign(oldest, 1, 3, 4);
+        advance(MAX_GRACE_NANOS);
+        startBlock();
+        assertNull(subject.preferredNodeIds());
+
+        final var next = peerFirst.get(1);
+        next.markLocalBlock();
+        sign(next, 1, 3, 4);
+        advance(MAX_GRACE_NANOS);
+        startBlock();
+        assertEquals(Set.of(1L, 2L, 3L), subject.preferredNodeIds());
+    }
+
+    @Test
+    void neverObservesAttemptsUnderAConstructionThatIsNotActive() {
+        subject.setConstruction(NEXT_CONSTRUCTION, CRS_STATE, HintsGenerationTestUtils.weightsFor(NEXT_CONSTRUCTION));
+        final var retiring = requireNonNull(
+                subject.newSigningForConstruction(Bytes.wrap("retiring"), CONSTRUCTION.constructionId(), ignore -> {}));
+
+        sign(retiring, 1);
+
+        assertFalse(retiring.isObserving());
+    }
+
+    @Test
+    void atThresholdAvailabilityCountsOnlySignersAdmittedWhenSufficientWeightArrived() {
+        config.set(configWith(SHADOW, GRACE));
+        learnPreference(1, 2, 3);
+        final var local = open();
+        local.markLocalBlock();
+        sign(local, 1, 2, 4);
+        // Node 3 signs at the same instant, but only after sufficient weight was claimed without it
+        sign(local, 3);
+        advance(GRACE_NANOS);
+        startBlock();
+
+        verify(signingMetrics).recordPreferredSetAvailability(WITHIN_GRACE);
+        verify(signingMetrics, never()).recordPreferredSetAvailability(AT_THRESHOLD);
+    }
+
     /**
      * Opens an attempt that holds its ordinary signature, has the ordinary aggregation fail only after the last
      * preferred member's signature queued the preferred aggregation, and returns the attempt still pending.
@@ -562,13 +927,7 @@ class HintsContextPreferredSignerSetTest {
         aggregation = parties -> {
             if (parties.equals(ordinaryParties)) {
                 ordinaryStarted.countDown();
-                try {
-                    if (!ordinaryMayFinish.await(10, SECONDS)) {
-                        throw new IllegalStateException("The test never let the ordinary aggregation finish");
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
+                awaitOrFail(ordinaryMayFinish, "The test never let the ordinary aggregation finish");
                 return null;
             }
             return aggregateOf(parties);
@@ -659,6 +1018,38 @@ class HintsContextPreferredSignerSetTest {
         subject.onBlockStarted(++blockNumber);
     }
 
+    private Configuration readConfig() {
+        advance(delayOfNextConfigRead.getAndSet(0));
+        return config.get();
+    }
+
+    /**
+     * Lets every aggregate pass verification, but has the verification of the given aggregate count down the given
+     * latch and then wait until the returned latch is released.
+     */
+    private CountDownLatch verificationWaitsFor(final Bytes aggregate, final CountDownLatch verifying) {
+        final var mayFinish = new CountDownLatch(1);
+        when(library.verifyAggregate(any(), any(), any(), anyLong(), anyLong())).thenAnswer(invocation -> {
+            if (aggregate.equals(invocation.getArgument(0))) {
+                verifying.countDown();
+                awaitOrFail(mayFinish, "The test never let the verification finish");
+            }
+            return true;
+        });
+        return mayFinish;
+    }
+
+    private static void awaitOrFail(final CountDownLatch latch, final String failure) {
+        try {
+            if (!latch.await(10, SECONDS)) {
+                throw new IllegalStateException(failure);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
     private void advance(final long delta) {
         nanos.addAndGet(delta);
     }
@@ -678,9 +1069,15 @@ class HintsContextPreferredSignerSetTest {
     }
 
     private static Configuration configWith(final PreferredSignerSetMode mode, final Duration grace) {
+        return configWith(mode, grace, false);
+    }
+
+    private static Configuration configWith(
+            final PreferredSignerSetMode mode, final Duration grace, final boolean validateBlockSignatures) {
         return HederaTestConfigBuilder.create()
                 .withValue("tss.preferredSignerSetMode", mode.name())
                 .withValue("tss.preferredSignerSetGracePeriod", grace.toMillis() + "ms")
+                .withValue("tss.validateBlockSignatures", validateBlockSignatures)
                 .getOrCreateConfig();
     }
 

@@ -84,6 +84,7 @@ import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.VersionedConfigImpl;
 import com.hedera.node.config.data.BlockStreamConfig;
 import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
+import com.hedera.node.config.types.PreferredSignerSetMode;
 import com.hedera.node.config.types.StreamMode;
 import com.hedera.node.internal.network.PendingProof;
 import com.hedera.pbj.runtime.ParseException;
@@ -268,6 +269,7 @@ class BlockStreamManagerImplTest {
 
     private boolean clprEnabled = false;
     private boolean quiescenceEnabled = false;
+    private PreferredSignerSetMode preferredSignerSetMode = PreferredSignerSetMode.DISABLED;
 
     // Mock counters and gauges for the max block size throttle diagnostics, keyed by metric name
     private final Map<String, Counter> throttleCounters = new HashMap<>();
@@ -1935,51 +1937,8 @@ class BlockStreamManagerImplTest {
     @Test
     @SuppressWarnings("unchecked")
     void countsSignerSetReuseAcrossProofsAndReleasesHeldSignaturesWhenProofsBackUp() {
-        final var cWriter = mock(BlockItemWriter.class);
-        given(blockHashSigner.isReady()).willReturn(true);
-        givenSubjectWith(
-                1,
-                0,
-                blockStreamInfoWith(Bytes.EMPTY, CREATION_VERSION),
-                platformStateWithFreezeTime(null),
-                aWriter,
-                bWriter,
-                cWriter);
-        givenEndOfRoundSetup();
-        given(round.getRoundNum()).willReturn(ROUND_NO);
-        given(round.getConsensusTimestamp()).willReturn(CONSENSUS_NOW);
-        final var verificationKey = Bytes.wrap("VK");
-        final List<CompletableFuture<Bytes>> signatureFutures = new ArrayList<>();
-        for (int i = 0; i < 3; i++) {
-            final CompletableFuture<Bytes> signatureFuture = (CompletableFuture<Bytes>) mock(CompletableFuture.class);
-            given(signatureFuture.thenAcceptAsync(any())).willReturn(completedFuture(null));
-            signatureFutures.add(signatureFuture);
-        }
-        given(blockHashSigner.sign(any(), any()))
-                .willReturn(new BlockHashSigner.Attempt(
-                        verificationKey, null, signatureFutures.get(0), completedFuture(null)))
-                .willReturn(new BlockHashSigner.Attempt(
-                        verificationKey, null, signatureFutures.get(1), completedFuture(null)))
-                .willReturn(new BlockHashSigner.Attempt(
-                        verificationKey, null, signatureFutures.get(2), completedFuture(null)));
-        subject.init(state, FAKE_RESTART_BLOCK_HASH);
-
-        // Close three blocks before any of them is signed
-        for (int i = 0; i < 3; i++) {
-            if (i > 0) {
-                given(round.getRoundNum()).willReturn(ROUND_NO + i);
-                given(round.getConsensusTimestamp()).willReturn(CONSENSUS_NOW.plusSeconds(i));
-                given(notification.round()).willReturn(ROUND_NO + i - 1);
-                given(notification.hash()).willReturn(FAKE_START_OF_BLOCK_STATE_HASH);
-                subject.notify(notification);
-            }
-            subject.startRound(round, state);
-            subject.writeItem(FAKE_SIGNED_TRANSACTION);
-            subject.writeItem(FAKE_TRANSACTION_RESULT);
-            subject.writeItem(FAKE_STATE_CHANGES);
-            subject.writeItem(FAKE_RECORD_FILE_ITEM);
-            subject.endRound(state, ROUND_NO + i);
-        }
+        preferredSignerSetMode = PreferredSignerSetMode.ENABLED;
+        final var signatureFutures = closeThreeBlocksBeforeAnyIsSigned();
         // Only the third block found enough proofs pending to stop any hold for a preferred signer set
         verify(blockHashSigner).releaseHeldSignatures(BlockHashSigner.HoldRelease.PROOF_BACKLOG);
 
@@ -2001,8 +1960,30 @@ class BlockStreamManagerImplTest {
     }
 
     @Test
+    void checksForAProofBacklogBeforePredictingQuiescence() {
+        preferredSignerSetMode = PreferredSignerSetMode.ENABLED;
+        quiescenceEnabled = true;
+        closeThreeBlocksBeforeAnyIsSigned();
+
+        // The third block found enough proofs pending to release held signatures without predicting quiescence
+        verify(quiescenceController, times(2)).quiescesOnceFinalizedBlocksAreSigned();
+        verify(blockHashSigner).releaseHeldSignatures(BlockHashSigner.HoldRelease.PROOF_BACKLOG);
+        verify(blockHashSigner, never()).releaseHeldSignatures(BlockHashSigner.HoldRelease.QUIESCENCE);
+    }
+
+    @Test
+    void neverLooksForReasonsToReleaseHeldSignaturesWithPreferredSignerSetsDisabled() {
+        quiescenceEnabled = true;
+        closeThreeBlocksBeforeAnyIsSigned();
+
+        verify(quiescenceController, never()).quiescesOnceFinalizedBlocksAreSigned();
+        verify(blockHashSigner, never()).releaseHeldSignatures(any());
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void releasesHeldSignaturesOnceOnlyBlockSignaturesKeepTheNodeFromQuiescing() {
+        preferredSignerSetMode = PreferredSignerSetMode.ENABLED;
         quiescenceEnabled = true;
         given(blockHashSigner.isReady()).willReturn(true);
         givenSubjectWith(
@@ -3796,10 +3777,63 @@ class BlockStreamManagerImplTest {
                 .withValue("blockStream.digestType", digestType.name())
                 .withValue("clpr.enabled", clprEnabled)
                 .withValue("quiescence.enabled", quiescenceEnabled)
+                .withValue("tss.preferredSignerSetMode", preferredSignerSetMode.name())
                 .withValue("blockStream.maxBlockSizeLimitEnabled", maxBlockSizeLimitEnabled)
                 .withValue("blockStream.enableCutover", cutoverEnabled)
                 .getOrCreateConfig();
         return new VersionedConfigImpl(config, version);
+    }
+
+    /**
+     * Closes three blocks, each with a signature future that never completes on its own, and returns those futures.
+     */
+    @SuppressWarnings("unchecked")
+    private List<CompletableFuture<Bytes>> closeThreeBlocksBeforeAnyIsSigned() {
+        final var cWriter = mock(BlockItemWriter.class);
+        given(blockHashSigner.isReady()).willReturn(true);
+        givenSubjectWith(
+                1,
+                0,
+                blockStreamInfoWith(Bytes.EMPTY, CREATION_VERSION),
+                platformStateWithFreezeTime(null),
+                aWriter,
+                bWriter,
+                cWriter);
+        givenEndOfRoundSetup();
+        given(round.getRoundNum()).willReturn(ROUND_NO);
+        given(round.getConsensusTimestamp()).willReturn(CONSENSUS_NOW);
+        final var verificationKey = Bytes.wrap("VK");
+        final List<CompletableFuture<Bytes>> signatureFutures = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            final CompletableFuture<Bytes> signatureFuture = (CompletableFuture<Bytes>) mock(CompletableFuture.class);
+            given(signatureFuture.thenAcceptAsync(any())).willReturn(completedFuture(null));
+            signatureFutures.add(signatureFuture);
+        }
+        given(blockHashSigner.sign(any(), any()))
+                .willReturn(new BlockHashSigner.Attempt(
+                        verificationKey, null, signatureFutures.get(0), completedFuture(null)))
+                .willReturn(new BlockHashSigner.Attempt(
+                        verificationKey, null, signatureFutures.get(1), completedFuture(null)))
+                .willReturn(new BlockHashSigner.Attempt(
+                        verificationKey, null, signatureFutures.get(2), completedFuture(null)));
+        subject.init(state, FAKE_RESTART_BLOCK_HASH);
+
+        for (int i = 0; i < 3; i++) {
+            if (i > 0) {
+                given(round.getRoundNum()).willReturn(ROUND_NO + i);
+                given(round.getConsensusTimestamp()).willReturn(CONSENSUS_NOW.plusSeconds(i));
+                given(notification.round()).willReturn(ROUND_NO + i - 1);
+                given(notification.hash()).willReturn(FAKE_START_OF_BLOCK_STATE_HASH);
+                subject.notify(notification);
+            }
+            subject.startRound(round, state);
+            subject.writeItem(FAKE_SIGNED_TRANSACTION);
+            subject.writeItem(FAKE_TRANSACTION_RESULT);
+            subject.writeItem(FAKE_STATE_CHANGES);
+            subject.writeItem(FAKE_RECORD_FILE_ITEM);
+            subject.endRound(state, ROUND_NO + i);
+        }
+        return signatureFutures;
     }
 
     private void givenEndOfRoundSetup() {

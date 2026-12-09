@@ -6,6 +6,7 @@ import static com.hedera.node.app.hints.impl.PreferredSignerSets.Availability.MI
 import static com.hedera.node.app.hints.impl.PreferredSignerSets.Availability.WITHIN_GRACE;
 import static com.hedera.node.app.hints.impl.PreferredSignerSets.HISTORY_LENGTH;
 import static com.hedera.node.app.hints.impl.PreferredSignerSets.MAX_PENDING_ATTEMPTS;
+import static com.hedera.node.app.hints.impl.PreferredSignerSets.MAX_PROVISIONAL_ATTEMPTS;
 import static com.hedera.node.app.hints.impl.PreferredSignerSets.MAX_RECOVERY_THRESHOLD;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -258,7 +259,7 @@ class PreferredSignerSetsTest {
         final var preference = subject.preferenceFor(CONSTRUCTION_ID, EQUAL_WEIGHTS, EQUAL_THRESHOLD);
 
         subject.retainOnly(CONSTRUCTION_ID + 1);
-        subject.registerLocal(settledAs(new Settlement(
+        registerLocal(settledAs(new Settlement(
                 CONSTRUCTION_ID,
                 EQUAL_WEIGHTS,
                 EQUAL_THRESHOLD,
@@ -278,7 +279,9 @@ class PreferredSignerSetsTest {
     void clearForgetsEverything() {
         observe(EVERYONE, Set.of(1L, 2L, 3L));
         final var pending = new CountingAttempt(null);
-        subject.registerLocal(pending);
+        registerLocal(pending);
+        final var provisional = new CountingAttempt(null);
+        subject.registerProvisional(provisional);
 
         subject.clear();
         subject.retainOnly(CONSTRUCTION_ID);
@@ -286,6 +289,12 @@ class PreferredSignerSetsTest {
 
         assertNull(preferred());
         assertEquals(0, pending.settleCalls);
+        assertEquals(1, pending.forgetCalls);
+        assertEquals(1, provisional.forgetCalls);
+        // Neither is registered anymore
+        subject.registerLocal(provisional);
+        subject.onBlockStarted(++now, MISS_THRESHOLD, RECOVERY_THRESHOLD);
+        assertEquals(0, provisional.settleCalls);
     }
 
     @Test
@@ -294,8 +303,8 @@ class PreferredSignerSetsTest {
         abandoned.abandoned = true;
         final var notYetDue = new CountingAttempt(settlement(EVERYONE, Set.of(1L, 2L, 3L)));
         notYetDue.dueAt = now + 2;
-        subject.registerLocal(abandoned);
-        subject.registerLocal(notYetDue);
+        registerLocal(abandoned);
+        registerLocal(notYetDue);
 
         subject.onBlockStarted(++now, MISS_THRESHOLD, RECOVERY_THRESHOLD);
         assertNull(preferred());
@@ -304,6 +313,7 @@ class PreferredSignerSetsTest {
         subject.onBlockStarted(++now, MISS_THRESHOLD, RECOVERY_THRESHOLD);
 
         assertEquals(0, abandoned.settleCalls);
+        assertEquals(1, abandoned.forgetCalls);
         assertEquals(2, notYetDue.settleCalls);
     }
 
@@ -313,13 +323,142 @@ class PreferredSignerSetsTest {
         for (int i = 0; i <= MAX_PENDING_ATTEMPTS; i++) {
             final var attempt = new CountingAttempt(settlement(EVERYONE, Set.of(1L, 2L, 3L)));
             attempts.add(attempt);
-            subject.registerLocal(attempt);
+            registerLocal(attempt);
         }
 
         subject.onBlockStarted(++now, MISS_THRESHOLD, RECOVERY_THRESHOLD);
 
         assertEquals(0, attempts.getFirst().settleCalls);
+        assertEquals(1, attempts.getFirst().forgetCalls);
         attempts.subList(1, attempts.size()).forEach(attempt -> assertEquals(1, attempt.settleCalls));
+    }
+
+    @Test
+    void forgetsTheOldestProvisionalAttemptBeyondTheBoundAndNeverLearnsFromIt() {
+        final List<CountingAttempt> attempts = new ArrayList<>();
+        for (int i = 0; i <= MAX_PROVISIONAL_ATTEMPTS; i++) {
+            final var attempt = new CountingAttempt(settlement(EVERYONE, Set.of(1L, 2L, 3L)));
+            attempts.add(attempt);
+            subject.registerProvisional(attempt);
+        }
+        assertEquals(1, attempts.getFirst().forgetCalls);
+        attempts.subList(1, attempts.size()).forEach(attempt -> assertEquals(0, attempt.forgetCalls));
+
+        // The forgotten attempt turns out to sign one of this node's blocks, but has nothing left to teach
+        subject.registerLocal(attempts.getFirst());
+        subject.onBlockStarted(++now, MISS_THRESHOLD, RECOVERY_THRESHOLD);
+        assertEquals(0, attempts.getFirst().settleCalls);
+        assertNull(preferred());
+
+        subject.registerLocal(attempts.get(1));
+        subject.onBlockStarted(++now, MISS_THRESHOLD, RECOVERY_THRESHOLD);
+        assertEquals(1, attempts.get(1).settleCalls);
+        assertEquals(Set.of(1L, 2L, 3L), preferred());
+    }
+
+    @Test
+    void abandonedProvisionalAttemptsForgetTheirObservationsAtTheNextBlock() {
+        final var abandoned = new CountingAttempt(null);
+        final var open = new CountingAttempt(null);
+        subject.registerProvisional(abandoned);
+        subject.registerProvisional(open);
+        abandoned.abandoned = true;
+
+        subject.onBlockStarted(++now, MISS_THRESHOLD, RECOVERY_THRESHOLD);
+
+        assertEquals(1, abandoned.forgetCalls);
+        assertEquals(0, open.forgetCalls);
+        assertEquals(0, open.settleCalls);
+    }
+
+    @Test
+    void lateSettlementsOfOlderBlocksCountInBlockOrder() {
+        observe(EVERYONE, Set.of(1L, 2L, 3L));
+        final List<CountingAttempt> late = new ArrayList<>();
+        for (int i = 0; i < MISS_THRESHOLD; i++) {
+            final var attempt = new CountingAttempt(settlement(Set.of(1L, 2L, 4L, 5L), Set.of(1L, 2L, 4L)));
+            attempt.dueAt = Long.MAX_VALUE;
+            late.add(attempt);
+            registerLocal(attempt);
+        }
+        for (int i = 0; i < HISTORY_LENGTH; i++) {
+            observe(EVERYONE, Set.of(1L, 2L, 3L));
+        }
+
+        late.forEach(attempt -> attempt.dueAt = Long.MIN_VALUE);
+        subject.onBlockStarted(++now, MISS_THRESHOLD, RECOVERY_THRESHOLD);
+
+        // Node 3 only missed blocks older than the last 16, so it stays preferred
+        late.forEach(attempt -> assertEquals(1, attempt.settled));
+        assertEquals(Set.of(1L, 2L, 3L), preferred());
+        assertEquals(1, changes.get());
+    }
+
+    @Test
+    void aMissThatSettlesLateStillCountsWhileItIsRecent() {
+        observe(EVERYONE, Set.of(1L, 2L, 3L));
+        final var late = new CountingAttempt(settlement(Set.of(1L, 2L, 4L, 5L), Set.of(1L, 2L, 4L)));
+        late.dueAt = Long.MAX_VALUE;
+        registerLocal(late);
+        for (int i = 1; i < MISS_THRESHOLD; i++) {
+            observe(Set.of(1L, 2L, 4L, 5L), Set.of(1L, 2L, 5L));
+        }
+        assertEquals(Set.of(1L, 2L, 3L), preferred());
+
+        late.dueAt = Long.MIN_VALUE;
+        subject.onBlockStarted(++now, MISS_THRESHOLD, RECOVERY_THRESHOLD);
+
+        // Node 3 has now missed three of the last 16 blocks; the latest fallback is the latest block's, not the late
+        // block's
+        assertEquals(Set.of(1L, 2L, 5L), preferred());
+    }
+
+    @Test
+    void aRunOfTimelyBlocksCannotSpanABlockStillSettling() {
+        observe(EVERYONE, Set.of(1L, 2L, 3L));
+        for (int i = 0; i < MISS_THRESHOLD; i++) {
+            observe(Set.of(1L, 2L, 4L, 5L), Set.of(1L, 2L, 4L));
+        }
+        assertEquals(Set.of(1L, 2L, 4L), preferred());
+        final int beforeSettling = RECOVERY_THRESHOLD / 2;
+        for (int i = 0; i < beforeSettling; i++) {
+            observe(EVERYONE, Set.of(1L, 2L, 4L));
+        }
+        final var settling = new CountingAttempt(settlement(Set.of(1L, 2L, 4L, 5L), Set.of(1L, 2L, 4L)));
+        settling.dueAt = Long.MAX_VALUE;
+        registerLocal(settling);
+        for (int i = beforeSettling; i < RECOVERY_THRESHOLD - MISS_THRESHOLD; i++) {
+            observe(EVERYONE, Set.of(1L, 2L, 4L));
+        }
+        for (int i = 0; i < MISS_THRESHOLD; i++) {
+            observe(Set.of(1L, 2L, 3L, 5L), Set.of(1L, 2L, 3L));
+        }
+
+        // Node 3 was timely for the recovery threshold of settled blocks, but not since the block still settling
+        assertEquals(Set.of(1L, 2L, 5L), preferred());
+    }
+
+    @Test
+    void aBlockThatSettlesAfterEveryRememberedBlockTeachesNothing() {
+        observe(EVERYONE, Set.of(1L, 2L, 3L));
+        // Node 3 missed this block, which published a fallback, but it settles only once every remembered block is
+        // newer
+        final var late = new CountingAttempt(settlement(Set.of(1L, 2L, 4L, 5L), Set.of(1L, 2L, 5L)));
+        late.dueAt = Long.MAX_VALUE;
+        registerLocal(late);
+        for (int i = 0; i < MAX_RECOVERY_THRESHOLD; i++) {
+            observe(EVERYONE, Set.of(1L, 2L, 3L));
+        }
+        late.dueAt = Long.MIN_VALUE;
+        subject.onBlockStarted(++now, MISS_THRESHOLD, RECOVERY_THRESHOLD);
+        assertEquals(1, late.settled);
+
+        for (int i = 0; i < MISS_THRESHOLD; i++) {
+            observe(Set.of(1L, 2L, 4L, 5L), null);
+        }
+
+        // So its fallback is not the most recent one, and the replacement falls back to the most timely nodes
+        assertEquals(Set.of(1L, 2L, 4L), preferred());
     }
 
     @Test
@@ -345,7 +484,7 @@ class PreferredSignerSetsTest {
             @NonNull final Set<Long> timely,
             @Nullable final Set<Long> published) {
         final var preference = subject.preferenceFor(CONSTRUCTION_ID, weights, threshold);
-        subject.registerLocal(settledAs(
+        registerLocal(settledAs(
                 new Settlement(CONSTRUCTION_ID, weights, threshold, preference, timely, atThreshold, published)));
         subject.onBlockStarted(++now, missThreshold, recoveryThreshold);
     }
@@ -366,6 +505,14 @@ class PreferredSignerSetsTest {
     }
 
     /**
+     * Registers the attempt the way signing does: provisionally when it opens, then as one of this node's blocks.
+     */
+    private void registerLocal(@NonNull final LocalAttempt attempt) {
+        subject.registerProvisional(attempt);
+        subject.registerLocal(attempt);
+    }
+
+    /**
      * A local attempt that settles as given once due, counting how often it was asked.
      */
     private static final class CountingAttempt implements LocalAttempt {
@@ -375,6 +522,8 @@ class PreferredSignerSetsTest {
         private long dueAt = Long.MIN_VALUE;
         private boolean abandoned;
         private int settleCalls;
+        private int settled;
+        private int forgetCalls;
 
         private CountingAttempt(@Nullable final Settlement settlement) {
             this.settlement = settlement;
@@ -383,12 +532,21 @@ class PreferredSignerSetsTest {
         @Override
         public @Nullable Settlement settle(final long nowNanos) {
             settleCalls++;
-            return nowNanos < dueAt ? null : settlement;
+            if (nowNanos < dueAt || settlement == null) {
+                return null;
+            }
+            settled++;
+            return settlement;
         }
 
         @Override
         public boolean isAbandoned() {
             return abandoned;
+        }
+
+        @Override
+        public void forgetObservations() {
+            forgetCalls++;
         }
     }
 }

@@ -22,8 +22,11 @@ import com.swirlds.base.test.fixtures.time.FakeTime;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.hiero.consensus.main.model.ConsensusTransaction;
 import org.hiero.consensus.main.model.Event;
@@ -201,6 +204,79 @@ class QuiescenceControllerTest {
         assertTrue(
                 controller.quiescesOnceFinalizedBlocksAreSigned(),
                 "Signing a block whose consensus time passes the TCT clears it");
+    }
+
+    @Test
+    void quiescesOnceFinalizedBlocksAreSignedStaysTrueWhileABlockIsBeingSigned() {
+        controller.onPreHandle(createTransactions(TXN_TRANSFER, TXN_TRANSFER));
+        final List<Boolean> seenWhileSigning = new ArrayList<>();
+        final var signing = new AtomicBoolean();
+        for (long blockNumber = 1; blockNumber <= 2; blockNumber++) {
+            final var blockTracker = new QuiescenceBlockTracker(blockNumber, controller) {
+                @Override
+                public long getRelevantTransactionCount() {
+                    if (signing.get()) {
+                        // As if another thread asked while this block's signature was being recorded
+                        seenWhileSigning.add(controller.quiescesOnceFinalizedBlocksAreSigned());
+                    }
+                    return super.getRelevantTransactionCount();
+                }
+            };
+            blockTracker.blockTransaction(createTransaction(TXN_TRANSFER));
+            blockTracker.finishedHandlingTransactions();
+        }
+        assertTrue(controller.quiescesOnceFinalizedBlocksAreSigned());
+
+        signing.set(true);
+        controller.blockFullySigned(1);
+        signing.set(false);
+
+        assertEquals(List.of(true), seenWhileSigning);
+        assertTrue(controller.quiescesOnceFinalizedBlocksAreSigned());
+        controller.blockFullySigned(2);
+        assertTrue(controller.quiescesOnceFinalizedBlocksAreSigned());
+        assertEquals(QUIESCE, controller.getQuiescenceStatus());
+    }
+
+    @Test
+    void quiescesOnceFinalizedBlocksAreSignedReadsNoBlockTracker() {
+        controller.onPreHandle(createTransactions(TXN_TRANSFER));
+        final var reads = new AtomicInteger();
+        final var blockTracker = new QuiescenceBlockTracker(1, controller) {
+            @Override
+            public long getRelevantTransactionCount() {
+                reads.incrementAndGet();
+                return super.getRelevantTransactionCount();
+            }
+
+            @Override
+            public @NonNull Instant getMaxConsensusTime() {
+                reads.incrementAndGet();
+                return super.getMaxConsensusTime();
+            }
+        };
+        blockTracker.blockTransaction(createTransaction(TXN_TRANSFER));
+        blockTracker.finishedHandlingTransactions();
+        final int readsWhenFinalized = reads.get();
+
+        for (int i = 0; i < 100; i++) {
+            assertTrue(controller.quiescesOnceFinalizedBlocksAreSigned());
+        }
+
+        assertEquals(readsWhenFinalized, reads.get());
+    }
+
+    @Test
+    void quiescesOnceFinalizedBlocksAreSignedForgetsStaleAndReconnectedTransactions() {
+        controller.onPreHandle(createTransactions(TXN_TRANSFER));
+        assertFalse(controller.quiescesOnceFinalizedBlocksAreSigned());
+        controller.staleEvent(createEvent(TXN_TRANSFER));
+        assertTrue(controller.quiescesOnceFinalizedBlocksAreSigned());
+
+        controller.onPreHandle(createTransactions(TXN_TRANSFER));
+        assertFalse(controller.quiescesOnceFinalizedBlocksAreSigned());
+        controller.platformStatusUpdate(PlatformStatus.RECONNECT_COMPLETE);
+        assertTrue(controller.quiescesOnceFinalizedBlocksAreSigned());
     }
 
     @Test
