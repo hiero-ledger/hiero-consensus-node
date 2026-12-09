@@ -358,27 +358,10 @@ public class LoggingSystemTest {
         // given
         final Configuration configuration =
                 new TestConfigBuilder().withValue("logging.level", "OFF").getOrCreateConfig();
-        final LoggingSystem loggingSystem = LoggingTestUtils.loggingSystemWithHandlers(configuration, new LogHandler() {
-            @Override
-            public String getName() {
-                return "ExceptionThrowingHandler";
-            }
-
-            @Override
-            public boolean isActive() {
-                return true;
-            }
-
-            @Override
-            public boolean isEnabled(final String name, final Level level, final Marker marker) {
-                return true;
-            }
-
-            @Override
-            public void handle(LogEvent event) {
-                Assertions.fail("Should not invoke handler");
-            }
-        });
+        // the handler has no level of its own, it inherits the global level
+        final InMemoryHandler handler = new InMemoryHandler(configuration);
+        final LoggingSystem loggingSystem = new LoggingSystem(configuration);
+        loggingSystem.addHandler(handler);
         final LoggerImpl logger = loggingSystem.getLogger("test.Class");
 
         // when
@@ -387,6 +370,10 @@ public class LoggingSystemTest {
         logger.info("info-message"); // should not be logged
         logger.warn("warn-message"); // should not be logged
         logger.error("error-message"); // should not be logged
+
+        // then
+        assertThat(handler.getEvents()).isEmpty();
+        assertThat(EmergencyLoggerImpl.getInstance().publishLoggedEvents()).isEmpty();
     }
 
     @Test
