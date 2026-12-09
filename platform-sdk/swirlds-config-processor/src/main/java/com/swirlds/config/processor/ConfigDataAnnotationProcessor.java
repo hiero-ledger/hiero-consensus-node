@@ -145,7 +145,7 @@ public final class ConfigDataAnnotationProcessor extends AbstractProcessor {
                 final JavaFileObject constantsSourceFile =
                         getConstantSourceFile(packageName, simpleClassName, typeElement);
                 log("generating config constants file: " + constantsSourceFile.getName());
-                ConstantClassFactory.doWork(recordDefinition, constantsSourceFile);
+                ConstantClassFactory.doWork(recordDefinition, constantsSourceFile, processingEnv.getElementUtils());
                 log("generating config doc file: " + configDocumentationFile.getFileName());
                 DocumentationFactory.doWork(recordDefinition, configDocumentationFile);
             }
