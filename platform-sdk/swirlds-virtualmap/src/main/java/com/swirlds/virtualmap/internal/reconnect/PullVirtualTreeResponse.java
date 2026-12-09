@@ -36,15 +36,15 @@ import java.io.UncheckedIOException;
  * corresponds to a dirty leaf node, a {@link VirtualLeafBytes} for the node is included.
  *
  * <p>Most nodes are clean, so a clean node is the default and takes no field. A dirty leaf is told by its
- * key, and the {@code isDirty} flag is only sent for dirty nodes without leaf data, which are internal
- * nodes. A null value is sent without the value field, and an empty value as an empty field.
+ * key, so the {@code isDirtyInternal} flag is only sent for dirty internal nodes, including the root. A null
+ * value is sent without the value field, and an empty value as an empty field.
  *
  * <p>Protobuf schema:
  *
  * <pre>
  * message PullVirtualTreeResponse {
  *     uint64 path = 1;
- *     bool isDirty = 2;
+ *     bool isDirtyInternal = 2;
  *     optional int64 firstLeafPath = 3;
  *     optional int64 lastLeafPath = 4;
  *     optional bytes keyBytes = 5;
@@ -56,8 +56,8 @@ public record PullVirtualTreeResponse(
         long path, boolean isClean, long firstLeafPath, long lastLeafPath, VirtualLeafBytes<?> leafData) {
 
     static final FieldDefinition FIELD_PULLRESPONSE_PATH = new FieldDefinition("path", FieldType.UINT64, false, 1);
-    static final FieldDefinition FIELD_PULLRESPONSE_IS_DIRTY =
-            new FieldDefinition("isDirty", FieldType.BOOL, false, false, false, 2);
+    static final FieldDefinition FIELD_PULLRESPONSE_IS_DIRTY_INTERNAL =
+            new FieldDefinition("isDirtyInternal", FieldType.BOOL, false, false, false, 2);
     static final FieldDefinition FIELD_PULLRESPONSE_FIRST_LEAF_PATH =
             new FieldDefinition("firstLeafPath", FieldType.INT64, false, false, false, 3);
     static final FieldDefinition FIELD_PULLRESPONSE_LAST_LEAF_PATH =
@@ -92,10 +92,10 @@ public record PullVirtualTreeResponse(
     }
 
     /**
-     * Checks whether the {@code isDirty} flag is sent. It's only needed for a dirty node without leaf data,
-     * since a dirty leaf is told by its key.
+     * Checks whether this is a dirty internal node, the only kind that carries the {@code isDirtyInternal} flag.
+     * A dirty leaf is told by its key.
      */
-    private boolean sendsDirtyFlag() {
+    private boolean isDirtyInternal() {
         return !isClean && (leafData == null);
     }
 
@@ -106,8 +106,8 @@ public record PullVirtualTreeResponse(
      */
     public int getSizeInBytes() {
         int size = sizeOfLong(FIELD_PULLRESPONSE_PATH, path);
-        if (sendsDirtyFlag()) { // false is default, only count when true
-            size += sizeOfTag(FIELD_PULLRESPONSE_IS_DIRTY) + 1;
+        if (isDirtyInternal()) { // false is default, only count when true
+            size += sizeOfTag(FIELD_PULLRESPONSE_IS_DIRTY_INTERNAL) + 1;
         }
         if (path == MerklePathUtils.ROOT_PATH) {
             size += sizeOfLong(FIELD_PULLRESPONSE_FIRST_LEAF_PATH, firstLeafPath);
@@ -132,7 +132,7 @@ public record PullVirtualTreeResponse(
      */
     public void writeTo(@NonNull final WritableSequentialData out) {
         writeLong(out, FIELD_PULLRESPONSE_PATH, path);
-        writeBoolean(out, FIELD_PULLRESPONSE_IS_DIRTY, sendsDirtyFlag());
+        writeBoolean(out, FIELD_PULLRESPONSE_IS_DIRTY_INTERNAL, isDirtyInternal());
         // First/last leaf paths - only for root
         if (path == MerklePathUtils.ROOT_PATH) {
             writeLong(out, FIELD_PULLRESPONSE_FIRST_LEAF_PATH, firstLeafPath);
@@ -163,7 +163,7 @@ public record PullVirtualTreeResponse(
     @NonNull
     public static PullVirtualTreeResponse parseFrom(@NonNull final ReadableSequentialData in) {
         long path = 0;
-        boolean isDirty = false;
+        boolean isDirtyInternal = false;
         long firstLeafPath = 0;
         long lastLeafPath = 0;
         Bytes keyBytes = null;
@@ -179,12 +179,12 @@ public record PullVirtualTreeResponse(
                     throw new IllegalArgumentException("Wrong wire type for path field: " + field);
                 }
                 path = readUint64(in);
-            } else if (tag == FIELD_PULLRESPONSE_IS_DIRTY.number()) {
+            } else if (tag == FIELD_PULLRESPONSE_IS_DIRTY_INTERNAL.number()) {
                 if (wireType != ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal()) {
-                    throw new IllegalArgumentException("Wrong wire type for isDirty field: " + field);
+                    throw new IllegalArgumentException("Wrong wire type for isDirtyInternal field: " + field);
                 }
                 try {
-                    isDirty = readBool(in);
+                    isDirtyInternal = readBool(in);
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
                 }
@@ -220,8 +220,8 @@ public record PullVirtualTreeResponse(
             leafData = null;
         }
 
-        // A node is clean unless it's flagged dirty or carries leaf data
-        final boolean isClean = !isDirty && (leafData == null);
+        // Clean iff it's neither a dirty internal node nor a dirty leaf (leafData != null)
+        final boolean isClean = !isDirtyInternal && (leafData == null);
         return new PullVirtualTreeResponse(path, isClean, firstLeafPath, lastLeafPath, leafData);
     }
 }
