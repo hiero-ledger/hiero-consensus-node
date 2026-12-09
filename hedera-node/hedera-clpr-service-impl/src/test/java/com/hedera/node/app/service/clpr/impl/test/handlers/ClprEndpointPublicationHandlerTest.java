@@ -153,6 +153,55 @@ class ClprEndpointPublicationHandlerTest {
     }
 
     @ParameterizedTest
+    // -1 is the uint32 port 4294967295
+    @ValueSource(ints = {0, 65_536, -1})
+    @DisplayName("handle drops an endpoint whose port is outside 1..65535")
+    void handleDropsPortOutsideRangeBeforeOpeningOrJoiningAConstruction(final int port) {
+        setupHandleContext(bodyWithEndpoint(endpointWithPort(port)), true);
+
+        subject.handle(handleContext);
+
+        verifyNoInteractions(constructionStore, manifestStore, rosterStore);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 65_535})
+    @DisplayName("handle admits an endpoint whose port is at the edge of 1..65535")
+    void handleAdmitsPortAtRangeEdge(final int port) {
+        final var endpoint = endpointWithPort(port);
+        setupHandleContext(bodyWithEndpoint(endpoint), true);
+        given(constructionStore.get()).willReturn(constructionTargeting(PUBLISHER_NODE_ID, PEER_NODE_ID));
+        given(constructionStore.admitPublication(eq(PUBLISHER_NODE_ID), any(ClprEndpointPublication.class)))
+                .willReturn(true);
+
+        subject.handle(handleContext);
+
+        verify(constructionStore)
+                .admitPublication(
+                        PUBLISHER_NODE_ID,
+                        ClprEndpointPublication.newBuilder().endpoint(endpoint).build());
+    }
+
+    @Test
+    @DisplayName("handle admits an endpoint without a service endpoint, which has no port")
+    void handleAdmitsEndpointWithoutServiceEndpoint() {
+        final var endpoint = ENDPOINT.copyBuilder()
+                .serviceEndpoint((ClprServiceEndpoint) null)
+                .build();
+        setupHandleContext(bodyWithEndpoint(endpoint), true);
+        given(constructionStore.get()).willReturn(constructionTargeting(PUBLISHER_NODE_ID, PEER_NODE_ID));
+        given(constructionStore.admitPublication(eq(PUBLISHER_NODE_ID), any(ClprEndpointPublication.class)))
+                .willReturn(true);
+
+        subject.handle(handleContext);
+
+        verify(constructionStore)
+                .admitPublication(
+                        PUBLISHER_NODE_ID,
+                        ClprEndpointPublication.newBuilder().endpoint(endpoint).build());
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {false, true})
     @DisplayName("C: admits into an active construction (no account_id cross-check)")
     void handleAdmitsIntoActiveConstruction(final boolean publishDns) {
@@ -267,6 +316,12 @@ class ClprEndpointPublicationHandlerTest {
                 .mapToObj(id -> RosterEntry.newBuilder().nodeId(id).weight(1).build())
                 .toList();
         return Roster.newBuilder().rosterEntries(entries).build();
+    }
+
+    private static ClprEndpoint endpointWithPort(final int port) {
+        return ENDPOINT.copyBuilder()
+                .serviceEndpoint(ENDPOINT.serviceEndpointOrThrow().copyBuilder().port(port))
+                .build();
     }
 
     private static TransactionBody bodyWithEndpoint() {
