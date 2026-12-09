@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 class SwirldsLogAppenderTest {
@@ -67,6 +68,49 @@ class SwirldsLogAppenderTest {
         final List<String> logLines = Files.lines(filePath).toList();
 
         assertThat(logLines).hasSize(expectedSize);
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = Level.class,
+            names = {"TRACE", "DEBUG", "INFO", "WARN", "ERROR"})
+    void fatalIsLoggedAsError(final Level level, @TempDir final Path tempDir) throws Exception {
+        // given
+        final Path filePath = tempDir.resolve("%s_fatal_test.log".formatted(level));
+        final LoggingSystem loggingSystem = createLoggingSystem(createConfig(level, filePath, true));
+        final Logger log4jLogger = LogManager.getLogger(LOGGER_NAME);
+
+        // when
+        final boolean fatalEnabled = log4jLogger.isFatalEnabled();
+        log4jLogger.fatal("This is a fatal message");
+        log4jLogger.atFatal().log("This is a fatal builder message");
+        loggingSystem.stopAndFinalize();
+
+        // then
+        // the base logging API has no FATAL level
+        final List<String> logLines = Files.readAllLines(filePath);
+        assertThat(fatalEnabled).isTrue();
+        assertThat(logLines).hasSize(2);
+        assertThat(logLines.get(0)).contains(" ERROR ", "This is a fatal message");
+        assertThat(logLines.get(1)).contains(" ERROR ", "This is a fatal builder message");
+    }
+
+    @Test
+    void fatalIsNotLoggedIfLevelIsOff(@TempDir final Path tempDir) throws Exception {
+        // given
+        final Path filePath = tempDir.resolve("off_fatal_test.log");
+        final LoggingSystem loggingSystem = createLoggingSystem(createConfig(Level.OFF, filePath, true));
+        final Logger log4jLogger = LogManager.getLogger(LOGGER_NAME);
+
+        // when
+        final boolean fatalEnabled = log4jLogger.isFatalEnabled();
+        log4jLogger.fatal("This is a fatal message");
+        log4jLogger.atFatal().log("This is a fatal builder message");
+        loggingSystem.stopAndFinalize();
+
+        // then
+        assertThat(fatalEnabled).isFalse();
+        assertThat(Files.readAllLines(filePath)).isEmpty();
     }
 
     @Test
