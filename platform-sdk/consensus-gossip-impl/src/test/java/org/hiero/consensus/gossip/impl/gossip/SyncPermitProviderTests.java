@@ -8,6 +8,7 @@ import static org.hiero.base.utility.test.fixtures.assertions.AssertionUtils.ass
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.swirlds.base.test.fixtures.time.FakeTime;
 import com.swirlds.base.time.Time;
@@ -68,6 +69,28 @@ class SyncPermitProviderTests {
         assertEquals(permitCount, countAvailablePermits(permitProvider));
 
         assertThrows(IllegalStateException.class, permitProvider::release);
+    }
+
+    /**
+     * With the health monitor off ({@code platform.wiring.healthMonitorEnabled=false}) the provider is never told about
+     * health. It must then stay healthy with every permit available, however much time passes.
+     */
+    @Test
+    void neverToldAboutHealthStaysHealthy() {
+        final FakeTime time = new FakeTime(Instant.EPOCH, Duration.ZERO);
+        final Configuration configuration = new TestConfigBuilder()
+                .withValue(SyncConfig_.UNHEALTHY_GRACE_PERIOD, Duration.ofMillis(1))
+                .withValue(SyncConfig_.KEEP_SENDING_EVENTS_WHEN_UNHEALTHY, false)
+                .getOrCreateConfig();
+        final int permitCount = 7;
+        final SyncPermitProvider permitProvider =
+                new SyncPermitProvider(configuration, new NoOpMetrics(), time, permitCount);
+
+        for (int i = 0; i < 100; i++) {
+            assertTrue(permitProvider.isHealthy());
+            assertEquals(permitCount, countAvailablePermits(permitProvider));
+            time.tick(Duration.ofSeconds(1));
+        }
     }
 
     /**

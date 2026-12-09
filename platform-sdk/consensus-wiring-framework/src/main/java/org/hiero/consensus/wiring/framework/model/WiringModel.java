@@ -4,6 +4,7 @@ package org.hiero.consensus.wiring.framework.model;
 import com.swirlds.base.state.Startable;
 import com.swirlds.base.state.Stoppable;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -102,9 +103,11 @@ public interface WiringModel extends Startable, Stoppable {
      * particular scheduler has been in an unhealthy state, or {@link Duration#ZERO} if all schedulers are currently
      * healthy.
      *
-     * @return the output wire
+     * <p>If the health monitor is not enabled, the returned wire is null.
+     *
+     * @return the output wire, or {@code null} if health monitor is not enabled
      */
-    @NonNull
+    @Nullable
     OutputWire<Duration> getHealthMonitorWire();
 
     /**
@@ -113,7 +116,7 @@ public interface WiringModel extends Startable, Stoppable {
      * via the wire returned by {@link #getHealthMonitorWire()}.
      *
      * @return the duration that any particular scheduler has been concurrently unhealthy, or {@link Duration#ZERO} if
-     * no scheduler is currently unhealthy
+     * no scheduler is currently unhealthy or if health monitor is not enabled
      */
     @NonNull
     Duration getUnhealthyDuration();

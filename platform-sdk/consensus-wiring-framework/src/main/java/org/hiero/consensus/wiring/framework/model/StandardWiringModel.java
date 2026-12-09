@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.wiring.framework.model;
 
-import static org.hiero.consensus.wiring.framework.schedulers.builders.TaskSchedulerType.NO_OP;
 import static org.hiero.consensus.wiring.framework.schedulers.builders.TaskSchedulerType.SEQUENTIAL;
 import static org.hiero.consensus.wiring.framework.schedulers.builders.TaskSchedulerType.SEQUENTIAL_THREAD;
 
@@ -105,23 +104,26 @@ public class StandardWiringModel extends TraceableWiringModel {
         this.time = Objects.requireNonNull(builder.getTime());
         this.defaultPool = Objects.requireNonNull(builder.getDefaultPool());
 
-        final TaskSchedulerBuilder<Duration> healthMonitorSchedulerBuilder = this.schedulerBuilder("HealthMonitor");
-        healthMonitorSchedulerBuilder.withHyperlink(HyperlinkBuilder.platformCoreHyperlink(HealthMonitor.class));
         if (builder.isHealthMonitorEnabled()) {
+            final TaskSchedulerBuilder<Duration> healthMonitorSchedulerBuilder = this.schedulerBuilder("HealthMonitor");
+            healthMonitorSchedulerBuilder.withHyperlink(HyperlinkBuilder.platformCoreHyperlink(HealthMonitor.class));
             healthMonitorSchedulerBuilder
                     .withType(SEQUENTIAL)
                     .withUnhandledTaskMetricEnabled(true)
                     .withUnhandledTaskCapacity(builder.getHealthMonitorCapacity());
+            healthLogThreshold = builder.getHealthLogThreshold();
+            healthLogPeriod = builder.getHealthLogPeriod();
+            healthyReportThreshold = builder.getHealthyReportThreshold();
+            healthMonitorScheduler = healthMonitorSchedulerBuilder.build();
+            healthMonitorInputWire = healthMonitorScheduler.buildInputWire("check system health");
+            buildHeartbeatWire(builder.getHealthMonitorPeriod()).solderTo(healthMonitorInputWire);
         } else {
-            healthMonitorSchedulerBuilder.withType(NO_OP);
+            healthLogThreshold = null;
+            healthLogPeriod = null;
+            healthyReportThreshold = null;
+            healthMonitorScheduler = null;
+            healthMonitorInputWire = null;
         }
-
-        healthLogThreshold = builder.getHealthLogThreshold();
-        healthLogPeriod = builder.getHealthLogPeriod();
-        healthyReportThreshold = builder.getHealthyReportThreshold();
-        healthMonitorScheduler = healthMonitorSchedulerBuilder.build();
-        healthMonitorInputWire = healthMonitorScheduler.buildInputWire("check system health");
-        buildHeartbeatWire(builder.getHealthMonitorPeriod()).solderTo(healthMonitorInputWire);
 
         if (builder.isJvmAnchorEnabled()) {
             anchor = new JvmAnchor();
@@ -160,10 +162,10 @@ public class StandardWiringModel extends TraceableWiringModel {
     /**
      * {@inheritDoc}
      */
-    @NonNull
+    @Nullable
     @Override
     public OutputWire<Duration> getHealthMonitorWire() {
-        return healthMonitorScheduler.getOutputWire();
+        return healthMonitorScheduler != null ? healthMonitorScheduler.getOutputWire() : null;
     }
 
     /**
@@ -173,7 +175,7 @@ public class StandardWiringModel extends TraceableWiringModel {
     @Override
     public Duration getUnhealthyDuration() {
         throwIfNotStarted();
-        return healthMonitor.getUnhealthyDuration();
+        return healthMonitor != null ? healthMonitor.getUnhealthyDuration() : Duration.ZERO;
     }
 
     /**
@@ -209,9 +211,11 @@ public class StandardWiringModel extends TraceableWiringModel {
             anchor.start();
         }
 
-        healthMonitor = new HealthMonitor(
-                metrics, time, schedulers, healthLogThreshold, healthLogPeriod, healthyReportThreshold);
-        healthMonitorInputWire.bind(healthMonitor::checkSystemHealth);
+        if (healthMonitorInputWire != null) {
+            healthMonitor = new HealthMonitor(
+                    metrics, time, schedulers, healthLogThreshold, healthLogPeriod, healthyReportThreshold);
+            healthMonitorInputWire.bind(healthMonitor::checkSystemHealth);
+        }
 
         markAsStarted();
 

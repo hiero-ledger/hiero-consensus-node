@@ -321,6 +321,10 @@ public class AdapterWiring {
     private static void wireInfrastructure(
             @NonNull final AdapterInputs inputs, @NonNull final AdapterBuildingBlocks buildingBlocks) {
         final OutputWire<Duration> healthMonitor = buildingBlocks.wiringModel().getHealthMonitorWire();
+        if (healthMonitor == null) {
+            // HM is not enabled - nothing to wire
+            return;
+        }
         healthMonitor.solderTo(buildingBlocks.eventCreatorModule().healthStatusInputWire());
         healthMonitor.solderTo(buildingBlocks.gossipModule().healthStatusInputWire());
         healthMonitor.solderTo(
