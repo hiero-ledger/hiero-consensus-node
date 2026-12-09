@@ -19,6 +19,7 @@ import com.swirlds.logging.api.internal.emergency.EmergencyLoggerImpl;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Optional;
@@ -98,27 +99,61 @@ public class DefaultLoggingSystem {
     }
 
     private void updateConfiguration() {
-        final Configuration configuration = createConfiguration();
-        this.internalLoggingSystem.update(configuration);
+        reloadConfiguration(configFilePath()).ifPresent(this.internalLoggingSystem::update);
+    }
+
+    /**
+     * Loads the configuration for the periodic reload. Unlike the initial load, this never waits for the file. The
+     * reload runs on the single thread of the shared scheduler, and waiting there keeps that thread from its other
+     * tasks, such as flushing the handlers.
+     *
+     * @param configFilePath the path of the configuration file
+     * @return the configuration, or an empty optional if the file is missing or can not be read. In that case the
+     * current configuration stays active.
+     */
+    @NonNull
+    static Optional<Configuration> reloadConfiguration(@NonNull final Path configFilePath) {
+        if (!Files.exists(configFilePath)) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(loadConfiguration(configFilePath));
+        } catch (final IOException e) {
+            EMERGENCY_LOGGER.log(
+                    Level.WARN,
+                    "Unable to reload logging configuration from path: '%s'. Keeping the current configuration."
+                            .formatted(configFilePath),
+                    e);
+            return Optional.empty();
+        }
+    }
+
+    @NonNull
+    private static Path configFilePath() {
+        final String logConfigPath = System.getenv(ENV_PROPERTY_LOG_PATH);
+        return Optional.ofNullable(logConfigPath).map(Path::of).orElseGet(() -> Path.of("log.properties"));
+    }
+
+    @NonNull
+    private static Configuration loadConfiguration(@NonNull final Path configFilePath) throws IOException {
+        final ConfigSource configSource = new PropertyFileConfigSource(configFilePath);
+        return ConfigurationBuilder.create()
+                .withSource(configSource)
+                .withConfigDataType(InternalLoggingConfig.class)
+                .withConverter(new MarkerStateConverter())
+                .withConverter(new ConfigLevelConverter())
+                .build();
     }
 
     @NonNull
     private static Configuration createConfiguration() {
-        final String logConfigPath = System.getenv(ENV_PROPERTY_LOG_PATH);
-        final Path configFilePath =
-                Optional.ofNullable(logConfigPath).map(Path::of).orElseGet(() -> Path.of("log.properties"));
+        final Path configFilePath = configFilePath();
         try {
             if (!FileSystemUtils.waitForPathPresence(configFilePath)) {
                 throw new FileNotFoundException("File not found: " + configFilePath);
             }
 
-            final ConfigSource configSource = new PropertyFileConfigSource(configFilePath);
-            return ConfigurationBuilder.create()
-                    .withSource(configSource)
-                    .withConfigDataType(InternalLoggingConfig.class)
-                    .withConverter(new MarkerStateConverter())
-                    .withConverter(new ConfigLevelConverter())
-                    .build();
+            return loadConfiguration(configFilePath);
         } catch (IOException e) {
             EMERGENCY_LOGGER.log(
                     Level.WARN,

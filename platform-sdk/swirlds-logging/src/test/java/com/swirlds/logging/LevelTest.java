@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.swirlds.logging;
 
+import com.swirlds.base.test.fixtures.io.WithSystemError;
 import com.swirlds.logging.api.Level;
 import com.swirlds.logging.api.internal.emergency.EmergencyLoggerImpl;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
-@Disabled
+// The tests pass null on purpose. The emergency logger reports each of these calls on System.err.
+@WithSystemError
 class LevelTest {
+
+    @AfterEach
+    void clearEmergencyLogger() {
+        // the emergency logger also queues what it reports; drop the queue so that later tests do not see it
+        EmergencyLoggerImpl.getInstance().publishLoggedEvents();
+    }
 
     @Test
     void testError() {
