@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.swirlds.virtualmap.internal.reconnect;
 
-import com.hedera.pbj.runtime.ProtoWriterTools;
+import static com.hedera.pbj.runtime.ProtoParserTools.readBytes;
+import static com.hedera.pbj.runtime.ProtoParserTools.readInt32;
+import static com.hedera.pbj.runtime.ProtoParserTools.readUint64;
+import static com.hedera.pbj.runtime.ProtoWriterTools.sizeOfDelimited;
+import static com.hedera.pbj.runtime.ProtoWriterTools.sizeOfLong;
+import static com.hedera.pbj.runtime.ProtoWriterTools.writeLong;
+import static com.hedera.pbj.runtime.ProtoWriterTools.writeTag;
+
+import com.hedera.pbj.runtime.FieldDefinition;
+import com.hedera.pbj.runtime.FieldType;
+import com.hedera.pbj.runtime.ProtoConstants;
+import com.hedera.pbj.runtime.ProtoParserTools;
+import com.hedera.pbj.runtime.io.ReadableSequentialData;
 import com.hedera.pbj.runtime.io.WritableSequentialData;
-import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
-import com.swirlds.virtualmap.sync.streams.AsyncOutputStream;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Objects;
 import org.hiero.base.crypto.Cryptography;
@@ -25,16 +35,14 @@ import org.hiero.base.crypto.Hash;
  * would keep a stale subtree, and the reconnected state would fail validation against the teacher's signed
  * root hash, so a wrong state is never accepted. Parsing accepts a prefix of 1 byte up to a full hash.
  *
- * <p>Layout:
+ * <p>Protobuf schema:
  *
  * <pre>
- * varint path        unsigned
- * bytes  hashPrefix  the rest of the message
+ * message PullVirtualTreeRequest {
+ *     uint64 path = 1;
+ *     bytes hashPrefix = 2;
+ * }
  * </pre>
- *
- * <p>This isn't a protobuf message, there are no field tags or lengths. Both nodes in a reconnect run the same
- * version, so the layout doesn't need to evolve, and every message is framed with its length (see
- * {@link AsyncOutputStream}), so the prefix length is known without a field of its own.
  *
  * @param path virtual node path
  * @param hashBytes the virtual node hash on the learner, or its prefix. Only the first {@code hashPrefixLength}
@@ -43,6 +51,10 @@ import org.hiero.base.crypto.Hash;
  * @param hashPrefixLength the number of leading bytes of {@code hashBytes} the request carries
  */
 public record PullVirtualTreeRequest(long path, @NonNull Bytes hashBytes, int hashPrefixLength) {
+
+    static final FieldDefinition FIELD_PULLREQUEST_PATH = new FieldDefinition("path", FieldType.UINT64, false, 1);
+    static final FieldDefinition FIELD_PULLREQUEST_HASH_PREFIX =
+            new FieldDefinition("hashPrefix", FieldType.BYTES, false, 2);
 
     /** The longest hash prefix accepted from the learner, which is a full hash. */
     static final int MAX_HASH_PREFIX_LENGTH = Cryptography.DEFAULT_DIGEST_TYPE.digestLength();
@@ -108,7 +120,8 @@ public record PullVirtualTreeRequest(long path, @NonNull Bytes hashBytes, int ha
      * @return the number of bytes this message will occupy when serialized
      */
     public int getSizeInBytes() {
-        return ProtoWriterTools.sizeOfVarInt64(path) + hashPrefixLength;
+        return sizeOfLong(FIELD_PULLREQUEST_PATH, path)
+                + sizeOfDelimited(FIELD_PULLREQUEST_HASH_PREFIX, hashPrefixLength);
     }
 
     /**
@@ -117,29 +130,51 @@ public record PullVirtualTreeRequest(long path, @NonNull Bytes hashBytes, int ha
      * @param out the sequential data to write to
      */
     public void writeTo(@NonNull final WritableSequentialData out) {
-        out.writeVarLong(path, false);
-        // Only a part of hashBytes is written
+        writeLong(out, FIELD_PULLREQUEST_PATH, path);
+        // Write the hash prefix field by hand, since only a part of hashBytes is written
+        writeTag(out, FIELD_PULLREQUEST_HASH_PREFIX);
+        out.writeVarInt(hashPrefixLength, false);
         hashBytes.writeTo(out, 0, hashPrefixLength);
     }
 
     /**
-     * Reads a request from the given buffer. The hash prefix is the rest of the request, so the buffer must hold
-     * exactly one request, up to its limit. A buffer is used rather than any sequential data, since a stream may not
-     * know where the message ends.
+     * Reads a request from the given sequential data.
      *
-     * @param in the buffer to read from, which holds exactly one request
+     * @param in sequential data to read from
      * @return the parsed request
      * @throws IllegalArgumentException if the data isn't a valid request
      */
     @NonNull
-    public static PullVirtualTreeRequest parseFrom(@NonNull final BufferedData in) {
-        final long path = in.readVarLong(false);
-        final long prefixLength = in.remaining();
-        // Our learner never sends an empty prefix, which would match every hash, or one longer than a hash
-        if ((prefixLength == 0) || (prefixLength > MAX_HASH_PREFIX_LENGTH)) {
-            throw new IllegalArgumentException("Wrong hash prefix length: " + prefixLength + ", path=" + path);
+    public static PullVirtualTreeRequest parseFrom(@NonNull final ReadableSequentialData in) {
+        long path = 0;
+        Bytes hashPrefix = null;
+
+        while (in.hasRemaining()) {
+            final int field = readInt32(in);
+            final int tag = field >> ProtoParserTools.TAG_FIELD_OFFSET;
+            if (tag == FIELD_PULLREQUEST_PATH.number()) {
+                if ((field & ProtoConstants.TAG_WIRE_TYPE_MASK)
+                        != ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal()) {
+                    throw new IllegalArgumentException("Wrong wire type for path field: " + field);
+                }
+                path = readUint64(in);
+            } else if (tag == FIELD_PULLREQUEST_HASH_PREFIX.number()) {
+                if ((field & ProtoConstants.TAG_WIRE_TYPE_MASK) != ProtoConstants.WIRE_TYPE_DELIMITED.ordinal()) {
+                    throw new IllegalArgumentException("Wrong wire type for hash prefix field: " + field);
+                }
+                hashPrefix = readBytes(in);
+                // Our learner never sends an empty prefix, which would match every hash, or one longer than a hash
+                if ((hashPrefix.length() == 0) || (hashPrefix.length() > MAX_HASH_PREFIX_LENGTH)) {
+                    throw new IllegalArgumentException("Wrong hash prefix length: " + hashPrefix.length());
+                }
+            } else {
+                throw new IllegalArgumentException("Unknown field: " + field);
+            }
         }
-        final Bytes hashPrefix = in.readBytes((int) prefixLength);
-        return new PullVirtualTreeRequest(path, hashPrefix, (int) prefixLength);
+
+        if (hashPrefix == null) {
+            throw new IllegalArgumentException("Missing hash prefix, path=" + path);
+        }
+        return new PullVirtualTreeRequest(path, hashPrefix, Math.toIntExact(hashPrefix.length()));
     }
 }

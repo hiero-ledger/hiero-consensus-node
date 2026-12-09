@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.swirlds.virtualmap.internal.reconnect;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -9,11 +8,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.hedera.pbj.runtime.ProtoConstants;
+import com.hedera.pbj.runtime.ProtoParserTools;
 import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.virtualmap.MerklePathUtils;
 import com.swirlds.virtualmap.datasource.VirtualLeafBytes;
-import java.util.HexFormat;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -134,6 +134,23 @@ class PullVirtualTreeResponseTest {
     }
 
     @Test
+    @DisplayName("Round-trip: dirty leaf without a value")
+    void roundTripDirtyLeafWithoutValue() {
+        final Bytes key = Bytes.wrap("some-key".getBytes());
+        final PullVirtualTreeResponse original =
+                new PullVirtualTreeResponse(25, false, -1, -1, new VirtualLeafBytes<>(25, key, null));
+
+        final byte[] bytes = new byte[original.getSizeInBytes()];
+        original.writeTo(BufferedData.wrap(bytes));
+
+        final PullVirtualTreeResponse deserialized = PullVirtualTreeResponse.parseFrom(BufferedData.wrap(bytes));
+
+        assertNotNull(deserialized.leafData());
+        assertEquals(key, deserialized.leafData().keyBytes());
+        assertNull(deserialized.leafData().valueBytes());
+    }
+
+    @Test
     @DisplayName("Round-trip: clean leaf (no leaf data sent)")
     void roundTripCleanLeaf() {
         final PullVirtualTreeResponse original = new PullVirtualTreeResponse(50, true, -1, -1, null);
@@ -236,8 +253,8 @@ class PullVirtualTreeResponseTest {
         final BufferedData out = BufferedData.wrap(bytes);
         original.writeTo(out);
         assertEquals(bytes.length, out.position());
-        // path: varint; kind: 1 byte
-        assertEquals(pathSize + 1, bytes.length);
+        // path: tag + varint; isClean: tag + 1 byte
+        assertEquals(1 + pathSize + 1 + 1, bytes.length);
 
         final PullVirtualTreeResponse deserialized = PullVirtualTreeResponse.parseFrom(BufferedData.wrap(bytes));
         assertEquals(path, deserialized.path());
@@ -261,62 +278,16 @@ class PullVirtualTreeResponseTest {
         assertEquals(leafPath, deserialized.lastLeafPath());
     }
 
-    @Test
-    @DisplayName("Round-trip: dirty leaf without a value")
-    void roundTripDirtyLeafWithoutValue() {
-        final Bytes key = Bytes.wrap("some-key".getBytes());
-        final PullVirtualTreeResponse original =
-                new PullVirtualTreeResponse(25, false, -1, -1, new VirtualLeafBytes<>(25, key, null));
-
-        final byte[] bytes = new byte[original.getSizeInBytes()];
-        original.writeTo(BufferedData.wrap(bytes));
-
-        final PullVirtualTreeResponse deserialized = PullVirtualTreeResponse.parseFrom(BufferedData.wrap(bytes));
-
-        assertNotNull(deserialized.leafData());
-        assertEquals(key, deserialized.leafData().keyBytes());
-        assertNull(deserialized.leafData().valueBytes());
-    }
-
-    @Test
-    @DisplayName("A response is the path as a varint, the kind, then the leaf data")
-    void layout() {
-        // path 300: two varint bytes; kind: clean
-        assertArrayEquals(
-                HexFormat.of().parseHex("AC0201"), write(new PullVirtualTreeResponse(300, true, -1, -1, null)));
-        // path 5; kind: dirty leaf; key length 1; key "k"; value "v", the rest
-        final VirtualLeafBytes<?> leaf =
-                new VirtualLeafBytes<>(5, Bytes.wrap("k".getBytes()), Bytes.wrap("v".getBytes()));
-        assertArrayEquals(
-                HexFormat.of().parseHex("0502016B76"), write(new PullVirtualTreeResponse(5, false, -1, -1, leaf)));
-        // root path; kind: dirty; leaf paths as 8-byte longs
-        assertArrayEquals(
-                HexFormat.of().parseHex("0000" + "FFFFFFFFFFFFFFFF" + "FFFFFFFFFFFFFFFF"),
-                write(new PullVirtualTreeResponse(MerklePathUtils.ROOT_PATH, false, -1, -1, null)));
-    }
-
     @ParameterizedTest
-    @ValueSource(
-            strings = {
-                // unknown kinds
-                "0504",
-                "05FF",
-                // a key longer than the rest of the response
-                "0502056B",
-                // bytes after the response
-                "0500FF",
-                // bytes after a leaf without a value
-                "0503016B76"
-            })
-    @DisplayName("Parsing rejects malformed responses")
-    void malformedResponseRejected(final String hex) {
-        final BufferedData in = BufferedData.wrap(HexFormat.of().parseHex(hex));
+    @ValueSource(ints = {1, 3, 4})
+    @DisplayName("A fixed64 path field is rejected")
+    void fixed64PathRejected(final int fieldNumber) {
+        final BufferedData in = BufferedData.allocate(1 + Long.BYTES);
+        in.writeVarInt(
+                (fieldNumber << ProtoParserTools.TAG_FIELD_OFFSET) | ProtoConstants.WIRE_TYPE_FIXED_64_BIT.ordinal(),
+                false);
+        in.writeLong(42);
+        in.flip();
         assertThrows(IllegalArgumentException.class, () -> PullVirtualTreeResponse.parseFrom(in));
-    }
-
-    private static byte[] write(final PullVirtualTreeResponse response) {
-        final byte[] bytes = new byte[response.getSizeInBytes()];
-        response.writeTo(BufferedData.wrap(bytes));
-        return bytes;
     }
 }

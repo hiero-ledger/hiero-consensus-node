@@ -10,9 +10,14 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.hedera.pbj.runtime.ProtoConstants;
+import com.hedera.pbj.runtime.ProtoParserTools;
+import com.hedera.pbj.runtime.ProtoWriterTools;
 import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.virtualmap.MerklePathUtils;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.Random;
 import org.hiero.base.crypto.Cryptography;
 import org.hiero.base.crypto.Hash;
@@ -88,8 +93,8 @@ class PullVirtualTreeRequestTest {
         final PullVirtualTreeRequest request = new PullVirtualTreeRequest(
                 1, randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE), PREFIX_LENGTH);
 
-        // path: 1-byte varint; then the prefix bytes
-        assertEquals(1 + PREFIX_LENGTH, request.getSizeInBytes());
+        // path: tag + 1-byte varint; hash prefix: tag + length + prefix bytes
+        assertEquals(1 + 1 + 1 + 1 + PREFIX_LENGTH, request.getSizeInBytes());
     }
 
     @Test
@@ -142,7 +147,10 @@ class PullVirtualTreeRequestTest {
     @Test
     @DisplayName("Parsing rejects a request without a hash prefix")
     void missingPrefix() {
-        final BufferedData in = requestBytes(Bytes.EMPTY);
+        final byte[] bytes = new byte[16];
+        final BufferedData out = BufferedData.wrap(bytes);
+        ProtoWriterTools.writeLong(out, PullVirtualTreeRequest.FIELD_PULLREQUEST_PATH, 3);
+        final BufferedData in = BufferedData.wrap(bytes, 0, (int) out.position());
 
         assertThrows(IllegalArgumentException.class, () -> PullVirtualTreeRequest.parseFrom(in));
     }
@@ -187,11 +195,15 @@ class PullVirtualTreeRequestTest {
      * Writes a request with path 3 and the given hash prefix.
      */
     private static BufferedData requestBytes(final Bytes prefix) {
-        final BufferedData out = BufferedData.allocate(1 + Math.toIntExact(prefix.length()));
-        out.writeVarLong(3, false);
-        out.writeBytes(prefix);
-        out.flip();
-        return out;
+        final byte[] bytes = new byte[64];
+        final BufferedData out = BufferedData.wrap(bytes);
+        ProtoWriterTools.writeLong(out, PullVirtualTreeRequest.FIELD_PULLREQUEST_PATH, 3);
+        try {
+            ProtoWriterTools.writeBytes(out, PullVirtualTreeRequest.FIELD_PULLREQUEST_HASH_PREFIX, prefix, false);
+        } catch (final IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return BufferedData.wrap(bytes, 0, (int) out.position());
     }
 
     @Test
@@ -206,8 +218,8 @@ class PullVirtualTreeRequestTest {
 
         assertEquals(42, deserialized.path());
         assertArrayEquals(hash.copyToByteArray(), deserialized.hashBytes().toByteArray());
-        // path: 1-byte varint; then the hash bytes
-        assertEquals(1 + FULL_HASH_LENGTH, original.getSizeInBytes());
+        // path: tag + 1-byte varint; hash: tag + length + hash bytes
+        assertEquals(1 + 1 + 1 + 1 + FULL_HASH_LENGTH, original.getSizeInBytes());
 
         // A prefix length beyond the hash length sends the full hash
         assertEquals(original, new PullVirtualTreeRequest(42, hash, FULL_HASH_LENGTH + 10));
@@ -271,8 +283,8 @@ class PullVirtualTreeRequestTest {
         final BufferedData out = BufferedData.wrap(bytes);
         original.writeTo(out);
         assertEquals(bytes.length, out.position());
-        // path: varint; then the prefix bytes
-        assertEquals(pathSize + PREFIX_LENGTH, bytes.length);
+        // path: tag + varint; hash prefix: tag + length + prefix bytes
+        assertEquals(1 + pathSize + 1 + 1 + PREFIX_LENGTH, bytes.length);
 
         final PullVirtualTreeRequest deserialized = PullVirtualTreeRequest.parseFrom(BufferedData.wrap(bytes));
         assertEquals(path, deserialized.path());
@@ -280,34 +292,30 @@ class PullVirtualTreeRequestTest {
     }
 
     @Test
-    @DisplayName("The root path takes one byte")
-    void rootPathTakesOneByte() {
+    @DisplayName("The root path isn't written")
+    void rootPathNotWritten() {
         final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
         final PullVirtualTreeRequest original =
                 new PullVirtualTreeRequest(MerklePathUtils.ROOT_PATH, hash, PREFIX_LENGTH);
 
         final byte[] bytes = new byte[original.getSizeInBytes()];
         original.writeTo(BufferedData.wrap(bytes));
-        assertEquals(1 + PREFIX_LENGTH, bytes.length);
+        assertEquals(1 + 1 + PREFIX_LENGTH, bytes.length);
         assertEquals(
                 MerklePathUtils.ROOT_PATH,
                 PullVirtualTreeRequest.parseFrom(BufferedData.wrap(bytes)).path());
     }
 
     @Test
-    @DisplayName("A request is the path as a varint, then the hash prefix")
-    void layout() {
-        final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
-        final PullVirtualTreeRequest request = new PullVirtualTreeRequest(300, hash, PREFIX_LENGTH);
-
-        final byte[] bytes = new byte[request.getSizeInBytes()];
-        request.writeTo(BufferedData.wrap(bytes));
-
-        final byte[] expected = new byte[2 + PREFIX_LENGTH];
-        // 300 = 0b10_0101100: the low 7 bits with the continuation bit, then the rest
-        expected[0] = (byte) 0xAC;
-        expected[1] = 0x02;
-        hash.getBytes().getBytes(0, expected, 2, PREFIX_LENGTH);
-        assertArrayEquals(expected, bytes);
+    @DisplayName("A fixed64 path is rejected")
+    void fixed64PathRejected() {
+        final BufferedData in = BufferedData.allocate(1 + Long.BYTES);
+        in.writeVarInt(
+                (PullVirtualTreeRequest.FIELD_PULLREQUEST_PATH.number() << ProtoParserTools.TAG_FIELD_OFFSET)
+                        | ProtoConstants.WIRE_TYPE_FIXED_64_BIT.ordinal(),
+                false);
+        in.writeLong(42);
+        in.flip();
+        assertThrows(IllegalArgumentException.class, () -> PullVirtualTreeRequest.parseFrom(in));
     }
 }

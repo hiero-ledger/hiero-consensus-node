@@ -1,55 +1,69 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.swirlds.virtualmap.internal.reconnect;
 
-import com.hedera.pbj.runtime.ProtoWriterTools;
+import static com.hedera.pbj.runtime.ProtoParserTools.readBool;
+import static com.hedera.pbj.runtime.ProtoParserTools.readBytes;
+import static com.hedera.pbj.runtime.ProtoParserTools.readInt64;
+import static com.hedera.pbj.runtime.ProtoParserTools.readUint64;
+import static com.hedera.pbj.runtime.ProtoWriterTools.sizeOfDelimited;
+import static com.hedera.pbj.runtime.ProtoWriterTools.sizeOfLong;
+import static com.hedera.pbj.runtime.ProtoWriterTools.sizeOfTag;
+import static com.hedera.pbj.runtime.ProtoWriterTools.writeBoolean;
+import static com.hedera.pbj.runtime.ProtoWriterTools.writeBytes;
+import static com.hedera.pbj.runtime.ProtoWriterTools.writeLong;
+
+import com.hedera.pbj.runtime.FieldDefinition;
+import com.hedera.pbj.runtime.FieldType;
+import com.hedera.pbj.runtime.ProtoConstants;
+import com.hedera.pbj.runtime.ProtoParserTools;
+import com.hedera.pbj.runtime.io.ReadableSequentialData;
 import com.hedera.pbj.runtime.io.WritableSequentialData;
-import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.virtualmap.MerklePathUtils;
 import com.swirlds.virtualmap.datasource.VirtualLeafBytes;
-import com.swirlds.virtualmap.sync.streams.AsyncOutputStream;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 
 /**
  * Used during the synchronization protocol to send data needed to reconstruct a single virtual node.
  *
  * <p>The teacher sends one response for every {@link PullVirtualTreeRequest} received from the
- * learner. Every response includes a path followed by the response kind, which tells if the node is clean
- * (node hash on the teacher starts with the hash prefix sent by the learner), or not, and what follows. If the path is the root
- * path, the response also includes first and last leaf paths. If the path corresponds to a dirty leaf
- * node, a {@link VirtualLeafBytes} for the node is included.
+ * learner. Every response includes a path followed by a boolean flag that indicates if the node
+ * is clean (node hash on the teacher starts with the hash prefix sent by the learner), or not. If the path
+ * is the root path, the response also includes first and last leaf paths, which are -1 for an empty tree, so
+ * they are signed. If the path corresponds to a dirty leaf node, a {@link VirtualLeafBytes} for the node is
+ * included.
  *
- * <p>Layout:
+ * <p>Protobuf schema:
  *
  * <pre>
- * varint path           unsigned
- * byte   kind           KIND_DIRTY_INTERNAL, KIND_CLEAN, KIND_DIRTY_LEAF or KIND_DIRTY_LEAF_WITHOUT_VALUE
- * long   firstLeafPath  only for the root path. 8 bytes, since it's -1 for an empty tree
- * long   lastLeafPath   only for the root path. 8 bytes, since it's -1 for an empty tree
- * varint keyLength      only for dirty leaves, unsigned
- * bytes  key            only for dirty leaves, keyLength bytes
- * bytes  value          only for KIND_DIRTY_LEAF, the rest of the message
+ * message PullVirtualTreeResponse {
+ *     uint64 path = 1;
+ *     bool isClean = 2;
+ *     optional int64 firstLeafPath = 3;
+ *     optional int64 lastLeafPath = 4;
+ *     optional bytes keyBytes = 5;
+ *     optional bytes valueBytes = 6;
+ * }
  * </pre>
  *
- * <p>This isn't a protobuf message, there are no field tags. Both nodes in a reconnect run the same version,
- * so the layout doesn't need to evolve, and every message is framed with its length (see
- * {@link AsyncOutputStream}), so the value length is known without a field of its own.
  */
 public record PullVirtualTreeResponse(
         long path, boolean isClean, long firstLeafPath, long lastLeafPath, VirtualLeafBytes<?> leafData) {
 
-    /** The node is a dirty internal node, including the root. No leaf data follows. */
-    static final int KIND_DIRTY_INTERNAL = 0;
-
-    /** The node is clean. No leaf data follows. */
-    static final int KIND_CLEAN = 1;
-
-    /** The node is a dirty leaf. Its key follows, then its value, which is the rest of the message. */
-    static final int KIND_DIRTY_LEAF = 2;
-
-    /** The node is a dirty leaf without a value. Only its key follows. */
-    static final int KIND_DIRTY_LEAF_WITHOUT_VALUE = 3;
+    static final FieldDefinition FIELD_PULLRESPONSE_PATH = new FieldDefinition("path", FieldType.UINT64, false, 1);
+    static final FieldDefinition FIELD_PULLRESPONSE_IS_CLEAN =
+            new FieldDefinition("isClean", FieldType.BOOL, false, false, false, 2);
+    static final FieldDefinition FIELD_PULLRESPONSE_FIRST_LEAF_PATH =
+            new FieldDefinition("firstLeafPath", FieldType.INT64, false, false, false, 3);
+    static final FieldDefinition FIELD_PULLRESPONSE_LAST_LEAF_PATH =
+            new FieldDefinition("lastLeafPath", FieldType.INT64, false, false, false, 4);
+    static final FieldDefinition FIELD_PULLRESPONSE_KEY_BYTES =
+            new FieldDefinition("keyBytes", FieldType.BYTES, false, 5);
+    static final FieldDefinition FIELD_PULLRESPONSE_VALUE_BYTES =
+            new FieldDefinition("valueBytes", FieldType.BYTES, false, 6);
 
     /**
      * Constructs a response with all fields.
@@ -72,7 +86,6 @@ public record PullVirtualTreeResponse(
         this.lastLeafPath = lastLeafPath;
         this.leafData = leafData;
         assert (leafData == null) || (leafData.path() == path) : "leafData.path() != path";
-        assert !isClean || (leafData == null) : "a clean node has no leaf data";
     }
 
     /**
@@ -81,16 +94,21 @@ public record PullVirtualTreeResponse(
      * @return the number of bytes this message will occupy when serialized
      */
     public int getSizeInBytes() {
-        int size = ProtoWriterTools.sizeOfVarInt64(path) + 1;
-        if (path == MerklePathUtils.ROOT_PATH) {
-            size += 2 * Long.BYTES;
+        int size = sizeOfLong(FIELD_PULLRESPONSE_PATH, path);
+        if (isClean) { // false is default, only count when true
+            size += sizeOfTag(FIELD_PULLRESPONSE_IS_CLEAN) + 1;
         }
+        if (path == MerklePathUtils.ROOT_PATH) {
+            size += sizeOfLong(FIELD_PULLRESPONSE_FIRST_LEAF_PATH, firstLeafPath);
+            size += sizeOfLong(FIELD_PULLRESPONSE_LAST_LEAF_PATH, lastLeafPath);
+        }
+        // Leaf data - only for dirty leaves
         if (leafData != null) {
-            final long keyLength = leafData.keyBytes().length();
-            size += ProtoWriterTools.sizeOfVarInt64(keyLength) + Math.toIntExact(keyLength);
+            final Bytes keyBytes = leafData.keyBytes();
+            size += sizeOfDelimited(FIELD_PULLRESPONSE_KEY_BYTES, Math.toIntExact(keyBytes.length()));
             final Bytes valueBytes = leafData.valueBytes();
             if (valueBytes != null) {
-                size += Math.toIntExact(valueBytes.length());
+                size += sizeOfDelimited(FIELD_PULLRESPONSE_VALUE_BYTES, Math.toIntExact(valueBytes.length()));
             }
         }
         return size;
@@ -102,66 +120,92 @@ public record PullVirtualTreeResponse(
      * @param out the sequential data to write to
      */
     public void writeTo(@NonNull final WritableSequentialData out) {
-        final Bytes valueBytes = (leafData != null) ? leafData.valueBytes() : null;
-        final int kind;
-        if (isClean) {
-            kind = KIND_CLEAN;
-        } else if (leafData == null) {
-            kind = KIND_DIRTY_INTERNAL;
-        } else {
-            kind = (valueBytes != null) ? KIND_DIRTY_LEAF : KIND_DIRTY_LEAF_WITHOUT_VALUE;
-        }
-        out.writeVarLong(path, false);
-        out.writeByte((byte) kind);
+        writeLong(out, FIELD_PULLRESPONSE_PATH, path);
+        writeBoolean(out, FIELD_PULLRESPONSE_IS_CLEAN, isClean);
+        // First/last leaf paths - only for root
         if (path == MerklePathUtils.ROOT_PATH) {
-            out.writeLong(firstLeafPath);
-            out.writeLong(lastLeafPath);
+            writeLong(out, FIELD_PULLRESPONSE_FIRST_LEAF_PATH, firstLeafPath);
+            writeLong(out, FIELD_PULLRESPONSE_LAST_LEAF_PATH, lastLeafPath);
         }
+        // Leaf data - only for dirty leaves
         if (leafData != null) {
-            final Bytes keyBytes = leafData.keyBytes();
-            out.writeVarLong(keyBytes.length(), false);
-            out.writeBytes(keyBytes);
-            if (valueBytes != null) {
-                out.writeBytes(valueBytes);
+            try {
+                final Bytes keyBytes = leafData.keyBytes();
+                writeBytes(out, FIELD_PULLRESPONSE_KEY_BYTES, keyBytes, false);
+                final Bytes valueBytes = leafData.valueBytes();
+                writeBytes(out, FIELD_PULLRESPONSE_VALUE_BYTES, valueBytes, false);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
             }
         }
     }
 
     /**
-     * Reads a response from the given buffer. The value is the rest of the response, so the buffer must hold exactly
-     * one response, up to its limit. A buffer is used rather than any sequential data, since a stream may not know
-     * where the message ends.
+     * Reads a response from the given sequential data.
      *
-     * @param in the buffer to read from, which holds exactly one response
+     * @param in sequential data to read from
      * @return the parsed response
-     * @throws IllegalArgumentException if the data isn't a valid response
      */
     @NonNull
-    public static PullVirtualTreeResponse parseFrom(@NonNull final BufferedData in) {
-        final long path = in.readVarLong(false);
-        final int kind = in.readUnsignedByte();
-        if (kind > KIND_DIRTY_LEAF_WITHOUT_VALUE) {
-            throw new IllegalArgumentException("Wrong response kind: " + kind + ", path=" + path);
-        }
+    public static PullVirtualTreeResponse parseFrom(@NonNull final ReadableSequentialData in) {
+        long path = 0;
+        boolean isClean = false;
         long firstLeafPath = 0;
         long lastLeafPath = 0;
-        if (path == MerklePathUtils.ROOT_PATH) {
-            firstLeafPath = in.readLong();
-            lastLeafPath = in.readLong();
-        }
-        VirtualLeafBytes<?> leafData = null;
-        if ((kind == KIND_DIRTY_LEAF) || (kind == KIND_DIRTY_LEAF_WITHOUT_VALUE)) {
-            final long keyLength = in.readVarLong(false);
-            if ((keyLength < 0) || (keyLength > in.remaining())) {
-                throw new IllegalArgumentException("Wrong key length: " + keyLength + ", path=" + path);
+        Bytes keyBytes = null;
+        Bytes valueBytes = null;
+
+        while (in.hasRemaining()) {
+            final int field = in.readVarInt(false);
+            final int tag = field >> ProtoParserTools.TAG_FIELD_OFFSET;
+            final int wireType = field & ProtoConstants.TAG_WIRE_TYPE_MASK;
+
+            if (tag == FIELD_PULLRESPONSE_PATH.number()) {
+                if (wireType != ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal()) {
+                    throw new IllegalArgumentException("Wrong wire type for path field: " + field);
+                }
+                path = readUint64(in);
+            } else if (tag == FIELD_PULLRESPONSE_IS_CLEAN.number()) {
+                if (wireType != ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal()) {
+                    throw new IllegalArgumentException("Wrong wire type for isClean field: " + field);
+                }
+                try {
+                    isClean = readBool(in);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            } else if (tag == FIELD_PULLRESPONSE_FIRST_LEAF_PATH.number()) {
+                if (wireType != ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal()) {
+                    throw new IllegalArgumentException("Wrong wire type for firstLeafPath field: " + field);
+                }
+                firstLeafPath = readInt64(in);
+            } else if (tag == FIELD_PULLRESPONSE_LAST_LEAF_PATH.number()) {
+                if (wireType != ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal()) {
+                    throw new IllegalArgumentException("Wrong wire type for lastLeafPath field: " + field);
+                }
+                lastLeafPath = readInt64(in);
+            } else if (tag == FIELD_PULLRESPONSE_KEY_BYTES.number()) {
+                if (wireType != ProtoConstants.WIRE_TYPE_DELIMITED.ordinal()) {
+                    throw new IllegalArgumentException("Wrong wire type for keyBytes field: " + field);
+                }
+                keyBytes = readBytes(in);
+            } else if (tag == FIELD_PULLRESPONSE_VALUE_BYTES.number()) {
+                if (wireType != ProtoConstants.WIRE_TYPE_DELIMITED.ordinal()) {
+                    throw new IllegalArgumentException("Wrong wire type for valueBytes field: " + field);
+                }
+                valueBytes = readBytes(in);
+            } else {
+                throw new IllegalArgumentException("Unknown field: " + field);
             }
-            final Bytes keyBytes = in.readBytes((int) keyLength);
-            final Bytes valueBytes = (kind == KIND_DIRTY_LEAF) ? in.readBytes(Math.toIntExact(in.remaining())) : null;
+        }
+
+        final VirtualLeafBytes<?> leafData;
+        if (keyBytes != null) {
             leafData = new VirtualLeafBytes<>(path, keyBytes, valueBytes);
+        } else {
+            leafData = null;
         }
-        if (in.hasRemaining()) {
-            throw new IllegalArgumentException("Unexpected " + in.remaining() + " bytes at the end, path=" + path);
-        }
-        return new PullVirtualTreeResponse(path, kind == KIND_CLEAN, firstLeafPath, lastLeafPath, leafData);
+
+        return new PullVirtualTreeResponse(path, isClean, firstLeafPath, lastLeafPath, leafData);
     }
 }
