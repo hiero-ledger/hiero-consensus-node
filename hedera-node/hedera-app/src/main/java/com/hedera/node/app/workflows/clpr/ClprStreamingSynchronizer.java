@@ -159,9 +159,9 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
                         .run(localEndpointManifestVersion, peerObservedManifestVersion);
             }
             if (completed) {
-                peerSelector.recordSuccess(peerId);
+                peerSelector.recordSuccess(channel.channelId(), peerId);
             } else {
-                peerSelector.recordFailure(peerId);
+                peerSelector.recordFailure(channel.channelId(), peerId);
             }
         } catch (final RejectedExecutionException e) {
             // Local capacity says nothing about the peer's health. Let the next scheduled tick retry.
@@ -181,7 +181,7 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
             // ClprSyncException: stream failure. ClientException: destination validation or channel setup failed. Both
             // are
             // peer-level failures for the breaker.
-            peerSelector.recordFailure(peerId);
+            peerSelector.recordFailure(channel.channelId(), peerId);
             // The status is in the message (not only in the stack trace) so failures can be told apart per line
             logger.error("Streaming sync failed for channel {} via peer {} with status {}", channelId, peerId, code, e);
         }

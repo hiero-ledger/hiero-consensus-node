@@ -583,8 +583,8 @@ class ClprStreamingSynchronizerTest {
             given(clientCache.clientFor(any(), anyInt(), anyBoolean(), any()))
                     .willThrow(new RejectedExecutionException("DNS resolver busy"));
             synchronize(channel(6L, 0L, 0L));
-            verify(peerSelector, never()).recordFailure(any());
-            verify(peerSelector, never()).recordSuccess(any());
+            verify(peerSelector, never()).recordFailure(any(), any());
+            verify(peerSelector, never()).recordSuccess(any(), any());
             verifyNoInteractions(client);
         }
 
@@ -660,18 +660,18 @@ class ClprStreamingSynchronizerTest {
     }
 
     private void thenSuccessIsRecorded() {
-        verify(peerSelector).recordSuccess(PEER_ID);
-        verify(peerSelector, never()).recordFailure(any());
+        verify(peerSelector).recordSuccess(CHANNEL_ID, PEER_ID);
+        verify(peerSelector, never()).recordFailure(any(), any());
     }
 
     private void thenFailureIsRecorded() {
-        verify(peerSelector).recordFailure(PEER_ID);
-        verify(peerSelector, never()).recordSuccess(any());
+        verify(peerSelector).recordFailure(CHANNEL_ID, PEER_ID);
+        verify(peerSelector, never()).recordSuccess(any(), any());
     }
 
     private void thenNoOutcomeIsRecorded() {
-        verify(peerSelector, never()).recordSuccess(any());
-        verify(peerSelector, never()).recordFailure(any());
+        verify(peerSelector, never()).recordSuccess(any(), any());
+        verify(peerSelector, never()).recordFailure(any(), any());
     }
 
     /**
