@@ -563,22 +563,21 @@ public final class VirtualNodeCache {
         // nothing, and keyToDirtyLeafIndex.compute() can be replaced with mutate() over the
         // latest key to leaf mutation
         final Mutation<Long, Bytes> pathMutation = pathToDirtyKeyIndex.get(path);
+        final Mutation<Bytes, VirtualLeafBytes> keyMutation = keyToDirtyLeafIndex.get(key);
         if ((pathMutation != null) && (pathMutation.version == version) && (pathMutation.value == key)) {
-            final Mutation<Bytes, VirtualLeafBytes> keyMutation = keyToDirtyLeafIndex.get(key);
             // There is a path to key mutation in the current cache version. There must be the
             // corresponding key to leaf mutation in the current version, too
             assert keyMutation != null;
             assert keyMutation.version == version;
             mutate(leaf, keyMutation);
-            return;
+            // No need to put the updated mutation to keyToDirtyLeafIndex, it's already
+            // the latest mutation in the index
+        } else {
+            // Update the path index to point to this node at this path
+            updateKeyAtPath(key, path);
+            // Create or update the leaf mutation for the key
+            keyToDirtyLeafIndex.put(key, mutate(leaf, keyMutation));
         }
-
-        // Update the path index to point to this node at this path
-        updateKeyAtPath(key, path);
-
-        // Get the first data element (mutation) in the list based on the key,
-        // and then create or update the associated mutation.
-        keyToDirtyLeafIndex.compute(key, (k, mutations) -> mutate(leaf, mutations));
     }
 
     /**
