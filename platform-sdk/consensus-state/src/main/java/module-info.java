@@ -25,9 +25,9 @@ module org.hiero.consensus.state {
     requires transitive com.swirlds.virtualmap;
     requires transitive org.hiero.base.crypto;
     requires transitive org.hiero.base.utility;
+    requires transitive org.hiero.consensus.adapter;
     requires transitive org.hiero.consensus.main.model;
     requires transitive org.hiero.consensus.metrics;
-    requires transitive org.hiero.consensus.model;
     requires transitive org.hiero.consensus.wiring.framework;
     requires com.swirlds.logging;
     requires org.hiero.base.concurrent;

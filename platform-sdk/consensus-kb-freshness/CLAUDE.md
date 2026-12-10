@@ -68,7 +68,8 @@ with `java -jar`.
   anchored-source commit, or the checkout's `HEAD` commit for an unanchored doc — never wall-clock; see
   `README.md` — and is idempotent.
 - `engine/` + `cli/` — orchestration and the picocli entry point.
-- `.claude/skills/kb-freshness/` — the skill that runs the engine and performs the semantic pass.
+- `/.claude/skills/hcn-consensus-kb-freshness/` (repository root) — the skill that runs the engine and
+  performs the semantic pass.
 - `baseline/kb-freshness-baseline.tsv` — the committed, human-owned baseline.
 
 ## Design invariants (do not regress)
@@ -135,8 +136,8 @@ with `java -jar`.
   fallback — their href must resolve as written.
 - **`historical:` frontmatter marks expected-gone sources** (deliberately deleted code cited as
   history, e.g. in an ADR describing the removal): gone → quiet log; still existing → assert.
-- **The skill is module-local**: it lives in this module's `.claude/skills/` and is discovered only
-  when Claude Code starts within `platform-sdk/consensus-kb-freshness/` (or a subdirectory).
+- **The skill lives at the repository root** (`/.claude/skills/hcn-consensus-kb-freshness/`), so
+  Claude Code discovers it from anywhere in the repository.
 
 ## Documentation proportionality (do not regress)
 

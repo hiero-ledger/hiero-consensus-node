@@ -7,7 +7,7 @@ import static org.mockito.Mockito.mock;
 import com.swirlds.state.merkle.VirtualMapState;
 import java.util.OptionalLong;
 import java.util.stream.Stream;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.platformstate.PlatformStateUtils;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -58,7 +58,11 @@ class EventCutoverCalculatorTest {
                 // genesis with the cutover enabled hashes every event with SHA-256, and the value is recorded by the
                 // transaction handler with the first round because a genesis state has no platform state yet
                 Arguments.of(
-                        Start.GENESIS, true, NO_CUTOVER_IN_STATE, OptionalLong.empty(), ConsensusConstants.ROUND_FIRST),
+                        Start.GENESIS,
+                        true,
+                        NO_CUTOVER_IN_STATE,
+                        OptionalLong.empty(),
+                        ConsensusLayerConstants.ROUND_FIRST),
                 Arguments.of(Start.GENESIS, false, NO_CUTOVER_IN_STATE, OptionalLong.empty(), Long.MAX_VALUE),
                 // the cutover upgrade records the first round after the freeze round
                 Arguments.of(

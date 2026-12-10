@@ -1,8 +1,8 @@
 /**
  * # Transaction Output
- * Messages that describe the output of a transaction; data reported
- * in the block stream that is not in the transaction body and is
- * not reported in state changes.
+ * Messages that report execution results that a block stream consumer
+ * cannot reliably attribute to an individual transaction using only the
+ * transaction body and state changes.
  *
  * ### Keywords
  * The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
@@ -24,16 +24,17 @@ import "block/stream/output/schedule_service.proto";
 import "block/stream/output/util_service.proto";
 import "block/stream/output/crypto_service.proto";
 import "block/stream/output/smart_contract_service.proto";
+import "block/stream/output/token_service.proto";
 
 /**
  * Output from a transaction.
  *
  * The values in transaction outputs SHALL be data that is neither present
- * in the original transaction nor present in state changes.
+ * in the original transaction nor reliably attributable to it from state changes.
  *
  * > Note
  * >> Only a few transactions produce output that is not in the transaction
- * >> and also not reflected in state changes. All other transaction types
+ * >> and cannot be identified from state changes alone. All other transaction types
  * >> are _currently_ not included here. We have, however, allocated names
  * >> for those transaction types to preserve consistency if we
  * >> add them later.
@@ -81,7 +82,6 @@ import "block/stream/output/smart_contract_service.proto";
  *    UpdateTokenFeeScheduleOutput update_token_fee_schedule;
  *    PauseTokenOutput pause_token;
  *    UnpauseTokenOutput unpause_token;
- *    TokenAirdropOutput token_airdrop;
  *
  * import "stream/consensus_service.proto";
  *    DeleteTopicOutput delete_topic;
@@ -134,5 +134,12 @@ message TransactionOutput {
          * CryptoService Account.
          */
         CreateAccountOutput account_create = 7;
+
+        /**
+         * Pending airdrops from a successful tokenAirdrop transaction.
+         * This output SHALL be present even when all transfers settle immediately.
+         * It SHALL be absent if the transaction fails or its effects are rolled back.
+         */
+        TokenAirdropOutput token_airdrop = 8;
     }
 }

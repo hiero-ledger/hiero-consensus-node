@@ -256,8 +256,8 @@ import net.i2p.crypto.eddsa.EdDSAPrivateKey;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.crypto.ECDSASecp256k1;
 import org.hiero.base.utility.CommonUtils;
+import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.model.status.PlatformStatus;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DynamicTest;
 

@@ -184,4 +184,12 @@ public class DefaultHashgraphModule implements HashgraphModule {
     public void flush() {
         requireNonNull(consensusEngineWiring, "Not initialized").flush();
     }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public void destroy() {
+        // Nothing to destroy
+    }
 }
