@@ -128,7 +128,7 @@ class StateFileManagerTests {
         assertEventuallyEquals(
                 -1, originalState::getReservationCount, Duration.ofSeconds(1), "invalid reservation count");
 
-        final Path hashInfoFile = stateDirectory.resolve(SignedStateFileConstants.HASH_INFO_FILE_NAME);
+        final Path hashInfoFile = stateDirectory.resolve(SignedStateFileUtils.HASH_INFO_FILE_NAME);
         final Path settingsUsedFile = stateDirectory.resolve("settingsUsed.txt");
 
         assertTrue(exists(hashInfoFile), "no hash info file found");
@@ -351,7 +351,11 @@ class StateFileManagerTests {
                 assertNotNull(stateSavingResult, "state should have been saved");
                 assertEquals(
                         oldestMetadata.minimumBirthRoundNonAncient(),
-                        stateSavingResult.oldestMinimumBirthRoundOnDisk());
+                        stateSavingResult
+                                .oldestRestartableConsensusSnapshot()
+                                .minimumJudgeInfoList()
+                                .getFirst()
+                                .minimumJudgeBirthRound());
 
                 assertTrue(
                         currentStatesOnDisk.size() <= statesOnDisk,
