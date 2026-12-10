@@ -560,11 +560,11 @@ public final class VirtualNodeCache {
 
         // Fast path: check if the leaf has been already updated in the current cache version
         // (a hot key written again) at the same path. If so, updateKeyAtPath() below would do
-        // nothing, and keyToDirtyLeafIndex.compute() can be replaced with mutate() over the
-        // latest key to leaf mutation
+        // nothing, and expensive keyToDirtyLeafIndex.compute() can be replaced with cheaper
+        // mutate() over the latest key to leaf mutation
         final Mutation<Long, Bytes> pathMutation = pathToDirtyKeyIndex.get(path);
-        final Mutation<Bytes, VirtualLeafBytes> keyMutation = keyToDirtyLeafIndex.get(key);
         if ((pathMutation != null) && (pathMutation.version == version) && (pathMutation.value == key)) {
+            final Mutation<Bytes, VirtualLeafBytes> keyMutation = keyToDirtyLeafIndex.get(key);
             // There is a path to key mutation in the current cache version. There must be the
             // corresponding key to leaf mutation in the current version, too
             assert keyMutation != null;
@@ -576,7 +576,7 @@ public final class VirtualNodeCache {
             // Update the path index to point to this node at this path
             updateKeyAtPath(key, path);
             // Create or update the leaf mutation for the key
-            keyToDirtyLeafIndex.put(key, mutate(leaf, keyMutation));
+            keyToDirtyLeafIndex.compute(key, (_, keyMutation) -> mutate(leaf, keyMutation));
         }
     }
 
