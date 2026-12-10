@@ -18,6 +18,8 @@ import org.hiero.consensus.event.stream.ConsensusEventStream;
 import org.hiero.consensus.gossip.GossipModule;
 import org.hiero.consensus.hashgraph.HashgraphModule;
 import org.hiero.consensus.main.ConsensusLayer.StatusUpdate;
+import org.hiero.consensus.main.model.Event;
+import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.main.model.RunningEventHashOverride;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
@@ -137,8 +139,9 @@ public class AdapterWiring {
 
         // pre-handle gets pre-consensus events from the consensus engine
         // the consensus engine ensures that all pre-consensus events either reach consensus of become stale
-        preconsensusEventOutputWire.solderTo(
-                buildingBlocks.transactionHandlingModule().preHandleEventInputWire());
+        preconsensusEventOutputWire
+                .buildTransformer("castPlatformEvent", "platformEvent", pe -> (Event) pe)
+                .solderTo(buildingBlocks.transactionHandlingModule().preHandleEventInputWire());
 
         final OutputWire<ConsensusRound> consensusRoundOutputWire = hashgraph.consensusRoundOutputWire();
 
@@ -148,8 +151,9 @@ public class AdapterWiring {
         consensusRoundOutputWire.solderTo(buildingBlocks.eventCreatorModule().consensusRoundInputWire(), INJECT);
         consensusRoundOutputWire.solderTo(buildingBlocks.stateModule().roundInputWire(), INJECT);
 
-        consensusRoundOutputWire.solderTo(
-                buildingBlocks.transactionHandlingModule().handleConsensusRoundInputWire());
+        consensusRoundOutputWire
+                .buildTransformer("castConsensusRound", "consensusRound", cr -> (Round) cr).solderTo(
+                        buildingBlocks.transactionHandlingModule().handleRoundInputWire());
 
         consensusRoundOutputWire
                 .buildTransformer("RoundsToCesEvents", "consensus rounds", ConsensusRound::getStreamedEvents)

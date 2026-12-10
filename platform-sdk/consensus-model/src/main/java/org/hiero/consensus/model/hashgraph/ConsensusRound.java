@@ -59,6 +59,7 @@ public class ConsensusRound implements Round {
      * True if this round reached consensus during the replaying of the preconsensus event stream.
      */
     private final boolean pcesRound;
+
     /** the local time (not consensus time) at which this round reached consensus */
     private final Instant reachedConsTimestamp;
 
@@ -101,7 +102,8 @@ public class ConsensusRound implements Round {
      *
      * @return the number of application transactions
      */
-    public int getNumAppTransactions() {
+    @Override
+    public int getNumTransactions() {
         return numAppTransactions;
     }
 

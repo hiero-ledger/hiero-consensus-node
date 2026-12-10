@@ -15,10 +15,10 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Queue;
 import java.util.function.Consumer;
 import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.main.model.Event;
 import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.main.model.RunningEventHashOverride;
-import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.state.nexus.SignedStateNexus;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.StateWithHashComplexity;
@@ -51,8 +51,8 @@ public class TransactionHandlingModule {
     private final OutputWire<ReservedSignedState> stateOutputWire;
     private final OutputWire<StateWithHashComplexity> stateWithHashComplexityOutputWire;
 
-    private final InputWire<PlatformEvent> preHandleEventInputWire;
-    private final InputWire<ConsensusRound> handleConsensusRoundInputWire;
+    private final InputWire<Event> preHandleEventInputWire;
+    private final InputWire<Round> handleRoundInputWire;
     private final InputWire<RunningEventHashOverride> hashOverrideInputWire;
     private final InputWire<ReservedSignedState> latestImmutableStateInputWire;
 
@@ -100,7 +100,7 @@ public class TransactionHandlingModule {
 
         // Set up input wires
         preHandleEventInputWire = prehanderWiring.getInputWire(TransactionPrehandler::prehandleApplicationTransactions);
-        handleConsensusRoundInputWire = handlerWiring.getInputWire(TransactionHandler::handleConsensusRound);
+        handleRoundInputWire = handlerWiring.getInputWire(TransactionHandler::handleConsensusRound);
         hashOverrideInputWire = handlerWiring.getInputWire(TransactionHandler::updateLegacyRunningEventHash);
         latestImmutableStateInputWire = latestImmutableStateNexusWiring.getInputWire(SignedStateNexus::setState);
 
@@ -148,7 +148,7 @@ public class TransactionHandlingModule {
      */
     @InputWireLabel("preconsensus event")
     @NonNull
-    public InputWire<PlatformEvent> preHandleEventInputWire() {
+    public InputWire<Event> preHandleEventInputWire() {
         return preHandleEventInputWire;
     }
 
@@ -159,8 +159,8 @@ public class TransactionHandlingModule {
      */
     @InputWireLabel("consensus round")
     @NonNull
-    public InputWire<ConsensusRound> handleConsensusRoundInputWire() {
-        return handleConsensusRoundInputWire;
+    public InputWire<Round> handleRoundInputWire() {
+        return handleRoundInputWire;
     }
 
     /**

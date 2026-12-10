@@ -14,7 +14,6 @@ import static org.hiero.consensus.transaction.handling.internal.TransactionHandl
 import static org.hiero.consensus.transaction.handling.internal.TransactionHandlerPhase.GETTING_STATE_TO_SIGN;
 import static org.hiero.consensus.transaction.handling.internal.TransactionHandlerPhase.HANDLING_CONSENSUS_ROUND;
 import static org.hiero.consensus.transaction.handling.internal.TransactionHandlerPhase.IDLE;
-import static org.hiero.consensus.transaction.handling.internal.TransactionHandlerPhase.SETTING_EVENT_CONSENSUS_DATA;
 import static org.hiero.consensus.transaction.handling.internal.TransactionHandlerPhase.UPDATING_PLATFORM_STATE;
 import static org.hiero.consensus.transaction.handling.internal.TransactionHandlerPhase.UPDATING_PLATFORM_STATE_RUNNING_HASH;
 import static org.hiero.consensus.transaction.handling.internal.TransactionHandlerPhase.WAITING_FOR_PREHANDLE;
@@ -44,14 +43,13 @@ import org.hiero.base.crypto.HashBuilder;
 import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.event.stream.config.EventConfig;
 import org.hiero.consensus.event.stream.config.EventStreamWiringConfig;
+import org.hiero.consensus.main.model.ConsensusEvent;
 import org.hiero.consensus.main.model.ConsensusLayerConfig;
 import org.hiero.consensus.main.model.ConsensusLayerConstants;
+import org.hiero.consensus.main.model.Event;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.main.model.RunningEventHashOverride;
-import org.hiero.consensus.model.event.CesEvent;
-import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.platformstate.PlatformStateModifier;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.SignedState;
@@ -208,7 +206,7 @@ public class DefaultTransactionHandler implements TransactionHandler {
      */
     @Override
     @Nullable
-    public TransactionHandlerResult handleConsensusRound(@NonNull final ConsensusRound consensusRound) {
+    public TransactionHandlerResult handleConsensusRound(@NonNull final Round consensusRound) {
         // consensus rounds with no events are ignored
         if (consensusRound.isEmpty()) {
             // Future work: the long term goal is for empty rounds to not be ignored here. For now, the way that the
@@ -244,11 +242,6 @@ public class DefaultTransactionHandler implements TransactionHandler {
         handlerMetrics.recordConsensusTime(consensusRound.getConsensusTimestamp());
 
         try {
-            handlerMetrics.setPhase(SETTING_EVENT_CONSENSUS_DATA);
-            for (final PlatformEvent event : consensusRound.getConsensusEvents()) {
-                event.setConsensusTimestampsOnTransactions(transactionOffsetNanos);
-            }
-
             handlerMetrics.setPhase(UPDATING_PLATFORM_STATE);
             // it is important to update the platform state before handling the consensus round, since the platform
             // state is passed into the application handle method, and should contain the data for the current round
@@ -256,7 +249,9 @@ public class DefaultTransactionHandler implements TransactionHandler {
 
             if (waitForPrehandle) {
                 handlerMetrics.setPhase(WAITING_FOR_PREHANDLE);
-                consensusRound.getConsensusEvents().forEach(PlatformEvent::awaitPrehandleCompletion);
+                for (final Event event : consensusRound.getConsensusEvents()) {
+                    event.awaitPrehandleCompletion();
+                }
             }
 
             handlerMetrics.setPhase(HANDLING_CONSENSUS_ROUND);
@@ -283,7 +278,7 @@ public class DefaultTransactionHandler implements TransactionHandler {
      * @param round the round to handle
      */
     private Queue<ScopedSystemTransaction<StateSignatureTransaction>> doHandleConsensusRound(
-            final ConsensusRound round) {
+            final Round round) {
         final State state = stateLifecycleManager.getMutableState();
         final Queue<ScopedSystemTransaction<StateSignatureTransaction>> scopedSystemTransactions =
                 new ConcurrentLinkedQueue<>();
@@ -296,12 +291,12 @@ public class DefaultTransactionHandler implements TransactionHandler {
             final double secondsElapsed = (System.nanoTime() - startTime) * NANOSECONDS_TO_SECONDS;
 
             // Avoid dividing by zero
-            if (round.getNumAppTransactions() == 0) {
+            if (round.getNumTransactions() == 0) {
                 transactionMetrics.consensusTransHandleTime(secondsElapsed);
             } else {
-                transactionMetrics.consensusTransHandleTime(secondsElapsed / round.getNumAppTransactions());
+                transactionMetrics.consensusTransHandleTime(secondsElapsed / round.getNumTransactions());
             }
-            transactionMetrics.consensusTransHandled(round.getNumAppTransactions());
+            transactionMetrics.consensusTransHandled(round.getNumTransactions());
             transactionMetrics.consensusToHandleTime(
                     round.getReachedConsTimestamp().until(timeOfHandle, ChronoUnit.NANOS) * NANOSECONDS_TO_SECONDS);
         } catch (final Throwable t) {
@@ -320,7 +315,7 @@ public class DefaultTransactionHandler implements TransactionHandler {
      *
      * @param round the consensus round
      */
-    private void updatePlatformState(@NonNull final ConsensusRound round) {
+    private void updatePlatformState(@NonNull final Round round) {
         final VirtualMapState state = stateLifecycleManager.getMutableState();
         // A genesis state has no platform state to modify until the first round is handled; reads of it return
         // UNINITIALIZED_PLATFORM_STATE. A network that starts with the event cutover enabled therefore records the
@@ -331,7 +326,7 @@ public class DefaultTransactionHandler implements TransactionHandler {
             v.setConsensusTimestamp(round.getConsensusTimestamp());
             v.setCreationSoftwareVersion(softwareVersion);
             v.setRoundsNonAncient(roundsNonAncient);
-            v.setSnapshot(round.getSnapshot());
+            v.setSnapshot(round.getConsensusSnapshot());
             if (recordGenesisEventCutover) {
                 // the same value the EventHashFactory is initialized with at genesis: every event is post cutover
                 v.setEventCutoverMinBirthRound(ConsensusLayerConstants.ROUND_FIRST);
@@ -345,24 +340,26 @@ public class DefaultTransactionHandler implements TransactionHandler {
      * @param round the consensus round
      * @throws InterruptedException if this thread is interrupted
      */
-    private void updateRunningEventHash(@NonNull final ConsensusRound round) throws InterruptedException {
+    private void updateRunningEventHash(@NonNull final Round round) throws InterruptedException {
         final State consensusState = stateLifecycleManager.getMutableState();
 
         if (writeLegacyRunningEventHash) {
-            final CesEvent last = round.getStreamedEvents().getLast();
             if (freezeRoundReceived) {
+                final ConsensusEvent last = round.getConsensusEvents().getLast();
                 logger.info(
-                        "Last event in the freezeRound {} has consensus time {} {}",
+                        "Last event in the freezeRound {} has consensus time {} (CR:{} H:{} BR:{})",
                         round.getRoundNum(),
-                        last.getPlatformEvent().getConsensusTimestamp(),
-                        last.getPlatformEvent().getDescriptor());
+                        last.getConsensusTimestamp(),
+                        last.getCreatorId().id(),
+                        last.getHash().toHex(6),
+                        last.getBirthRound());
             }
             // Update the running hash object. If there are no events, the running hash does not change.
             // Future work: this is a redundant check, since empty rounds are currently ignored entirely. The check is
             // here anyway, for when that changes in the future.
-            if (!round.isEmpty()) {
+            if (!round.isEmpty() && round.getLastEventRunningHash() != null) {
                 previousRoundLegacyRunningEventHash =
-                        last.getRunningHash().getFutureHash().getAndRethrow();
+                        round.getLastEventRunningHash().getFutureHash().getAndRethrow();
             }
 
             setLegacyRunningEventHashTo(consensusState, previousRoundLegacyRunningEventHash);
@@ -380,7 +377,7 @@ public class DefaultTransactionHandler implements TransactionHandler {
      */
     @NonNull
     private TransactionHandlerResult createSignedState(
-            @NonNull final ConsensusRound consensusRound,
+            @NonNull final Round consensusRound,
             @NonNull final Queue<ScopedSystemTransaction<StateSignatureTransaction>> systemTransactions)
             throws InterruptedException {
         if (freezeRoundReceived) {
@@ -422,7 +419,7 @@ public class DefaultTransactionHandler implements TransactionHandler {
             return result;
         } else {
             // Only include non-system transactions, because system transactions do not modify the state
-            accumulatedHashComplexity += consensusRound.getNumAppTransactions() - systemTransactions.size();
+            accumulatedHashComplexity += consensusRound.getNumTransactions() - systemTransactions.size();
             return new TransactionHandlerResult(null, systemTransactions);
         }
     }
