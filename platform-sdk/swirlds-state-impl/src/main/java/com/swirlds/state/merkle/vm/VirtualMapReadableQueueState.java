@@ -54,9 +54,12 @@ public class VirtualMapReadableQueueState<V> extends ReadableQueueStateBase<V> {
     protected Iterator<V> iterateOnDataSource() {
         final QueueState state = virtualMapQueueHelper.getState();
         if (state == null) {
-            // Empty iterator
+            // The state is unknown or not initialized (no elements ever added to the queue), but
+            // it isn't clear how to distinguish between these two cases? Safer to return an
+            // empty iterator
             return virtualMapQueueHelper.iterateOnDataSource(0, 0);
         } else {
+            // The iterator may be empty, if head == tail
             return virtualMapQueueHelper.iterateOnDataSource(state.head(), state.tail());
         }
     }

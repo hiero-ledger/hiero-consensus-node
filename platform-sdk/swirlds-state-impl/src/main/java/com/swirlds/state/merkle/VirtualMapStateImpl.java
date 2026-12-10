@@ -937,11 +937,12 @@ public class VirtualMapStateImpl implements VirtualMapState {
     /**
      * {@inheritDoc}
      */
+    @Nullable
     @Override
     public List<Bytes> getQueueAsList(final int stateID) {
         final QueueState state = getQueueState(stateID);
         if (state == null) {
-            return null;
+            return null; // queue not found
         }
         final List<Bytes> result = new ArrayList<>();
         for (long i = state.head(); i < state.tail(); i++) {
@@ -1038,7 +1039,9 @@ public class VirtualMapStateImpl implements VirtualMapState {
     public Bytes popQueue(final int stateId) {
         final Bytes qStateKey = queueStateKey(stateId);
         final QueueState qState = getQueueState(stateId);
-        if (qState == null) return null; // queue not found
+        if (qState == null) {
+            return null; // queue not found
+        }
 
         if (qState.head() == qState.tail()) { // queue is empty
             return null;
@@ -1067,7 +1070,7 @@ public class VirtualMapStateImpl implements VirtualMapState {
         final Bytes qStateKey = queueStateKey(stateId);
         QueueState qState = getQueueState(stateId);
         if (qState == null) {
-            return;
+            return; // queue not found
         }
         long tail = qState.tail();
         while (qState.head() < tail) {

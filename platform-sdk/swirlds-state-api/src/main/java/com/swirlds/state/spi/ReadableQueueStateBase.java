@@ -7,7 +7,7 @@ import java.util.Iterator;
 import java.util.Objects;
 
 /**
- * Base implementation of the {@link ReadableQueueState}. Caches the peeked element.
+ * Base implementation of the {@link ReadableQueueState}.
  *
  * @param <E> The type of the elements in this queue
  */
