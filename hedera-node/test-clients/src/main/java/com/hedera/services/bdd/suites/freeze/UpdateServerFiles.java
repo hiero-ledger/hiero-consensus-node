@@ -12,6 +12,7 @@ import com.hedera.services.bdd.spec.utilops.UtilVerbs;
 import com.hedera.services.bdd.suites.HapiSuite;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.FileVisitOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -87,7 +88,7 @@ public class UpdateServerFiles extends HapiSuite {
 
             (new File(sdk_dir)).mkdir();
             // copy files to sdk directory
-            FileUtils.copyDirectory(Path.of(uploadPath), Path.of(sdk_dir));
+            FileUtils.copyDirectory(Path.of(uploadPath), Path.of(sdk_dir), FileVisitOption.FOLLOW_LINKS);
             createZip(temp_dir, zipFile, DEFAULT_SCRIPT);
             final String uploadFile = zipFile;
 
