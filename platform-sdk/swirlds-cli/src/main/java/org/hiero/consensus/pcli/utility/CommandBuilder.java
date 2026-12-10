@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.ServiceLoader;
 import org.hiero.consensus.pcli.PcliCommandProvider;
 import org.hiero.consensus.pcli.SubcommandOf;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 /**
  * A utility for building command lines automatically from the commands contributed by {@link PcliCommandProvider}

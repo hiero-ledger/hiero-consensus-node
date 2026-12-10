@@ -10,7 +10,7 @@ import com.hedera.services.yahcli.config.ConfigUtils;
 import com.hedera.services.yahcli.suites.StakeSuite;
 import com.hedera.services.yahcli.suites.Utils;
 import java.util.concurrent.Callable;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "stake",

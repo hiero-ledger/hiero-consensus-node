@@ -7,11 +7,11 @@ import com.hedera.services.yahcli.config.ConfigUtils;
 import com.hedera.services.yahcli.suites.FreezeHelperSuite;
 import com.hedera.services.yahcli.suites.Utils;
 import java.util.concurrent.Callable;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "freeze",
-        subcommands = {picocli.CommandLine.HelpCommand.class},
+        subcommands = {org.hiero.picocli.CommandLine.HelpCommand.class},
         description = "Schedules a freeze for network maintenance (no NMT upgrade)")
 public class FreezeOnlyCommand implements Callable<Integer> {
     @CommandLine.ParentCommand

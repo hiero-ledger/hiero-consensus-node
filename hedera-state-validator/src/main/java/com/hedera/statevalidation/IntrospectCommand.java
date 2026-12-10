@@ -5,9 +5,9 @@ import com.hedera.statevalidation.introspector.KvIntrospector;
 import com.hedera.statevalidation.introspector.SingletonIntrospector;
 import com.hedera.statevalidation.util.StateUtils;
 import com.swirlds.state.State;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.Option;
-import picocli.CommandLine.ParentCommand;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.Option;
+import org.hiero.picocli.CommandLine.ParentCommand;
 
 @Command(name = "introspect", description = "Introspects the state.")
 public class IntrospectCommand implements Runnable {

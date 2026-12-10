@@ -38,7 +38,7 @@ import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.node.NodeUtilities;
 import org.hiero.consensus.pcli.graph.PcesGraphSlicer;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 /**
  * CLI command to extract a section of an event graph from PCES files and transform it so it can be

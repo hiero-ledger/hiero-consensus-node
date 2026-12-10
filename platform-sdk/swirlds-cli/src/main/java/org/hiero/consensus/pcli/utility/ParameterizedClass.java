@@ -5,7 +5,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 /**
  * A picocli class that contains parameter definitions.

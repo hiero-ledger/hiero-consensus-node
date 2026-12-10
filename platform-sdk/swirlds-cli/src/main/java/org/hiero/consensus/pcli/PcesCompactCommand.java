@@ -5,7 +5,7 @@ import static org.hiero.consensus.constructable.ConstructableRegistration.setupC
 
 import java.nio.file.Path;
 import org.hiero.consensus.pces.impl.common.PcesUtilities;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "compact",
