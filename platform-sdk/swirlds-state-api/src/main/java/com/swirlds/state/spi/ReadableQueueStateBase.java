@@ -13,8 +13,6 @@ import java.util.Objects;
  */
 public abstract class ReadableQueueStateBase<E> implements ReadableQueueState<E> {
 
-    private E peekedElement;
-
     protected final String label;
 
     /** State label used in logs, typically serviceName.stateKey */
@@ -34,10 +32,7 @@ public abstract class ReadableQueueStateBase<E> implements ReadableQueueState<E>
     @Nullable
     @Override
     public E peek() {
-        if (peekedElement == null) {
-            peekedElement = peekOnDataSource();
-        }
-        return peekedElement;
+        return peekOnDataSource();
     }
 
     @NonNull

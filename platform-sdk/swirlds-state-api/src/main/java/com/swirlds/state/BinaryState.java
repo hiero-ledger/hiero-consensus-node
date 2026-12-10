@@ -106,6 +106,7 @@ public interface BinaryState {
      * @return the queue state, which has the indexes of head and tail
      * @throws IllegalArgumentException if the stateId is not valid or not a queue type
      */
+    @Nullable
     QueueState getQueueState(int stateId);
 
     /**
@@ -115,6 +116,7 @@ public interface BinaryState {
      * @return the binary protobuf encoded value at head
      * @throws IllegalArgumentException if the stateId is not valid or not a queue type
      */
+    @Nullable
     Bytes peekQueueHead(int stateId);
 
     /**
@@ -124,6 +126,7 @@ public interface BinaryState {
      * @return the binary protobuf encoded value at tail
      * @throws IllegalArgumentException if the stateID is not valid or not a queue type
      */
+    @Nullable
     Bytes peekQueueTail(int stateId);
 
     /**
@@ -135,6 +138,7 @@ public interface BinaryState {
      * @return the binary protobuf encoded value at index
      * @throws IllegalArgumentException if the stateID is not valid or not a queue type
      */
+    @Nullable
     Bytes peekQueue(int stateId, int index);
 
     /**
@@ -146,6 +150,7 @@ public interface BinaryState {
      * @return the list of binary protobuf encoded values in the queue
      * @throws IllegalArgumentException if the stateID is not valid or not a queue type
      */
+    @Nullable
     List<Bytes> getQueueAsList(int stateId);
 
     /**

@@ -594,8 +594,9 @@ public class VirtualMapStateImpl implements VirtualMapState {
         @Override
         public void commit() {
             // Ensure all commits always happen in lexicographic order by state ID
-            kvInstances.keySet().stream().sorted().forEach(stateId -> ((WritableKVStateBase) kvInstances.get(stateId))
-                    .commit());
+            kvInstances.keySet().stream()
+                    .sorted()
+                    .forEach(stateId -> ((WritableKVStateBase) kvInstances.get(stateId)).commit());
             singletonInstances.keySet().stream()
                     .sorted()
                     .forEach(stateId -> ((WritableSingletonStateBase) singletonInstances.get(stateId)).commit());
@@ -939,6 +940,9 @@ public class VirtualMapStateImpl implements VirtualMapState {
     @Override
     public List<Bytes> getQueueAsList(final int stateID) {
         final QueueState state = getQueueState(stateID);
+        if (state == null) {
+            return null;
+        }
         final List<Bytes> result = new ArrayList<>();
         for (long i = state.head(); i < state.tail(); i++) {
             final Bytes elementKey = queueKey(stateID, (int) i);
