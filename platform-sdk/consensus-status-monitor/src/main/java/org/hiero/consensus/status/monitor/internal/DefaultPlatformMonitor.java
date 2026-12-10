@@ -8,14 +8,10 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
 import java.util.Objects;
-import java.util.Set;
-import org.hiero.consensus.adapter.IssNotification;
-import org.hiero.consensus.adapter.IssNotification.IssType;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.model.status.PlatformStatus;
-import org.hiero.consensus.status.monitor.actions.CatastrophicFailureAction;
 import org.hiero.consensus.status.monitor.actions.PlatformStatusAction;
 import org.hiero.consensus.status.monitor.actions.SelfEventReachedConsensusAction;
 import org.hiero.consensus.status.monitor.actions.TimeElapsedAction;
@@ -25,8 +21,6 @@ import org.hiero.consensus.status.monitor.uptime.UptimeTracker;
  * The default implementation of the {@link PlatformMonitor}.
  */
 public class DefaultPlatformMonitor implements PlatformMonitor {
-    /** The types of ISSs that should trigger a catastrophic failure */
-    private static final Set<IssType> CATASTROPHIC_ISS_TYPES = Set.of(IssType.SELF_ISS, IssType.CATASTROPHIC_ISS);
 
     /** Time source for the platform monitor */
     private final Time time;
@@ -106,18 +100,5 @@ public class DefaultPlatformMonitor implements PlatformMonitor {
             lastQuiescenceCommand = command;
             lastQuiescenceCommandTime = time.now();
         }
-    }
-
-    /**
-     * {@inheritDoc}
-     */
-    @Nullable
-    @Override
-    public PlatformStatus issNotification(@NonNull final IssNotification notification) {
-        if (CATASTROPHIC_ISS_TYPES.contains(notification.getIssType())) {
-            return statusStateMachine.submitStatusAction(new CatastrophicFailureAction());
-        }
-        // don't change status for other types of ISSs
-        return null;
     }
 }

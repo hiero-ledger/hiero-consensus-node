@@ -25,6 +25,7 @@ import org.hiero.base.concurrent.BlockingResourceProvider;
 import org.hiero.base.crypto.KeyGeneratingException;
 import org.hiero.base.crypto.SigningSchema;
 import org.hiero.base.file.FileSystemManager;
+import org.hiero.consensus.adapter.NodeStatusProxy;
 import org.hiero.consensus.event.IntakeEventCounter;
 import org.hiero.consensus.event.NoOpIntakeEventCounter;
 import org.hiero.consensus.event.creator.EventCreatorModule;
@@ -298,11 +299,10 @@ public class ConsensusNoOpModules {
             @NonNull final Metrics metrics,
             @NonNull final Time time,
             @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager,
-            @NonNull final StatusMonitorModule statusMonitorModule) {
+            @NonNull final NodeStatusProxy nodeStatusProxy) {
         final NodeId selfId = NodeId.FIRST_NODE_ID;
         final SignedStateNexus latestImmutableStateNexus = new LockFreeStateNexus();
         final SemanticVersion appVersion = SemanticVersion.DEFAULT;
-        final long transactionOffsetNanos = 0L;
 
         return new TransactionHandlingModule(
                 model,
@@ -312,10 +312,9 @@ public class ConsensusNoOpModules {
                 latestImmutableStateNexus,
                 NO_OP_CONSENSUS_STATE_EVENT_HANDLER,
                 stateLifecycleManager,
-                statusMonitorModule,
+                nodeStatusProxy,
                 appVersion,
-                selfId,
-                transactionOffsetNanos);
+                selfId);
     }
 
     /**

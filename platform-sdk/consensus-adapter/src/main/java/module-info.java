@@ -9,6 +9,7 @@ module org.hiero.consensus.adapter {
     requires transitive com.swirlds.metrics.api;
     requires transitive org.hiero.base.utility;
     requires transitive org.hiero.consensus.main.model;
+    requires transitive org.hiero.consensus.main;
     requires transitive org.hiero.consensus.model;
     requires com.swirlds.base;
     requires com.swirlds.logging;

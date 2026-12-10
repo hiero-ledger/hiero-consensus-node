@@ -53,7 +53,7 @@ class ReplayingEventsStatusLogicTests {
     @Test
     @DisplayName("Wait in REPLAYING_EVENTS until freeze state is written if boundary is crossed")
     void freezeBoundaryCrossed() {
-        assertNoTransition(logic, new FreezePeriodEnteredAction(6L), logic.getStatus());
+        assertNoTransition(logic, new FreezePeriodEnteredAction(), logic.getStatus());
         assertNoTransition(logic, new DoneReplayingEventsAction(time.now()), logic.getStatus());
         // if the state written to disk isn't the freeze state, we shouldn't transition
         assertNoTransition(logic, new StateWrittenToDiskAction(5, false), logic.getStatus());
@@ -69,8 +69,8 @@ class ReplayingEventsStatusLogicTests {
     @Test
     @DisplayName("Throw exception when receiving duplicate freeze round notification")
     void duplicateFreezeRound() {
-        assertNoTransition(logic, new FreezePeriodEnteredAction(0), logic.getStatus());
-        assertException(logic, new FreezePeriodEnteredAction(0), logic.getStatus());
+        assertNoTransition(logic, new FreezePeriodEnteredAction(), logic.getStatus());
+        assertException(logic, new FreezePeriodEnteredAction(), logic.getStatus());
     }
 
     @Test

@@ -33,6 +33,7 @@ public interface ExecutionLayerCallbacks {
      *
      * @return the list of transactions to include in the new event
      */
+    @NonNull
     List<TimestampedTransaction> getTransactionsForNewEvent();
 
     /**

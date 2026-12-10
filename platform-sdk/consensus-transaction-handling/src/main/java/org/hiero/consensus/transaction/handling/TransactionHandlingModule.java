@@ -14,15 +14,15 @@ import com.swirlds.virtualmap.VirtualMap;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Queue;
 import java.util.function.Consumer;
+import org.hiero.consensus.adapter.NodeStatusProxy;
 import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.main.model.Event;
 import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.main.model.RunningEventHashOverride;
-import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.state.nexus.SignedStateNexus;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.StateWithHashComplexity;
-import org.hiero.consensus.status.monitor.StatusMonitorModule;
 import org.hiero.consensus.transaction.handling.config.TransactionHandlingConfig;
 import org.hiero.consensus.transaction.handling.config.TransactionHandlingWiringConfig;
 import org.hiero.consensus.transaction.handling.internal.DefaultTransactionHandler;
@@ -51,8 +51,8 @@ public class TransactionHandlingModule {
     private final OutputWire<ReservedSignedState> stateOutputWire;
     private final OutputWire<StateWithHashComplexity> stateWithHashComplexityOutputWire;
 
-    private final InputWire<PlatformEvent> preHandleEventInputWire;
-    private final InputWire<ConsensusRound> handleConsensusRoundInputWire;
+    private final InputWire<Event> preHandleEventInputWire;
+    private final InputWire<Round> handleRoundInputWire;
     private final InputWire<RunningEventHashOverride> hashOverrideInputWire;
     private final InputWire<ReservedSignedState> latestImmutableStateInputWire;
 
@@ -66,10 +66,8 @@ public class TransactionHandlingModule {
      * @param latestImmutableStateNexus the latest immutable state nexus
      * @param transactionCallbacks the transaction callbacks
      * @param stateLifecycleManager the state lifecycle manager
-     * @param statusMonitorModule the status action submitter
      * @param softwareVersion the software version
      * @param selfId the node id
-     * @param transactionOffsetNanos the transaction offset in nanoseconds
      */
     public TransactionHandlingModule(
             @NonNull final WiringModel model,
@@ -79,10 +77,9 @@ public class TransactionHandlingModule {
             @NonNull final SignedStateNexus latestImmutableStateNexus,
             @NonNull final TransactionCallbacks transactionCallbacks,
             @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager,
-            @NonNull final StatusMonitorModule statusMonitorModule,
+            @NonNull final NodeStatusProxy nodeStatusProxy,
             @NonNull final SemanticVersion softwareVersion,
-            @NonNull final NodeId selfId,
-            final long transactionOffsetNanos) {
+            @NonNull final NodeId selfId) {
 
         // Set up wired components
         final double lowTpsTargetRounds =
@@ -100,7 +97,7 @@ public class TransactionHandlingModule {
 
         // Set up input wires
         preHandleEventInputWire = prehanderWiring.getInputWire(TransactionPrehandler::prehandleApplicationTransactions);
-        handleConsensusRoundInputWire = handlerWiring.getInputWire(TransactionHandler::handleConsensusRound);
+        handleRoundInputWire = handlerWiring.getInputWire(TransactionHandler::handleConsensusRound);
         hashOverrideInputWire = handlerWiring.getInputWire(TransactionHandler::updateLegacyRunningEventHash);
         latestImmutableStateInputWire = latestImmutableStateNexusWiring.getInputWire(SignedStateNexus::setState);
 
@@ -133,11 +130,10 @@ public class TransactionHandlingModule {
                 configuration,
                 metrics,
                 stateLifecycleManager,
-                statusMonitorModule,
+                nodeStatusProxy,
                 softwareVersion,
                 transactionCallbacks,
-                selfId,
-                transactionOffsetNanos);
+                selfId);
         handlerWiring.bind(transactionHandler);
     }
 
@@ -148,7 +144,7 @@ public class TransactionHandlingModule {
      */
     @InputWireLabel("preconsensus event")
     @NonNull
-    public InputWire<PlatformEvent> preHandleEventInputWire() {
+    public InputWire<Event> preHandleEventInputWire() {
         return preHandleEventInputWire;
     }
 
@@ -159,8 +155,8 @@ public class TransactionHandlingModule {
      */
     @InputWireLabel("consensus round")
     @NonNull
-    public InputWire<ConsensusRound> handleConsensusRoundInputWire() {
-        return handleConsensusRoundInputWire;
+    public InputWire<Round> handleRoundInputWire() {
+        return handleRoundInputWire;
     }
 
     /**

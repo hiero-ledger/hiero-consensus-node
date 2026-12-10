@@ -46,7 +46,7 @@ public class CheckingStatusLogic extends AbstractStatusLogic {
     @NonNull
     @Override
     protected PlatformStatusLogic onFreezePeriodEntered(@NonNull final FreezePeriodEnteredAction action) {
-        return new FreezingStatusLogic(action.freezeRound());
+        return new FreezingStatusLogic();
     }
 
     /**

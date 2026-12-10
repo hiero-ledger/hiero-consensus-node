@@ -17,9 +17,9 @@ public class BehindStatusLogic extends AbstractStatusLogic {
     private final PlatformStatusConfig config;
 
     /**
-     * The round number of the freeze period if one has been entered, otherwise null
+     * Flips to true when the freeze status is entered
      */
-    private Long freezeRound = null;
+    private boolean freezeRoundReceived = false;
 
     /**
      * Constructor
@@ -39,8 +39,8 @@ public class BehindStatusLogic extends AbstractStatusLogic {
     @NonNull
     @Override
     protected PlatformStatusLogic onFreezePeriodEntered(@NonNull final FreezePeriodEnteredAction action) {
-        validateFreezeRound(freezeRound, action);
-        freezeRound = action.freezeRound();
+        validateFreezeRound(freezeRoundReceived);
+        freezeRoundReceived = true;
         return this;
     }
 
@@ -51,6 +51,6 @@ public class BehindStatusLogic extends AbstractStatusLogic {
     @NonNull
     @Override
     protected PlatformStatusLogic onReconnectComplete(@NonNull final ReconnectCompleteAction action) {
-        return new ReconnectCompleteStatusLogic(action.reconnectStateRound(), freezeRound, config);
+        return new ReconnectCompleteStatusLogic(action.reconnectStateRound(), freezeRoundReceived, config);
     }
 }

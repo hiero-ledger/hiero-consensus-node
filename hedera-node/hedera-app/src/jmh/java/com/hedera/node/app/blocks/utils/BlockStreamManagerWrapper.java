@@ -235,6 +235,11 @@ public class BlockStreamManagerWrapper {
         public RunningHash getLastEventRunningHash() {
             throw new UnsupportedOperationException();
         }
+
+        @Override
+        public int getNumTransactions() {
+            throw new UnsupportedOperationException();
+        }
     }
 
     // Minimal VirtualMapState implementation
