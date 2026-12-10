@@ -189,7 +189,7 @@ class ClprBundlePrevalidatorTest {
                 .when(configuration.getConfigData(JumboTransactionsConfig.class))
                 .thenReturn(com.hedera.node.config.testfixtures.HederaTestConfigBuilder.createConfig()
                         .getConfigData(JumboTransactionsConfig.class));
-        when(configuration.getConfigData(ClprConfig.class)).thenReturn(config);
+        lenient().when(configuration.getConfigData(ClprConfig.class)).thenReturn(config);
         lenient().when(config.enabled()).thenReturn(true);
         lenient().when(config.verifierGasLimit()).thenReturn(VERIFIER_GAS);
         lenient().when(stateAccessor.get()).thenAnswer(ignored -> new AutoCloseableWrapper<>(state, releaseState));
@@ -531,6 +531,24 @@ class ClprBundlePrevalidatorTest {
                 .has(responseCode(BUSY));
 
         verify(localHandler, times(1)).findResponse(any(), any());
+    }
+
+    @Test
+    void readsTheCurrentChannelFromTheWorkingStateAndReleasesIt() {
+        assertThat(subject.currentChannel(CHANNEL_ID)).isEqualTo(CHANNEL);
+
+        verify(stateAccessor).get();
+        verify(releaseState).run();
+        verifyNoInteractions(verifierFactory, handlersSupplier, configuration);
+    }
+
+    @Test
+    void readsNoCurrentChannelForAnUnknownIdAndReleasesTheState() {
+        when(channels.get(new ProtoBytes(CHANNEL_ID))).thenReturn(null);
+
+        assertThat(subject.currentChannel(CHANNEL_ID)).isNull();
+
+        verify(releaseState).run();
     }
 
     @Test

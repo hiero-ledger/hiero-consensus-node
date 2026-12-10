@@ -226,6 +226,23 @@ public class ClprBundlePrevalidator {
     }
 
     /**
+     * Reads a channel from the working state, the state {@link #validate} reads it from.
+     *
+     * @param channelId the channel id
+     * @return the channel, or {@code null} if there is no such channel
+     */
+    @Nullable
+    public ClprChannel currentChannel(@NonNull final Bytes channelId) {
+        requireNonNull(channelId);
+        try (final var stateWrapper = stateAccessor.get()) {
+            final var state = requireNonNull(stateWrapper.get());
+            return new ReadableStoreFactoryImpl(state)
+                    .readableStore(ReadableChannelStore.class)
+                    .getChannel(channelId);
+        }
+    }
+
+    /**
      * What {@link #validate} established about a bundle that passed it.
      *
      * @param channel the channel as read for validation, possibly older than the state consensus applies the bundle to
