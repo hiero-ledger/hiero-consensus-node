@@ -10,6 +10,7 @@ import static org.hiero.base.utility.test.fixtures.assertions.AssertionUtils.ass
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -312,6 +313,35 @@ class VirtualPipelineTests {
                 copy.release();
             }
             assertValidity(copies);
+        }
+    }
+
+    @Test
+    @Tag(TestComponentTags.VMAP)
+    @DisplayName("Snapshot copies are open until the last one is closed")
+    void snapshotCopiesOpenUntilLastClosed() throws InterruptedException {
+        final VirtualPipeline pipeline = new VirtualPipeline(DEFAULT_VIRTUAL_MAP_CONFIG, "snapshotCopies");
+        try {
+            assertNull(pipeline.snapshotCopiesOpenDuration(), "no snapshot copy is open");
+            pipeline.snapshotCopyOpened();
+            final Duration firstOpen = pipeline.snapshotCopiesOpenDuration();
+            assertNotNull(firstOpen, "a snapshot copy is open");
+            MILLISECONDS.sleep(20);
+            pipeline.snapshotCopyOpened();
+            pipeline.snapshotCopyClosed();
+            // The time is counted from when the first copy was opened, as copies were open without a break
+            final Duration stillOpen = pipeline.snapshotCopiesOpenDuration();
+            assertNotNull(stillOpen, "a snapshot copy is still open");
+            assertTrue(stillOpen.compareTo(Duration.ofMillis(20)) >= 0, "open duration must not be reset");
+            pipeline.snapshotCopyClosed();
+            assertNull(pipeline.snapshotCopiesOpenDuration(), "all snapshot copies are closed");
+            assertThrows(
+                    IllegalStateException.class,
+                    pipeline::snapshotCopyClosed,
+                    "closing more snapshot copies than opened must fail");
+        } finally {
+            pipeline.shutdown(false);
+            assertTrue(pipeline.awaitTermination(2, TimeUnit.SECONDS), "thread should stop");
         }
     }
 

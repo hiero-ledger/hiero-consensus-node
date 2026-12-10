@@ -12,6 +12,8 @@ import com.swirlds.virtualmap.config.VirtualMapConfig;
 import com.swirlds.virtualmap.internal.VirtualMapStatistics;
 import com.swirlds.virtualmap.internal.VirtualRoot;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
+import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CountDownLatch;
@@ -143,6 +145,23 @@ public class VirtualPipeline {
     private final VirtualMapStatistics statistics;
 
     /**
+     * Guards {@link #openSnapshotCopies} and {@link #snapshotCopiesOpenSinceNanos}.
+     */
+    private final Object snapshotCopiesLock = new Object();
+
+    /**
+     * The number of data source copies, made to write snapshots of copies in this pipeline, that aren't
+     * closed yet. Each of them holds a full copy of the data source's in-memory indexes.
+     */
+    private int openSnapshotCopies;
+
+    /**
+     * The time, as returned by {@link System#nanoTime()}, since some snapshot data source copy has been open
+     * without a break. Only valid while {@link #openSnapshotCopies} is positive.
+     */
+    private long snapshotCopiesOpenSinceNanos;
+
+    /**
      * Create a new pipeline for a family of fast copies on a virtual root.
      */
     public VirtualPipeline(@NonNull final VirtualMapConfig config, @NonNull final String label) {
@@ -167,6 +186,49 @@ public class VirtualPipeline {
      */
     public void registerMetrics(final Metrics metrics) {
         statistics.registerMetrics(metrics);
+    }
+
+    /**
+     * Registers a data source copy made to write a snapshot of a copy in this pipeline. It must be called
+     * before the copy is made, and each call must be followed by {@link #snapshotCopyClosed()} once the copy
+     * is closed, also if making the copy fails.
+     */
+    public void snapshotCopyOpened() {
+        synchronized (snapshotCopiesLock) {
+            if (openSnapshotCopies == 0) {
+                snapshotCopiesOpenSinceNanos = System.nanoTime();
+            }
+            openSnapshotCopies++;
+        }
+    }
+
+    /**
+     * Unregisters a data source copy registered with {@link #snapshotCopyOpened()}, after it's closed.
+     */
+    public void snapshotCopyClosed() {
+        synchronized (snapshotCopiesLock) {
+            if (openSnapshotCopies == 0) {
+                throw new IllegalStateException("No snapshot data source copy is open");
+            }
+            openSnapshotCopies--;
+        }
+    }
+
+    /**
+     * Returns how long data source copies made to write snapshots of copies in this pipeline have been open
+     * without a break. Such a copy holds a full copy of the data source's in-memory indexes until the snapshot
+     * is written.
+     *
+     * @return the time since some snapshot data source copy has been open, or null if none is open
+     */
+    @Nullable
+    public Duration snapshotCopiesOpenDuration() {
+        synchronized (snapshotCopiesLock) {
+            if (openSnapshotCopies == 0) {
+                return null;
+            }
+            return Duration.ofNanos(System.nanoTime() - snapshotCopiesOpenSinceNanos);
+        }
     }
 
     /**
