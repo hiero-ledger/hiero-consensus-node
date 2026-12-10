@@ -2,7 +2,6 @@
 package com.hedera.services.bdd.junit.hedera.subprocess;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -18,14 +17,21 @@ class ProcessUtilsTest {
         final var arg = ProcessUtils.jdwpAgentArg(0, 30000);
 
         assertEquals("-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:5005", arg);
-        assertFalse(arg.contains("*:"), "Debug agent must not listen on all interfaces");
     }
 
     @Test
-    @DisplayName("Each node gets its own debug port on the loopback address")
+    @DisplayName("Debug port follows the gRPC port of the node")
     void debugPortFollowsGrpcPort() {
-        final var arg = ProcessUtils.jdwpAgentArg(3, 30003);
+        final var arg = ProcessUtils.jdwpAgentArg(3, 30006);
 
-        assertEquals("-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:5008", arg);
+        assertEquals("-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:5011", arg);
+    }
+
+    @Test
+    @DisplayName("Only the node chosen for suspension waits for a debugger")
+    void onlyChosenNodeIsSuspended() {
+        final var arg = ProcessUtils.jdwpAgentArg(-1, 30000);
+
+        assertEquals("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:5005", arg);
     }
 }
