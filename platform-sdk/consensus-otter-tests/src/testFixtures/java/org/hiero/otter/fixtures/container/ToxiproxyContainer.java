@@ -60,6 +60,7 @@ public class ToxiproxyContainer extends GenericContainer<ToxiproxyContainer> {
         setNetwork(network);
         setNetworkAliases(List.of(ALIAS));
         addExposedPort(CONTROL_PORT);
+        withCreateContainerCmdModifier(PublishedPorts.onlyToTestMachine());
         setWaitStrategy(new HttpWaitStrategy().forPath("/version").forPort(CONTROL_PORT));
     }
 

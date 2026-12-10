@@ -19,8 +19,8 @@ import org.hiero.base.crypto.SignatureVerifier;
 import org.hiero.base.crypto.SigningSchema;
 import org.hiero.consensus.benchmark.tools.event.EventShape;
 import org.hiero.consensus.benchmark.tools.event.EventStreamGenerator;
+import org.hiero.consensus.benchmark.tools.histogram.LappingLatencyHistogramRecorder;
 import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
-import org.hiero.consensus.benchmark.tools.histogram.LatencyRecorder;
 import org.hiero.consensus.event.DefaultIntakeEventCounter;
 import org.hiero.consensus.metrics.config.MetricsConfig_;
 import org.hiero.consensus.metrics.platform.DefaultMetricsProvider;
@@ -60,13 +60,13 @@ import org.openjdk.jmh.infra.Blackhole;
  * {@link DefaultIntakeEventCounter}. Only the metrics output is disabled, so that the benchmark opens no Prometheus port
  * and writes no CSV file.
  *
- * <p>One invocation validates all events. The primary score is the mean time per event. A {@link LatencyRecorder}
- * also times every call, with one timestamp per call ({@link LatencyRecorder#lap()}), so each latency also contains
- * the counting and the blackhole of the previous call. {@link LatencyProfiler} reports the percentiles and the
- * allocation per call.
+ * <p>One invocation validates all events. The primary score is the mean time per event. A
+ * {@link LappingLatencyHistogramRecorder} also times every call, with one timestamp per call
+ * ({@link LappingLatencyHistogramRecorder#lap()}), so each latency also contains the counting and the blackhole of the
+ * previous call. {@link LatencyProfiler} reports the percentiles and the allocation per call.
  *
  * <p>Each invocation's setup ends with {@code System.gc()}, so usually no garbage collection falls into the measured
- * calls. A pass during which one does is discarded and replaced by the next invocation.
+ * part. An invocation during whose measured part one does is discarded and replaced by the next invocation.
  *
  * <p>In the first 5 s of a fork, RSA's mean was about 6% higher than later, in every fork; Ed25519's mean showed no
  * warmup. A warmup iteration of 10 s, twice that time, keeps these slow calls out of the measured iterations.
@@ -136,7 +136,7 @@ public class EventSignatureValidatorBenchmark {
     private int verifiedSignatures;
 
     /** The latency recorder for the benchmark. */
-    private LatencyRecorder recorder;
+    private LappingLatencyHistogramRecorder recorder;
 
     /**
      * Generates the keys and the signed events, and creates the validator. This method is called once per trial.
@@ -182,7 +182,7 @@ public class EventSignatureValidatorBenchmark {
         events = EventStreamGenerator.receive(generatedEvents);
         acceptedEvents = 0;
         verifiedSignatures = 0;
-        recorder = LatencyProfiler.recorder();
+        recorder = LatencyProfiler.lappingRecorder();
 
         // Collect the garbage of the setup and of the previous invocation now, so that it is not collected during the
         // measured calls.
@@ -217,7 +217,8 @@ public class EventSignatureValidatorBenchmark {
     @OutputTimeUnit(TimeUnit.MICROSECONDS)
     @OperationsPerInvocation(NUMBER_OF_EVENTS)
     public void validateSignatures(final Blackhole bh) {
-        recorder.startMeasurement();
+        recorder.prepareToMeasure();
+        recorder.startLaps();
         for (final PlatformEvent event : events) {
             final PlatformEvent validated = validator.validateSignature(event);
             // One timestamp per call: each latency also contains the bookkeeping of the previous call.
@@ -227,6 +228,7 @@ public class EventSignatureValidatorBenchmark {
             }
             bh.consume(validated);
         }
-        recorder.stopMeasurement();
+        recorder.stopLaps();
+        recorder.finalizeMeasurement();
     }
 }
