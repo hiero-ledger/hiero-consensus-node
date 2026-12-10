@@ -9,7 +9,7 @@ import com.swirlds.platform.health.filesystem.OSFileSystemCheck.Report;
 import com.swirlds.platform.health.filesystem.OSFileSystemCheck.TestResultCode;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.nio.file.Path;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "health-check",

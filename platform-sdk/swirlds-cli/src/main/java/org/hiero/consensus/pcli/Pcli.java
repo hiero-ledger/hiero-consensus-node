@@ -11,10 +11,10 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import org.hiero.consensus.pcli.utility.CommandBuilder;
 import org.hiero.consensus.pcli.utility.PlatformCliLogo;
-import picocli.CommandLine;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.Option;
-import picocli.CommandLine.ParseResult;
+import org.hiero.picocli.CommandLine;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.Option;
+import org.hiero.picocli.CommandLine.ParseResult;
 
 /**
  * The Hiero Platform CLI.

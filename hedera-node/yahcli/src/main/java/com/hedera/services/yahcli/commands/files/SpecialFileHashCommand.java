@@ -5,13 +5,13 @@ import com.hedera.services.bdd.spec.HapiSpec;
 import com.hedera.services.yahcli.config.ConfigUtils;
 import com.hedera.services.yahcli.suites.SpecialFileHashSuite;
 import java.util.concurrent.Callable;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.Parameters;
-import picocli.CommandLine.ParentCommand;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.Parameters;
+import org.hiero.picocli.CommandLine.ParentCommand;
 
 @Command(
         name = "hash-check",
-        subcommands = {picocli.CommandLine.HelpCommand.class},
+        subcommands = {org.hiero.picocli.CommandLine.HelpCommand.class},
         description = "Checks the hash of a special file")
 public class SpecialFileHashCommand implements Callable<Integer> {
     @ParentCommand

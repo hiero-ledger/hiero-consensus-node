@@ -17,9 +17,9 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.consensus.PathsConfig;
 import org.hiero.consensus.main.model.NodeId;
-import picocli.CommandLine;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.Option;
+import org.hiero.picocli.CommandLine;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.Option;
 
 /**
  * Loads a saved state, replays a PCES stream on top of it using the consensus node's real replay mechanism, and writes

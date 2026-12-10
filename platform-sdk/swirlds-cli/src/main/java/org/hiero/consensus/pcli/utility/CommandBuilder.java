@@ -12,7 +12,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.hiero.consensus.pcli.SubcommandOf;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 /**
  * A utility for building command lines automatically from classes annotated with {@link SubcommandOf}.

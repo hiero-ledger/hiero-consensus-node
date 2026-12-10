@@ -21,13 +21,13 @@ import com.hedera.services.yahcli.commands.system.VersionInfoCommand;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.concurrent.Callable;
 import org.apache.logging.log4j.Level;
-import picocli.CommandLine;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.HelpCommand;
-import picocli.CommandLine.Model.CommandSpec;
-import picocli.CommandLine.Option;
-import picocli.CommandLine.ParameterException;
-import picocli.CommandLine.Spec;
+import org.hiero.picocli.CommandLine;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.HelpCommand;
+import org.hiero.picocli.CommandLine.Model.CommandSpec;
+import org.hiero.picocli.CommandLine.Option;
+import org.hiero.picocli.CommandLine.ParameterException;
+import org.hiero.picocli.CommandLine.Spec;
 
 @Command(
         name = "yahcli",

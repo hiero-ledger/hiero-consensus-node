@@ -8,10 +8,10 @@ import com.hedera.services.yahcli.config.ConfigUtils;
 import com.hedera.services.yahcli.suites.BalanceSuite;
 import java.util.Arrays;
 import java.util.concurrent.Callable;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.HelpCommand;
-import picocli.CommandLine.Parameters;
-import picocli.CommandLine.ParentCommand;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.HelpCommand;
+import org.hiero.picocli.CommandLine.Parameters;
+import org.hiero.picocli.CommandLine.ParentCommand;
 
 @Command(
         name = "balance",

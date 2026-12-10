@@ -10,10 +10,10 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.HexFormat;
 import java.util.concurrent.Callable;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.HelpCommand;
-import picocli.CommandLine.Option;
-import picocli.CommandLine.ParentCommand;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.HelpCommand;
+import org.hiero.picocli.CommandLine.Option;
+import org.hiero.picocli.CommandLine.ParentCommand;
 
 /** Generates a reusable connector identity and writes its private key to an owner-only companion file. */
 @Command(

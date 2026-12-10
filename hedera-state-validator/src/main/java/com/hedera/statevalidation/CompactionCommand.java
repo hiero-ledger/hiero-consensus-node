@@ -4,8 +4,8 @@ package com.hedera.statevalidation;
 import static com.hedera.statevalidation.compaction.Compaction.runCompaction;
 
 import com.hedera.statevalidation.util.StateUtils;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.ParentCommand;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.ParentCommand;
 
 @Command(name = "compact", description = "Performs compaction of state files.")
 public class CompactionCommand implements Runnable {

@@ -4,9 +4,9 @@ package com.hedera.services.yahcli.test;
 import com.hedera.services.yahcli.Yahcli;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
+import org.hiero.picocli.CommandLine;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import picocli.CommandLine;
 
 public class YahcliTestBase {
     public static final String REGRESSION = "REGRESSION";

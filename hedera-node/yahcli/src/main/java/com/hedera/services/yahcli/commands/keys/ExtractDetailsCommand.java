@@ -19,11 +19,11 @@ import java.util.concurrent.Callable;
 import javax.crypto.ShortBufferException;
 import net.i2p.crypto.eddsa.EdDSAPrivateKey;
 import org.hiero.base.utility.CommonUtils;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "print-keys",
-        subcommands = {picocli.CommandLine.HelpCommand.class},
+        subcommands = {org.hiero.picocli.CommandLine.HelpCommand.class},
         description = "Prints the public and private keys in a Ed25519 key pair")
 public class ExtractDetailsCommand implements Callable<Integer> {
     public static final String DER_EDDSA_PREFIX = "302e020100300506032b657004220420";

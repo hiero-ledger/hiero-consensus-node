@@ -73,7 +73,7 @@ import org.hiero.consensus.wiring.framework.model.diagram.ModelEdgeSubstitution;
 import org.hiero.consensus.wiring.framework.model.diagram.ModelGroup;
 import org.hiero.consensus.wiring.framework.model.diagram.ModelManualLink;
 import org.hiero.consensus.wiring.framework.transformers.WireTransformer;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "diagram",

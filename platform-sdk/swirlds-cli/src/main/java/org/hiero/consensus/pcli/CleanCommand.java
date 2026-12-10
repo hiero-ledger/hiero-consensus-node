@@ -13,7 +13,7 @@ import java.util.Objects;
 import org.hiero.base.file.FileUtils;
 import org.hiero.consensus.PathsConfig;
 import org.hiero.consensus.event.stream.config.EventConfig;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "clean",

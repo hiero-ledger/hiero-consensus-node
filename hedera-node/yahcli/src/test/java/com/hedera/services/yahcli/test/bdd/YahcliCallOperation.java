@@ -20,8 +20,8 @@ import java.util.Optional;
 import java.util.function.Consumer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.hiero.picocli.CommandLine;
 import org.junit.jupiter.api.Assertions;
-import picocli.CommandLine;
 
 /**
  * Executes a Yahcli command with the provided arguments against
