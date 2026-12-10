@@ -23,6 +23,7 @@ import com.swirlds.config.api.Configuration;
 import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
 import com.swirlds.state.StateLifecycleManager;
 import com.swirlds.state.merkle.VirtualMapState;
+import com.swirlds.virtualmap.VirtualMap;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -167,6 +168,56 @@ class ReconnectStatePeerProtocolTests {
                 params.shouldInitiate,
                 reconnectProtocol.createPeerInstance(PEER_ID).shouldInitiate(),
                 "unexpected initiation result");
+    }
+
+    private static Stream<Arguments> stateSnapshotParams() {
+        return Stream.of(
+                Arguments.of(null, true),
+                Arguments.of(Duration.ofSeconds(30), false),
+                // past the warning threshold, the learner still waits
+                Arguments.of(Duration.ofMinutes(5), false),
+                Arguments.of(Duration.ofHours(1), false));
+    }
+
+    @DisplayName("A reconnect as the learner waits for as long as a state snapshot copy is open")
+    @ParameterizedTest(name = "snapshot copy open for {0}, initiate: {1}")
+    @MethodSource("stateSnapshotParams")
+    void learnerWaitsForStateSnapshot(final Duration snapshotCopyOpen, final boolean shouldInitiate) {
+        when(reservedSignedStateResultPromise.acquireProvidePermit()).thenReturn(true);
+
+        final FallenBehindMonitor fallenBehindManager = mock(FallenBehindMonitor.class);
+        when(fallenBehindManager.hasFallenBehind()).thenReturn(true);
+        when(fallenBehindManager.isBehindPeer(any())).thenReturn(true);
+
+        final VirtualMap root = mock(VirtualMap.class);
+        when(root.snapshotCopyOpenDuration()).thenReturn(snapshotCopyOpen);
+        final VirtualMapState state = mock(VirtualMapState.class);
+        when(state.getRoot()).thenReturn(root);
+        final StateLifecycleManager stateLifecycleManager = mock(StateLifecycleManager.class);
+        when(stateLifecycleManager.getMutableState()).thenReturn(state);
+
+        final Configuration configuration = new TestConfigBuilder().getOrCreateConfig();
+
+        final Protocol reconnectProtocol = new ReconnectStateSyncProtocol(
+                configuration,
+                new NoOpMetrics(),
+                Time.getCurrent(),
+                getStaticThreadManager(),
+                mock(ReconnectStateTeacherThrottle.class),
+                () -> null,
+                Duration.of(100, ChronoUnit.MILLIS),
+                reconnectMetrics,
+                fallenBehindManager,
+                reservedSignedStateResultPromise,
+                stateLifecycleManager);
+        reconnectProtocol.updatePlatformStatus(ACTIVE);
+
+        assertEquals(
+                shouldInitiate,
+                reconnectProtocol.createPeerInstance(PEER_ID).shouldInitiate(),
+                "unexpected initiation result");
+        // A delayed reconnect must not hold the permit, or no other peer could start the reconnect later
+        verify(reservedSignedStateResultPromise, times(shouldInitiate ? 1 : 0)).acquireProvidePermit();
     }
 
     @DisplayName("Test the conditions under which the protocol should accept protocol initiation")

@@ -50,6 +50,12 @@ public class ReconnectStatePeerProtocol implements PeerProtocol {
 
     private static final Logger logger = LogManager.getLogger(ReconnectStatePeerProtocol.class);
 
+    /**
+     * Writing a state's snapshot takes under a minute even for the largest states. A reconnect that has waited
+     * longer than this for one is logged as a warning, since the write may be stuck.
+     */
+    private static final Duration SNAPSHOT_WAIT_WARNING_THRESHOLD = Duration.ofMinutes(2);
+
     private final NodeId peerId;
     private final ReconnectStateTeacherThrottle teacherThrottle;
     private final Supplier<ReservedSignedState> lastCompleteSignedState;
@@ -82,6 +88,10 @@ public class ReconnectStatePeerProtocol implements PeerProtocol {
      * A rate limited logger for when rejecting teacher role due to not having a status of ACTIVE
      */
     private final RateLimitedLogger notActiveLogger;
+    /**
+     * A rate limited logger for when a reconnect as the learner waits for a state to be written to disk.
+     */
+    private final RateLimitedLogger snapshotDelayLogger;
 
     private final Configuration configuration;
     private final Metrics metrics;
@@ -150,6 +160,7 @@ public class ReconnectStatePeerProtocol implements PeerProtocol {
         stateIncompleteLogger = new RateLimitedLogger(logger, time, minimumTimeBetweenReconnects);
         fallenBehindLogger = new RateLimitedLogger(logger, time, minimumTimeBetweenReconnects);
         notActiveLogger = new RateLimitedLogger(logger, time, minimumTimeBetweenReconnects);
+        snapshotDelayLogger = new RateLimitedLogger(logger, time, Duration.ofMinutes(1));
 
         this.reconnectRejectionMetrics = new CountPerSecond(
                 reconnectMetrics.getMetrics(),
@@ -170,6 +181,9 @@ public class ReconnectStatePeerProtocol implements PeerProtocol {
         if (!fallenBehindMonitor.isBehindPeer(peerId)) {
             return false;
         }
+        if (stateSnapshotDelaysReconnect()) {
+            return false;
+        }
 
         // if a permit is acquired, it will be released by either initiateFailed or runProtocol
         final boolean acquiredPermit = reservedSignedStateResultProvider.acquireProvidePermit();
@@ -177,6 +191,54 @@ public class ReconnectStatePeerProtocol implements PeerProtocol {
             initiatedBy = InitiatedBy.SELF;
         }
         return acquiredPermit;
+    }
+
+    /**
+     * Checks whether a reconnect as the learner must wait for a state of this node to be written to disk.
+     * Writing a state keeps a copy of its data source's in-memory indexes until the state is written, and the
+     * learner makes another copy of the current state's data source. For large states, each copy takes tens of
+     * GiB, so both at once may not fit in memory. This happens when the node falls behind again right after a
+     * reconnect, while the reconnect state is being written. The learner waits here, and not after the reconnect
+     * has started, so that the teacher doesn't wait for it.
+     *
+     * <p>The learner waits for as long as the copy is open, since after any time limit both copies could be in
+     * memory again. If the write is stuck, the node can't write states either way, so a wait longer than
+     * {@link #SNAPSHOT_WAIT_WARNING_THRESHOLD} is logged as a warning to make it visible.
+     *
+     * <p>Not covered:
+     * <ul>
+     *     <li>A state write that starts after this check, while the learner copies its data source. No state write
+     *     starts while the node is behind, except one that was queued before and hadn't started yet.</li>
+     *     <li>A write of a state from before the last reconnect. A reconnect replaces the map with a new one, so
+     *     this check doesn't see the copies of the old map.</li>
+     * </ul>
+     *
+     * @return true if the reconnect must wait
+     */
+    private boolean stateSnapshotDelaysReconnect() {
+        final VirtualMapState currentState = stateLifecycleManager.getMutableState();
+        if (currentState == null) {
+            return false;
+        }
+        final Duration snapshotCopyOpen = currentState.getRoot().snapshotCopyOpenDuration();
+        if (snapshotCopyOpen == null) {
+            return false;
+        }
+        if (snapshotCopyOpen.compareTo(SNAPSHOT_WAIT_WARNING_THRESHOLD) >= 0) {
+            snapshotDelayLogger.warn(
+                    RECONNECT.getMarker(),
+                    "Reconnect with node {} is still waiting for a state to be written to disk, which started {} "
+                            + "seconds ago. The write may be stuck",
+                    peerId,
+                    snapshotCopyOpen.toSeconds());
+        } else {
+            snapshotDelayLogger.info(
+                    RECONNECT.getMarker(),
+                    "Delaying reconnect with node {} until a state is written to disk, which started {} seconds ago",
+                    peerId,
+                    snapshotCopyOpen.toSeconds());
+        }
+        return true;
     }
 
     @Override
