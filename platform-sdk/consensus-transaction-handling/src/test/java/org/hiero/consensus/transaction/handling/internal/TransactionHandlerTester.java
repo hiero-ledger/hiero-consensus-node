@@ -36,9 +36,6 @@ import org.hiero.consensus.platformstate.PlatformStateUtils;
 import org.hiero.consensus.platformstate.PlatformStateValueAccumulator;
 import org.hiero.consensus.state.signed.SignedState;
 import org.hiero.consensus.state.test.fixtures.RandomSignedStateGenerator;
-import org.hiero.consensus.status.monitor.StatusMonitorModule;
-import org.hiero.consensus.status.monitor.actions.PlatformStatusAction;
-import org.hiero.consensus.wiring.framework.wires.input.InputWire;
 
 /**
  * A helper class for testing the {@link DefaultTransactionHandler}.
@@ -67,7 +64,6 @@ public class TransactionHandlerTester implements AutoCloseable {
      * @param eventCutoverEnabled whether the event cutover is enabled in the configuration
      * @param startFromGenesis    whether the handler starts from a genesis state
      */
-    @SuppressWarnings("unchecked")
     public TransactionHandlerTester(final boolean eventCutoverEnabled, final boolean startFromGenesis) {
 
         freezeTime = Instant.now();
@@ -87,8 +83,6 @@ public class TransactionHandlerTester implements AutoCloseable {
         final SignedState state = randomSignedStateGenerator.build();
 
         nodeStatusProxy = mock(NodeStatusProxy.class);
-        final InputWire<PlatformStatusAction> statusActionWire = mock(InputWire.class);
-        when(nodeStatusProxy.transitionToFreezing()).thenReturn(statusActionWire);
 
         consensusStateEventHandler = mock(ConsensusStateEventHandler.class);
 
@@ -106,7 +100,7 @@ public class TransactionHandlerTester implements AutoCloseable {
                 configuration,
                 metrics,
                 stateLifecycleManager,
-                mock(NodeStatusProxy.class),
+                nodeStatusProxy,
                 SemanticVersion.DEFAULT,
                 consensusStateEventHandler,
                 NodeId.of(1));
@@ -127,9 +121,9 @@ public class TransactionHandlerTester implements AutoCloseable {
     }
 
     /**
-     * @return the {@link StatusMonitorModule} used by this tester
+     * @return the {@link NodeStatusProxy} used by this tester
      */
-    public StatusMonitorModule getStatusMonitorModule() {
+    public NodeStatusProxy getNodeStatusProxy() {
         return nodeStatusProxy;
     }
 
