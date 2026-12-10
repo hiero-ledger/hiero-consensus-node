@@ -3,18 +3,15 @@ package org.hiero.consensus.orphan;
 
 import com.swirlds.config.api.Configuration;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import org.hiero.consensus.benchmark.tools.histogram.LappingLatencyHistogramRecorder;
 import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
-import org.hiero.consensus.benchmark.tools.histogram.LatencyRecorder;
 import org.hiero.consensus.crypto.DefaultEventHasher;
 import org.hiero.consensus.crypto.EventHasher;
 import org.hiero.consensus.event.DefaultIntakeEventCounter;
-import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.metrics.config.MetricsConfig;
 import org.hiero.consensus.metrics.platform.DefaultPlatformMetrics;
@@ -57,10 +54,7 @@ import org.openjdk.jmh.annotations.Warmup;
  * <p>{@link FalconRecorder} simulates a network of {@link #numNodes} nodes once per trial, on the ping times of
  * mainnet, and records one of its nodes. The benchmark replays what the orphan buffer gets on that node, in the order
  * the node got it: the events received from other nodes, the events the node created, and the event window of each
- * consensus round. As the intake before the orphan buffer would, the setup leaves out the echoes of the node's own
- * events, which the simulated network sends back and a real one does not, and every copy of an event after the first.
- * The simulated network delivers fewer orphans than mainnet: on average, its orphan buffer holds about a tenth of the
- * events that mainnet's holds.
+ * consensus round.
  *
  * <p>The orphan buffer writes the non-deterministic generation and the sequence number into every event it releases,
  * so every invocation works on fresh copies of the events and a new orphan buffer, both created outside the measured
@@ -70,30 +64,33 @@ import org.openjdk.jmh.annotations.Warmup;
  * <p>Until the first event window that moves the ancient threshold, nothing leaves the orphan buffer's maps, so each
  * invocation makes the calls up to then outside the measured region. {@link #handleEvent()} replays all the rest and
  * times every call of {@link DefaultOrphanBuffer#handleEvent(PlatformEvent)}. It sets the event windows between them
- * with the recorder paused ({@link LatencyRecorder#pause()}), so they count neither in its latencies nor in its
- * allocation. A new event window would also release the orphans whose missing parents became ancient; in this
- * recording, it releases none, and only moves the orphan buffer's sequence maps, which {@code SequenceMapBenchmark}
- * measures. On the benchmark machine, the time of the window calls varied by 5% to 10% between iterations and between
- * forks, too much to track them here.
+ * outside the recorder's laps (after {@link LappingLatencyHistogramRecorder#stopLaps()} and before the next
+ * {@link LappingLatencyHistogramRecorder#startLaps()}), so they count neither in its latencies nor in its allocation.
+ * A new event window would also release the orphans whose missing parents became ancient; in this recording, it
+ * releases none, and only moves the orphan buffer's sequence maps, which {@code SequenceMapBenchmark} measures. On the
+ * benchmark machine, the time of the window calls varied by 5% to 10% between iterations and between forks, too much
+ * to track them here.
  *
- * <p>Each latency includes one clock read ({@link LatencyRecorder#lap()}). In a profile on an Apple M4 laptop, it took
- * about 6% of the measured time; a call takes about 300 ns there. It is nearly the same for every call, so it does not
- * hide a regression, but it makes one look slightly smaller.
+ * <p>Each latency includes one clock read ({@link LappingLatencyHistogramRecorder#lap()}) and the counting of what the
+ * previous call released. In a profile on an Apple M1 Max laptop, the clock read took about 5% of the timed calls, and
+ * the counting under 0.5%; a call takes about 470 ns there. Both are nearly the same for every call, so they do not
+ * hide a regression, but they make one look slightly smaller.
  *
  * <p>The orphan buffer updates the production metrics implementation, {@link DefaultPlatformMetrics}, and the
  * production {@link DefaultIntakeEventCounter}, which counts the events from each peer by the sender they had in the
  * simulation. The metrics are not started: in production, their periodic updaters and snapshots run on other threads.
  *
- * <p>After every invocation, the benchmark checks what the orphan buffer released in the pass, the fill included: the
- * number of events it released on arrival, the number it released when a missing parent became ancient, and the number
- * it released in all. The recording runs the event creator, the consensus code, and the simulated network, so a change to them can
- * change the events and these numbers; the expected numbers then change in the same pull request.
+ * <p>After every invocation, the benchmark checks what the orphan buffer released in the invocation, the fill
+ * included: the number of events it released on arrival, the number it released when a missing parent became ancient,
+ * and the number it released in all. The recording runs the event creator, the consensus code, and the simulated
+ * network, so a change to them can change the events and these numbers; the expected numbers then change in the same
+ * pull request.
  *
- * <p>A pass hands over more than 108,000 events after the fill, so p99.9 rests on more than 100 different calls.
+ * <p>An invocation hands over more than 108,000 events after the fill, so p99.9 rests on more than 100 different calls.
  *
  * <p>{@link LatencyProfiler} reports the mean, the percentiles, and the allocation per timed call. JMH's primary score
- * is the time of a whole pass, the paused calls included. Each invocation's setup ends with {@code System.gc()}; a pass
- * during which a garbage collection runs is discarded and replaced by the next invocation.
+ * is the time of a whole invocation, the untimed calls included. Each invocation's setup ends with {@code System.gc()};
+ * an invocation during whose measured part a garbage collection runs is discarded and replaced by the next one.
  *
  * <p>On the benchmark machine, the forks allocate either about 212 or 243 B per call with 10 nodes, and about 232 or
  * 259 B with 28, and these modes differ by up to 1% in latency. The noise between forks in the block includes it.
@@ -149,7 +146,7 @@ public class OrphanBufferBenchmark {
     private record Call(Kind kind, Step step, EventWindow window) {}
 
     /**
-     * What the orphan buffer did in a pass, the fill included.
+     * What the orphan buffer did in an invocation, the fill included.
      *
      * @param releasedOnArrival the number of events the orphan buffer released in the call that handed them over,
      *                          because it had released all their parents before
@@ -196,7 +193,7 @@ public class OrphanBufferBenchmark {
     private int released;
 
     /** The latency recorder of the invocation. */
-    private LatencyRecorder recorder;
+    private LappingLatencyHistogramRecorder recorder;
 
     /**
      * Records the network and turns what the recorded node's orphan buffer gets into the calls of the replay. This
@@ -212,21 +209,11 @@ public class OrphanBufferBenchmark {
         nodeId = node.nodeId();
 
         final List<Call> callList = new ArrayList<>();
-        final Set<EventDescriptorWrapper> seenEvents = new HashSet<>();
         for (final Step step : node.steps()) {
             switch (step) {
-                case Received received -> {
-                    final PlatformEvent event = freshCopy(received);
-                    final boolean isEcho = event.getCreatorId().equals(nodeId);
-                    if (!isEcho && seenEvents.add(event.getDescriptor())) {
-                        callList.add(new Call(Kind.HANDLE_EVENT, received, null));
-                    }
-                }
+                case Received received -> callList.add(new Call(Kind.HANDLE_EVENT, received, null));
                 case CreationAttempt attempt
-                when attempt.created() != null -> {
-                    seenEvents.add(freshCopy(attempt).getDescriptor());
-                    callList.add(new Call(Kind.HANDLE_EVENT, attempt, null));
-                }
+                when attempt.created() != null -> callList.add(new Call(Kind.HANDLE_EVENT, attempt, null));
                 case NewEventWindow window -> callList.add(new Call(Kind.SET_EVENT_WINDOW, null, window.window()));
                 default -> {
                     // released events, failed creation attempts, and platform status changes do not reach the orphan
@@ -276,9 +263,13 @@ public class OrphanBufferBenchmark {
         releasedByWindow = 0;
         released = 0;
         for (int i = 0; i < numCallsBeforeFirstMove; i++) {
-            execute(i);
+            if (calls[i].kind() == Kind.HANDLE_EVENT) {
+                countHandled(orphanBuffer.handleEvent(events[i]), events[i]);
+            } else {
+                setEventWindow(i);
+            }
         }
-        recorder = LatencyProfiler.recorder();
+        recorder = LatencyProfiler.lappingRecorder();
 
         // Collect the garbage of the setup and of the previous invocation now, so that it is not collected during the
         // measured calls.
@@ -293,71 +284,72 @@ public class OrphanBufferBenchmark {
     public void verifyInvocation() {
         final Result actual = new Result(releasedOnArrival, releasedByWindow, released);
         final Result expected = expectedResult();
-        // Disabled until the work on the simulated network is done, then pin the expected values again
-        //        if (!actual.equals(expected)) {
-        //            throw new IllegalStateException("Expected %s, but got %s".formatted(expected, actual));
-        //        }
+        if (!actual.equals(expected)) {
+            throw new IllegalStateException("Expected %s, but got %s".formatted(expected, actual));
+        }
         events = null;
         orphanBuffer = null;
         recorder = null;
     }
 
-    /** What the orphan buffer does in a pass. It depends on the recording. */
+    /** What the orphan buffer does in an invocation. It depends on the recording. */
     private Result expectedResult() {
         return switch (numNodes) {
-            case 10 -> new Result(110_636, 0, 115_000);
-            case 28 -> new Result(98_787, 0, 115_000);
+            case 10 -> new Result(110_801, 0, 115_000);
+            case 28 -> new Result(97_709, 0, 115_000);
             default -> throw new IllegalArgumentException("No expected result for numNodes=" + numNodes);
         };
     }
 
     /**
      * Replays the calls after the fill, records the latency of each call of
-     * {@link DefaultOrphanBuffer#handleEvent(PlatformEvent)}, and pauses the recorder for the event windows.
+     * {@link DefaultOrphanBuffer#handleEvent(PlatformEvent)}, and sets the event windows outside the laps. The calls
+     * run in segments of consecutive calls of one kind; the first call, the first window that moves, starts a segment
+     * of windows.
      */
     @Benchmark
     @BenchmarkMode(Mode.AverageTime)
     @OutputTimeUnit(TimeUnit.MICROSECONDS)
     public void handleEvent() {
-        recorder.startMeasurement();
-        recorder.pause();
-        for (int i = numCallsBeforeFirstMove; i < calls.length; i++) {
-            if (calls[i].kind() == Kind.HANDLE_EVENT) {
-                if (recorder.isPaused()) {
-                    recorder.resume();
+        recorder.prepareToMeasure();
+        int i = numCallsBeforeFirstMove;
+        while (i < calls.length) {
+            for (; i < calls.length && calls[i].kind() == Kind.SET_EVENT_WINDOW; i++) {
+                setEventWindow(i);
+            }
+            if (i < calls.length) {
+                recorder.startLaps();
+                for (; i < calls.length && calls[i].kind() == Kind.HANDLE_EVENT; i++) {
+                    final PlatformEvent event = events[i];
+                    final List<PlatformEvent> output = orphanBuffer.handleEvent(event);
+                    recorder.lap();
+                    // counted in the latency of the next call
+                    countHandled(output, event);
                 }
-                execute(i);
-                recorder.lap();
-            } else {
-                if (!recorder.isPaused()) {
-                    recorder.pause();
-                }
-                execute(i);
+                recorder.stopLaps();
             }
         }
-        if (recorder.isPaused()) {
-            recorder.resume();
-        }
-        recorder.stopMeasurement();
+        recorder.finalizeMeasurement();
     }
 
-    /** Calls the orphan buffer as the call at the given index does, and counts what it did. */
-    private void execute(final int index) {
-        switch (calls[index].kind()) {
-            case HANDLE_EVENT -> {
-                final PlatformEvent event = events[index];
-                final List<PlatformEvent> output = orphanBuffer.handleEvent(event);
-                if (holds(output, event)) {
-                    releasedOnArrival++;
-                }
-                released += output.size();
-            }
-            case SET_EVENT_WINDOW -> {
-                final List<PlatformEvent> output = orphanBuffer.setEventWindow(calls[index].window());
-                releasedByWindow += output.size();
-                released += output.size();
-            }
+    /**
+     * Counts what the orphan buffer released when it was handed an event.
+     *
+     * @param output the events the orphan buffer released
+     * @param event  the event it was handed
+     */
+    private void countHandled(final List<PlatformEvent> output, final PlatformEvent event) {
+        if (holds(output, event)) {
+            releasedOnArrival++;
         }
+        released += output.size();
+    }
+
+    /** Sets the event window of the call at the given index, and counts what the orphan buffer released. */
+    private void setEventWindow(final int index) {
+        final List<PlatformEvent> output = orphanBuffer.setEventWindow(calls[index].window());
+        releasedByWindow += output.size();
+        released += output.size();
     }
 
     /**
