@@ -14,11 +14,12 @@ import java.util.function.Supplier;
  * <ul>
  *     <li>The probe reads only the keys array, which is dense: key {@code 0} marks a free slot, and the entry for key
  *     {@code 0} itself is kept in fields of its own.</li>
- *     <li>A key's probe starts at the key itself, masked to the table size, without spreading its bits. This keeps
- *     lookups and growth cheap, but needs keys whose low bits are already spread, such as hash codes or bucket indexes
- *     derived from them. Keys that differ only in their high bits, for example multiples of a large power of two,
- *     collide and make probe sequences long.</li>
+ *     <li>A key's probe starts at a slot chosen by Fibonacci hashing: the key is multiplied by a constant derived from
+ *     the golden ratio, and the top bits of the product select the slot. The multiplication mixes every bit of the key
+ *     into the top bits, so keys that differ only in some of their bits, for example only in their high bits, are
+ *     still spread over the table.</li>
  * </ul>
+ * The map holds at most {@value #MAX_ENTRIES} entries with non-zero keys, plus the entry for key {@code 0}.
  * The map supports only the operations needed by its users: lookups, insertion of a value computed on absence, and
  * iteration. Removal is not supported, which lets the map do without tombstones.
  * <p>
@@ -34,8 +35,17 @@ public final class IntObjectHashMap<V> {
     /** The largest table size, a power of two that still fits into an {@code int} array length. */
     private static final int MAX_TABLE_SIZE = 1 << 30;
 
+    /**
+     * The largest number of entries with non-zero keys the map holds, as the table is kept at most half full. The entry
+     * for key {@code 0} is kept outside the table and comes on top.
+     */
+    public static final int MAX_ENTRIES = MAX_TABLE_SIZE >>> 1;
+
     /** The key that marks a free slot in {@link #keys}. */
     private static final int FREE = 0;
+
+    /** 2^32 divided by the golden ratio, the multiplier of Fibonacci hashing. */
+    private static final int FIBONACCI_MULTIPLIER = 0x9E3779B9;
 
     /**
      * A consumer of one entry of the map.
@@ -67,6 +77,12 @@ public final class IntObjectHashMap<V> {
     private V zeroKeyValue;
 
     /**
+     * How far the product of a key and {@link #FIBONACCI_MULTIPLIER} is shifted right to get the key's home slot:
+     * {@code 32 - log2(keys.length)}, so the top {@code log2(keys.length)} bits of the product remain.
+     */
+    private int shift;
+
+    /**
      * Creates an empty map with the default initial capacity.
      */
     public IntObjectHashMap() {
@@ -76,17 +92,18 @@ public final class IntObjectHashMap<V> {
     /**
      * Creates an empty map that holds the given number of entries before it has to grow.
      *
-     * @param initialCapacity the number of entries the map holds before it has to grow. Must not be negative.
+     * @param initialCapacity the number of entries the map holds before it has to grow. Must not be negative and must
+     *                        not be greater than {@link #MAX_ENTRIES}.
+     * @throws IllegalArgumentException if {@code initialCapacity} is negative or greater than {@link #MAX_ENTRIES}
      */
     public IntObjectHashMap(final int initialCapacity) {
-        if (initialCapacity < 0) {
-            throw new IllegalArgumentException("initialCapacity must not be negative: " + initialCapacity);
+        if (initialCapacity < 0 || initialCapacity > MAX_ENTRIES) {
+            throw new IllegalArgumentException(
+                    "initialCapacity must be between 0 and " + MAX_ENTRIES + ": " + initialCapacity);
         }
-        // the table is kept at most half full
-        final long wanted = Math.max(2L * initialCapacity, 2);
-        final int tableSize = wanted >= MAX_TABLE_SIZE ? MAX_TABLE_SIZE : Integer.highestOneBit((int) wanted - 1) << 1;
-        keys = new int[tableSize];
-        values = new Object[tableSize];
+        // the table is kept at most half full; 2 * MAX_ENTRIES still fits into an int
+        final int wanted = Math.max(2 * initialCapacity, 2);
+        allocateTable(Integer.highestOneBit(wanted - 1) << 1);
     }
 
     /**
@@ -120,7 +137,7 @@ public final class IntObjectHashMap<V> {
             return zeroKeyValue;
         }
         final int mask = keys.length - 1;
-        for (int slot = key & mask; ; slot = (slot + 1) & mask) {
+        for (int slot = homeSlot(key); ; slot = (slot + 1) & mask) {
             final int slotKey = keys[slot];
             if (slotKey == key) {
                 return (V) values[slot];
@@ -138,6 +155,8 @@ public final class IntObjectHashMap<V> {
      * @param key      the key
      * @param supplier the supplier of the value to add. Must not be {@code null} and must not supply {@code null}.
      * @return the value for the key, never {@code null}
+     * @throws IllegalStateException if the map has no entry for the key and already holds {@link #MAX_ENTRIES} entries
+     *                               with non-zero keys. The map is not changed and the supplier is not called.
      */
     @NonNull
     @SuppressWarnings("unchecked")
@@ -149,7 +168,7 @@ public final class IntObjectHashMap<V> {
             return zeroKeyValue;
         }
         final int mask = keys.length - 1;
-        int slot = key & mask;
+        int slot = homeSlot(key);
         while (true) {
             final int slotKey = keys[slot];
             if (slotKey == key) {
@@ -160,12 +179,16 @@ public final class IntObjectHashMap<V> {
             }
             slot = (slot + 1) & mask;
         }
+        if (occupied >= (keys.length >>> 1)) {
+            // the new entry would make the table more than half full. Grow first, so that if the table cannot grow,
+            // the exception leaves the map unchanged and the supplier uncalled
+            grow();
+            slot = freeSlot(key);
+        }
         final V newValue = supplied(supplier);
         keys[slot] = key;
         values[slot] = newValue;
-        if (++occupied > (keys.length >>> 1)) {
-            grow();
-        }
+        occupied++;
         return newValue;
     }
 
@@ -200,24 +223,54 @@ public final class IntObjectHashMap<V> {
     }
 
     /**
+     * Returns the slot where the probe for the given key starts. Uses Fibonacci hashing: the product of the key and
+     * {@link #FIBONACCI_MULTIPLIER} depends on every bit of the key in its top bits, and the top
+     * {@code log2(keys.length)} bits of the product are the slot.
+     */
+    private int homeSlot(final int key) {
+        return (key * FIBONACCI_MULTIPLIER) >>> shift;
+    }
+
+    /**
+     * Returns the first free slot in the probe sequence of the given key, which must not be in the table.
+     */
+    private int freeSlot(final int key) {
+        final int mask = keys.length - 1;
+        int slot = homeSlot(key);
+        while (keys[slot] != FREE) {
+            slot = (slot + 1) & mask;
+        }
+        return slot;
+    }
+
+    /**
+     * Replaces the table with a new, empty one of the given size.
+     *
+     * @param tableSize the size of the new table, a power of two of at least 2 and at most {@link #MAX_TABLE_SIZE}
+     */
+    private void allocateTable(final int tableSize) {
+        keys = new int[tableSize];
+        values = new Object[tableSize];
+        shift = Integer.numberOfLeadingZeros(tableSize - 1);
+    }
+
+    /**
      * Doubles the size of the table and moves all entries into the new table.
+     *
+     * @throws IllegalStateException if the table is already at its largest size. The map is not changed.
      */
     private void grow() {
         if (keys.length >= MAX_TABLE_SIZE) {
-            throw new IllegalStateException("IntObjectHashMap cannot hold more than " + size() + " entries");
+            throw new IllegalStateException(
+                    "IntObjectHashMap cannot hold more than " + MAX_ENTRIES + " entries with non-zero keys");
         }
         final int[] oldKeys = keys;
         final Object[] oldValues = values;
-        keys = new int[oldKeys.length << 1];
-        values = new Object[oldValues.length << 1];
-        final int mask = keys.length - 1;
+        allocateTable(oldKeys.length << 1);
         for (int i = 0; i < oldKeys.length; i++) {
             final int key = oldKeys[i];
             if (key != FREE) {
-                int slot = key & mask;
-                while (keys[slot] != FREE) {
-                    slot = (slot + 1) & mask;
-                }
+                final int slot = freeSlot(key);
                 keys[slot] = key;
                 values[slot] = oldValues[i];
             }

@@ -75,8 +75,8 @@ class IntObjectHashMapTest {
     }
 
     @Test
-    void keysThatShareTheirLowBitsCollideButStayCorrect() {
-        // the home slot is the key masked to the table size, so all these keys start probing at the same slot
+    void keysThatDifferOnlyInTheirHighBits() {
+        // without mixing the key bits, all these keys would start probing at the same slot
         final IntObjectHashMap<Integer> map = new IntObjectHashMap<>();
         final int count = 2_000;
         for (int i = 0; i < count; i++) {
@@ -88,6 +88,23 @@ class IntObjectHashMapTest {
             assertEquals(i << 20, map.get(i << 20));
         }
         assertNull(map.get(count << 20));
+    }
+
+    @Test
+    void denseKeysAcrossGrowth() {
+        // consecutive keys, like the bucket indexes of a flush that touches most buckets
+        final IntObjectHashMap<Integer> map = new IntObjectHashMap<>(1);
+        final int count = 100_000;
+        for (int key = 0; key < count; key++) {
+            final int value = key;
+            assertEquals(value, map.getIfAbsentPut(key, () -> value));
+        }
+        assertEquals(count, map.size());
+        for (int key = 0; key < count; key++) {
+            assertEquals(key, map.get(key));
+        }
+        assertNull(map.get(count));
+        assertNull(map.get(-1));
     }
 
     @Test
@@ -105,6 +122,8 @@ class IntObjectHashMapTest {
     @Test
     void rejectsInvalidArguments() {
         assertThrows(IllegalArgumentException.class, () -> new IntObjectHashMap<>(-1));
+        assertThrows(IllegalArgumentException.class, () -> new IntObjectHashMap<>(IntObjectHashMap.MAX_ENTRIES + 1));
+        assertThrows(IllegalArgumentException.class, () -> new IntObjectHashMap<>(Integer.MAX_VALUE));
         final IntObjectHashMap<String> map = new IntObjectHashMap<>();
         assertThrows(NullPointerException.class, () -> map.getIfAbsentPut(1, () -> null));
         assertEquals(0, map.size());
