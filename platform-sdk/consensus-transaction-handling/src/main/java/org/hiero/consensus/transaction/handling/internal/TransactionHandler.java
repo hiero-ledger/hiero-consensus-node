@@ -5,7 +5,6 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.main.model.RunningEventHashOverride;
-import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.wiring.framework.component.InputWireLabel;
 
 /**

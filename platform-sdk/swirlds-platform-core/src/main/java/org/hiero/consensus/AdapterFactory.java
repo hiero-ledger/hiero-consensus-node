@@ -59,6 +59,7 @@ import org.hiero.consensus.iss.detection.IssDetectionModule;
 import org.hiero.consensus.main.ConsensusLayer;
 import org.hiero.consensus.main.ConsensusLayerFactory;
 import org.hiero.consensus.main.ConsensusLayerInputs;
+import org.hiero.consensus.main.ExecutionLayerCallbacks;
 import org.hiero.consensus.main.ModulesConfig;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
@@ -222,6 +223,7 @@ public class AdapterFactory {
         final SignedStateNexus latestImmutableStateNexus = createLatestImmutableStateNexus(initialState);
         final TransactionHandlingModule transactionHandlingModule =
                 createTransactionHandlingModule(latestImmutableStateNexus, statusMonitorModule);
+        final ExecutionLayerCallbacks executionLayerCallbacks = new ExecutionLayerCallbacksImpl(transactionHandlingModule);
 
         final SavedStateController savedStateController = new DefaultSavedStateController(configuration);
         final StateModule stateModule = createStateModule(latestCompleteStateNexus, savedStateController);
@@ -270,6 +272,7 @@ public class AdapterFactory {
                 runningEventHashOverrideWiring,
                 initialEventWindowDispatcher,
                 notifierWiring,
+                executionLayerCallbacks,
                 consensusLayer,
                 notificationEngine,
                 savedStateController,

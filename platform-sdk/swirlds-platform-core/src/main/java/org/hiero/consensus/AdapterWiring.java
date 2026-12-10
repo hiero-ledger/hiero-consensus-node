@@ -140,8 +140,7 @@ public class AdapterWiring {
         // pre-handle gets pre-consensus events from the consensus engine
         // the consensus engine ensures that all pre-consensus events either reach consensus of become stale
         preconsensusEventOutputWire
-                .buildTransformer("castPlatformEvent", "platformEvent", pe -> (Event) pe)
-                .solderTo(buildingBlocks.transactionHandlingModule().preHandleEventInputWire());
+                .solderTo("preHandleEvent", "onPreHandle", e -> buildingBlocks.executionLayerCallbacks().onPreHandle(e));
 
         final OutputWire<ConsensusRound> consensusRoundOutputWire = hashgraph.consensusRoundOutputWire();
 
@@ -152,8 +151,7 @@ public class AdapterWiring {
         consensusRoundOutputWire.solderTo(buildingBlocks.stateModule().roundInputWire(), INJECT);
 
         consensusRoundOutputWire
-                .buildTransformer("castConsensusRound", "consensusRound", cr -> (Round) cr).solderTo(
-                        buildingBlocks.transactionHandlingModule().handleRoundInputWire());
+                .solderTo("handleRound", "consensusRound", r -> buildingBlocks.executionLayerCallbacks().onRound(r));
 
         consensusRoundOutputWire
                 .buildTransformer("RoundsToCesEvents", "consensus rounds", ConsensusRound::getStreamedEvents)

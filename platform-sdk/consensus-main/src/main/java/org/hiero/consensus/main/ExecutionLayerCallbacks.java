@@ -33,6 +33,7 @@ public interface ExecutionLayerCallbacks {
      *
      * @return the list of transactions to include in the new event
      */
+    @NonNull
     List<TimestampedTransaction> getTransactionsForNewEvent();
 
     /**
@@ -71,4 +72,5 @@ public interface ExecutionLayerCallbacks {
      * @param status the new status of the consensus layer
      */
     void onConsensusLayerStatusChange(@NonNull ConsensusLayerStatus status);
+
 }

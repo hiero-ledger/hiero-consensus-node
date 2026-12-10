@@ -16,6 +16,7 @@ import org.hiero.consensus.gossip.ReservedSignedStateResult;
 import org.hiero.consensus.hashgraph.HashgraphModule;
 import org.hiero.consensus.iss.detection.IssDetectionModule;
 import org.hiero.consensus.main.ConsensusLayer;
+import org.hiero.consensus.main.ExecutionLayerCallbacks;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.roster.RosterWrapperHistory;
 import org.hiero.consensus.monitoring.FallenBehindMonitor;
@@ -43,6 +44,7 @@ public record AdapterBuildingBlocks(
         @NonNull RunningEventHashOverrideWiring runningEventHashOverrideWiring,
         @NonNull WireTransformer<EventWindow, EventWindow> initialEventWindowDispatcher,
         @NonNull ComponentWiring<AppNotifier, Void> notifierWiring,
+        @NonNull ExecutionLayerCallbacks executionLayerCallbacks,
         @NonNull ConsensusLayer consensusLayer,
         @NonNull NotificationEngine notificationEngine,
         @NonNull SavedStateController savedStateController,
