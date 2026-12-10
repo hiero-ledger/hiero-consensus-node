@@ -40,6 +40,7 @@ import org.hiero.base.crypto.CryptoUtils;
 import org.hiero.base.crypto.DigestType;
 import org.hiero.base.crypto.Hash;
 import org.hiero.base.crypto.HashBuilder;
+import org.hiero.consensus.adapter.NodeStatusProxy;
 import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.event.stream.config.EventConfig;
 import org.hiero.consensus.event.stream.config.EventStreamWiringConfig;
@@ -54,8 +55,6 @@ import org.hiero.consensus.platformstate.PlatformStateModifier;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.SignedState;
 import org.hiero.consensus.state.signed.StateWithHashComplexity;
-import org.hiero.consensus.status.monitor.StatusMonitorModule;
-import org.hiero.consensus.status.monitor.actions.FreezePeriodEnteredAction;
 import org.hiero.consensus.transaction.handling.TransactionCallbacks;
 import org.hiero.consensus.transaction.handling.config.TransactionHandlingWiringConfig;
 import org.hiero.consensus.wiring.framework.schedulers.builders.TaskSchedulerType;
@@ -82,6 +81,9 @@ public class DefaultTransactionHandler implements TransactionHandler {
     @NonNull
     private final TransactionCallbacks transactionCallbacks;
 
+    @NonNull
+    private final NodeStatusProxy nodeStatusProxy;
+
     /**
      * Whether a round in a freeze period has been received. This may never be reset to false after it is set to true.
      */
@@ -94,11 +96,6 @@ public class DefaultTransactionHandler implements TransactionHandler {
      * we need to reuse the previous round's hash.
      */
     private Hash previousRoundLegacyRunningEventHash;
-
-    /**
-     * Enables submitting platform status actions.
-     */
-    private final StatusMonitorModule statusMonitorModule;
 
     private final SemanticVersion softwareVersion;
 
@@ -137,19 +134,12 @@ public class DefaultTransactionHandler implements TransactionHandler {
     private final TransactionMetrics transactionMetrics;
 
     /**
-     * Nanoseconds to add to an event's consensus timestamp before the first user transaction, reserving
-     * space for preceding and system records. Injected at construction time from the application layer.
-     */
-    private final long transactionOffsetNanos;
-
-    /**
      * Constructor
      *
      * @param time the time source
      * @param configuration the configuration data
      * @param metrics the metrics system
      * @param stateLifecycleManager the swirld state manager to send events to
-     * @param statusMonitorModule enables submitting of platform status actions
      * @param softwareVersion the current version of the software
      */
     public DefaultTransactionHandler(
@@ -157,19 +147,17 @@ public class DefaultTransactionHandler implements TransactionHandler {
             @NonNull final Configuration configuration,
             @NonNull final Metrics metrics,
             @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager,
-            @NonNull final StatusMonitorModule statusMonitorModule,
+            @NonNull final NodeStatusProxy nodeStatusProxy,
             @NonNull final SemanticVersion softwareVersion,
             @NonNull final TransactionCallbacks transactionCallbacks,
-            @NonNull final NodeId selfId,
-            final long transactionOffsetNanos) {
+            @NonNull final NodeId selfId) {
 
         this.configuration = requireNonNull(configuration);
         this.stateLifecycleManager = requireNonNull(stateLifecycleManager);
-        this.statusMonitorModule = requireNonNull(statusMonitorModule);
         this.softwareVersion = requireNonNull(softwareVersion);
         this.transactionCallbacks = requireNonNull(transactionCallbacks);
         this.selfId = requireNonNull(selfId);
-        this.transactionOffsetNanos = transactionOffsetNanos;
+        this.nodeStatusProxy = requireNonNull(nodeStatusProxy);
 
         this.roundsNonAncient =
                 configuration.getConfigData(ConsensusLayerConfig.class).roundsNonAncient();
@@ -227,15 +215,13 @@ public class DefaultTransactionHandler implements TransactionHandler {
         }
 
         if (isInFreezePeriod(consensusRound.getConsensusTimestamp(), stateLifecycleManager.getMutableState())) {
-            statusMonitorModule
-                    .platformStatusActionInputWire()
-                    .put(new FreezePeriodEnteredAction(consensusRound.getRoundNum()));
             freezeRoundReceived = true;
             logger.info(
                     STARTUP.getMarker(),
                     "Submitting freeze period entered action for consensus round: {} consensusTimeStamp: {} ",
                     consensusRound.getRoundNum(),
                     consensusRound.getConsensusTimestamp());
+            nodeStatusProxy.transitionToFreezing();
         }
 
         handlerMetrics.recordEventsPerRound(consensusRound.getConsensusEvents().size());
@@ -277,8 +263,7 @@ public class DefaultTransactionHandler implements TransactionHandler {
      *
      * @param round the round to handle
      */
-    private Queue<ScopedSystemTransaction<StateSignatureTransaction>> doHandleConsensusRound(
-            final Round round) {
+    private Queue<ScopedSystemTransaction<StateSignatureTransaction>> doHandleConsensusRound(final Round round) {
         final State state = stateLifecycleManager.getMutableState();
         final Queue<ScopedSystemTransaction<StateSignatureTransaction>> scopedSystemTransactions =
                 new ConcurrentLinkedQueue<>();

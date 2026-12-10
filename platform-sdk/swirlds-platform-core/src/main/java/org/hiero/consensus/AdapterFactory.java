@@ -40,6 +40,7 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.concurrent.BlockingResourceProvider;
 import org.hiero.base.concurrent.ExecutorFactory;
 import org.hiero.base.file.FileSystemManager;
+import org.hiero.consensus.adapter.NodeStatusProxy;
 import org.hiero.consensus.adapter.system.SystemExitUtils;
 import org.hiero.consensus.crypto.PlatformSigner;
 import org.hiero.consensus.event.DefaultIntakeEventCounter;
@@ -205,6 +206,7 @@ public class AdapterFactory {
                 new ConsensusLayerFactory(consensusLayerInputs, wiringModel, null, Map.of());
         final ConsensusLayer consensusLayer = factory.create();
         final StatusMonitorModule statusMonitorModule = consensusLayer.getStatusMonitorModule();
+        final NodeStatusProxy nodeStatusProxy = new NodeStatusProxy(consensusLayer);
 
         final EventCreatorModule eventCreatorModule = createEventCreatorModule();
         final IntakeEventCounter intakeEventCounter = createIntakeEventCounter();
@@ -222,8 +224,9 @@ public class AdapterFactory {
 
         final SignedStateNexus latestImmutableStateNexus = createLatestImmutableStateNexus(initialState);
         final TransactionHandlingModule transactionHandlingModule =
-                createTransactionHandlingModule(latestImmutableStateNexus, statusMonitorModule);
-        final ExecutionLayerCallbacks executionLayerCallbacks = new ExecutionLayerCallbacksImpl(transactionHandlingModule);
+                createTransactionHandlingModule(latestImmutableStateNexus, nodeStatusProxy);
+        final ExecutionLayerCallbacks executionLayerCallbacks =
+                new ExecutionLayerCallbacksImpl(transactionHandlingModule);
 
         final SavedStateController savedStateController = new DefaultSavedStateController(configuration);
         final StateModule stateModule = createStateModule(latestCompleteStateNexus, savedStateController);
@@ -272,6 +275,7 @@ public class AdapterFactory {
                 runningEventHashOverrideWiring,
                 initialEventWindowDispatcher,
                 notifierWiring,
+                nodeStatusProxy,
                 executionLayerCallbacks,
                 consensusLayer,
                 notificationEngine,
@@ -380,8 +384,7 @@ public class AdapterFactory {
 
     @NonNull
     private TransactionHandlingModule createTransactionHandlingModule(
-            @NonNull final SignedStateNexus latestImmutableStateNexus,
-            @NonNull final StatusMonitorModule statusMonitorModule) {
+            @NonNull final SignedStateNexus latestImmutableStateNexus, @NonNull final NodeStatusProxy nodeStatusProxy) {
         return new TransactionHandlingModule(
                 wiringModel,
                 configuration,
@@ -390,10 +393,9 @@ public class AdapterFactory {
                 latestImmutableStateNexus,
                 consensusStateEventHandler,
                 stateLifecycleManager,
-                statusMonitorModule,
+                nodeStatusProxy,
                 version,
-                selfId,
-                transactionOffsetNanos);
+                selfId);
     }
 
     @NonNull

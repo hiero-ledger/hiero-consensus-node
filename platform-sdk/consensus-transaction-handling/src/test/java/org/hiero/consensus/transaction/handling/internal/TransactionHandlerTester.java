@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.hiero.base.crypto.Hash;
 import org.hiero.base.file.FileSystemManager;
+import org.hiero.consensus.adapter.NodeStatusProxy;
 import org.hiero.consensus.event.stream.config.EventConfig_;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.main.model.NodeId;
@@ -46,7 +47,7 @@ public class TransactionHandlerTester implements AutoCloseable {
     private final PlatformStateModifier platformState;
     private final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager;
     private final DefaultTransactionHandler defaultTransactionHandler;
-    private final StatusMonitorModule statusMonitorModule;
+    private final NodeStatusProxy nodeStatusProxy;
     private final List<Round> handledRounds = new ArrayList<>();
     private final ConsensusStateEventHandler consensusStateEventHandler;
     private final Instant freezeTime;
@@ -85,9 +86,9 @@ public class TransactionHandlerTester implements AutoCloseable {
         }
         final SignedState state = randomSignedStateGenerator.build();
 
-        statusMonitorModule = mock(StatusMonitorModule.class);
+        nodeStatusProxy = mock(NodeStatusProxy.class);
         final InputWire<PlatformStatusAction> statusActionWire = mock(InputWire.class);
-        when(statusMonitorModule.platformStatusActionInputWire()).thenReturn(statusActionWire);
+        when(nodeStatusProxy.transitionToFreezing()).thenReturn(statusActionWire);
 
         consensusStateEventHandler = mock(ConsensusStateEventHandler.class);
 
@@ -105,11 +106,10 @@ public class TransactionHandlerTester implements AutoCloseable {
                 configuration,
                 metrics,
                 stateLifecycleManager,
-                statusMonitorModule,
+                mock(NodeStatusProxy.class),
                 SemanticVersion.DEFAULT,
                 consensusStateEventHandler,
-                NodeId.of(1),
-                0L);
+                NodeId.of(1));
     }
 
     /**
@@ -130,7 +130,7 @@ public class TransactionHandlerTester implements AutoCloseable {
      * @return the {@link StatusMonitorModule} used by this tester
      */
     public StatusMonitorModule getStatusMonitorModule() {
-        return statusMonitorModule;
+        return nodeStatusProxy;
     }
 
     /**

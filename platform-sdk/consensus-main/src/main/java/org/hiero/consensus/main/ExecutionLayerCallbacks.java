@@ -72,5 +72,4 @@ public interface ExecutionLayerCallbacks {
      * @param status the new status of the consensus layer
      */
     void onConsensusLayerStatusChange(@NonNull ConsensusLayerStatus status);
-
 }

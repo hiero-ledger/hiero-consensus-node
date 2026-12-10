@@ -18,6 +18,5 @@ public interface TransactionPrehandler {
      * @param event the event to prehandle
      */
     @InputWireLabel("preconsensus event")
-    Queue<ScopedSystemTransaction<StateSignatureTransaction>> prehandleApplicationTransactions(
-            @NonNull Event event);
+    Queue<ScopedSystemTransaction<StateSignatureTransaction>> prehandleApplicationTransactions(@NonNull Event event);
 }

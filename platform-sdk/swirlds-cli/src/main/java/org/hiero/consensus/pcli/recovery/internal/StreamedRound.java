@@ -108,4 +108,9 @@ public class StreamedRound implements Round {
     public RunningHash getLastEventRunningHash() {
         return events.getLast().getRunningHash();
     }
+
+    @Override
+    public int getNumTransactions() {
+        return 0;
+    }
 }

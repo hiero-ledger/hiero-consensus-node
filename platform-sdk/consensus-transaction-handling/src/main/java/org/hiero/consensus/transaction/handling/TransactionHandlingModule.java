@@ -14,6 +14,7 @@ import com.swirlds.virtualmap.VirtualMap;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Queue;
 import java.util.function.Consumer;
+import org.hiero.consensus.adapter.NodeStatusProxy;
 import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.main.model.Event;
 import org.hiero.consensus.main.model.NodeId;
@@ -22,7 +23,6 @@ import org.hiero.consensus.main.model.RunningEventHashOverride;
 import org.hiero.consensus.state.nexus.SignedStateNexus;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.StateWithHashComplexity;
-import org.hiero.consensus.status.monitor.StatusMonitorModule;
 import org.hiero.consensus.transaction.handling.config.TransactionHandlingConfig;
 import org.hiero.consensus.transaction.handling.config.TransactionHandlingWiringConfig;
 import org.hiero.consensus.transaction.handling.internal.DefaultTransactionHandler;
@@ -66,10 +66,8 @@ public class TransactionHandlingModule {
      * @param latestImmutableStateNexus the latest immutable state nexus
      * @param transactionCallbacks the transaction callbacks
      * @param stateLifecycleManager the state lifecycle manager
-     * @param statusMonitorModule the status action submitter
      * @param softwareVersion the software version
      * @param selfId the node id
-     * @param transactionOffsetNanos the transaction offset in nanoseconds
      */
     public TransactionHandlingModule(
             @NonNull final WiringModel model,
@@ -79,10 +77,9 @@ public class TransactionHandlingModule {
             @NonNull final SignedStateNexus latestImmutableStateNexus,
             @NonNull final TransactionCallbacks transactionCallbacks,
             @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager,
-            @NonNull final StatusMonitorModule statusMonitorModule,
+            @NonNull final NodeStatusProxy nodeStatusProxy,
             @NonNull final SemanticVersion softwareVersion,
-            @NonNull final NodeId selfId,
-            final long transactionOffsetNanos) {
+            @NonNull final NodeId selfId) {
 
         // Set up wired components
         final double lowTpsTargetRounds =
@@ -133,11 +130,10 @@ public class TransactionHandlingModule {
                 configuration,
                 metrics,
                 stateLifecycleManager,
-                statusMonitorModule,
+                nodeStatusProxy,
                 softwareVersion,
                 transactionCallbacks,
-                selfId,
-                transactionOffsetNanos);
+                selfId);
         handlerWiring.bind(transactionHandler);
     }
 

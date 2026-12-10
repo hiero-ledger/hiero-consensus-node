@@ -63,7 +63,7 @@ class StartingUpStatusLogicTests {
     void unexpectedActions() {
         assertException(logic, new DoneReplayingEventsAction(time.now()), logic.getStatus());
         assertException(logic, new SelfEventReachedConsensusAction(time.now()), logic.getStatus());
-        assertException(logic, new FreezePeriodEnteredAction(0), logic.getStatus());
+        assertException(logic, new FreezePeriodEnteredAction(), logic.getStatus());
         assertException(logic, new FallenBehindAction(), logic.getStatus());
         assertException(logic, new ReconnectCompleteAction(0), logic.getStatus());
         assertException(logic, new StateWrittenToDiskAction(0, false), logic.getStatus());

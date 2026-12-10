@@ -41,7 +41,7 @@ class CheckingStatusLogicTests {
     @Test
     @DisplayName("Go to FREEZING")
     void toFreezing() {
-        assertTransition(logic, new FreezePeriodEnteredAction(0), PlatformStatus.FREEZING);
+        assertTransition(logic, new FreezePeriodEnteredAction(), PlatformStatus.FREEZING);
     }
 
     @Test

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus;
 
 import static java.util.Objects.requireNonNull;
@@ -21,9 +22,7 @@ public class ExecutionLayerCallbacksImpl implements ExecutionLayerCallbacks {
     }
 
     @Override
-    public void onBehind() {
-
-    }
+    public void onBehind() {}
 
     @NonNull
     @Override
@@ -32,9 +31,7 @@ public class ExecutionLayerCallbacksImpl implements ExecutionLayerCallbacks {
     }
 
     @Override
-    public void onStaleEvent(@NonNull final Event event) {
-
-    }
+    public void onStaleEvent(@NonNull final Event event) {}
 
     @Override
     public void onPreHandle(@NonNull final Event event) {
@@ -47,7 +44,5 @@ public class ExecutionLayerCallbacksImpl implements ExecutionLayerCallbacks {
     }
 
     @Override
-    public void onConsensusLayerStatusChange(@NonNull final ConsensusLayerStatus status) {
-
-    }
+    public void onConsensusLayerStatusChange(@NonNull final ConsensusLayerStatus status) {}
 }

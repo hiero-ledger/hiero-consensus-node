@@ -8,7 +8,6 @@ import com.swirlds.config.api.Configuration;
 import com.swirlds.metrics.api.Metrics;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
-import org.hiero.consensus.adapter.IssNotification;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
@@ -32,7 +31,6 @@ import org.hiero.consensus.wiring.framework.wires.output.OutputWire;
 public class StatusMonitorModule {
 
     final ComponentWiring<PlatformMonitor, PlatformStatus> platformMonitorWiring;
-    private final InputWire<IssNotification> issNotificationInputWire;
     private final InputWire<ConsensusRound> consensusRoundInputWire;
     private final InputWire<PlatformStatusAction> platformStatusActionInputWire;
     private final InputWire<QuiescenceCommand> quiescenceCommandInputWire;
@@ -57,7 +55,6 @@ public class StatusMonitorModule {
         platformMonitorWiring = new ComponentWiring<>(model, PlatformMonitor.class, wiringConfig.statusMonitor());
 
         // Set up input wires
-        issNotificationInputWire = platformMonitorWiring.getInputWire(PlatformMonitor::issNotification);
         consensusRoundInputWire = platformMonitorWiring.getInputWire(PlatformMonitor::consensusRound);
         platformStatusActionInputWire = platformMonitorWiring.getInputWire(PlatformMonitor::submitStatusAction);
         quiescenceCommandInputWire = platformMonitorWiring.getInputWire(PlatformMonitor::quiescenceCommand);
@@ -70,17 +67,6 @@ public class StatusMonitorModule {
 
         final PlatformMonitor platformMonitor = new DefaultPlatformMonitor(configuration, metrics, time, selfId);
         platformMonitorWiring.bind(platformMonitor);
-    }
-
-    /**
-     * {@link InputWire} to inform the monitor of ISS notifications
-     *
-     * @return the {@link InputWire} for ISS notification monitoring
-     */
-    @InputWireLabel("ISS notification monitoring")
-    @NonNull
-    public InputWire<IssNotification> issNotificationInputWire() {
-        return issNotificationInputWire;
     }
 
     /**
