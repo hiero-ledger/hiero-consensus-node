@@ -48,6 +48,8 @@ public final class ClprConfigBuilder {
     private int inboundBundleBuildsPerSecondPerChannel = 4;
     private int inboundBundleBuildsPerSecondPerSourceAddress = 4;
     private Duration bundleSubmissionInFlightWindow = Duration.ofSeconds(10);
+    private Duration bundleSubmissionStaggerStep = Duration.ofSeconds(3);
+    private Duration bundleSubmissionStaggerMax = Duration.ofSeconds(9);
     private int connectorQueueQuotaPct = 50;
     private long verifierGasLimit = 300_000L;
     private boolean verifyProofsAtSender = true;
@@ -258,6 +260,16 @@ public final class ClprConfigBuilder {
         return this;
     }
 
+    public ClprConfigBuilder bundleSubmissionStaggerStep(final Duration bundleSubmissionStaggerStep) {
+        this.bundleSubmissionStaggerStep = bundleSubmissionStaggerStep;
+        return this;
+    }
+
+    public ClprConfigBuilder bundleSubmissionStaggerMax(final Duration bundleSubmissionStaggerMax) {
+        this.bundleSubmissionStaggerMax = bundleSubmissionStaggerMax;
+        return this;
+    }
+
     public ClprConfigBuilder verifierGasLimit(final long verifierGasLimit) {
         this.verifierGasLimit = verifierGasLimit;
         return this;
@@ -342,6 +354,8 @@ public final class ClprConfigBuilder {
                 inboundBundleBuildsPerSecondPerChannel,
                 inboundBundleBuildsPerSecondPerSourceAddress,
                 bundleSubmissionInFlightWindow,
+                bundleSubmissionStaggerStep,
+                bundleSubmissionStaggerMax,
                 connectorQueueQuotaPct,
                 verifierGasLimit,
                 nodeSubmitBundleMaxFee,

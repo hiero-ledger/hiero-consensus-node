@@ -227,9 +227,20 @@ its channel forward:
   answer. Since encoding adds to the payload, the verifier call data is checked against the same limit before the
   verifier runs. Either rejection is summarized at INFO at most once a minute with the byte count, the limit, and
   whether the raw payload or the encoded call data was over it.
+- The nodes take turns, so that normally one of them pays for each bundle (`ClprSubmissionStagger`, spec §13.5).
+  Every node ranks the nodes with weight for the bundle by rotating their ids, in ascending order, by the bundle's
+  digest; the node of rank `r` waits `r × clpr.bundleSubmissionStaggerStep`, at most
+  `clpr.bundleSubmissionStaggerMax`, and rank 0 does not wait. The checks above run before the wait, on the caller's
+  thread; only the gossip waits, on a timer, and the bundle holds back its channel as a submission in flight from
+  then on, with its window starting at its turn. At its turn the node repeats the enabled, gossip and `FREEZING`
+  checks, reads the channel again from the working state, and submits the bundle unless the channel shows everything
+  it applies or a submission it gossiped meanwhile carries it. Replays of a waiting bundle are answered from memory.
+  At most 64 bundles wait at once; one more is not submitted on that sync. Counters:
+  `clpr.bundleSubmissionsDeferred`, `clpr.bundleSubmissionsTakenOver`, and
+  `clpr.bundleSubmissionsSkipped_superseded` / `_too_many_deferred`.
 
-The minute an answer is kept and the in-flight window are measured on a monotonic clock, so a step of the wall clock
-neither stretches nor ends them.
+The minute an answer is kept, the in-flight window and the wait for a turn are measured on a monotonic clock, so a
+step of the wall clock neither stretches nor ends them.
 
 Skipped bundles are counted per reason as `clpr` metrics (`bundleSubmissionsSkipped_<reason>`), next to
 `bundleSubmissions`.

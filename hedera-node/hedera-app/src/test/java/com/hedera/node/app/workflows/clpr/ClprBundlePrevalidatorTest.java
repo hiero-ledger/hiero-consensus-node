@@ -620,6 +620,24 @@ class ClprBundlePrevalidatorTest {
     }
 
     @Test
+    void readsTheCurrentChannelFromTheWorkingStateAndReleasesIt() {
+        assertThat(subject.currentChannel(CHANNEL_ID)).isEqualTo(CHANNEL);
+
+        verify(stateAccessor).get();
+        verify(releaseState).run();
+        verifyNoInteractions(verifierFactory, handlersSupplier, configuration);
+    }
+
+    @Test
+    void readsNoCurrentChannelForAnUnknownIdAndReleasesTheState() {
+        when(channels.get(new ProtoBytes(CHANNEL_ID))).thenReturn(null);
+
+        assertThat(subject.currentChannel(CHANNEL_ID)).isNull();
+
+        verify(releaseState).run();
+    }
+
+    @Test
     void reportsTheChannelAndTheAlignedBundle() throws PreCheckException {
         givenLocalReturn(bundle(List.of(dataPayload())));
 

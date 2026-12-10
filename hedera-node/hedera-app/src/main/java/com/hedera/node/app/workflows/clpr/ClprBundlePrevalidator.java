@@ -244,6 +244,23 @@ public class ClprBundlePrevalidator {
     }
 
     /**
+     * Reads a channel from the working state, the state {@link #validate} reads it from.
+     *
+     * @param channelId the channel id
+     * @return the channel, or {@code null} if there is no such channel
+     */
+    @Nullable
+    public ClprChannel currentChannel(@NonNull final Bytes channelId) {
+        requireNonNull(channelId);
+        try (final var stateWrapper = stateAccessor.get()) {
+            final var state = requireNonNull(stateWrapper.get());
+            return new ReadableStoreFactoryImpl(state)
+                    .readableStore(ReadableChannelStore.class)
+                    .getChannel(channelId);
+        }
+    }
+
+    /**
      * The timestamp of this ledger's configuration if consensus, on accepting a bundle with queue metadata for
      * {@code channel}, would also send the configuration to the peer, as {@code ClprSubmitBundleHandler} does lazily:
      * the configuration is newer than the one last sent on the channel, and the outbound queue has room for it once the
