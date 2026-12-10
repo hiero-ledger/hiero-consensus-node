@@ -5,6 +5,7 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.BUSY;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_VERIFICATION_FAILED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.*;
 
 import com.hedera.hapi.node.base.AccountID;
@@ -18,8 +19,10 @@ import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
 import com.hedera.hapi.node.state.clpr.ClprSyncPayload;
 import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.node.app.info.CurrentPlatformStatus;
+import com.hedera.node.app.info.NodeInfoImpl;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator.ValidatedBundle;
 import com.hedera.node.app.spi.AppContext;
+import com.hedera.node.app.spi.info.NetworkInfo;
 import com.hedera.node.app.spi.info.NodeInfo;
 import com.hedera.node.app.spi.workflows.PreCheckException;
 import com.hedera.node.app.workflows.clpr.ClprBundlePrevalidator.Prevalidation;
@@ -35,14 +38,18 @@ import com.swirlds.metrics.api.Metrics;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.junit.jupiter.api.BeforeEach;
@@ -50,6 +57,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -70,10 +78,18 @@ class ClprBundleSubmitterTest {
             .receivedMessageId(0L)
             .ackedMessageId(0L)
             .build();
+    /** {@link #CHANNEL} as a turn reads it again; a turn stands down for a {@code PENDING} channel. */
+    private static final ClprChannel ACTIVE_CHANNEL =
+            CHANNEL.copyBuilder().status(ClprChannelStatus.ACTIVE).build();
+
     private static final Bytes ANCHOR_0 = Bytes.wrap(new byte[] {10});
     private static final Bytes ANCHOR_1 = Bytes.wrap(new byte[] {11});
     private static final Bytes ANCHOR_2 = Bytes.wrap(new byte[] {12});
     private static final Bytes ANCHOR_3 = Bytes.wrap(new byte[] {13});
+    private static final Duration STAGGER_STEP = Duration.ofSeconds(3);
+    private static final Duration STAGGER_MAX = Duration.ofSeconds(9);
+    private static final List<NodeInfo> SELF_ONLY = roster(SELF_NODE_ID);
+    private static final List<NodeInfo> THREE_NODES = roster(SELF_NODE_ID, SELF_NODE_ID + 1, SELF_NODE_ID + 2);
 
     @Mock
     private AppContext appContext;
@@ -111,7 +127,14 @@ class ClprBundleSubmitterTest {
     @Mock
     private Metrics metrics;
 
+    @Mock
+    private NetworkInfo networkInfo;
+
+    @Mock
+    private ScheduledExecutorService timer;
+
     private final Map<String, Counter> counters = new HashMap<>();
+    private final List<Scheduled> scheduled = new ArrayList<>();
     private final AtomicReference<Instant> clock = new AtomicReference<>(Instant.parse("2026-01-01T00:00:00Z"));
 
     private ClprBundleSubmitter subject;
@@ -133,13 +156,24 @@ class ClprBundleSubmitterTest {
         lenient().when(clprConfig.enabled()).thenReturn(true);
         lenient().when(clprConfig.nodeSubmitBundleMaxFee()).thenReturn(100_000_000L);
         lenient().when(clprConfig.bundleSubmissionInFlightWindow()).thenReturn(IN_FLIGHT_WINDOW);
+        lenient().when(clprConfig.bundleSubmissionStaggerStep()).thenReturn(STAGGER_STEP);
+        lenient().when(clprConfig.bundleSubmissionStaggerMax()).thenReturn(STAGGER_MAX);
+        lenient().when(networkInfo.addressBook()).thenReturn(SELF_ONLY);
+        lenient().when(prevalidator.currentChannel(CHANNEL_ID)).thenReturn(ACTIVE_CHANNEL);
+        lenient().when(timer.schedule(any(Runnable.class), anyLong(), any())).thenAnswer(inv -> {
+            scheduled.add(new Scheduled(
+                    inv.getArgument(0),
+                    Duration.of(inv.getArgument(1), inv.<TimeUnit>getArgument(2).toChronoUnit())));
+            return null;
+        });
         lenient().when(platformStatus.get()).thenReturn(PlatformStatus.ACTIVE);
         lenient().when(prevalidator.validate(any(), any(), any())).thenReturn(delivering(1));
         lenient()
                 .when(metrics.getOrCreate(any(Counter.Config.class)))
                 .thenAnswer(inv -> counters.computeIfAbsent(
                         inv.<Counter.Config>getArgument(0).getName(), _ -> mock(Counter.class)));
-        subject = new ClprBundleSubmitter(appContext, configProvider, prevalidator, platformStatus, metrics);
+        subject = new ClprBundleSubmitter(
+                appContext, configProvider, prevalidator, platformStatus, networkInfo, metrics, timer);
     }
 
     @Test
@@ -643,6 +677,337 @@ class ClprBundleSubmitterTest {
         verify(prevalidator).validate(payload, versionedConfig, permit);
     }
 
+    @Test
+    void aSingleNodeRosterGossipsEveryBundleAtOnce() throws PreCheckException {
+        for (int i = 1; i <= 5; i++) {
+            final var beyondPrevious = payload(Bytes.wrap(new byte[] {(byte) i}));
+            when(prevalidator.validate(eq(beyondPrevious), any(), any())).thenReturn(delivering(i));
+            assertThat(subject.submitBundle(beyondPrevious)).isTrue();
+        }
+
+        verify(gossip, times(5)).submit(any());
+        verifyNoInteractions(timer);
+        verify(counter("bundleSubmissionsDeferred"), never()).increment();
+    }
+
+    @Test
+    void theNodeThatGoesFirstForABundleGossipsItAtOnce() {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+
+        assertThat(subject.submitBundle(payloadRanked(0, 1))).isTrue();
+
+        verify(gossip).submit(any());
+        verifyNoInteractions(timer);
+    }
+
+    @Test
+    void aZeroStepTurnsTheWaitOff() {
+        when(clprConfig.bundleSubmissionStaggerStep()).thenReturn(Duration.ZERO);
+
+        assertThat(subject.submitBundle(payloadRanked(2, 1))).isTrue();
+
+        verify(gossip).submit(any());
+        verifyNoInteractions(timer);
+        verify(networkInfo, never()).addressBook();
+    }
+
+    @Test
+    void aLaterRankWaitsItsTurnAndTakesOverWhenNoCopyHasLanded() {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+
+        assertThat(subject.submitBundle(payloadRanked(2, 1))).isTrue();
+
+        assertThat(scheduled).singleElement().extracting(Scheduled::delay).isEqualTo(Duration.ofSeconds(6));
+        verify(gossip, never()).submit(any());
+        verify(counter("bundleSubmissionsDeferred")).increment();
+
+        clock.set(clock.get().plusSeconds(6));
+        runNextTurn();
+
+        verify(gossip).submit(any());
+        verify(counter("bundleSubmissions")).increment();
+        verify(counter("bundleSubmissionsTakenOver")).increment();
+    }
+
+    @Test
+    void theMaximumBoundsTheWait() {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+        when(clprConfig.bundleSubmissionStaggerMax()).thenReturn(Duration.ofSeconds(4));
+
+        assertThat(subject.submitBundle(payloadRanked(2, 1))).isTrue();
+
+        assertThat(scheduled).singleElement().extracting(Scheduled::delay).isEqualTo(Duration.ofSeconds(4));
+    }
+
+    @Test
+    void standsDownAtItsTurnOnceAnotherCopyHasLanded() throws PreCheckException {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+        final var waiting = payloadRanked(1, 1);
+        when(prevalidator.currentChannel(CHANNEL_ID))
+                .thenReturn(ACTIVE_CHANNEL.copyBuilder().receivedMessageId(1L).build());
+
+        assertThat(subject.submitBundle(waiting)).isTrue();
+        runNextTurn();
+
+        verify(gossip, never()).submit(any());
+        verify(counter("bundleSubmissionsSkipped_superseded")).increment();
+        verify(counter("bundleSubmissionsTakenOver"), never()).increment();
+        // The same bytes are answered from memory, without verifying them again.
+        assertThat(subject.submitBundle(waiting)).isTrue();
+        verify(prevalidator, times(1)).validate(any(), any(), any());
+        assertThat(scheduled).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {1L, 2L})
+    void anAcknowledgementOnlyBundleStandsDownOnlyOnceItsAcknowledgementLanded(final long ackedAtTurn)
+            throws PreCheckException {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+        when(prevalidator.validate(any(), any(), any())).thenReturn(acknowledging(2L));
+        when(prevalidator.currentChannel(CHANNEL_ID))
+                .thenReturn(
+                        ACTIVE_CHANNEL.copyBuilder().ackedMessageId(ackedAtTurn).build());
+
+        assertThat(subject.submitBundle(payloadRanked(1, 1))).isTrue();
+        runNextTurn();
+
+        if (ackedAtTurn == 2L) {
+            verify(gossip, never()).submit(any());
+            verify(counter("bundleSubmissionsSkipped_superseded")).increment();
+        } else {
+            verify(gossip).submit(any());
+            verify(counter("bundleSubmissionsTakenOver")).increment();
+        }
+    }
+
+    @Test
+    void aReplayWhileWaitingIsAnsweredWithoutVerifyingOrWaitingAgain() throws PreCheckException {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+        final var waiting = payloadRanked(1, 1);
+
+        assertThat(subject.submitBundle(waiting)).isTrue();
+        assertThat(subject.submitBundle(waiting)).isTrue();
+
+        verify(prevalidator, times(1)).validate(any(), any(), any());
+        assertThat(scheduled).hasSize(1);
+        verify(counter("bundleSubmissionsSkipped_replay")).increment();
+    }
+
+    /** Why a bundle waiting for this node's turn is not submitted when the turn comes. */
+    enum StandDown {
+        CLPR_DISABLED,
+        GOSSIP_UNAVAILABLE,
+        FREEZING,
+        CHANNEL_GONE,
+        CHANNEL_CLOSED,
+        CHANNEL_PENDING,
+        CHECK_THROWS,
+        GOSSIP_FAILS
+    }
+
+    @ParameterizedTest
+    @EnumSource(StandDown.class)
+    void standsDownAtItsTurnAndLetsALaterSyncSubmitTheBundle(final StandDown reason) throws PreCheckException {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+        final var waiting = payloadRanked(1, 1);
+        final var sameProgress = payloadRanked(0, 2);
+        assertThat(subject.submitBundle(waiting)).isTrue();
+        // While it waits, its submission in flight holds back bundles that do not go beyond it.
+        assertThat(subject.submitBundle(sameProgress)).isTrue();
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+
+        switch (reason) {
+            case CLPR_DISABLED -> when(clprConfig.enabled()).thenReturn(false);
+            case GOSSIP_UNAVAILABLE -> when(gossip.isAvailable()).thenReturn(false);
+            case FREEZING -> when(platformStatus.get()).thenReturn(PlatformStatus.FREEZING);
+            case CHANNEL_GONE -> when(prevalidator.currentChannel(CHANNEL_ID)).thenReturn(null);
+            case CHANNEL_CLOSED ->
+                when(prevalidator.currentChannel(CHANNEL_ID))
+                        .thenReturn(CHANNEL.copyBuilder()
+                                .status(ClprChannelStatus.CLOSED)
+                                .build());
+            case CHANNEL_PENDING ->
+                when(prevalidator.currentChannel(CHANNEL_ID))
+                        .thenReturn(CHANNEL.copyBuilder()
+                                .status(ClprChannelStatus.PENDING)
+                                .build());
+            case CHECK_THROWS ->
+                when(prevalidator.currentChannel(CHANNEL_ID)).thenThrow(new IllegalStateException("No state"));
+            case GOSSIP_FAILS ->
+                doThrow(new IllegalStateException("Platform not active"))
+                        .doNothing()
+                        .when(gossip)
+                        .submit(any());
+        }
+        runNextTurn();
+        if (reason == StandDown.FREEZING) {
+            verify(counter("bundleSubmissionsSkipped_freezing")).increment();
+        }
+        verify(counter("bundleSubmissions"), never()).increment();
+        verify(counter("bundleSubmissionsTakenOver"), never()).increment();
+
+        when(clprConfig.enabled()).thenReturn(true);
+        when(gossip.isAvailable()).thenReturn(true);
+        when(platformStatus.get()).thenReturn(PlatformStatus.ACTIVE);
+        // The hold is released, so a bundle that goes no further is submitted at once.
+        assertThat(subject.submitBundle(sameProgress)).isTrue();
+        verify(counter("bundleSubmissions")).increment();
+        // The digest is forgotten, so the same bytes are verified again.
+        assertThat(subject.submitBundle(waiting)).isTrue();
+        verify(prevalidator, times(2)).validate(eq(waiting), any(), any());
+    }
+
+    @Test
+    void standsDownAtOnceIfTheTimerRefusesTheTurn() throws PreCheckException {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+        doThrow(new RejectedExecutionException()).when(timer).schedule(any(Runnable.class), anyLong(), any());
+        final var waiting = payloadRanked(1, 1);
+
+        assertThat(subject.submitBundle(waiting)).isTrue();
+
+        verify(counter("bundleSubmissionsDeferred"), never()).increment();
+        assertThat(subject.submitBundle(payloadRanked(0, 2))).isTrue();
+        verify(gossip).submit(any());
+        assertThat(subject.submitBundle(waiting)).isTrue();
+        verify(prevalidator, times(2)).validate(eq(waiting), any(), any());
+    }
+
+    @Test
+    void standsDownAtItsTurnWhenASubmissionGossipedMeanwhileCarriesTheBundle() throws PreCheckException {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+        final var waiting = payloadRanked(2, 1);
+        final var beyond = payloadRanked(0, 2);
+        when(prevalidator.validate(eq(waiting), any(), any())).thenReturn(delivering(3));
+        when(prevalidator.validate(eq(beyond), any(), any())).thenReturn(delivering(5));
+
+        assertThat(subject.submitBundle(waiting)).isTrue();
+        assertThat(subject.submitBundle(beyond)).isTrue();
+        runNextTurn();
+
+        verify(gossip, times(1)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+        verify(counter("bundleSubmissionsTakenOver"), never()).increment();
+    }
+
+    @Test
+    void aWaitingSubmissionDoesNotHoldBackAnotherWhenItsTurnComes() throws PreCheckException {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+        final var first = payloadRanked(1, 1);
+        final var beyond = payloadRanked(2, 2);
+        when(prevalidator.validate(eq(first), any(), any())).thenReturn(delivering(3));
+        when(prevalidator.validate(eq(beyond), any(), any())).thenReturn(delivering(5));
+
+        assertThat(subject.submitBundle(first)).isTrue();
+        assertThat(subject.submitBundle(beyond)).isTrue();
+        assertThat(scheduled).extracting(Scheduled::delay).containsExactly(STAGGER_STEP, STAGGER_STEP.multipliedBy(2));
+        // The later turn comes first: the earlier one still waits, and may yet stand down, so it holds nothing back.
+        scheduled.removeLast().task().run();
+        verify(gossip, times(1)).submit(any());
+        // The earlier one does not go beyond the submission just gossiped.
+        runNextTurn();
+
+        verify(gossip, times(1)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+    }
+
+    @Test
+    void eachTurnGoesOutWhenItGoesBeyondTheOnesBeforeIt() throws PreCheckException {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+        final var first = payloadRanked(1, 1);
+        final var beyond = payloadRanked(2, 2);
+        when(prevalidator.validate(eq(first), any(), any())).thenReturn(delivering(3));
+        when(prevalidator.validate(eq(beyond), any(), any())).thenReturn(delivering(5));
+
+        assertThat(subject.submitBundle(first)).isTrue();
+        assertThat(subject.submitBundle(beyond)).isTrue();
+        runNextTurn();
+        runNextTurn();
+
+        verify(gossip, times(2)).submit(any());
+        verify(counter("bundleSubmissionsTakenOver"), times(2)).increment();
+    }
+
+    @Test
+    void theHoldOfAWaitingSubmissionLastsAFullWindowFromItsTurn() throws PreCheckException {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+        final var start = clock.get();
+
+        assertThat(subject.submitBundle(payloadRanked(1, 1))).isTrue();
+        clock.set(start.plus(STAGGER_STEP));
+        runNextTurn();
+        verify(gossip, times(1)).submit(any());
+
+        clock.set(start.plus(STAGGER_STEP).plus(IN_FLIGHT_WINDOW).minusMillis(1));
+        assertThat(subject.submitBundle(payloadRanked(0, 2))).isTrue();
+        verify(gossip, times(1)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+
+        clock.set(start.plus(STAGGER_STEP).plus(IN_FLIGHT_WINDOW));
+        assertThat(subject.submitBundle(payloadRanked(0, 3))).isTrue();
+        verify(gossip, times(2)).submit(any());
+    }
+
+    @Test
+    void capsTheBundlesWaitingForATurn() throws PreCheckException {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+        for (int i = 1; i <= ClprBundleSubmitter.MAX_DEFERRED; i++) {
+            final var beyondPrevious = payloadRanked(1 + i % 2, i);
+            when(prevalidator.validate(eq(beyondPrevious), any(), any())).thenReturn(delivering(i));
+            assertThat(subject.submitBundle(beyondPrevious)).isTrue();
+        }
+        final var overCap = payloadRanked(1, ClprBundleSubmitter.MAX_DEFERRED + 1);
+        when(prevalidator.validate(eq(overCap), any(), any()))
+                .thenReturn(delivering(ClprBundleSubmitter.MAX_DEFERRED + 1));
+
+        // Not submitted on this sync, and not at once either.
+        assertThat(subject.submitBundle(overCap)).isTrue();
+        assertThat(scheduled).hasSize(ClprBundleSubmitter.MAX_DEFERRED);
+        verify(counter("bundleSubmissionsSkipped_too_many_deferred")).increment();
+        verify(gossip, never()).submit(any());
+
+        // A turn that fails still makes room.
+        when(prevalidator.currentChannel(CHANNEL_ID)).thenThrow(new IllegalStateException("No state"));
+        runNextTurn();
+        assertThat(subject.submitBundle(overCap)).isTrue();
+        assertThat(scheduled).hasSize(ClprBundleSubmitter.MAX_DEFERRED);
+
+        final var overCapAgain = payloadRanked(1, ClprBundleSubmitter.MAX_DEFERRED + 2);
+        when(prevalidator.validate(eq(overCapAgain), any(), any()))
+                .thenReturn(delivering(ClprBundleSubmitter.MAX_DEFERRED + 2));
+        assertThat(subject.submitBundle(overCapAgain)).isTrue();
+        verify(counter("bundleSubmissionsSkipped_too_many_deferred"), times(2)).increment();
+
+        // So does a turn that submits.
+        doReturn(ACTIVE_CHANNEL).when(prevalidator).currentChannel(CHANNEL_ID);
+        runNextTurn();
+        verify(gossip).submit(any());
+        assertThat(subject.submitBundle(overCapAgain)).isTrue();
+        assertThat(scheduled).hasSize(ClprBundleSubmitter.MAX_DEFERRED);
+    }
+
+    @Test
+    void aBundleHeldBackBeforeItsWaitTakesNoPlaceAmongTheWaitingOnes() throws PreCheckException {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+        final var inFlight = payloadRanked(0, 1);
+        when(prevalidator.validate(eq(inFlight), any(), any())).thenReturn(delivering(5));
+        assertThat(subject.submitBundle(inFlight)).isTrue();
+        verify(gossip).submit(any());
+
+        // More bundles than may wait, each held back by the submission in flight before it would wait
+        final int heldBack = ClprBundleSubmitter.MAX_DEFERRED + 1;
+        for (int tag = 2; tag < 2 + heldBack; tag++) {
+            assertThat(subject.submitBundle(payloadRanked(1, tag))).isTrue();
+        }
+        verify(counter("bundleSubmissionsSkipped_in_flight"), times(heldBack)).increment();
+        assertThat(scheduled).isEmpty();
+
+        final var beyond = payloadRanked(1, 2 + heldBack);
+        when(prevalidator.validate(eq(beyond), any(), any())).thenReturn(delivering(6));
+        assertThat(subject.submitBundle(beyond)).isTrue();
+        assertThat(scheduled).hasSize(1);
+        verify(counter("bundleSubmissionsSkipped_too_many_deferred"), never()).increment();
+    }
+
     private Counter counter(final String name) {
         return counters.get(name);
     }
@@ -851,4 +1216,53 @@ class ClprBundleSubmitterTest {
                 .build();
         return new Prevalidation(CHANNEL, new ValidatedBundle(content, List.of(), Bytes.EMPTY, false, false));
     }
+
+    /** A bundle with no new messages that acknowledges this ledger's messages through {@code ackedThrough}. */
+    private static Prevalidation acknowledging(final long ackedThrough) {
+        final var content = ClprBundleContent.newBuilder()
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(1L)
+                        .receivedMessageId(ackedThrough)
+                        .build())
+                .build();
+        return new Prevalidation(CHANNEL, new ValidatedBundle(content, List.of(), Bytes.EMPTY, false, false));
+    }
+
+    /** Runs the earliest turn the submitter scheduled, as the timer would. */
+    private void runNextTurn() {
+        assertThat(scheduled).isNotEmpty();
+        scheduled.removeFirst().task().run();
+    }
+
+    /**
+     * A payload for {@link #CHANNEL_ID} for which this node has rank {@code rank} among {@link #THREE_NODES}; payloads
+     * with different tags differ.
+     */
+    private static ClprSyncPayload payloadRanked(final int rank, final int tag) {
+        for (int i = 0; i < 256; i++) {
+            final var candidate = payload(Bytes.wrap(new byte[] {(byte) tag, (byte) (tag >> 8), (byte) i}));
+            final var digest = ClprBundleSubmitter.digestOf(candidate);
+            if (ClprSubmissionStagger.rank(SELF_NODE_ID, THREE_NODES, digest) == rank) {
+                return candidate;
+            }
+        }
+        throw new AssertionError("No payload with tag " + tag + " gives this node rank " + rank);
+    }
+
+    private static List<NodeInfo> roster(final Long... nodeIds) {
+        return Stream.of(nodeIds)
+                .<NodeInfo>map(nodeId -> new NodeInfoImpl(
+                        nodeId,
+                        AccountID.newBuilder().accountNum(3 + nodeId).build(),
+                        1L,
+                        List.of(),
+                        null,
+                        List.of(),
+                        false,
+                        null))
+                .toList();
+    }
+
+    /** A task the submitter scheduled, and after how long. */
+    private record Scheduled(Runnable task, Duration delay) {}
 }
