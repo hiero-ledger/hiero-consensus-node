@@ -9,7 +9,6 @@ import com.swirlds.virtualmap.VirtualMap;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Iterator;
-import java.util.Objects;
 
 /**
  * An implementation of {@link ReadableQueueState} backed by a {@link VirtualMap}, resulting in a state
@@ -42,8 +41,11 @@ public class VirtualMapReadableQueueState<V> extends ReadableQueueStateBase<V> {
     @Override
     protected V peekOnDataSource() {
         final QueueState state = virtualMapQueueHelper.getState();
-        Objects.requireNonNull(state);
-        return VirtualMapQueueHelper.isEmpty(state) ? null : virtualMapQueueHelper.getFromStore(state.head());
+        if ((state == null) || VirtualMapQueueHelper.isEmpty(state)) {
+            // The state is not initialized or empty
+            return null;
+        }
+        return virtualMapQueueHelper.getFromStore(state.head());
     }
 
     /** Iterate over all elements */
