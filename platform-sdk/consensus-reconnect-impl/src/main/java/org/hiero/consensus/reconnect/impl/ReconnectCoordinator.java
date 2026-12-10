@@ -14,7 +14,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Objects;
 import org.hiero.consensus.AdapterBuildingBlocks;
 import org.hiero.consensus.event.intake.EventIntakeModule;
-import org.hiero.consensus.hashgraph.config.ConsensusConfig;
+import org.hiero.consensus.main.model.ConsensusLayerConfig;
 import org.hiero.consensus.main.model.ConsensusLayerRosterInputs;
 import org.hiero.consensus.main.model.RunningEventHashOverride;
 import org.hiero.consensus.model.roster.RosterWrapperHistory;
@@ -164,7 +164,7 @@ public class ReconnectCoordinator {
         this.injectRosterInputs(rosterInputs);
 
         final int roundsNonAncient =
-                configuration.getConfigData(ConsensusConfig.class).roundsNonAncient();
+                configuration.getConfigData(ConsensusLayerConfig.class).roundsNonAncient();
         buildingBlocks
                 .initialEventWindowDispatcher()
                 .getInputWire()

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.consensus.system;
+package org.hiero.consensus.adapter.system;
 
 public enum SystemExitCode {
     NO_ERROR(0),

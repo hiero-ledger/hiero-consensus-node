@@ -20,12 +20,12 @@ import org.hiero.consensus.crypto.EventHasher;
 import org.hiero.consensus.event.FutureEventBufferingOption;
 import org.hiero.consensus.event.NoOpIntakeEventCounter;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
-import org.hiero.consensus.hashgraph.config.ConsensusConfig;
 import org.hiero.consensus.hashgraph.impl.EventImpl;
 import org.hiero.consensus.hashgraph.impl.consensus.ConsensusImpl;
 import org.hiero.consensus.hashgraph.impl.linking.ConsensusLinker;
 import org.hiero.consensus.hashgraph.impl.linking.NoOpLinkerLogsAndMetrics;
 import org.hiero.consensus.hashgraph.impl.metrics.NoOpConsensusMetrics;
+import org.hiero.consensus.main.model.ConsensusLayerConfig;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.model.hashgraph.EventWindow;
@@ -113,7 +113,7 @@ public class FlickerIntake {
 
         this.traceLog = traceLog;
         this.roundsNonAncient =
-                configuration.getConfigData(ConsensusConfig.class).roundsNonAncient();
+                configuration.getConfigData(ConsensusLayerConfig.class).roundsNonAncient();
         final BiFunction<PlatformEvent, List<EventImpl>, EventImpl> eventFactory = traceLog == null
                 ? EventImpl::new
                 : (event, parents) -> new RecordingEventImpl(event, parents, nameOf(event), traceLog);

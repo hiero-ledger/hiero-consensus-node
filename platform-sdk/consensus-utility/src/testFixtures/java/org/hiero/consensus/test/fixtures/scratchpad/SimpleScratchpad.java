@@ -12,8 +12,8 @@ import java.util.function.Function;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.io.SelfSerializable;
-import org.hiero.consensus.scratchpad.Scratchpad;
-import org.hiero.consensus.scratchpad.ScratchpadType;
+import org.hiero.consensus.adapter.scratchpad.Scratchpad;
+import org.hiero.consensus.adapter.scratchpad.ScratchpadType;
 
 /**
  * A pared down version of the StandardScratchpad class that does not actually write to disk. Useful for testing

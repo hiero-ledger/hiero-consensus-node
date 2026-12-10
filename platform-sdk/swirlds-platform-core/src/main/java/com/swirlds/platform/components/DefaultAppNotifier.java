@@ -13,8 +13,8 @@ import com.swirlds.platform.system.state.notifications.IssListener;
 import com.swirlds.platform.system.state.notifications.StateHashedListener;
 import com.swirlds.platform.system.state.notifications.StateHashedNotification;
 import edu.umd.cs.findbugs.annotations.NonNull;
-import org.hiero.consensus.model.notification.IssNotification;
-import org.hiero.consensus.model.notification.IssNotification.IssType;
+import org.hiero.consensus.adapter.IssNotification;
+import org.hiero.consensus.adapter.IssNotification.IssType;
 import org.hiero.consensus.model.status.PlatformStatus;
 
 /**
