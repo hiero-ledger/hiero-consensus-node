@@ -21,10 +21,10 @@ import org.hiero.otter.fixtures.network.Topology.ConnectionState;
  * broadcast mode.
  *
  * <p>A connection goes one way, from a sender to a receiver. A link is a pair of nodes and covers the connections in
- * both directions; it is up only if both of them are connected. Nodes are identified by their rank, which is their
- * index in the roster. Everything is kept in arrays indexed by the ranks of the two nodes involved, because it is read
- * for every copy of every event. The state of a link is kept the same both ways round, so that it can be read without
- * first ordering the two ranks.
+ * both directions; it is up only if both of them are connected. Nodes are identified by their index in the roster.
+ * Everything is kept in arrays indexed by the roster indices of the two nodes involved, because it is read for every
+ * copy of every event. The state of a link is kept the same both ways round, so that it can be read without first
+ * ordering the two roster indices.
  *
  * <p>Times are nanoseconds since the start of the simulation.
  *
@@ -56,12 +56,12 @@ final class LinkStates {
     private static final long NEVER = Long.MAX_VALUE;
 
     /**
-     * A link between two nodes, given by their ranks, the lower one first.
+     * A link between two nodes, given by their roster indices, the lower one first.
      *
-     * @param lowerRank  the lower of the ranks of the two nodes of the link
-     * @param higherRank the higher of the ranks of the two nodes of the link
+     * @param lowerIndex  the lower of the roster indices of the two nodes of the link
+     * @param higherIndex the higher of the roster indices of the two nodes of the link
      */
-    record Link(int lowerRank, int higherRank) {}
+    record Link(int lowerIndex, int higherIndex) {}
 
     /**
      * Is told about the links that change.
@@ -73,8 +73,8 @@ final class LinkStates {
          * link has been settled: the links that have come up have their reconnect delays started, and those that have
          * gone down have lost theirs.
          *
-         * @param cameUp   the links that have come up, in rank order
-         * @param wentDown the links that have gone down, in rank order
+         * @param cameUp   the links that have come up, in roster order
+         * @param wentDown the links that have gone down, in roster order
          */
         void linksChanged(@NonNull List<Link> cameUp, @NonNull List<Link> wentDown);
 
@@ -82,13 +82,13 @@ final class LinkStates {
          * Called once when a node restarts, with its links that are up. They have been up all along, but the restarted
          * node has to establish each of those connections again.
          *
-         * @param restarted the links of the restarted node that are up, in rank order of the peer
+         * @param restarted the links of the restarted node that are up, ordered by the roster index of the peer
          */
         void linksRestarted(@NonNull List<Link> restarted);
     }
 
     /**
-     * The roster of the network, which gives the rank of each node in the connection data.
+     * The roster of the network, which gives the roster index of each node in the connection data.
      */
     private final RosterWrapper roster;
 
@@ -114,8 +114,8 @@ final class LinkStates {
     private boolean connectionsInitialized = false;
 
     /**
-     * The latency of the connection from one node to another, indexed by the rank of the sender and then by the rank of
-     * the receiver.
+     * The latency of the connection from one node to another, indexed by the roster index of the sender and then by
+     * the roster index of the receiver.
      */
     private final long[][] latencies;
 
@@ -126,7 +126,7 @@ final class LinkStates {
     private final double[][] jitterSigmas;
 
     /**
-     * Whether the link between two nodes is up, indexed by the ranks of the two nodes in either order.
+     * Whether the link between two nodes is up, indexed by the roster indices of the two nodes in either order.
      *
      * <p>A link is up only if the connection data has the connections in both directions connected. In production the
      * two nodes share one TCP connection, and the side that stops receiving closes it, so a cut in one direction stops
@@ -190,7 +190,7 @@ final class LinkStates {
      * <p>The new state is compared with the old one link by link. A link that has gone down loses any reconnect delay
      * it was waiting out, so that nothing gets through it before a full delay has passed after it next comes up. A link
      * that has come up starts its reconnect delay, see {@link #startReconnectDelay(int, int, long)}, with the reconnect
-     * delays drawn in rank order. Only then is the listener told about the links that have come up or gone down, see
+     * delays drawn in roster order. Only then is the listener told about the links that have come up or gone down, see
      * {@link LinkListener#linksChanged(List, List)}, so that it sees the new state of all links.
      *
      * <p>The first connection data is taken to describe links that are already established, so the listener is not told
@@ -225,8 +225,8 @@ final class LinkStates {
             Arrays.fill(jitterSigmas[sender], 0.0);
         }
         for (final Map.Entry<ConnectionKey, ConnectionState> entry : connections.entrySet()) {
-            final int sender = rankOf(entry.getKey().sender());
-            final int receiver = rankOf(entry.getKey().receiver());
+            final int sender = indexOf(entry.getKey().sender());
+            final int receiver = indexOf(entry.getKey().receiver());
             if (sender == receiver) {
                 throw new IllegalArgumentException("The connection data has a connection of a node to itself");
             }
@@ -236,15 +236,18 @@ final class LinkStates {
             latencies[sender][receiver] = state.latency().toNanos();
             jitterSigmas[sender][receiver] = state.latency().toNanos() * state.jitter().value / 100.0;
         }
-        for (int lowerRank = 0; lowerRank < nodeCount; lowerRank++) {
-            for (int higherRank = lowerRank + 1; higherRank < nodeCount; higherRank++) {
+        for (int lowerIndex = 0; lowerIndex < nodeCount; lowerIndex++) {
+            for (int higherIndex = lowerIndex + 1; higherIndex < nodeCount; higherIndex++) {
                 setForLink(
-                        linkUp, lowerRank, higherRank, linkUp[lowerRank][higherRank] && linkUp[higherRank][lowerRank]);
+                        linkUp,
+                        lowerIndex,
+                        higherIndex,
+                        linkUp[lowerIndex][higherIndex] && linkUp[higherIndex][lowerIndex]);
                 setForLink(
                         roundTrips,
-                        lowerRank,
-                        higherRank,
-                        latencies[lowerRank][higherRank] + latencies[higherRank][lowerRank]);
+                        lowerIndex,
+                        higherIndex,
+                        latencies[lowerIndex][higherIndex] + latencies[higherIndex][lowerIndex]);
             }
         }
         updateBroadcastModes(now);
@@ -256,14 +259,15 @@ final class LinkStates {
         // Every link is settled before the listener is told about any, so that what it sends over one link already
         // sees the reconnect delays of all the links that have come up together with it. A link that was down already
         // has no reconnect delay pending, so only the links that have just gone down lose theirs. The links are taken
-        // in rank order, so that the random numbers drawn for their reconnect delays are drawn in a reproducible order.
+        // in roster order, so that the random numbers drawn for their reconnect delays are drawn in a reproducible
+        // order.
         final List<Link> cameUp = linksThatCameUp();
         final List<Link> wentDown = linksThatWentDown();
         for (final Link link : wentDown) {
-            setForLink(reconnectReadyAt, link.lowerRank(), link.higherRank(), START);
+            setForLink(reconnectReadyAt, link.lowerIndex(), link.higherIndex(), START);
         }
         for (final Link link : cameUp) {
-            startReconnectDelay(link.lowerRank(), link.higherRank(), now);
+            startReconnectDelay(link.lowerIndex(), link.higherIndex(), now);
         }
         if (!cameUp.isEmpty() || !wentDown.isEmpty()) {
             listener.linksChanged(cameUp, wentDown);
@@ -273,15 +277,15 @@ final class LinkStates {
     /**
      * Gets the links that have come up with the latest connection data.
      *
-     * @return the links, in rank order
+     * @return the links, in roster order
      */
     @NonNull
     private List<Link> linksThatCameUp() {
         final List<Link> cameUp = new ArrayList<>();
-        for (int lowerRank = 0; lowerRank < nodeCount; lowerRank++) {
-            for (int higherRank = lowerRank + 1; higherRank < nodeCount; higherRank++) {
-                if (linkUp[lowerRank][higherRank] && !wasLinkUp[lowerRank][higherRank]) {
-                    cameUp.add(new Link(lowerRank, higherRank));
+        for (int lowerIndex = 0; lowerIndex < nodeCount; lowerIndex++) {
+            for (int higherIndex = lowerIndex + 1; higherIndex < nodeCount; higherIndex++) {
+                if (linkUp[lowerIndex][higherIndex] && !wasLinkUp[lowerIndex][higherIndex]) {
+                    cameUp.add(new Link(lowerIndex, higherIndex));
                 }
             }
         }
@@ -291,15 +295,15 @@ final class LinkStates {
     /**
      * Gets the links that have gone down with the latest connection data.
      *
-     * @return the links, in rank order
+     * @return the links, in roster order
      */
     @NonNull
     private List<Link> linksThatWentDown() {
         final List<Link> wentDown = new ArrayList<>();
-        for (int lowerRank = 0; lowerRank < nodeCount; lowerRank++) {
-            for (int higherRank = lowerRank + 1; higherRank < nodeCount; higherRank++) {
-                if (!linkUp[lowerRank][higherRank] && wasLinkUp[lowerRank][higherRank]) {
-                    wentDown.add(new Link(lowerRank, higherRank));
+        for (int lowerIndex = 0; lowerIndex < nodeCount; lowerIndex++) {
+            for (int higherIndex = lowerIndex + 1; higherIndex < nodeCount; higherIndex++) {
+                if (!linkUp[lowerIndex][higherIndex] && wasLinkUp[lowerIndex][higherIndex]) {
+                    wentDown.add(new Link(lowerIndex, higherIndex));
                 }
             }
         }
@@ -310,8 +314,8 @@ final class LinkStates {
      * Tells the listener about the links of a node that are up, because the node has restarted and has to establish
      * each of those connections again. The listener is not told anything if the node has no link that is up.
      *
-     * @param node     the rank of the node
-     * @param listener is told about the links of the node that are up, in rank order of the peer
+     * @param node     the roster index of the node
+     * @param listener is told about the links of the node that are up, ordered by the roster index of the peer
      */
     void restartLinksOf(final int node, @NonNull final LinkListener listener) {
         final List<Link> restarted = new ArrayList<>();
@@ -329,15 +333,15 @@ final class LinkStates {
      * Starts the reconnect delay of a link that has just come up. The delay is a fixed number of round trips of the
      * link, varied by a little jitter drawn from the random number generator.
      *
-     * @param lowerRank  the lower of the ranks of the two nodes of the link
-     * @param higherRank the higher of the ranks of the two nodes of the link
+     * @param lowerIndex  the lower of the roster indices of the two nodes of the link
+     * @param higherIndex the higher of the roster indices of the two nodes of the link
      * @param now    the current time
      */
-    void startReconnectDelay(final int lowerRank, final int higherRank, final long now) {
-        final long roundTrip = latencies[lowerRank][higherRank] + latencies[higherRank][lowerRank];
+    void startReconnectDelay(final int lowerIndex, final int higherIndex, final long now) {
+        final long roundTrip = latencies[lowerIndex][higherIndex] + latencies[higherIndex][lowerIndex];
         final double jitter = RECONNECT_JITTER * (2 * random.nextDouble() - 1);
         final long delay = (long) (roundTrip * RECONNECT_ROUND_TRIPS * (1 + jitter));
-        setForLink(reconnectReadyAt, lowerRank, higherRank, now + delay);
+        setForLink(reconnectReadyAt, lowerIndex, higherIndex, now + delay);
     }
 
     /**
@@ -375,8 +379,8 @@ final class LinkStates {
      * production the two nodes share one TCP connection, and the side that stops receiving closes it. It also requires
      * the reconnect delay, if the link came up recently, to have passed.
      *
-     * @param sender   the rank of the node at the sending end of the connection
-     * @param receiver the rank of the node at the receiving end of the connection
+     * @param sender   the roster index of the node at the sending end of the connection
+     * @param receiver the roster index of the node at the receiving end of the connection
      * @param now      the current time
      * @return {@code true} if things can travel from the sender to the receiver
      */
@@ -388,8 +392,8 @@ final class LinkStates {
      * Reports whether the link between two nodes is up, which it is if both of its connections are connected. A link
      * that is up may still be waiting out a reconnect delay, see {@link #deliveryTime(int, int, long)}.
      *
-     * @param a the rank of one node of the link
-     * @param b the rank of the other node of the link
+     * @param a the roster index of one node of the link
+     * @param b the roster index of the other node of the link
      * @return {@code true} if the link is up
      */
     boolean isLinkUp(final int a, final int b) {
@@ -401,8 +405,8 @@ final class LinkStates {
      * the end of the link's reconnect delay if that is later. Nothing is delivered over a link before its reconnect
      * delay has passed, whatever its latency.
      *
-     * @param sender   the rank of the node at the sending end of the connection
-     * @param receiver the rank of the node at the receiving end of the connection
+     * @param sender   the roster index of the node at the sending end of the connection
+     * @param receiver the roster index of the node at the receiving end of the connection
      * @param arrival  the time it arrives, as drawn or expected
      * @return the time it is delivered
      */
@@ -413,8 +417,8 @@ final class LinkStates {
     /**
      * Reports whether the link between two nodes is in broadcast mode.
      *
-     * @param a   the rank of one node of the link
-     * @param b   the rank of the other node of the link
+     * @param a   the roster index of one node of the link
+     * @param b   the roster index of the other node of the link
      * @param now the current time
      * @return {@code true} if the link is in broadcast mode
      */
@@ -430,16 +434,16 @@ final class LinkStates {
      * @param now the current time
      */
     private void updateBroadcastModes(final long now) {
-        for (int lowerRank = 0; lowerRank < nodeCount; lowerRank++) {
-            for (int higherRank = lowerRank + 1; higherRank < nodeCount; higherRank++) {
-                if (roundTrips[lowerRank][higherRank]
+        for (int lowerIndex = 0; lowerIndex < nodeCount; lowerIndex++) {
+            for (int higherIndex = lowerIndex + 1; higherIndex < nodeCount; higherIndex++) {
+                if (roundTrips[lowerIndex][higherIndex]
                         > broadcastConfig.disablePingThreshold().toNanos()) {
-                    setForLink(broadcastEnabledAt, lowerRank, higherRank, NEVER);
-                } else if (broadcastEnabledAt[lowerRank][higherRank] == NEVER) {
+                    setForLink(broadcastEnabledAt, lowerIndex, higherIndex, NEVER);
+                } else if (broadcastEnabledAt[lowerIndex][higherIndex] == NEVER) {
                     setForLink(
                             broadcastEnabledAt,
-                            lowerRank,
-                            higherRank,
+                            lowerIndex,
+                            higherIndex,
                             now + broadcastConfig.pauseOnLag().toNanos());
                 }
             }
@@ -457,18 +461,18 @@ final class LinkStates {
     }
 
     /**
-     * Gets the rank of a node in the connection data, which is its index in the roster.
+     * Gets the roster index of a node in the connection data.
      *
      * @param nodeId the id of the node
-     * @return the rank of the node
+     * @return the roster index of the node
      * @throws IllegalArgumentException if the node is not part of the network
      */
-    private int rankOf(@NonNull final NodeId nodeId) {
-        final int rank = roster.index(nodeId);
-        if (rank < 0) {
+    private int indexOf(@NonNull final NodeId nodeId) {
+        final int index = roster.index(nodeId);
+        if (index < 0) {
             throw new IllegalArgumentException(
                     "The connection data has a node that is not part of the network: " + nodeId);
         }
-        return rank;
+        return index;
     }
 }

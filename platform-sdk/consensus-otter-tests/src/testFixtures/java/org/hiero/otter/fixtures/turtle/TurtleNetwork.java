@@ -23,11 +23,13 @@ import org.hiero.otter.fixtures.InstrumentedNode;
 import org.hiero.otter.fixtures.MiniNode;
 import org.hiero.otter.fixtures.Network;
 import org.hiero.otter.fixtures.internal.AbstractTimeManager.TimeTickReceiver;
+import org.hiero.otter.fixtures.internal.NodeIdAssignment;
 import org.hiero.otter.fixtures.internal.simulator.SimulatedNetwork;
 import org.hiero.otter.fixtures.internal.simulator.SimulatorTimeManager;
 import org.hiero.otter.fixtures.logging.context.ContextAwareThreadFactory;
 import org.hiero.otter.fixtures.logging.context.NodeLoggingContext;
 import org.hiero.otter.fixtures.logging.context.NodeLoggingContext.LoggingContextScope;
+import org.hiero.otter.fixtures.network.simulation.Echoes;
 import org.hiero.otter.fixtures.turtle.gossip.SimulatedGossip;
 import org.hiero.otter.fixtures.turtle.logging.TurtleLogging;
 import org.hiero.otter.fixtures.util.OtterSavedStateUtils;
@@ -53,7 +55,7 @@ public class TurtleNetwork extends SimulatedNetwork implements TimeTickReceiver 
      * @param logging the logging utility
      * @param rootOutputDirectory the directory where the node output will be stored, like saved state and so on
      * @param transactionGenerator the transaction generator that generates a steady flow of transactions to all nodes
-     * @param useRandomNodeIds {@code true} if the node IDs should be selected randomly; {@code false} otherwise
+     * @param nodeIdAssignment how node IDs are assigned to the nodes that are created
      */
     public TurtleNetwork(
             @NonNull final Random random,
@@ -61,9 +63,9 @@ public class TurtleNetwork extends SimulatedNetwork implements TimeTickReceiver 
             @NonNull final TurtleLogging logging,
             @NonNull final Path rootOutputDirectory,
             @NonNull final TurtleTransactionGenerator transactionGenerator,
-            final boolean useRandomNodeIds) {
+            @NonNull final NodeIdAssignment nodeIdAssignment) {
         // Turtle nodes receive forwarded copies of their own events, so that tests exercise the safety net of OBSERVING
-        super(random, timeManager, transactionGenerator, useRandomNodeIds, true);
+        super(random, timeManager, transactionGenerator, nodeIdAssignment, Echoes.SEND);
         this.turtleTransactionGenerator = requireNonNull(transactionGenerator);
         this.logging = requireNonNull(logging);
         this.rootOutputDirectory = requireNonNull(rootOutputDirectory);

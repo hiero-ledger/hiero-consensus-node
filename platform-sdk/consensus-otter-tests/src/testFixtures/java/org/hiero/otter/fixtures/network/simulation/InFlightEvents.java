@@ -28,7 +28,7 @@ import org.hiero.consensus.model.hashgraph.EventWindow;
 public class InFlightEvents extends InFlightConnections<EventInTransit> {
 
     /**
-     * Gives the current event window of a node by its rank, which decides which events are ancient for it.
+     * Gives the current event window of a node by its roster index, which decides which events are ancient for it.
      */
     private final IntFunction<EventWindow> eventWindows;
 
@@ -45,9 +45,10 @@ public class InFlightEvents extends InFlightConnections<EventInTransit> {
     /**
      * Constructor.
      *
-     * @param nodeCount    the number of nodes in the network; their ranks are {@code 0} to {@code nodeCount - 1}
+     * @param nodeCount    the number of nodes in the network; their roster indices are {@code 0} to
+     *                     {@code nodeCount - 1}
      * @param connected    reports whether the connection from a sender to a receiver is currently up
-     * @param eventWindows gives the current event window of a node by its rank
+     * @param eventWindows gives the current event window of a node by its roster index
      * @param start        the instant arrival times are measured from, which should be close to the start of the
      *                     simulation
      */
@@ -77,28 +78,28 @@ public class InFlightEvents extends InFlightConnections<EventInTransit> {
      * the event stays at the head of its queue and the other senders' events are still delivered.
      *
      * @param now          the current time
-     * @param receiverRank the rank of the receiving node
+     * @param receiverIndex the roster index of the receiving node
      * @param receiver     accepts the events on behalf of the receiving node
      */
     @Override
-    void deliverArrived(@NonNull final Instant now, final int receiverRank, @NonNull final EventReceiver receiver) {
+    void deliverArrived(@NonNull final Instant now, final int receiverIndex, @NonNull final EventReceiver receiver) {
         final long nowNanos = SimulationTime.nanosSince(start(), now);
 
         // empty after every call that returns normally; cleared in case a previous call ended with an exception
         connectionsByEarliestEvent.clear();
-        final InFlightQueue<EventInTransit>[] incomingConnections = incomingConnections(receiverRank);
-        for (int senderRank = 0; senderRank < incomingConnections.length; senderRank++) {
-            final InFlightQueue<EventInTransit> connection = incomingConnections[senderRank];
+        final InFlightQueue<EventInTransit>[] incomingConnections = incomingConnections(receiverIndex);
+        for (int senderIndex = 0; senderIndex < incomingConnections.length; senderIndex++) {
+            final InFlightQueue<EventInTransit> connection = incomingConnections[senderIndex];
             // there is no connection from the receiver to itself
-            if (connection != null && connection.hasArrived(nowNanos) && isUp(senderRank, receiverRank)) {
-                connectionsByEarliestEvent.add(connection, senderRank);
+            if (connection != null && connection.hasArrived(nowNanos) && isUp(senderIndex, receiverIndex)) {
+                connectionsByEarliestEvent.add(connection, senderIndex);
             }
         }
 
         while (!connectionsByEarliestEvent.isEmpty()) {
             final InFlightQueue<EventInTransit> earliestConnection = connectionsByEarliestEvent.top();
             final EventInTransit head = earliestConnection.peek();
-            if (eventWindows.apply(receiverRank).isAncient(head.event())) {
+            if (eventWindows.apply(receiverIndex).isAncient(head.event())) {
                 // the event waited so long that the receiver would discard it, so it is not offered
                 earliestConnection.poll();
             } else if (receiver.receiveEvent(head.event())) {

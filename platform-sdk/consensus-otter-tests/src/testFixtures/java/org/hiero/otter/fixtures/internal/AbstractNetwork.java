@@ -132,7 +132,7 @@ public abstract class AbstractNetwork implements Network {
     private final Map<ConnectionKey, Boolean> connected = new HashMap<>();
     private final Map<ConnectionKey, LatencyOverride> latencyOverrides = new HashMap<>();
     private final Map<ConnectionKey, BandwidthLimit> bandwidthOverrides = new HashMap<>();
-    private final boolean useRandomNodeIds;
+    private final NodeIdAssignment nodeIdAssignment;
 
     private Topology currentTopology;
     protected final NetworkConfiguration networkConfiguration;
@@ -148,9 +148,9 @@ public abstract class AbstractNetwork implements Network {
 
     private NodeId nextNodeId = NodeId.FIRST_NODE_ID;
 
-    protected AbstractNetwork(@NonNull final Random random, final boolean useRandomNodeIds) {
+    protected AbstractNetwork(@NonNull final Random random, @NonNull final NodeIdAssignment nodeIdAssignment) {
         this.random = requireNonNull(random);
-        this.useRandomNodeIds = useRandomNodeIds;
+        this.nodeIdAssignment = requireNonNull(nodeIdAssignment);
         // Initialize with default GeoMeshTopology
         this.currentTopology = new GeoMeshTopologyImpl(
                 GeoMeshTopologyConfiguration.DEFAULT,
@@ -340,8 +340,8 @@ public abstract class AbstractNetwork implements Network {
     @NonNull
     private NodeId getNextNodeId() {
         final NodeId nextId = nextNodeId;
-        // If enabled, advance by a random number of steps between 1 and 3
-        final int randomAdvance = (useRandomNodeIds) ? random.nextInt(3) : 0;
+        // With random gaps, advance by a random number of steps between 1 and 3
+        final int randomAdvance = nodeIdAssignment == NodeIdAssignment.WITH_RANDOM_GAPS ? random.nextInt(3) : 0;
 
         nextNodeId = nextNodeId.getOffset(randomAdvance + 1L);
         return nextId;
