@@ -114,7 +114,7 @@ class V0780ClprSchemaTest {
         verify(configurationState).put(org.mockito.ArgumentMatchers.assertArg(ledgerConfig -> {
             assertThat(ledgerConfig.chainId()).isEqualTo("eip155:299");
             final var throttles = ledgerConfig.throttlesOrThrow();
-            assertThat(throttles.maxMessagesPerBundle()).isEqualTo(1000);
+            assertThat(throttles.maxMessagesPerBundle()).isEqualTo(17);
             assertThat(throttles.maxGasPerMessage()).isEqualTo(15_000_000L);
             assertThat(throttles.maxQueueDepth()).isEqualTo(10_000);
             assertThat(throttles.maxMessagePayloadBytes()).isEqualTo(65_536);

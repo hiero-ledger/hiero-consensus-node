@@ -279,6 +279,16 @@ public class SavepointStackImpl implements HandleContext.SavepointStack, State {
     }
 
     @Override
+    public void createSavepoint(final int maxChildRecords) {
+        stack.push(new FollowingSavepoint(new WrappedState(peek().state()), peek(), maxChildRecords));
+    }
+
+    @Override
+    public int childRecordCapacity() {
+        return peek().followingCapacity();
+    }
+
+    @Override
     public void commit() {
         if (stack.size() <= 1) {
             throw new IllegalStateException("The savepoint stack is empty");

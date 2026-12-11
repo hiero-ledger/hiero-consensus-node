@@ -796,6 +796,31 @@ The `max_messages_per_bundle` configuration must be calibrated so that a full bu
 dispatches does not exceed the per-transaction ops limit. This is a configuration tuning concern, not a code
 change.
 
+**Child record budget:** Every application callback is a child transaction with its own record, and a callback
+can create as many records as a standalone contract call: its own record plus `consensus.handle.maxFollowingRecords`
+following records (51 with the defaults). A `ClprSubmitBundle` therefore gets its own following-record limit,
+`consensus.handle.maxClprSubmitBundleFollowingRecords` (default `890`), while other transactions keep
+`consensus.handle.maxFollowingRecords` (default `50`). The node uses at least `consensus.handle.maxFollowingRecords`
+and at most `scheduling.consTimeSeparationNanos - scheduling.reservedSystemTxnNanos -
+consensus.handle.maxPrecedingRecords - 2` (895 with the defaults), so a bundle's last following record comes before
+the time the next transaction reserves for system transactions and its preceding records.
+
+An EVM verifier call and each `onClprMessage` / `onClprResponse` callback run in a savepoint capped at 51 records,
+so none of them can use more records than a standalone contract call. Right before dispatching a callback, the handler
+checks the records left. If fewer than 51 remain, it stops: it commits the messages it has handled and leaves the
+rest for a later bundle, with no error reply. `received_message_id` and the received running hash stop at the last
+handled message, so the peer's next bundle resumes from the first unhandled one. Messages that dispatch no callback
+(a control message, a DATA message whose Connector is missing or underfunded, or a reply with no callback) never
+wait for records. The first message is always handled, so every bundle moves the channel. A reply left for a later
+bundle keeps its DATA slot queued and unacknowledged, and a `DRAINED` channel does not close in a bundle that
+stopped early.
+
+The bundled `max_messages_per_bundle = 17` fits this budget: 17 callbacks of 51 records each use 867 of the 890
+records, which leaves 23 for verification. A bundle that runs short anyway stops early as described above. Each
+callback's equal share of `contracts.maxGasPerTransaction` (15,000,000 by default) is then at most about 880,000
+gas. A network that already advertises a larger `max_messages_per_bundle` keeps it, because advertised delivery
+limits never shrink; a bundle with more messages than fit the budget stops early and the next bundle resumes it.
+
 ---
 
 # 8. Security Model
@@ -893,7 +918,7 @@ way `throttles.json` is applied. The bundled defaults are:
 |-----------------------------|---------------------------------------------------------|
 | `max_queue_depth`           | `10000`                                                 |
 | `max_message_payload_bytes` | `65536`                                                 |
-| `max_messages_per_bundle`   | `1000`                                                  |
+| `max_messages_per_bundle`   | `17`                                                    |
 | `max_gas_per_message`       | `15000000` (capped at `contracts.maxGasPerTransaction`) |
 | `max_sync_bytes`            | `4194304`                                               |
 

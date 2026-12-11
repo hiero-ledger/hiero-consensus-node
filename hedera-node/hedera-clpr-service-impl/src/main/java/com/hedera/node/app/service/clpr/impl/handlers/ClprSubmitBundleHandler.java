@@ -72,6 +72,7 @@ import com.hedera.node.app.spi.workflows.PreCheckException;
 import com.hedera.node.app.spi.workflows.PreHandleContext;
 import com.hedera.node.app.spi.workflows.PureChecksContext;
 import com.hedera.node.config.data.ClprConfig;
+import com.hedera.node.config.data.ConsensusConfig;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.base.time.Time;
 import com.swirlds.config.api.Configuration;
@@ -425,19 +426,6 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
 
         // --- Pass 2: Mutations begin ---
 
-        // Delete acked one-way outbound messages (control, reply). Data slots are deleted later when their inbound
-        // reply is processed in Step 10.
-        for (long id = oldAckedMessageId + 1; id <= newAckedMessageId; id++) {
-            final var msg = messageQueueStore.getMessage(channelId, id);
-            if (msg == null) {
-                continue;
-            }
-            final var payload = msg.payload();
-            if (payload != null && (payload.hasControl() || payload.hasMessageReply())) {
-                messageQueueStore.remove(channelId, id);
-            }
-        }
-
         // Lazy config propagation. Determine if the config has changed since the last time we sync'd. If so,
         // enqueue a new config via a control message.
         final var configTimestamp = ledgerConfig.timestamp();
@@ -508,6 +496,13 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         if (pendingCallbacks > 0 && !gasAccounting.reserveParentGas()) {
             throw new HandleException(INSUFFICIENT_PAYER_BALANCE);
         }
+        // Each message's callback can create as many records as a standalone contract call: its own record and the
+        // following records of any transaction. Rather than fail a message because this transaction is running out
+        // of records, stop before its callback so the next bundle resumes from it.
+        final int messageChildRecords =
+                1 + configuration.getConfigData(ConsensusConfig.class).handleMaxFollowingRecords();
+        final var savepointStack = context.savepointStack();
+        int handledMessageCount = newMessages.size();
         for (int i = 0; i < newMessages.size(); i++) {
             final var payload = newMessages.get(i);
             final long callbackGasLimit;
@@ -643,6 +638,12 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                     slashResult.penaltyAmount());
                             continue;
                         }
+                        if (!hasRecordsForCallback(
+                                i, savepointStack, messageChildRecords, channelId, receivedMessageId)) {
+                            handledMessageCount = i;
+                            receivedMessageId = expectedFirstId + i - 1;
+                            break;
+                        }
 
                         final long replyPayloadLimit = Math.min(
                                 finalReplyPayloadLimit,
@@ -722,8 +723,7 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                             throw new HandleException(CLPR_BUNDLE_VERIFICATION_FAILED);
                         }
                         final var gasUsage = new ContractGasUsage();
-                        final var applicationStack = context.savepointStack();
-                        applicationStack.createSavepoint();
+                        savepointStack.createSavepoint(messageChildRecords);
                         boolean commitApplication = false;
                         boolean childFinalized = false;
                         try {
@@ -854,11 +854,11 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                         } finally {
                             try {
                                 if (commitApplication) {
-                                    applicationStack.commit();
+                                    savepointStack.commit();
                                 } else if (childFinalized) {
-                                    applicationStack.rollbackPreservingThrottleUsage();
+                                    savepointStack.rollbackPreservingThrottleUsage();
                                 } else {
-                                    applicationStack.rollback();
+                                    savepointStack.rollback();
                                 }
                             } finally {
                                 // Prepayment and settlement stay outside the application savepoint.
@@ -918,8 +918,8 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                             originalMsg != null);
 
                     // It should never be the case that originalMsg, its payload, or its inner message are EVER null.
-                    // That should not have been allowed to be enqueued in this way. If something went wrong, we should
-                    // log a stern warning and then just ignore the original message and the response.
+                    // Step 8 only accepts a reply that answers a queued DATA slot. If something went wrong, we
+                    // leave the slot alone (only a DATA slot is deleted by its reply) and ignore the response.
                     final var originalPayload =
                             originalMsg == null ? null : originalMsg.hasPayload() ? originalMsg.payload() : null;
                     final var origDataMsg = originalPayload == null
@@ -934,9 +934,6 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                 payloadKind(originalPayload));
                         continue;
                     }
-
-                    // One-way slots are removed only when acknowledged in Pass 2.
-                    messageQueueStore.remove(channelId, replyTargetId);
 
                     // A peer can have already queued this reply under an older advertised limit. Keep the
                     // attested payload in the running hash and ACK, but bound what the application receives.
@@ -969,10 +966,20 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                             ? null
                             : callbackAccounts.getContractById(callbackConnector.connectorContractOrThrow());
                     final long gasLimit = callbackGasLimit;
-                    if (senderAddress.length() > 0
+                    final boolean dispatchesCallback = senderAddress.length() > 0
                             && callbackAccount != null
                             && gasLimit > 0
-                            && callbackAccount.tinybarBalance() >= gasAccounting.costForGas(gasLimit)) {
+                            && callbackAccount.tinybarBalance() >= gasAccounting.costForGas(gasLimit);
+                    if (dispatchesCallback
+                            && !hasRecordsForCallback(
+                                    i, savepointStack, messageChildRecords, channelId, receivedMessageId)) {
+                        handledMessageCount = i;
+                        receivedMessageId = expectedFirstId + i - 1;
+                        break;
+                    }
+                    // The reply completes this DATA slot. Acknowledged one-way slots are deleted after Step 10.
+                    messageQueueStore.remove(channelId, replyTargetId);
+                    if (dispatchesCallback) {
                         // An old application may not implement the unavailable-result hook. Its
                         // failure is best-effort; never retry the ordinary callback with a false
                         // execution-failure status or an indistinguishable empty success result.
@@ -1012,6 +1019,8 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                             throw new HandleException(CLPR_BUNDLE_VERIFICATION_FAILED);
                         }
                         final var gasUsage = new ContractGasUsage();
+                        savepointStack.createSavepoint(messageChildRecords);
+                        boolean callbackFinalized = false;
                         try {
                             final var callbackResult = context.dispatch(stepDispatch(
                                     callbackAccount.accountIdOrThrow(),
@@ -1020,6 +1029,7 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                     NOOP_SIGNED_TX_CUSTOMIZER,
                                     callbackMetadata(gasUsage),
                                     ON));
+                            callbackFinalized = true;
                             log.debug(
                                     "[ClprSubmitBundle] {} dispatch returned to sender={} replyTargetId={} status={}",
                                     callbackName,
@@ -1036,11 +1046,20 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                     replyTargetId,
                                     e.getMessage());
                         } finally {
-                            final long actualGasFee =
-                                    gasAccounting.settleWithGasUsage(callbackGasPayer, gasLimit, gasUsage);
-                            final long unusedReimbursement = callbackGasFee - actualGasFee;
-                            if (unusedReimbursement > 0) {
-                                callbackTokenApi.transferFromTo(context.payer(), callbackGasPayer, unusedReimbursement);
+                            try {
+                                if (callbackFinalized) {
+                                    savepointStack.commit();
+                                } else {
+                                    savepointStack.rollback();
+                                }
+                            } finally {
+                                final long actualGasFee =
+                                        gasAccounting.settleWithGasUsage(callbackGasPayer, gasLimit, gasUsage);
+                                final long unusedReimbursement = callbackGasFee - actualGasFee;
+                                if (unusedReimbursement > 0) {
+                                    callbackTokenApi.transferFromTo(
+                                            context.payer(), callbackGasPayer, unusedReimbursement);
+                                }
                             }
                         }
                         // OutboundQueue reads/writes channel state directly from the store,
@@ -1149,6 +1168,33 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             }
         }
 
+        // A DATA slot whose reply is left for a later bundle stays queued, so it and every later slot stay
+        // unacknowledged.
+        final boolean stoppedEarly = handledMessageCount < newMessages.size();
+        final long ackedMessageId = stoppedEarly
+                ? ackBeforeUnhandledReplies(
+                        messageQueueStore,
+                        channelId,
+                        newAckedMessageId,
+                        newMessages.subList(handledMessageCount, newMessages.size()))
+                : newAckedMessageId;
+        final var receivedRunningHash = stoppedEarly
+                ? receivedHashAfterPrefix(channel.receivedRunningHash(), newMessages.subList(0, handledMessageCount))
+                : computedHash;
+
+        // Delete acked one-way outbound messages (control, reply). Data slots were deleted in Step 10 when their
+        // inbound reply was handled.
+        for (long id = oldAckedMessageId + 1; id <= ackedMessageId; id++) {
+            final var msg = messageQueueStore.getMessage(channelId, id);
+            if (msg == null) {
+                continue;
+            }
+            final var payload = msg.payload();
+            if (payload != null && (payload.hasControl() || payload.hasMessageReply())) {
+                messageQueueStore.remove(channelId, id);
+            }
+        }
+
         if (bundleDecodeFailure) {
             // Persist partial state accumulated before the decode failure so that any replies or ack
             // advances that succeeded prior to the failed slot are not lost. The trust anchor was
@@ -1189,7 +1235,7 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         boolean dataMessagesDrained = true;
         if (currentStatus == ClprChannelStatus.CLOSING) {
             final long nextMessageId = outbound.nextMessageId();
-            for (long id = newAckedMessageId + 1; id < nextMessageId; id++) {
+            for (long id = ackedMessageId + 1; id < nextMessageId; id++) {
                 final var msg = messageQueueStore.getMessage(channelId, id);
                 if (msg == null) {
                     continue;
@@ -1204,16 +1250,19 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
 
         // True when ALL outbound messages (Data + Response) have been acknowledged.
         // Used for the DRAINED → CLOSED transition, which requires the full queue to be empty.
-        final var outboundDrained = outbound.nextMessageId() == 0 || newAckedMessageId >= outbound.nextMessageId() - 1;
+        final var outboundDrained = outbound.nextMessageId() == 0 || ackedMessageId >= outbound.nextMessageId() - 1;
 
         log.debug(
                 "[ClprSubmitBundle] step11 drain check conn={} currentStatus={} peerStatus={} "
-                        + "outboundNextMsgId={} newAckedMsgId={} dataMessagesDrained={} outboundDrained={}",
+                        + "outboundNextMsgId={} ackedMsgId={} step8AckedMsgId={} stoppedEarly={} "
+                        + "dataMessagesDrained={} outboundDrained={}",
                 channelId,
                 currentStatus,
                 peerStatus,
                 outbound.nextMessageId(),
+                ackedMessageId,
                 newAckedMessageId,
+                stoppedEarly,
                 dataMessagesDrained,
                 outboundDrained);
 
@@ -1228,7 +1277,8 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         if (currentStatus == ClprChannelStatus.DRAINED
                 && (peerStatus == ClprChannelStatus.DRAINED || peerStatus == ClprChannelStatus.CLOSED)
                 && outboundDrained
-                && !hasDeferredMessages) {
+                && !hasDeferredMessages
+                && !stoppedEarly) {
             currentStatus = ClprChannelStatus.CLOSED;
         }
 
@@ -1243,9 +1293,9 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                 .peerConfigTimestamp(peerConfigTimestamp)
                 .peerThrottles(peerThrottles)
                 .status(currentStatus)
-                .ackedMessageId(newAckedMessageId)
+                .ackedMessageId(ackedMessageId)
                 .receivedMessageId(receivedMessageId)
-                .receivedRunningHash(computedHash)
+                .receivedRunningHash(receivedRunningHash)
                 .lastConfigTimestamp(lastConfigTimestamp);
         final var updatedChannel = updatedBuilder.build();
         log.debug(
@@ -1274,6 +1324,74 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             hash = ClprHashUtils.computeRunningHash(hash, message);
         }
         return hash;
+    }
+
+    /**
+     * Returns whether the current savepoint has room for an application callback of the bundle's message at
+     * {@code index}, which can create as many records as a standalone contract call. The first message's callback is
+     * always dispatched, so every bundle moves the channel; verification runs in a capped savepoint, so it leaves the
+     * first callback room with the default limits.
+     *
+     * @param index the message's index among the bundle's new messages
+     * @param savepointStack the transaction's savepoint stack
+     * @param callbackRecords the records a callback can create
+     * @param channelId the channel, for logging
+     * @param receivedMessageId the message's id, for logging
+     * @return whether to dispatch the message's callback in this bundle
+     */
+    private static boolean hasRecordsForCallback(
+            final int index,
+            @NonNull final HandleContext.SavepointStack savepointStack,
+            final int callbackRecords,
+            @NonNull final Bytes channelId,
+            final long receivedMessageId) {
+        if (index == 0) {
+            return true;
+        }
+        final int remainingRecords = savepointStack.childRecordCapacity();
+        if (remainingRecords >= callbackRecords) {
+            return true;
+        }
+        log.debug(
+                "[ClprSubmitBundle] step10 child records low conn={} handledMessages={} remainingRecords={} "
+                        + "callbackRecords={}; leaving receivedMsgId={} onward for a later bundle",
+                channelId,
+                index,
+                remainingRecords,
+                callbackRecords,
+                receivedMessageId);
+        return false;
+    }
+
+    /**
+     * Returns the acknowledgement for a bundle whose handling stopped before {@code unhandled}. A reply in it
+     * leaves its DATA slot queued, so that slot and every later one stay unacknowledged.
+     *
+     * @param messageQueueStore this ledger's outbound message queue
+     * @param channelId the channel
+     * @param ackedMessageId the acknowledgement had the whole bundle been handled
+     * @param unhandled the messages left for a later bundle
+     * @return the acknowledgement for the handled messages
+     */
+    private static long ackBeforeUnhandledReplies(
+            @NonNull final WritableMessageQueueStore messageQueueStore,
+            @NonNull final Bytes channelId,
+            final long ackedMessageId,
+            @NonNull final List<ClprMessagePayload> unhandled) {
+        long ack = ackedMessageId;
+        for (final var payload : unhandled) {
+            if (payload.hasMessageReply()) {
+                final long targetId = payload.messageReplyOrThrow().messageId();
+                final var target = messageQueueStore.getMessage(channelId, targetId);
+                if (targetId <= ack
+                        && target != null
+                        && target.hasPayload()
+                        && target.payloadOrThrow().hasMessage()) {
+                    ack = targetId - 1;
+                }
+            }
+        }
+        return ack;
     }
 
     /**

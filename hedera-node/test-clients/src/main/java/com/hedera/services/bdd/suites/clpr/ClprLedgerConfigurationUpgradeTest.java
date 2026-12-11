@@ -42,7 +42,7 @@ import org.junit.jupiter.api.Tag;
 @Order(Integer.MIN_VALUE)
 public class ClprLedgerConfigurationUpgradeTest {
     private static final ClprThrottles UPGRADE_THROTTLES = ClprThrottles.newBuilder()
-            .setMaxMessagesPerBundle(1_000)
+            .setMaxMessagesPerBundle(17)
             .setMaxMessagePayloadBytes(65_536)
             .setMaxGasPerMessage(15_000_000L)
             .setMaxQueueDepth(20_000)
@@ -52,7 +52,7 @@ public class ClprLedgerConfigurationUpgradeTest {
     private static final String UPGRADE_FILE_JSON = """
             {
               "throttles": {
-                "maxMessagesPerBundle": 500,
+                "maxMessagesPerBundle": 10,
                 "maxMessagePayloadBytes": 1024,
                 "maxGasPerMessage": 15000000,
                 "maxQueueDepth": 20000,
@@ -75,7 +75,7 @@ public class ClprLedgerConfigurationUpgradeTest {
                         "contracts.chainId",
                         chainId -> clprGetLedgerConfiguration()
                                 .chainId("eip155:" + chainId)
-                                .maxMessagesPerBundle(1_000)
+                                .maxMessagesPerBundle(17)
                                 .maxQueueDepth(10_000)),
                 // Now write the upgrade file to the node's working dirs
                 doWithStartupConfig(
@@ -87,7 +87,7 @@ public class ClprLedgerConfigurationUpgradeTest {
                 // The post-upgrade setup runs when the next transaction is handled
                 cryptoCreate("postUpgradeAccount"),
                 // Only queue depth grows. The three smaller delivery limits retain their advertised values.
-                clprGetLedgerConfiguration().maxMessagesPerBundle(1_000).maxQueueDepth(20_000),
+                clprGetLedgerConfiguration().maxMessagesPerBundle(17).maxQueueDepth(20_000),
                 // Trigger block closure to ensure block is closed
                 doingContextual(TxnUtils::triggerAndCloseAtLeastOneFileIfNotInterrupted));
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.workflows.handle.steps;
 
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_SUBMIT_BUNDLE;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONSENSUS_CREATE_TOPIC;
 import static com.hedera.hapi.node.base.HederaFunctionality.STATE_SIGNATURE_TRANSACTION;
 import static com.hedera.node.app.service.token.impl.api.TokenServiceApiProvider.TOKEN_SERVICE_API_PROVIDER;
@@ -187,6 +188,49 @@ class ParentTxnTest {
         assertNotNull(subject.config());
 
         assertThat(subject.baseBuilder()).isInstanceOf(PairedStreamBuilder.class);
+    }
+
+    @Test
+    void submitBundleGetsItsOwnFollowingRecords() {
+        givenExistingCreator();
+        given(configProvider.getConfiguration()).willReturn(new VersionedConfigImpl(BOTH_CONFIG, 1));
+        given(txnInfo.functionality()).willReturn(CLPR_SUBMIT_BUNDLE);
+
+        final var subject = createUserTxnFactory()
+                .createTopLevelTxn(state, creatorInfo, PLATFORM_TXN, CONSENSUS_NOW, shortCircuitTxnCallback);
+
+        assertThat(subject.stack().childRecordCapacity()).isEqualTo(890);
+        assertThat(subject.readableStoreFactory()).isNotNull();
+    }
+
+    @Test
+    void submitBundleFollowingRecordsEndBeforeTheNextTransactionsReservedTime() {
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("consensus.handle.maxClprSubmitBundleFollowingRecords", 950)
+                .getOrCreateConfig();
+
+        // 1000 nanos between transactions, less 100 reserved for system transactions, 3 preceding records, and 2
+        assertThat(ParentTxnFactory.clprSubmitBundleFollowingRecords(config)).isEqualTo(895);
+    }
+
+    @Test
+    void submitBundleGetsAtLeastTheDefaultFollowingRecords() {
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("consensus.handle.maxClprSubmitBundleFollowingRecords", 10)
+                .getOrCreateConfig();
+
+        assertThat(ParentTxnFactory.clprSubmitBundleFollowingRecords(config)).isEqualTo(50);
+    }
+
+    @Test
+    void otherTransactionsKeepDefaultFollowingRecords() {
+        givenExistingCreator();
+        given(configProvider.getConfiguration()).willReturn(new VersionedConfigImpl(BOTH_CONFIG, 1));
+
+        final var subject = createUserTxnFactory()
+                .createTopLevelTxn(state, creatorInfo, PLATFORM_TXN, CONSENSUS_NOW, shortCircuitTxnCallback);
+
+        assertThat(subject.stack().childRecordCapacity()).isEqualTo(50);
     }
 
     @Test

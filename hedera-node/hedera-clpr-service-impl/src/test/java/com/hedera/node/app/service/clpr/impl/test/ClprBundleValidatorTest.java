@@ -574,15 +574,26 @@ class ClprBundleValidatorTest {
     }
 
     @Test
-    void acceptsOptionalTrailingRepliesForOneWaySlots() throws PreCheckException {
+    void rejectsRepliesForOneWaySlots() throws PreCheckException {
         final var channel = CHANNEL.copyBuilder().nextMessageId(3).build();
         final var validated =
                 subject.validate(channel, bundle(channel, List.of(replyPayload(1), replyPayload(2))), LEDGER_CONFIG);
         final var queue = queue(Map.of(1L, configPayload(timestamp(11, 0)), 2L, replyPayload(10)));
 
         assertThat(subject.validateReplies(channel, validated, queue, 1000))
-                .isEqualTo(new ReplyValidation.AckedThrough(
-                        0, validated.newMessages().size()));
+                .isEqualTo(new ReplyValidation.OrderingViolated(1, 1));
+    }
+
+    @Test
+    void rejectsReplyForReceivedOneWaySlotAfterDataReplies() throws PreCheckException {
+        final var channel = CHANNEL.copyBuilder().nextMessageId(3).build();
+        // The peer has received both slots, answers DATA 2, then sends a reply for CONTROL 1
+        final var validated = subject.validate(
+                channel, withPeerAck(bundle(channel, List.of(replyPayload(2), replyPayload(1))), 2), LEDGER_CONFIG);
+        final var queue = queue(Map.of(1L, configPayload(timestamp(11, 0)), 2L, dataPayload(1)));
+
+        assertThat(subject.validateReplies(channel, validated, queue, 1000))
+                .isEqualTo(new ReplyValidation.OrderingViolated(3, 1));
     }
 
     @Test

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.workflows.handle.steps;
 
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_SUBMIT_BUNDLE;
 import static com.hedera.hapi.node.base.HederaFunctionality.STATE_SIGNATURE_TRANSACTION;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.OK;
 import static com.hedera.node.app.spi.workflows.HandleContext.TransactionCategory.NODE;
@@ -75,6 +76,7 @@ import com.hedera.node.config.data.BlockStreamConfig;
 import com.hedera.node.config.data.ConsensusConfig;
 import com.hedera.node.config.data.ContractsConfig;
 import com.hedera.node.config.data.HederaConfig;
+import com.hedera.node.config.data.SchedulingConfig;
 import com.hedera.node.config.types.StreamMode;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.state.State;
@@ -194,8 +196,8 @@ public class ParentTxnFactory {
         requireNonNull(consensusNow);
         requireNonNull(shortCircuitCallback);
         final var config = configProvider.getConfiguration();
-        final var stack = createRootSavepointStack(state);
-        final var readableStoreFactory = new ReadableStoreFactoryImpl(stack);
+        var stack = createRootSavepointStack(state);
+        var readableStoreFactory = new ReadableStoreFactoryImpl(stack);
         final var preHandleResult = preHandleWorkflow.getCurrentPreHandleResult(
                 creatorInfo, platformTxn, readableStoreFactory, shortCircuitCallback);
         // In case we got this without a prehandle call, ensure there's metadata for quiescence controller
@@ -214,6 +216,12 @@ public class ParentTxnFactory {
         }
         if (creatorInfo == null || txnInfo.functionality() == STATE_SIGNATURE_TRANSACTION) {
             return null;
+        }
+        if (txnInfo.functionality() == CLPR_SUBMIT_BUNDLE) {
+            // A bundle dispatches a callback for each of its messages, so it gets more following records. Pre-handle
+            // only read through the first stack, so replace it before handling starts.
+            stack = createRootSavepointStack(state, clprSubmitBundleFollowingRecords(config));
+            readableStoreFactory = new ReadableStoreFactoryImpl(stack);
         }
         final var tokenContext = new TokenContextImpl(
                 config,
@@ -447,6 +455,43 @@ public class ParentTxnFactory {
      * @return the new root savepoint stack
      */
     private SavepointStackImpl createRootSavepointStack(@NonNull final State state) {
+        return createRootSavepointStack(
+                state,
+                configProvider
+                        .getConfiguration()
+                        .getConfigData(ConsensusConfig.class)
+                        .handleMaxFollowingRecords());
+    }
+
+    /**
+     * Returns the following records a {@code ClprSubmitBundle} gets: {@code
+     * consensus.handle.maxClprSubmitBundleFollowingRecords}, but no fewer than other transactions get, and no more than
+     * end before the consensus time the next transaction reserves for system transactions and its preceding records.
+     *
+     * @param config the configuration
+     * @return the maximum number of following records for a {@code ClprSubmitBundle}
+     */
+    static int clprSubmitBundleFollowingRecords(@NonNull final Configuration config) {
+        final var consensusConfig = config.getConfigData(ConsensusConfig.class);
+        final var schedulingConfig = config.getConfigData(SchedulingConfig.class);
+        final int ceiling = schedulingConfig.consTimeSeparationNanos()
+                - schedulingConfig.reservedSystemTxnNanos()
+                - consensusConfig.handleMaxPrecedingRecords()
+                - 2;
+        return Math.max(
+                consensusConfig.handleMaxFollowingRecords(),
+                Math.min(consensusConfig.handleMaxClprSubmitBundleFollowingRecords(), ceiling));
+    }
+
+    /**
+     * Creates a new root savepoint stack like {@link #createRootSavepointStack(State)}, but with the given number of
+     * following records.
+     *
+     * @param state the state the stack is based on
+     * @param maxFollowingRecords the maximum number of following records
+     * @return the new root savepoint stack
+     */
+    private SavepointStackImpl createRootSavepointStack(@NonNull final State state, final int maxFollowingRecords) {
         final var config = configProvider.getConfiguration();
         final var consensusConfig = config.getConfigData(ConsensusConfig.class);
         final var blockStreamConfig = config.getConfigData(BlockStreamConfig.class);
@@ -454,7 +499,7 @@ public class ParentTxnFactory {
         return SavepointStackImpl.newRootStack(
                 state,
                 consensusConfig.handleMaxPrecedingRecords(),
-                consensusConfig.handleMaxFollowingRecords(),
+                maxFollowingRecords,
                 boundaryStateChangeListener,
                 immediateStateChangeListener,
                 blockStreamConfig.streamMode(),

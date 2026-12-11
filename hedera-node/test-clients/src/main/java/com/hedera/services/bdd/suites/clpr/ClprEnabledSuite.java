@@ -94,6 +94,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -338,6 +339,76 @@ public class ClprEnabledSuite {
                                             - executionCost
                                             - endpointMargin
                                             - callbackGasFee.get()))));
+                    return blockingOrder(operations.toArray(SpecOperation[]::new));
+                }));
+    }
+
+    @LeakyHapiTest(overrides = {"clpr.messageExecutionCost", "clpr.endpointMarginPercent"})
+    @DisplayName("A bundle delivers more callbacks than the default following records of one transaction allow")
+    final Stream<DynamicTest> bundleDeliversCallbacksPastDefaultFollowingRecords() {
+        final var application = "SelfDestructClpr";
+        final var submittedBundle = "manyCallbacksBundle";
+        // Each callback creates a child contract, so its record and the child's put 60 messages well past the
+        // 50 following records of any other transaction
+        final int messageCount = 60;
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                    final var operations = contractSetup();
+                    operations.add(overridingAllOf(Map.of(
+                            "clpr.messageExecutionCost", "1000000",
+                            "clpr.endpointMarginPercent", "10")));
+                    operations.add(uploadInitCode(application));
+                    operations.add(contractCreate(application).refusingEthConversion());
+                    final var txns = clprTxns(crypto);
+                    for (final var name : List.of("updateLedgerConfiguration", "createChannel", "createConnector")) {
+                        operations.add(dispatch(txns.get(name), false, false));
+                    }
+                    operations.add(cryptoTransfer(tinyBarsFromTo(GENESIS, CONNECTOR_CONTRACT, ONE_HUNDRED_HBARS)));
+                    operations.add(withOpContext((spec, log) -> {
+                        final var applicationId = spec.registry().getContractId(application);
+                        final var payload = ClprMessagePayload.newBuilder()
+                                .setMessage(ClprMessage.newBuilder()
+                                        .setConnectorId(ByteString.copyFrom(crypto.connectorId()))
+                                        .setTargetApplication(ByteString.copyFrom(asSolidityAddress(applicationId)))
+                                        .setSender(ByteString.copyFrom(new byte[20]))
+                                        .setMessageData(ByteString.EMPTY))
+                                .build();
+                        allRunFor(
+                                spec,
+                                clprSubmitBundle()
+                                        .channelId(crypto.channelId())
+                                        .endpointNodeId(0L)
+                                        .bundlePayload(toBundleProofBytes(
+                                                ClprChannelStatus.ACTIVE,
+                                                0L,
+                                                0L,
+                                                new byte[32],
+                                                Collections.nCopies(messageCount, payload)))
+                                        .payingWith(CALLER)
+                                        .via(submittedBundle)
+                                        .hasKnownStatus(SUCCESS),
+                                getTxnRecord(submittedBundle).exposingAllTo(records -> {
+                                    final var callbacks = records.stream()
+                                            .filter(r -> r.hasContractCallResult()
+                                                    && r.getContractCallResult()
+                                                            .getContractID()
+                                                            .equals(applicationId))
+                                            .toList();
+                                    assertEquals(messageCount, callbacks.size(), "Every message gets its callback");
+                                    callbacks.forEach(callback -> assertEquals(
+                                            SUCCESS,
+                                            callback.getReceipt().getStatus(),
+                                            "No callback fails for lack of child records"));
+                                    final long creations = records.stream()
+                                            .filter(r -> r.hasContractCreateResult())
+                                            .count();
+                                    assertEquals(messageCount, creations, "Every callback creates its child");
+                                }));
+                    }));
+                    // A callback that failed would have rolled back its delivery and been answered APPLICATION_ERROR
+                    operations.add(contractCallLocal(application, "deliveries")
+                            .exposingTypedResultsTo(
+                                    results -> assertEquals(BigInteger.valueOf(messageCount), results[0])));
                     return blockingOrder(operations.toArray(SpecOperation[]::new));
                 }));
     }

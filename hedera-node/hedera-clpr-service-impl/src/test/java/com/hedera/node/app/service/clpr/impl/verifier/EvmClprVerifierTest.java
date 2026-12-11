@@ -23,6 +23,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -94,6 +95,9 @@ class EvmClprVerifierTest {
 
     @Mock
     private HookDispatchStreamBuilder dispatchResult;
+
+    @Mock
+    private HandleContext.SavepointStack savepointStack;
 
     private final EvmClprVerifier subject = new EvmClprVerifier(VERIFIER);
 
@@ -393,6 +397,33 @@ class EvmClprVerifierTest {
     }
 
     @Test
+    void verifierDispatchCanCreateOnlyAStandaloneContractCallsRecords() {
+        givenConfig();
+        givenDispatchReturns(configWithManifestReturn("295", SERVICE_ADDR, 1L));
+
+        subject.verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context);
+
+        // Its own record and the default consensus.handle.maxFollowingRecords
+        final var order = inOrder(savepointStack, context);
+        order.verify(savepointStack).createSavepoint(1 + 50);
+        order.verify(context).dispatch(any(DispatchOptions.class));
+        order.verify(savepointStack).commit();
+        verify(savepointStack, never()).rollback();
+    }
+
+    @Test
+    void verifierDispatchFailureStillClosesItsSavepoint() {
+        givenPricedConfig(true);
+        given(context.dispatch(any(DispatchOptions.class))).willThrow(new HandleException(MAX_CHILD_RECORDS_EXCEEDED));
+
+        assertThatThrownBy(() -> subject.verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(MAX_CHILD_RECORDS_EXCEEDED));
+        verify(savepointStack).createSavepoint(1 + 50);
+        verify(savepointStack).commit();
+    }
+
+    @Test
     void zeroVerifierLimitReportsInsufficientGasInsteadOfBalance() {
         given(context.configuration())
                 .willReturn(HederaTestConfigBuilder.create()
@@ -483,12 +514,12 @@ class EvmClprVerifierTest {
         final Configuration cfg = HederaTestConfigBuilder.create().getOrCreateConfig();
         given(context.configuration()).willReturn(cfg);
         given(context.dispatchMetadata()).willReturn(new HandleContext.DispatchMetadata(new HashMap<>()));
+        lenient().when(context.savepointStack()).thenReturn(savepointStack);
     }
 
     private void givenBaseBuilder() {
-        final var stack = mock(HandleContext.SavepointStack.class);
-        given(context.savepointStack()).willReturn(stack);
-        given(stack.getBaseBuilder(StreamBuilder.class)).willReturn(mock(StreamBuilder.class));
+        given(context.savepointStack()).willReturn(savepointStack);
+        given(savepointStack.getBaseBuilder(StreamBuilder.class)).willReturn(mock(StreamBuilder.class));
     }
 
     private void givenDispatchReturns(final Bytes evmResult) {
