@@ -5,6 +5,7 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.AUTHORIZATION_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_DECODE_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_VERIFICATION_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INTERNAL_STATE_CORRUPTION;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_NO_PROGRESS;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_QUEUE_FULL;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INSUFFICIENT_PAYER_BALANCE;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BODY;
@@ -1540,7 +1541,8 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
      * {@link ClprBundleValidator#validate}) fails the transaction and, after the framework rolls back
      * its state changes, charges the submitting node {@code penaltyAmount} on a best-effort basis, so
      * the penalty persists independently of the failed transaction. A failure to resolve or run the
-     * verifier fails the transaction without that penalty.
+     * verifier fails the transaction without that penalty. So does {@code CLPR_NO_PROGRESS}: several
+     * nodes can submit the same bundle, and only the first one to reach consensus makes progress.
      *
      * <p>Once the proof and the trust-anchor invariant pass, the peer's proven view of this ledger's
      * endpoint-manifest version (spec §4.5) is recorded, even if a later check rejects the bundle.
@@ -1594,6 +1596,10 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             }
             return bundleValidator.validate(channel, content, ledgerConfig);
         } catch (final PreCheckException e) {
+            // A bundle that another submission already applied is not misbehavior.
+            if (e.responseCode() == CLPR_NO_PROGRESS) {
+                throw new HandleException(CLPR_NO_PROGRESS);
+            }
             // Charge after rollback so the penalty persists independently of a rejected bundle.
             throw new HandleException(e.responseCode(), (feeChargingContext, ignored) -> {
                 if (penaltyAmount > 0) {
