@@ -73,6 +73,7 @@ import com.hedera.hapi.node.base.HederaFunctionality;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.base.SemanticVersion;
 import com.hedera.hapi.node.base.Timestamp;
+import com.hedera.hapi.node.base.Transaction;
 import com.hedera.hapi.node.base.TransactionID;
 import com.hedera.hapi.node.base.TransferList;
 import com.hedera.hapi.node.state.addressbook.Node;
@@ -103,6 +104,7 @@ import com.hedera.hapi.node.state.token.NetworkStakingRewards;
 import com.hedera.hapi.node.transaction.ExchangeRateSet;
 import com.hedera.hapi.node.transaction.SignedTransaction;
 import com.hedera.hapi.node.transaction.TransactionBody;
+import com.hedera.hapi.node.transaction.TransactionRecord;
 import com.hedera.hapi.platform.event.EventCore;
 import com.hedera.hapi.platform.event.EventDescriptor;
 import com.hedera.hapi.platform.state.PlatformState;
@@ -157,6 +159,7 @@ import com.hedera.node.app.spi.migrate.StartupNetworks;
 import com.hedera.node.app.spi.records.SelfNodeAccountIdManager;
 import com.hedera.node.app.spi.workflows.record.StreamBuilder;
 import com.hedera.node.app.state.HederaRecordCache;
+import com.hedera.node.app.state.SingleTransactionRecord;
 import com.hedera.node.app.state.recordcache.BlockRecordSource;
 import com.hedera.node.app.state.recordcache.LegacyListRecordSource;
 import com.hedera.node.app.throttle.CongestionMetrics;
@@ -207,6 +210,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 import javax.inject.Provider;
 import org.apache.logging.log4j.LogManager;
 import org.hiero.base.crypto.Hash;
@@ -2356,6 +2360,47 @@ class HandleWorkflowTest {
         verify(dispatchProcessor).processDispatch(same(laterDispatch));
         verify(blockRecordManager, times(2)).endUserTransaction(any(), same(state));
         verify(schedIter, times(2)).remove();
+    }
+
+    @Test
+    void recordStreamEndsUserTransactionWithItsLegacyRecords() {
+        final var txn = new TransactionWrapper(Bytes.EMPTY);
+        txn.setConsensusTimestamp(NOW);
+        final var creatorId = NodeId.of(0);
+        given(event.getCreatorId()).willReturn(creatorId);
+        given(event.getEventCore())
+                .willReturn(EventCore.newBuilder().birthRound(1L).build());
+        given(event.getTransactions()).willAnswer(ignore -> List.of(txn));
+        given(networkInfo.nodeInfo(creatorId.id())).willReturn(mock(NodeInfo.class));
+        given(round.getConsensusEvents()).willAnswer(ignore -> List.of(event));
+        given(blockRecordManager.consTimeOfLastHandledTxn()).willReturn(NOW);
+        given(blockRecordManager.lastIntervalProcessTime()).willReturn(NOW);
+        given(blockRecordManager.lastUsedConsensusTime()).willReturn(NOW);
+        final var entityIdStates =
+                mock(WritableStates.class, withSettings().extraInterfaces(CommittableWritableStates.class));
+        given(state.getWritableStates(EntityIdService.NAME)).willReturn(entityIdStates);
+        given(state.getWritableStates(ScheduleService.NAME)).willReturn(mock(WritableStates.class));
+        given(scheduleService.executableTxns(any(), any(), any())).willReturn(mock(ExecutableTxnIterator.class));
+        final var parentTxn = mock(ParentTxn.class, RETURNS_DEEP_STUBS);
+        given(parentTxn.functionality()).willReturn(HederaFunctionality.CRYPTO_TRANSFER);
+        given(parentTxn.consensusNow()).willReturn(NOW);
+        given(parentTxnFactory.createTopLevelTxn(eq(state), any(), eq(txn), eq(NOW), any()))
+                .willReturn(parentTxn);
+        given(parentTxnFactory.createDispatch(eq(parentTxn), any())).willReturn(mock(Dispatch.class));
+        final var record = new SingleTransactionRecord(
+                Transaction.DEFAULT,
+                TransactionRecord.DEFAULT,
+                List.of(),
+                new SingleTransactionRecord.TransactionOutputs(null));
+        given(parentTxn.stack().buildHandleOutput(any(), any(), any()))
+                .willReturn(new HandleOutput(null, new LegacyListRecordSource(List.of(record), List.of()), NOW));
+        givenSubjectWith(RECORDS, BlockStreamWriterMode.FILE, emptyList());
+
+        subject.handleRound(state, round, txns -> {});
+
+        final ArgumentCaptor<Stream<SingleTransactionRecord>> streamed = ArgumentCaptor.forClass(Stream.class);
+        verify(blockRecordManager).endUserTransaction(streamed.capture(), same(state));
+        assertEquals(List.of(record), streamed.getValue().toList());
     }
 
     @ParameterizedTest
