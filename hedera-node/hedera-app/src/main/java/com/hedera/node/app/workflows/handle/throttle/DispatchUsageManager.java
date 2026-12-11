@@ -210,9 +210,7 @@ public class DispatchUsageManager {
      */
     private boolean usedSelfFrontendThrottleCapacity(
             final int numUsedCapacity, @NonNull final TransactionBody txnBody) {
-        return numUsedCapacity > 0
-                && txnBody.nodeAccountIDOrThrow()
-                        .equals(networkInfo.selfNodeInfo().accountId());
+        return numUsedCapacity > 0 && networkInfo.selfNodeInfo().accountId().equals(txnBody.nodeAccountID());
     }
 
     /**

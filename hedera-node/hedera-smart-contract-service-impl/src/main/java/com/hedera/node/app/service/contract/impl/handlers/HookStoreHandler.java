@@ -117,6 +117,8 @@ public class HookStoreHandler implements TransactionHandler {
                 throw new PreCheckException(EMPTY_EVM_HOOK_STORAGE_UPDATE);
             }
         }
+        final var owner = hookId.entityIdOrThrow();
+        validateTruePreCheck(!owner.hasContractId() || owner.contractIdOrThrow().hasContractNum(), INVALID_HOOK_ID);
     }
 
     @Override
