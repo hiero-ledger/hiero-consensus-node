@@ -67,6 +67,7 @@ public class PeerCommunication implements ConnectionTracker {
     private final Map<Object, DedicatedStoppableThread<NodeId>> dedicatedThreads = new HashMap<>();
     private final List<DedicatedStoppableThread<NodeId>> dedicatedThreadsToModify = new ArrayList<>();
     private boolean started = false;
+    private boolean stopped = false;
     private TypedStoppableThread<InterruptableRunnable> connectionServerThread;
 
     /**
@@ -252,12 +253,47 @@ public class PeerCommunication implements ConnectionTracker {
         if (!started) {
             throw new IllegalStateException("Gossip not started");
         }
+        stopped = true;
 
         this.connectionServerThread.stop();
 
         for (final DedicatedStoppableThread dst : dedicatedThreads.values()) {
             dst.thread().interrupt(); // aggressive interrupt to avoid hanging for a long time
             dst.thread().stop();
+        }
+    }
+
+    /**
+     * Stop all network threads (if still running), close the server socket and every peer socket, and shut down the
+     * pool handling incoming connections. After this call, this object must not be used anymore.
+     */
+    public void destroy() {
+        try (final var ignored = peerLock.lock()) {
+            final boolean threadsRunning = started && !stopped;
+            stopped = true;
+            if (threadsRunning) {
+                // accept() has a timeout, so the server thread notices the stop request and closes the server socket
+                connectionServerThread.stop();
+            }
+            if (connectionServer != null) {
+                connectionServer.destroy();
+            }
+            if (connectionManagers != null) {
+                // closing the sockets first unblocks protocol threads waiting in socket I/O
+                connectionManagers.closeCurrentConnections();
+            }
+            if (threadsRunning) {
+                for (final DedicatedStoppableThread<NodeId> dst : dedicatedThreads.values()) {
+                    dst.thread().interrupt();
+                    dst.thread().stop();
+                }
+            }
+            dedicatedThreads.clear();
+            dedicatedThreadsToModify.clear();
+            if (connectionManagers != null) {
+                // close connections opened by outbound managers while their threads were being stopped
+                connectionManagers.disconnectAll();
+            }
         }
     }
 
