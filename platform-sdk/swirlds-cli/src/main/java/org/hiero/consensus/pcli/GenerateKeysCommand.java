@@ -27,8 +27,8 @@ import org.hiero.base.utility.CommonUtils;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.node.NodeUtilities;
-import picocli.CommandLine;
-import picocli.CommandLine.Parameters;
+import org.hiero.picocli.CommandLine;
+import org.hiero.picocli.CommandLine.Parameters;
 
 @CommandLine.Command(
         name = "generate-keys",

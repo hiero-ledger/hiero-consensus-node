@@ -4,7 +4,7 @@ package org.hiero.consensus.pcli.utility;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.util.List;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 /**
  * This class does preliminary parsing for arguments that need to be handled prior to the main CLI argument parsing.

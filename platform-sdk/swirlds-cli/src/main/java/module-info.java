@@ -5,13 +5,13 @@ module org.hiero.consensus.pcli {
     exports org.hiero.consensus.pcli;
 
     opens org.hiero.consensus.pcli to
-            info.picocli;
+            org.hiero.picocli;
     opens org.hiero.consensus.pcli.graph to
-            info.picocli;
+            org.hiero.picocli;
     opens org.hiero.consensus.pcli.recovery to
-            info.picocli;
+            org.hiero.picocli;
     opens org.hiero.consensus.pcli.utility to
-            info.picocli;
+            org.hiero.picocli;
 
     requires com.hedera.node.hapi;
     requires com.hedera.pbj.runtime;
@@ -48,7 +48,7 @@ module org.hiero.consensus.pcli {
     requires org.hiero.consensus.transaction.handling;
     requires org.hiero.consensus.utility;
     requires org.hiero.consensus.wiring.framework;
-    requires info.picocli;
+    requires org.hiero.picocli;
     requires io.github.classgraph;
     requires org.apache.logging.log4j;
     requires static com.github.spotbugs.annotations;

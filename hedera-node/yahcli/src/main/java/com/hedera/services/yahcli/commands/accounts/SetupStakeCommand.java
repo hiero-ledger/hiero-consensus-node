@@ -10,7 +10,7 @@ import com.hedera.services.yahcli.config.ConfigUtils;
 import com.hedera.services.yahcli.suites.StakeSetupSuite;
 import java.util.Map;
 import java.util.concurrent.Callable;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "activate-staking",
@@ -80,13 +80,14 @@ public class SetupStakeCommand implements Callable<Integer> {
                     .append(start800Balance)
                     .append("\n");
             final var perNodeStake = stakePerNode;
-            delegate.getAccountsToStakedNodes().forEach((account, nodeId) -> msgSb.append(".i.   * ")
-                    .append(account)
-                    .append(" staked to node")
-                    .append(nodeId)
-                    .append(" for ")
-                    .append(perNodeStake)
-                    .append("\n"));
+            delegate.getAccountsToStakedNodes()
+                    .forEach((account, nodeId) -> msgSb.append(".i.   * ")
+                            .append(account)
+                            .append(" staked to node")
+                            .append(nodeId)
+                            .append(" for ")
+                            .append(perNodeStake)
+                            .append("\n"));
             config.output().info(msgSb.toString());
         } else {
             config.output().warn("FAILED - staking not initialized for '" + config.getTargetName() + "'");

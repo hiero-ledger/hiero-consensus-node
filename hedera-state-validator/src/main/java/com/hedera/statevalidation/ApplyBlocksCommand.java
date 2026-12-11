@@ -18,9 +18,9 @@ import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.Marker;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.pcli.utility.ParameterizedClass;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.Option;
-import picocli.CommandLine.ParentCommand;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.Option;
+import org.hiero.picocli.CommandLine.ParentCommand;
 
 @Command(name = "apply-blocks", description = "Update the state by applying blocks from a block stream.")
 public class ApplyBlocksCommand extends ParameterizedClass implements Runnable {

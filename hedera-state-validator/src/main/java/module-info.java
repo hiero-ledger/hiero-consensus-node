@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 module com.hedera.state.validator {
     opens com.hedera.statevalidation to
-            info.picocli;
+            org.hiero.picocli;
 
     requires com.hedera.node.app.hapi.utils;
     requires com.hedera.node.app.service.addressbook.impl;
@@ -51,8 +51,8 @@ module com.hedera.state.validator {
     requires org.hiero.consensus.state;
     requires org.hiero.consensus.utility;
     requires org.hiero.consensus.wiring.framework;
+    requires org.hiero.picocli;
     requires com.github.spotbugs.annotations;
-    requires info.picocli;
     requires org.apache.logging.log4j;
     requires org.json;
 }

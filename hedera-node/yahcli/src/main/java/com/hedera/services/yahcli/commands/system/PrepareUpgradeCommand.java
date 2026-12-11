@@ -10,11 +10,11 @@ import com.hedera.services.yahcli.config.ConfigUtils;
 import com.hedera.services.yahcli.suites.UpgradeHelperSuite;
 import java.util.concurrent.Callable;
 import org.hiero.base.utility.CommonUtils;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "prepare-upgrade",
-        subcommands = {picocli.CommandLine.HelpCommand.class},
+        subcommands = {org.hiero.picocli.CommandLine.HelpCommand.class},
         description = "Stages artifacts prior to an NMT software upgrade")
 public class PrepareUpgradeCommand implements Callable<Integer> {
     @CommandLine.ParentCommand

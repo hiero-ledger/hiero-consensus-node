@@ -25,8 +25,8 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 import java.util.stream.StreamSupport;
-import picocli.CommandLine;
-import picocli.CommandLine.ParentCommand;
+import org.hiero.picocli.CommandLine;
+import org.hiero.picocli.CommandLine.ParentCommand;
 
 @CommandLine.Command(
         name = "nodes",
@@ -47,7 +47,7 @@ public class NodesCommand implements Callable<Integer> {
 
     /**
      * Given a location and a {@link Yahcli}, validates that a key file exists at the location or throws
-     * a {@link picocli.CommandLine.ParameterException} with context on the command line that failed.
+     * a {@link org.hiero.picocli.CommandLine.ParameterException} with context on the command line that failed.
      *
      * @param loc the location to check for a key file
      * @param yahcli the {@link Yahcli} to use for context
@@ -68,7 +68,7 @@ public class NodesCommand implements Callable<Integer> {
 
     /**
      * Given a location and a {@link Yahcli}, validates that a X.509 certificate exists at the location and
-     * returns its encoded bytes, or throws a {@link picocli.CommandLine.ParameterException} with context on the
+     * returns its encoded bytes, or throws a {@link org.hiero.picocli.CommandLine.ParameterException} with context on the
      * command line that failed.
      *
      * @param certLoc if non-null, the location to check for a X.509 certificate

@@ -7,10 +7,10 @@ import static com.hedera.services.yahcli.config.ConfigUtils.configFrom;
 import com.hedera.services.yahcli.suites.ClprTxnSuite;
 import java.nio.file.Path;
 import java.util.concurrent.Callable;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.HelpCommand;
-import picocli.CommandLine.Option;
-import picocli.CommandLine.ParentCommand;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.HelpCommand;
+import org.hiero.picocli.CommandLine.Option;
+import org.hiero.picocli.CommandLine.ParentCommand;
 
 /**
  * Submits a {@code ClprSubmitBundle} HAPI transaction carrying a verifier-checked

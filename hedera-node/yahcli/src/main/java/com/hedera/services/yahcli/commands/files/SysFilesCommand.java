@@ -6,13 +6,13 @@ import com.hedera.services.yahcli.config.ConfigManager;
 import com.hedera.services.yahcli.config.ConfigUtils;
 import java.io.File;
 import java.util.concurrent.Callable;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.ParentCommand;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.ParentCommand;
 
 @Command(
         name = "sysfiles",
         subcommands = {
-            picocli.CommandLine.HelpCommand.class,
+            org.hiero.picocli.CommandLine.HelpCommand.class,
             SpecialFileHashCommand.class,
             SysFileDownloadCommand.class,
             SysFileUploadCommand.class
@@ -35,7 +35,7 @@ public class SysFilesCommand implements Callable<Integer> {
 
     @Override
     public Integer call() throws Exception {
-        throw new picocli.CommandLine.ParameterException(
+        throw new org.hiero.picocli.CommandLine.ParameterException(
                 yahcli.getSpec().commandLine(), "Please specify an sysfile subcommand!");
     }
 

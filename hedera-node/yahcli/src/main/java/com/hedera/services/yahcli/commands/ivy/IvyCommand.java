@@ -3,7 +3,7 @@ package com.hedera.services.yahcli.commands.ivy;
 
 import com.hedera.services.yahcli.Yahcli;
 import java.util.concurrent.Callable;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "ivy",

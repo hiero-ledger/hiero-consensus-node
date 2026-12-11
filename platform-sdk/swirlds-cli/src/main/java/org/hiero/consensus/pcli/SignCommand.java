@@ -14,7 +14,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.file.FileUtils;
 import org.hiero.consensus.pcli.utility.FileSigningUtils;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 /**
  * An abstract command type for generating signature files

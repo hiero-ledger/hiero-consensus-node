@@ -10,7 +10,7 @@ import java.nio.file.Path;
 import java.util.Scanner;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.io.SimpleRecycleBin;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "transplant",
