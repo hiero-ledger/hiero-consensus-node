@@ -18,6 +18,7 @@ import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
 import com.hedera.node.app.service.clpr.impl.verifier.ProofException;
+import com.hedera.node.app.service.clpr.impl.verifier.ProvenQueueMetadata;
 import com.hedera.node.app.service.clpr.impl.verifier.sei.SeiCometBftProofVerifier;
 import com.hedera.node.app.service.contract.impl.exec.gas.SystemContractGasCalculator;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.AbstractCall;
@@ -44,7 +45,9 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
  * trust anchor is <i>computed</i> from proven validator-set rotation rather than echoed from the
  * payload:
  * <ul>
- *   <li>the relayed {@code metadata} must equal the Merkle-proven queue metadata; and</li>
+ *   <li>the relayed {@code metadata} must equal the Merkle-proven queue metadata, the bundle's messages must start
+ *       after the peer's proven {@code ackedMessageId}, and the metadata is then scoped to the bundle's last message
+ *       when the bundle stops before the peer's last queued message; and</li>
  *   <li>{@code new_trust_anchor} is set on the returned content iff the payload carried verified
  *       rotation evidence, and is always the verifier-computed successor (never the relay's claim).</li>
  * </ul>
@@ -86,7 +89,7 @@ public class SeiVerifyBundleCall extends AbstractCall {
         try {
             verified = SeiCometBftProofVerifier.verifyBundle(bundlePayload, trustAnchor, channelContext);
         } catch (final ProofException e) {
-            log.debug("verifyBundle (Sei): proof rejected: {}", e.getMessage());
+            log.info("verifyBundle (Sei): proof rejected: {}", e.getMessage());
             return fail();
         } catch (final Exception e) {
             log.warn("verifyBundle (Sei): unexpected error", e);
@@ -133,12 +136,12 @@ public class SeiVerifyBundleCall extends AbstractCall {
 
         // 1. The relayed metadata must match the Merkle-proven queue state exactly.
         final ClprQueueMetadata metadata = content.metadata();
-        final SeiCometBftProofVerifier.QueueMetadata proven = verified.queueMetadata();
+        final ProvenQueueMetadata proven = requireNonNull(verified.queueMetadata());
         if (metadata == null) {
             log.warn("verifyBundle (Sei): bundle content metadata is missing");
             return fail();
         }
-        if (!proven.hasLastMessageProof() && !content.messages().isEmpty()) {
+        if (proven.lastBundleMessageId() == 0 && !content.messages().isEmpty()) {
             log.warn(
                     "verifyBundle (Sei): message-bearing bundle is missing the last-message running-hash proof: messages={}",
                     content.messages().size());
@@ -163,7 +166,15 @@ public class SeiVerifyBundleCall extends AbstractCall {
                 content.newTrustAnchor().length(),
                 content.newTrustAnchorId().toHex());
 
-        // 2. Reconcile trust-anchor rotation: the verifier-computed successor is authoritative.
+        // 2. The bundle's messages must start after the peer's proven acked message.
+        if (!startsAfterAckedMessage(content, proven)) {
+            return fail();
+        }
+
+        // 3. Scope the queue metadata to the bundle's last message.
+        final ClprBundleContent scopedContent = scopeToLastMessage(content, proven);
+
+        // 4. Reconcile trust-anchor rotation: the verifier-computed successor is authoritative.
         final ClprBundleContent outContent;
         if (verified.newTrustAnchor() == null) {
             if (content.newTrustAnchor().length() != 0) {
@@ -173,7 +184,7 @@ public class SeiVerifyBundleCall extends AbstractCall {
                         content.newTrustAnchorId().toHex());
                 return fail();
             }
-            outContent = content;
+            outContent = scopedContent;
         } else {
             final var provenAnchor = Bytes.wrap(verified.newTrustAnchor());
             if (content.newTrustAnchor().length() != 0
@@ -186,13 +197,78 @@ public class SeiVerifyBundleCall extends AbstractCall {
                         Bytes.wrap(requireNonNull(verified.newTrustAnchorId())).toHex());
                 return fail();
             }
-            outContent = content.copyBuilder()
+            outContent = scopedContent
+                    .copyBuilder()
                     .newTrustAnchor(provenAnchor)
                     .newTrustAnchorId(Bytes.wrap(requireNonNull(verified.newTrustAnchorId())))
                     .build();
         }
 
         return bundleSuccess(outContent, verified);
+    }
+
+    /**
+     * Checks that a bundle with messages starts after the peer's proven {@code ackedMessageId}: the peer has seen every
+     * message up to it acknowledged, so a valid bundle never carries those again (verifier interface spec, section 3).
+     * A bundle with messages has a proven last message; {@link #execute} rejects one without it.
+     */
+    private static boolean startsAfterAckedMessage(
+            @NonNull final ClprBundleContent content, @NonNull final ProvenQueueMetadata proven) {
+        final int messageCount = content.messages().size();
+        if (messageCount == 0) {
+            return true;
+        }
+        final long firstMessageId = proven.lastBundleMessageId() - messageCount + 1;
+        if (firstMessageId > proven.ackedMessageId()) {
+            return true;
+        }
+        log.warn(
+                "verifyBundle (Sei): bundle of {} messages starts at message {}, at or before the peer's acked message"
+                        + " {}",
+                messageCount,
+                firstMessageId,
+                proven.ackedMessageId());
+        return false;
+    }
+
+    /**
+     * Scopes the queue metadata of a bundle that stops before the peer's last queued message to the bundle's last
+     * message.
+     *
+     * <p>The relayed metadata describes the peer's whole queue: {@code nextMessageId} and {@code sentRunningHash} are
+     * the values after its last queued message. A bundle capped by {@code max_messages_per_bundle} or
+     * {@code max_sync_bytes} ends at an earlier message {@code L}, and its proof carries the running-hash slot of
+     * {@code L}. The CLPR Service places the bundle's messages before {@code nextMessageId} and checks them against
+     * {@code sentRunningHash}, so both are replaced with their values as of {@code L}: {@code nextMessageId = L + 1}
+     * and {@code sentRunningHash} = the proven running hash of {@code L}. The verifier has already bound the proven
+     * slot to {@code L}. A bundle without messages, or that ends at the peer's last queued message, keeps the peer's
+     * queue metadata.
+     *
+     * @return the content with its metadata as of the bundle's last message, or unchanged when there is nothing to
+     * scope
+     */
+    @NonNull
+    private static ClprBundleContent scopeToLastMessage(
+            @NonNull final ClprBundleContent content, @NonNull final ProvenQueueMetadata proven) {
+        final long lastBundleMessageId = proven.lastBundleMessageId();
+        final long lastQueuedMessageId = proven.nextMessageId() - 1;
+        final int messageCount = content.messages().size();
+        if (lastBundleMessageId == 0 || messageCount == 0 || lastBundleMessageId == lastQueuedMessageId) {
+            return content;
+        }
+        log.info(
+                "verifyBundle (Sei): bundle of {} messages stops at message {}, before the peer's last queued message"
+                        + " {}",
+                messageCount,
+                lastBundleMessageId,
+                lastQueuedMessageId);
+        final ClprQueueMetadata metadata = requireNonNull(content.metadata());
+        return content.copyBuilder()
+                .metadata(metadata.copyBuilder()
+                        .nextMessageId(lastBundleMessageId + 1)
+                        .sentRunningHash(Bytes.wrap(proven.lastMessageRunningHash()))
+                        .build())
+                .build();
     }
 
     @NonNull
@@ -266,12 +342,14 @@ public class SeiVerifyBundleCall extends AbstractCall {
     }
 
     @NonNull
-    private static String metadataSummary(@NonNull final SeiCometBftProofVerifier.QueueMetadata metadata) {
+    private static String metadataSummary(@NonNull final ProvenQueueMetadata metadata) {
         return "nextMessageId=" + metadata.nextMessageId()
                 + ", receivedMessageId=" + metadata.receivedMessageId()
                 + ", status=" + metadata.status()
                 + ", sentRunningHash=" + Bytes.wrap(metadata.sentRunningHash())
                 + ", receivedRunningHash=" + Bytes.wrap(metadata.receivedRunningHash())
+                + ", ackedMessageId=" + metadata.ackedMessageId()
+                + ", lastBundleMessageId=" + metadata.lastBundleMessageId()
                 + ", lastMessageRunningHash=" + Bytes.wrap(metadata.lastMessageRunningHash());
     }
 }

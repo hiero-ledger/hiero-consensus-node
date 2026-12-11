@@ -408,6 +408,24 @@ public final class SyncCommitteeProofs {
     }
 
     /**
+     * A valid mainnet bundle with no rotation, signed by the initial committee, whose last message is
+     * {@code lastMessageId}: its proven Channel slots of {@code channelId} encode {@code content}'s metadata, and the
+     * proven running-hash slot of {@code lastMessageId} holds {@code lastMessageRunningHash}. Unlike
+     * {@link #bundlePayload(byte[], ClprBundleContent)}, the bundle may stop before the last queued message.
+     */
+    static byte[] bundlePayloadEndingAt(
+            final byte[] channelId,
+            final ClprBundleContent content,
+            final long lastMessageId,
+            final byte[] lastMessageRunningHash) {
+        final Delivery delivery =
+                new Delivery(Preset.MAINNET, CONFIG_PERIOD, Committee.initial(Preset.MAINNET), channelId, content);
+        delivery.lastMessageId = lastMessageId;
+        delivery.lastMessageRunningHash = lastMessageRunningHash;
+        return bundle(List.of(), delivery.toRlpItems());
+    }
+
+    /**
      * A bundle payload with one byte of the account proof flipped, so the account Merkle-Patricia proof
      * fails to verify against the proven execution state root and the verifier rejects the bundle with
      * {@code CLPR_BUNDLE_VERIFICATION_FAILED}.
@@ -525,7 +543,8 @@ public final class SyncCommitteeProofs {
      * body commits the execution block
      * hash ({@code keccak256(blockHeaderRlp)}, gindex 2856); the block header carries the execution state root that
      * commits the CLPR service account; the account's storage trie holds the Channel slots of {@code channelId}
-     * encoding {@code content}'s metadata, and the manifest commitment when one is set.
+     * encoding {@code content}'s metadata, the running hash of message {@link #lastMessageId} (by default the last
+     * queued one) when there is one, and the manifest commitment when one is set.
      *
      * <p>When {@link #mainnetSized}, the account and storage proofs pass through full branch nodes and the block
      * header has every field of a mainnet header. The storage trie must then hold a single non-zero slot, as in a
@@ -542,6 +561,14 @@ public final class SyncCommitteeProofs {
         private byte[] manifestBytes;
         private int[] nonSigners = NON_SIGNERS;
         private boolean mainnetSized;
+        /**
+         * The message whose running-hash slot is proven; none when below 1.
+         */
+        private long lastMessageId;
+        /**
+         * The running hash proven at {@link #lastMessageId}'s slot.
+         */
+        private byte[] lastMessageRunningHash;
 
         private Delivery(
                 final Preset preset,
@@ -554,15 +581,20 @@ public final class SyncCommitteeProofs {
             this.signer = signer;
             this.channelId = channelId;
             this.content = content;
+            // By default the bundle runs to the end of the queue: the last queued message, whose running hash is the
+            // queue's sent running hash.
+            this.lastMessageId = content.getMetadata().getNextMessageId() - 1;
+            this.lastMessageRunningHash =
+                    content.getMetadata().getSentRunningHash().toByteArray();
         }
 
         /** The RLP items of the delivery. */
         private List<Object> toRlpItems() {
             // 1) Storage trie over the Channel slots (and the manifest commitment), keyed by keccak(slot).
-            final byte[][] channelSlots =
-                    channelSlots(channelId, content.getMetadata().getNextMessageId());
+            final byte[][] channelSlots = channelSlots(channelId, lastMessageId);
             final List<byte[]> slots = new ArrayList<>(Arrays.asList(channelSlots));
-            final List<byte[]> values = new ArrayList<>(Arrays.asList(computeSlotValues(content.getMetadata())));
+            final List<byte[]> values = new ArrayList<>(
+                    Arrays.asList(computeSlotValues(content.getMetadata(), lastMessageId, lastMessageRunningHash)));
             if (manifestBytes != null) {
                 slots.add(slotKey(MANIFEST_COMMITMENT_SLOT_INDEX));
                 values.add(MiscCryptoUtils.keccak256DigestOf(manifestBytes));
@@ -684,15 +716,14 @@ public final class SyncCommitteeProofs {
 
     /**
      * The storage keys a bundle for {@code channelId} must prove, in the order {@link #computeSlotValues} fills: the
-     * five Channel fields {@code keccak256(channelId ‖ uint256(11)) + {1, 2, 4, 5, 15}} and, when at least one
-     * message has been sent, the running-hash slot of the last one. The verifier derives that last key from the proven
-     * {@code nextMessageId}, so the two must agree.
+     * five Channel fields {@code keccak256(channelId ‖ uint256(11)) + {1, 2, 4, 5, 15}} and, when the bundle carries a
+     * message, {@code _messageQueues[channelId][lastMessageId].runningHashAfterProcessing}, the running hash after its
+     * last message. The verifier finds that message from the proven key.
      *
      * @param channelId the 32-byte channel ID
-     * @param nextMessageId the queue's next message ID; message IDs start at 1, so the last sent message is
-     *     {@code nextMessageId - 1}
+     * @param lastMessageId the bundle's last message; message IDs start at 1, so below 1 there is none
      */
-    private static byte[][] channelSlots(final byte[] channelId, final long nextMessageId) {
+    private static byte[][] channelSlots(final byte[] channelId, final long lastMessageId) {
         if (channelId.length != 32) {
             throw new IllegalArgumentException("Channel proofs require a bytes32 channel ID");
         }
@@ -700,8 +731,7 @@ public final class SyncCommitteeProofs {
         System.arraycopy(channelId, 0, mappingKey, 0, 32);
         mappingKey[63] = CHANNELS_BASE_SLOT;
         final BigInteger base = new BigInteger(1, MiscCryptoUtils.keccak256DigestOf(mappingKey));
-        // nextMessageId 0 or 1 means no message has been sent yet, so there is no last-message slot to prove.
-        final boolean hasLastMessage = nextMessageId > 1;
+        final boolean hasLastMessage = lastMessageId > 0;
         final byte[][] slots = new byte[CHANNEL_SLOT_OFFSETS.length + (hasLastMessage ? 1 : 0)][];
         for (int i = 0; i < CHANNEL_SLOT_OFFSETS.length; i++) {
             final byte[] raw = base.add(BigInteger.valueOf(CHANNEL_SLOT_OFFSETS[i]))
@@ -714,7 +744,7 @@ public final class SyncCommitteeProofs {
             // and the running hash is field +1 of that entry.
             final byte[] queueBase = mappingSlot(channelId, slotKey(1));
             slots[CHANNEL_SLOT_OFFSETS.length] =
-                    addSlotOffset(mappingSlot(leftPad32(minimalBE(nextMessageId - 1)), queueBase), 1);
+                    addSlotOffset(mappingSlot(leftPad32(minimalBE(lastMessageId)), queueBase), 1);
         }
         return slots;
     }
@@ -739,9 +769,13 @@ public final class SyncCommitteeProofs {
         return result;
     }
 
-    /** The Channel slot values, in {@link #channelSlots} order, encoding {@code metadata}. */
-    private static byte[][] computeSlotValues(final ClprQueueMetadata metadata) {
-        final boolean hasLastMessage = metadata.getNextMessageId() > 1;
+    /**
+     * The Channel slot values, in {@link #channelSlots} order, encoding {@code metadata}, then
+     * {@code lastMessageRunningHash} when there is a {@code lastMessageId}.
+     */
+    private static byte[][] computeSlotValues(
+            final ClprQueueMetadata metadata, final long lastMessageId, final byte[] lastMessageRunningHash) {
+        final boolean hasLastMessage = lastMessageId > 0;
         final byte[][] slotValues = new byte[CHANNEL_SLOT_OFFSETS.length + (hasLastMessage ? 1 : 0)][];
         slotValues[0] = packedStatusSlot(
                 metadata.getNextMessageId(), metadata.getStatus().getNumber());
@@ -752,8 +786,7 @@ public final class SyncCommitteeProofs {
         slotValues[4] = new byte[32];
         putUint64BigEndian(slotValues[4], 24, metadata.getEndpointManifestVersion());
         if (hasLastMessage) {
-            // The queue's sent running hash is the running hash stored with the last sent message.
-            slotValues[5] = leftPad32(metadata.getSentRunningHash().toByteArray());
+            slotValues[5] = leftPad32(lastMessageRunningHash);
         }
         return slotValues;
     }
@@ -1229,7 +1262,7 @@ public final class SyncCommitteeProofs {
         return new ArrayList<>(Arrays.asList((Object[]) items));
     }
 
-    private static byte[] serializePayload(final ClprMessagePayload payload) {
+    static byte[] serializePayload(final ClprMessagePayload payload) {
         final var pbj = protoToPbj(payload, com.hedera.hapi.node.state.clpr.ClprMessagePayload.class);
         return com.hedera.hapi.node.state.clpr.ClprMessagePayload.PROTOBUF
                 .toBytes(pbj)
@@ -1303,7 +1336,7 @@ public final class SyncCommitteeProofs {
         return out;
     }
 
-    private static byte[] sha256(final byte[]... inputs) {
+    static byte[] sha256(final byte[]... inputs) {
         try {
             final MessageDigest digest = MessageDigest.getInstance("SHA-256");
             for (final byte[] input : inputs) {

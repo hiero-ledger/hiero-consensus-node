@@ -9,6 +9,7 @@ import com.hedera.node.app.service.clpr.impl.verifier.ProofException;
 import com.hedera.node.app.service.clpr.impl.verifier.ProvenQueueMetadata;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
@@ -17,8 +18,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
+import org.apache.tuweni.bytes.MutableBytes32;
 
 /**
  * The proven storage of a peer's ClprService contract, and the CLPR data decoded from it.
@@ -35,8 +35,6 @@ import org.apache.logging.log4j.Logger;
  */
 public final class ClprContractStorage {
 
-    private static final Logger logger = LogManager.getLogger(ClprContractStorage.class);
-
     /**
      * Number of proven slots for an ACK-only bundle: the Channel slots, no message running hash.
      */
@@ -50,6 +48,29 @@ public final class ClprContractStorage {
     private static final String SOURCE = "ClprContractStorage";
 
     private static final int SLOT_VALUE_LENGTH = 32;
+
+    /**
+     * Method {@link #decodeQueueMetadata} tries message ids sequentially after the acknowledged one to find the
+     * bundle's last message. Each costs one keccak256 hash, which the verify-bundle system contracts do not charge gas
+     * for: the search is an interim solution until a bundle names its last message. The sender's ClprService queues a
+     * new message only while {@code nextMessageId - ackedMessageId - 1} is below its {@code max_queue_depth}, but
+     * queues replies without that check, so up to about twice {@code max_queue_depth} messages can be unacknowledged.
+     * This covers every bundle of a sender whose {@code max_queue_depth} is at most half this value.
+     */
+    static final int MAX_LAST_MESSAGE_PROBES = 10_000;
+
+    /**
+     * Storage slot of the ClprService {@code _messageQueues} mapping, which holds each channel's message queue:
+     * {@code mapping(bytes32 channelId => mapping(uint64 messageId => ClprTypes.MessageValue))}.
+     */
+    private static final byte MESSAGE_QUEUES_MAPPING_SLOT = 1;
+
+    private static final int SLOT_KEY_LENGTH = 32;
+
+    /**
+     * Storage slots wrap modulo 2^256, as in the EVM.
+     */
+    private static final BigInteger SLOT_SPACE = BigInteger.ONE.shiftLeft(256);
 
     /**
      * Proven slot key (32 bytes) → value; insertion-ordered, so decoding never depends on hash order.
@@ -74,45 +95,44 @@ public final class ClprContractStorage {
     }
 
     /**
-     * Picks the Channel slots of {@code channelId32} out of the proven slots and decodes the channel's queue metadata
-     * from them. The slot keys are derived from the channel id, never taken from the proof, so the decoded values are
-     * bound to that channel.
+     * Picks the Channel slots of {@code channelId32} out of the proven slots, decodes the channel's queue metadata from
+     * them, and finds the bundle's last message. The slot keys are derived from the channel id, never taken from the
+     * proof, so the decoded values are bound to that channel.
      *
-     * <p>Every Channel slot must be present. Any other slot is taken as the last message's running-hash slot, whose
-     * value becomes {@link ProvenQueueMetadata#lastMessageRunningHash()}; without one, that hash is 32 zero bytes. The
-     * caller bounds how many slots a bundle may prove, so it normally adds at most one other slot; if it adds more, the
-     * last one added is used. Which message that slot belongs to is not checked here; callers bind it to this channel's
-     * last queued message with {@code EvmChannelContext.orderQueueSlots} before decoding.
+     * <p>The proven slots must be the Channel slots, plus, for a bundle that carries messages, the running-hash slot of
+     * its last message {@code L}: {@code _messageQueues[channelId][L].runningHashAfterProcessing}, at
+     * {@code keccak256(uint256(L) ‖ keccak256(channelId ‖ uint256(1))) + 1}. The inner hash is the slot of the
+     * channel's queue {@code _messageQueues[channelId]}, the outer one the slot of its {@code MessageValue} for message
+     * {@code L}, whose first field is {@code payload}, and the running hash is the next field. A hash cannot be
+     * inverted, so the slot of each message id tried is computed and looked up among the proven slots. The sender's
+     * last queued message, {@code nextMessageId - 1}, is tried first, so a bundle that runs to the end of the queue is
+     * found however far its start is from {@code ackedMessageId}. Then the ids from {@code ackedMessageId + 1} up are
+     * tried, at most {@link #MAX_LAST_MESSAGE_PROBES} of them: a bundle carries only messages the sender has not seen
+     * acknowledged. Both counters are read from the proven Channel slots.
+     *
+     * <p>The running hash of {@code L} is returned as proven: 32 zero bytes for a slot proven empty. The sender deletes
+     * acknowledged messages, so a bundle without messages that proves the emptied slot of one is still accepted; its
+     * running hash is never used. A bundle with messages and an empty slot fails the CLPR service's running-hash check.
      *
      * <p>Solidity packs primitive fields starting at the LSB of a slot, so on a 32-byte big-endian storage word the
      * first-declared field sits at the right (high index of the byte array).
      *
      * @param channelId32 the 32-byte channel id
-     * @throws ProofException           if a Channel slot is missing
+     * @return the queue metadata and the bundle's last message, whose id is 0 when every proven slot is a Channel slot
+     * @throws ProofException           if the storage does not hold {@link #CHANNEL_SLOTS} or
+     *                                  {@link #EXPECTED_SLOTS_WITH_MESSAGE} slots, none of them is a Channel slot of
+     *                                  the channel, a Channel slot is missing, or the other slot is the running-hash
+     *                                  slot of no message tried
      * @throws IllegalArgumentException if {@code channelId32} is not 32 bytes
      */
     @NonNull
     public ProvenQueueMetadata decodeQueueMetadata(@NonNull final byte[] channelId32) {
         final Map<ChannelSlot, Bytes> channelSlotKeys = ChannelSlot.keysOf(channelId32);
+        requireChannelSlots(channelId32, channelSlotKeys);
         final Map<ChannelSlot, byte[]> channelSlotValues = new EnumMap<>(ChannelSlot.class);
         for (final Map.Entry<ChannelSlot, Bytes> slot : channelSlotKeys.entrySet()) {
-            final byte[] value = provenSlots.get(slot.getValue());
-            if (value == null) {
-                throw new ProofException(SOURCE, "proven storage is missing the channel's " + slot.getKey() + " slot");
-            }
-            channelSlotValues.put(slot.getKey(), value);
+            channelSlotValues.put(slot.getKey(), provenSlots.get(slot.getValue()));
         }
-        byte[] lastMessageRunningHash = null;
-        for (final Map.Entry<Bytes, byte[]> slot : provenSlots.entrySet()) {
-            if (!channelSlotKeys.containsValue(slot.getKey())) {
-                lastMessageRunningHash = slot.getValue();
-            }
-        }
-        if (lastMessageRunningHash == null) {
-            logger.debug("ClprContractStorage: no last-message running-hash slot proven; using 32 zero bytes");
-            lastMessageRunningHash = new byte[SLOT_VALUE_LENGTH];
-        }
-
         // Slot +1: verifier(20) | status(1) | nextMessageId(8) — first declared field at LSB.
         // Byte layout (MSB→LSB): 3B padding | 8B nextMessageId | 1B status | 20B verifier.
         final byte[] statusSlot = checkedCopy(
@@ -127,6 +147,7 @@ public final class ClprContractStorage {
         final byte[] receivedIdSlot = checkedCopy(
                 channelSlotValues.get(ChannelSlot.RECEIVED_MESSAGE_ID), SLOT_VALUE_LENGTH, "connReceivedMsgIdSlot");
         final long receivedMessageId = readUint64BigEndian(receivedIdSlot, 16);
+        final long ackedMessageId = readUint64BigEndian(receivedIdSlot, 24);
 
         // Slot +15: endpointManifestVersion (uint64) — a lone field in its own slot, LSB-packed (last 8 bytes).
         final byte[] manifestVersionSlot = checkedCopy(
@@ -135,14 +156,132 @@ public final class ClprContractStorage {
                 "endpointManifestVersionSlot");
         final long endpointManifestVersion = readUint64BigEndian(manifestVersionSlot, 24);
 
+        final LastMessage lastMessage = hasLastMessageSlot()
+                ? findLastMessage(channelId32, ackedMessageId, nextMessageId)
+                : new LastMessage(0L, new byte[SLOT_VALUE_LENGTH]);
         return new ProvenQueueMetadata(
                 nextMessageId,
                 channelSlotValues.get(ChannelSlot.SENT_RUNNING_HASH),
                 receivedMessageId,
                 channelSlotValues.get(ChannelSlot.RECEIVED_RUNNING_HASH),
                 status,
-                lastMessageRunningHash,
+                ackedMessageId,
+                lastMessage.id(),
+                lastMessage.runningHash(),
                 endpointManifestVersion);
+    }
+
+    /**
+     * Checks that the proven slots are the Channel slots of {@code channelId32}, plus at most one other slot.
+     *
+     * @param channelId32     the 32-byte channel id
+     * @param channelSlotKeys the Channel slot keys of {@code channelId32}
+     * @throws ProofException if the storage does not hold {@link #CHANNEL_SLOTS} or
+     *                        {@link #EXPECTED_SLOTS_WITH_MESSAGE} slots, none of them is a Channel slot of the channel,
+     *                        or a Channel slot is missing
+     */
+    private void requireChannelSlots(
+            @NonNull final byte[] channelId32, @NonNull final Map<ChannelSlot, Bytes> channelSlotKeys) {
+        if (provenSlots.size() != CHANNEL_SLOTS && provenSlots.size() != EXPECTED_SLOTS_WITH_MESSAGE) {
+            throw new ProofException(
+                    SOURCE,
+                    "invalid contract storage: expected " + CHANNEL_SLOTS + " or " + EXPECTED_SLOTS_WITH_MESSAGE
+                            + " slots, but found " + provenSlots.size());
+        }
+        // The slot keys are derived from the channel id, so a proof of another channel's storage has none of them.
+        if (channelSlotKeys.values().stream().noneMatch(provenSlots::containsKey)) {
+            throw new ProofException(
+                    SOURCE,
+                    "incoming bundle does not belong to channel 0x"
+                            + HexFormat.of().formatHex(channelId32)
+                            + ": none of the proven storage slots is a slot of that channel");
+        }
+        for (final Map.Entry<ChannelSlot, Bytes> slot : channelSlotKeys.entrySet()) {
+            if (!provenSlots.containsKey(slot.getValue())) {
+                throw new ProofException(SOURCE, "proven storage is missing the channel's " + slot.getKey() + " slot");
+            }
+        }
+    }
+
+    /**
+     * Returns whether the storage holds a slot besides the Channel slots: the running-hash slot of the bundle's last
+     * message. {@link #requireChannelSlots} has checked that there is at most one.
+     */
+    private boolean hasLastMessageSlot() {
+        return provenSlots.size() > CHANNEL_SLOTS;
+    }
+
+    /**
+     * Returns the message of {@code channelId32} whose running-hash slot is proven, trying {@code nextMessageId - 1}
+     * first, then at most {@link #MAX_LAST_MESSAGE_PROBES} ids from {@code ackedMessageId + 1}.
+     *
+     * @throws ProofException if none of the ids tried has a proven running-hash slot
+     */
+    @NonNull
+    private LastMessage findLastMessage(
+            @NonNull final byte[] channelId32, final long ackedMessageId, final long nextMessageId) {
+        final byte[] queueBase = messageQueueBase(channelId32);
+        final long lastQueuedMessageId = nextMessageId - 1;
+        if (lastQueuedMessageId > 0) {
+            final byte[] runningHash = provenRunningHash(queueBase, lastQueuedMessageId);
+            if (runningHash != null) {
+                return new LastMessage(lastQueuedMessageId, runningHash);
+            }
+        }
+        final long firstUnackedMessageId = ackedMessageId + 1;
+        final long end = Math.min(nextMessageId, firstUnackedMessageId + MAX_LAST_MESSAGE_PROBES);
+        for (long messageId = Math.max(firstUnackedMessageId, 1); messageId < end; messageId++) {
+            final byte[] runningHash = provenRunningHash(queueBase, messageId);
+            if (runningHash != null) {
+                return new LastMessage(messageId, runningHash);
+            }
+        }
+        throw new ProofException(
+                SOURCE,
+                "no message running hash matches the proven last-message running-hash slot: tried last queued message "
+                        + lastQueuedMessageId + " and up to " + MAX_LAST_MESSAGE_PROBES
+                        + " messages after acked message "
+                        + ackedMessageId + " (nextMessageId " + nextMessageId + ")");
+    }
+
+    /**
+     * Returns the slot of the message queue of {@code channelId32}, {@code _messageQueues[channelId]}:
+     * {@code keccak256(channelId ‖ uint256(1))}, where 1 is the slot of the {@code _messageQueues} mapping.
+     */
+    @NonNull
+    private static byte[] messageQueueBase(@NonNull final byte[] channelId32) {
+        final byte[] mappingKey = new byte[2 * SLOT_KEY_LENGTH];
+        System.arraycopy(channelId32, 0, mappingKey, 0, SLOT_KEY_LENGTH);
+        mappingKey[mappingKey.length - 1] = MESSAGE_QUEUES_MAPPING_SLOT;
+        return MiscCryptoUtils.keccak256DigestOf(mappingKey);
+    }
+
+    /**
+     * Returns the proven running hash of message {@code messageId}, where {@code queueBase} is the slot of the
+     * channel's queue, or {@code null} when its running-hash slot was not proven.
+     */
+    @Nullable
+    private byte[] provenRunningHash(@NonNull final byte[] queueBase, final long messageId) {
+        return provenSlots.get(messageRunningHashSlot(queueBase, messageId));
+    }
+
+    /**
+     * Returns the slot of {@code _messageQueues[channelId][messageId].runningHashAfterProcessing}, where
+     * {@code queueBase} is the slot of the channel's queue {@code _messageQueues[channelId]}:
+     * {@code keccak256(uint256(messageId) ‖ queueBase)} is the slot of the queue's {@code MessageValue} for that
+     * message, which starts with its first field, {@code payload}, and the running hash is the next field, in the next
+     * slot.
+     */
+    @NonNull
+    private static Bytes messageRunningHashSlot(@NonNull final byte[] queueBase, final long messageId) {
+        final byte[] entryKey = new byte[2 * SLOT_KEY_LENGTH];
+        ByteBuffer.wrap(entryKey, SLOT_KEY_LENGTH - Long.BYTES, Long.BYTES).putLong(messageId);
+        System.arraycopy(queueBase, 0, entryKey, SLOT_KEY_LENGTH, SLOT_KEY_LENGTH);
+        final byte[] slot = MiscCryptoUtils.keccak256DigestOf(entryKey);
+        // findLastMessage calls this for every id it tries, so the next slot is computed in place rather than with
+        // BigInteger. increment() wraps at 2^256, as EVM slots do.
+        MutableBytes32.wrap(slot).increment();
+        return Bytes.wrap(slot);
     }
 
     /**
@@ -151,6 +290,11 @@ public final class ClprContractStorage {
     private static long readUint64BigEndian(final byte[] buf, final int offset) {
         return ByteBuffer.wrap(buf, offset, 8).getLong();
     }
+
+    /**
+     * The bundle's last message: its id and its proven running hash.
+     */
+    private record LastMessage(long id, @NonNull byte[] runningHash) {}
 
     /**
      * The storage slots of a ClprService {@code Channel} struct that a bundle proves. Each constant is one 32-byte
@@ -186,13 +330,6 @@ public final class ClprContractStorage {
         private static final byte CHANNELS_MAPPING_SLOT = 11;
 
         private static final int CHANNEL_ID_LENGTH = 32;
-
-        private static final int SLOT_KEY_LENGTH = 32;
-
-        /**
-         * Storage slots wrap modulo 2^256, as in the EVM.
-         */
-        private static final BigInteger SLOT_SPACE = BigInteger.ONE.shiftLeft(256);
 
         private final int offset;
 

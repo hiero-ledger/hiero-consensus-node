@@ -13,6 +13,7 @@ import com.esaulpaugh.headlong.abi.Tuple;
 import com.hedera.hapi.node.state.clpr.ClprBundleContent;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
+import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
 import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi;
 import com.hedera.node.app.service.clpr.impl.verifier.ProofException;
@@ -24,6 +25,7 @@ import com.hedera.node.app.service.contract.impl.test.exec.systemcontracts.commo
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.math.BigInteger;
 import java.util.Arrays;
+import java.util.Collections;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -43,6 +45,9 @@ class EthereumVerifyBundleCallTest extends CallTestBase {
     private static final byte[] CHANNEL_CONTEXT = {0x0A, 0x0B};
     private static final byte[] SERVICE_ADDR = filled(20, 0x55);
     private static final long PROVEN_MANIFEST_VERSION = 5L;
+    private static final long NEXT_MESSAGE_ID = 42L;
+    /** The highest message the peer has seen acknowledged, unless a test sets another one. */
+    private static final long ACKED_MESSAGE_ID = 16L;
 
     @Test
     void allowsStaticFrame() {
@@ -161,6 +166,114 @@ class EthereumVerifyBundleCallTest extends CallTestBase {
 
         try (final var ignored = mockVerifier(verified(content, NEXT_ANCHOR, NEXT_ANCHOR_ID))) {
             assertFailed(subject().execute(frame));
+        }
+    }
+
+    @Test
+    @DisplayName("given a bundle that stops before the peer's last queued message, then execute returns metadata scoped"
+            + " to its last message")
+    void givenBundleStoppingBeforeLastQueuedMessage_thenReturnsMetadataScopedToItsLastMessage() {
+        final long lastMessageId = 20L;
+        final var content =
+                withMessages(content(metadataWithNextMessageId(NEXT_MESSAGE_ID), Bytes.EMPTY, Bytes.EMPTY), 3);
+
+        try (final var ignored = mockVerifier(verifiedWithLastMessage(content, lastMessageId, LAST_HASH))) {
+            final var result = subject().execute(frame);
+
+            assertThat(result.responseCode()).isEqualTo(SUCCESS);
+            final var out = decodedTuple(result.fullResult().output().toArray());
+            assertThat((Tuple) out.get(0))
+                    .isEqualTo(Tuple.of(
+                            BigInteger.valueOf(lastMessageId + 1),
+                            LAST_HASH,
+                            BigInteger.valueOf(17),
+                            RECEIVED_HASH,
+                            ClprChannelStatus.ACTIVE.protoOrdinal(),
+                            BigInteger.valueOf(PROVEN_MANIFEST_VERSION)));
+            assertThat((byte[][]) out.get(1)).hasNumberOfRows(3);
+        }
+    }
+
+    @Test
+    @DisplayName("given a bundle ending at the peer's last queued message, then execute returns the proven metadata")
+    void givenBundleEndingAtLastQueuedMessage_thenReturnsProvenMetadata() {
+        final var content = withMessages(content(metadata(), Bytes.EMPTY, Bytes.EMPTY), 3);
+
+        // LAST_HASH differs from SENT_HASH only to show that the proven Channel value is kept.
+        try (final var ignored = mockVerifier(verifiedWithLastMessage(content, NEXT_MESSAGE_ID - 1, LAST_HASH))) {
+            final Tuple metaTuple = decodedTuple(
+                            subject().execute(frame).fullResult().output().toArray())
+                    .get(0);
+
+            assertThat(((BigInteger) metaTuple.get(0)).longValueExact()).isEqualTo(NEXT_MESSAGE_ID);
+            assertThat((byte[]) metaTuple.get(1)).isEqualTo(SENT_HASH);
+        }
+    }
+
+    @Test
+    @DisplayName("given a bundle with messages but no last-message slot, then execute keeps the peer's metadata")
+    void givenBundleWithMessagesButNoLastMessageSlot_thenKeepsPeersMetadata() {
+        // Unlike the Sei call, which rejects such a bundle, this one keeps the peer's metadata: the CLPR service then
+        // accepts the bundle only if it runs to the end of the peer's queue.
+        final var content = withMessages(content(metadata(), Bytes.EMPTY, Bytes.EMPTY), 3);
+
+        try (final var ignored = mockVerifier(verifiedWithLastMessage(content, 0L, new byte[32]))) {
+            final var result = subject().execute(frame);
+
+            assertThat(result.responseCode()).isEqualTo(SUCCESS);
+            final Tuple metaTuple =
+                    decodedTuple(result.fullResult().output().toArray()).get(0);
+            assertThat(((BigInteger) metaTuple.get(0)).longValueExact()).isEqualTo(NEXT_MESSAGE_ID);
+            assertThat((byte[]) metaTuple.get(1)).isEqualTo(SENT_HASH);
+        }
+    }
+
+    @Test
+    @DisplayName("given a bundle starting right after the peer's acked message, then execute succeeds")
+    void givenBundleStartingRightAfterAckedMessage_thenSucceeds() {
+        // Messages 18 to 20; the peer has seen up to message 17 acknowledged.
+        final var content = withMessages(content(metadata(), Bytes.EMPTY, Bytes.EMPTY), 3);
+
+        try (final var ignored = mockVerifier(verifiedWithLastMessage(content, 17L, 20L, LAST_HASH))) {
+            assertThat(subject().execute(frame).responseCode()).isEqualTo(SUCCESS);
+        }
+    }
+
+    @Test
+    @DisplayName("given a bundle starting at the peer's acked message, then execute fails")
+    void givenBundleStartingAtAckedMessage_thenFails() {
+        // Messages 18 to 20; the peer has seen message 18 acknowledged, so no valid bundle carries it again.
+        final var content = withMessages(content(metadata(), Bytes.EMPTY, Bytes.EMPTY), 3);
+
+        try (final var ignored = mockVerifier(verifiedWithLastMessage(content, 18L, 20L, LAST_HASH))) {
+            assertFailed(subject().execute(frame));
+        }
+    }
+
+    @Test
+    @DisplayName("given a bundle without a last-message slot starting at the peer's acked message, then execute fails")
+    void givenBundleWithoutLastMessageSlotStartingAtAckedMessage_thenFails() {
+        // Without the slot the bundle ends at the last queued message, 41, so its 3 messages start at 39.
+        final var content = withMessages(content(metadata(), Bytes.EMPTY, Bytes.EMPTY), 3);
+
+        try (final var ignored =
+                mockVerifier(verifiedWithLastMessage(content, NEXT_MESSAGE_ID - 3, 0L, new byte[32]))) {
+            assertFailed(subject().execute(frame));
+        }
+    }
+
+    @Test
+    @DisplayName("given a bundle without messages, then execute ignores the last-message slot")
+    void givenBundleWithoutMessages_thenIgnoresLastMessageSlot() {
+        final var content = content(metadataWithNextMessageId(NEXT_MESSAGE_ID), Bytes.EMPTY, Bytes.EMPTY);
+
+        try (final var ignored = mockVerifier(verifiedWithLastMessage(content, NEXT_MESSAGE_ID, LAST_HASH))) {
+            final Tuple metaTuple = decodedTuple(
+                            subject().execute(frame).fullResult().output().toArray())
+                    .get(0);
+
+            assertThat(((BigInteger) metaTuple.get(0)).longValueExact()).isEqualTo(NEXT_MESSAGE_ID);
+            assertThat((byte[]) metaTuple.get(1)).isEqualTo(SENT_HASH);
         }
     }
 
@@ -356,8 +469,7 @@ class EthereumVerifyBundleCallTest extends CallTestBase {
         return VerifiedBundle.builder()
                 .beaconBlockRoot32(BEACON_ROOT)
                 .bundleContentBytes(new byte[0])
-                .queueMetadata(
-                        new ProvenQueueMetadata(0, filled(32, 0x00), 0, filled(32, 0x00), 0, filled(32, 0x00), 0L))
+                .queueMetadata(ProvenQueueMetadata.absent())
                 .nextTrustAnchor(nextTrustAnchor)
                 .nextTrustAnchorId(nextTrustAnchorId)
                 .newEndpointManifest(manifest)
@@ -377,6 +489,30 @@ class EthereumVerifyBundleCallTest extends CallTestBase {
                 (mock, ctx) -> given(mock.verifyBundle(any(), any(), any())).willThrow(toThrow));
     }
 
+    /**
+     * A verified bundle whose last message, {@code lastMessageId}, has the proven {@code runningHash}.
+     */
+    private static VerifiedBundle verifiedWithLastMessage(
+            final ClprBundleContent content, final long lastMessageId, final byte[] runningHash) {
+        return verifiedWithLastMessage(content, ACKED_MESSAGE_ID, lastMessageId, runningHash);
+    }
+
+    /**
+     * A verified bundle whose last message, {@code lastMessageId}, has the proven {@code runningHash}, from a peer that
+     * has seen up to {@code ackedMessageId} acknowledged.
+     */
+    private static VerifiedBundle verifiedWithLastMessage(
+            final ClprBundleContent content,
+            final long ackedMessageId,
+            final long lastMessageId,
+            final byte[] runningHash) {
+        return VerifiedBundle.builder()
+                .beaconBlockRoot32(BEACON_ROOT)
+                .bundleContentBytes(ClprBundleContent.PROTOBUF.toBytes(content).toByteArray())
+                .queueMetadata(proven(ackedMessageId, lastMessageId, runningHash, PROVEN_MANIFEST_VERSION))
+                .build();
+    }
+
     private static VerifiedBundle verified(
             final ClprBundleContent content, final byte[] nextTrustAnchor, final byte[] nextTrustAnchorId) {
         return VerifiedBundle.builder()
@@ -393,19 +529,37 @@ class EthereumVerifyBundleCallTest extends CallTestBase {
     }
 
     private static ProvenQueueMetadata proven(final long endpointManifestVersion) {
+        return proven(ACKED_MESSAGE_ID, 0L, new byte[32], endpointManifestVersion);
+    }
+
+    /**
+     * The proven queue state of {@link #metadata()}, from a peer that has seen up to {@code ackedMessageId}
+     * acknowledged, for a bundle whose last message is {@code lastMessageId}.
+     */
+    private static ProvenQueueMetadata proven(
+            final long ackedMessageId,
+            final long lastMessageId,
+            final byte[] lastMessageRunningHash,
+            final long endpointManifestVersion) {
         return new ProvenQueueMetadata(
-                42,
+                NEXT_MESSAGE_ID,
                 SENT_HASH,
                 17,
                 RECEIVED_HASH,
                 ClprChannelStatus.ACTIVE.protoOrdinal(),
-                LAST_HASH,
+                ackedMessageId,
+                lastMessageId,
+                lastMessageRunningHash,
                 endpointManifestVersion);
     }
 
     private static ClprQueueMetadata metadata() {
+        return metadataWithNextMessageId(NEXT_MESSAGE_ID);
+    }
+
+    private static ClprQueueMetadata metadataWithNextMessageId(final long nextMessageId) {
         return ClprQueueMetadata.newBuilder()
-                .nextMessageId(42)
+                .nextMessageId(nextMessageId)
                 .sentRunningHash(Bytes.wrap(SENT_HASH))
                 .receivedMessageId(17)
                 .receivedRunningHash(Bytes.wrap(RECEIVED_HASH))
@@ -420,6 +574,12 @@ class EthereumVerifyBundleCallTest extends CallTestBase {
                 .metadata(metadata)
                 .newTrustAnchor(newTrustAnchor)
                 .newTrustAnchorId(newTrustAnchorId)
+                .build();
+    }
+
+    private static ClprBundleContent withMessages(final ClprBundleContent content, final int count) {
+        return content.copyBuilder()
+                .messages(Collections.nCopies(count, ClprMessagePayload.DEFAULT))
                 .build();
     }
 

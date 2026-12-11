@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /**
  * Builders for consistent Ethereum verifier test payloads: committees of test keys, trust anchors, config payloads,
@@ -70,6 +71,23 @@ final class EthereumBundleFixtures {
 
     private static final int CHANNELS_BASE_SLOT = 11;
     private static final int[] CHANNEL_SLOT_OFFSETS = {1, 2, 4, 5, 15};
+    /** Storage slot of the ClprService {@code _messageQueues} mapping, which holds each channel's message queue. */
+    private static final int MESSAGE_QUEUES_BASE_SLOT = 1;
+    /** Byte offset of {@code Channel.nextMessageId} in slot +1, which packs {@code verifier | status | nextMessageId}. */
+    private static final int NEXT_MESSAGE_ID_BYTE_OFFSET = 3;
+    /**
+     * Byte offset of {@code Channel.ackedMessageId} in slot +2, which packs
+     * {@code ackedMessageId | receivedMessageId | nextExpectedReplyId}.
+     */
+    private static final int ACKED_MESSAGE_ID_BYTE_OFFSET = 24;
+    /** Byte offset of {@code Channel.endpointManifestVersion}, alone in slot +15. */
+    private static final int ENDPOINT_MANIFEST_VERSION_BYTE_OFFSET = 24;
+    /**
+     * Slot offset of {@code runningHashAfterProcessing} in a {@code ClprTypes.MessageValue}, the second field after
+     * {@code payload}.
+     */
+    private static final int MESSAGE_RUNNING_HASH_OFFSET = 1;
+
     private static final byte MANIFEST_COMMITMENT_SLOT = 14;
 
     /** The BLS12-381 base field modulus. */
@@ -418,6 +436,56 @@ final class EthereumBundleFixtures {
             return withStorage(storage[0], new byte[][] {storage[1]}, entrySlots);
         }
 
+        /**
+         * Proves a bundle ending at message {@code lastMessageId}: the slots of {@code _channels[CHANNEL_ID]} for a
+         * queue with {@code nextMessageId} and {@code ackedMessageId}, whose {@code sentRunningHash} is the
+         * {@link #messageRunningHash} of message {@code nextMessageId - 1}, plus
+         * {@code _messageQueues[CHANNEL_ID][lastMessageId].runningHashAfterProcessing} holding its
+         * {@link #messageRunningHash}.
+         */
+        DeliveryBuilder withQueue(final long nextMessageId, final long ackedMessageId, final long lastMessageId) {
+            return withQueue(nextMessageId, ackedMessageId, lastMessageId, messageRunningHash(lastMessageId));
+        }
+
+        /**
+         * Like {@link #withQueue(long, long, long)}, with {@code lastMessageRunningHash} stored in the running-hash slot
+         * of message {@code lastMessageId}; 32 zero bytes prove the slot absent, as for a message the sender deleted.
+         */
+        DeliveryBuilder withQueue(
+                final long nextMessageId,
+                final long ackedMessageId,
+                final long lastMessageId,
+                final byte[] lastMessageRunningHash) {
+            final byte[] statusAndNextMessageId = new byte[32];
+            ByteBuffer.wrap(statusAndNextMessageId, NEXT_MESSAGE_ID_BYTE_OFFSET, Long.BYTES)
+                    .putLong(nextMessageId);
+            final byte[] ackedAndReceivedMessageId = new byte[32];
+            ByteBuffer.wrap(ackedAndReceivedMessageId, ACKED_MESSAGE_ID_BYTE_OFFSET, Long.BYTES)
+                    .putLong(ackedMessageId);
+            final byte[] receivedRunningHash = deterministicBytes(32, 0xD3);
+            final byte[] endpointManifestVersion = new byte[32];
+            ByteBuffer.wrap(endpointManifestVersion, ENDPOINT_MANIFEST_VERSION_BYTE_OFFSET, Long.BYTES)
+                    .putLong(1L);
+            return withStorageTrie(
+                    channelSlotsAnd(CHANNEL_ID, messageRunningHashSlot(CHANNEL_ID, lastMessageId)), new byte[][] {
+                        statusAndNextMessageId,
+                        ackedAndReceivedMessageId,
+                        messageRunningHash(nextMessageId - 1),
+                        receivedRunningHash,
+                        endpointManifestVersion,
+                        lastMessageRunningHash
+                    });
+        }
+
+        /**
+         * Proves {@code values[i]} at {@code slots[i]} in a storage trie holding those values, serving every node of
+         * the trie for each slot; a zero value is proven absent.
+         */
+        private DeliveryBuilder withStorageTrie(final byte[][] slots, final byte[][] values) {
+            final StorageTrie trie = StorageTrie.of(slots, values);
+            return withStorage(trie.root(), trie.nodes(), slots);
+        }
+
         /** Uses {@code storageRoot} for the account and one entry per {@code entrySlots}, each serving {@code nodes}. */
         DeliveryBuilder withStorage(final byte[] storageRoot, final byte[][] nodes, final byte[]... entrySlots) {
             this.storageRoot = storageRoot;
@@ -689,6 +757,30 @@ final class EthereumBundleFixtures {
         return slots;
     }
 
+    /**
+     * The running hash {@link DeliveryBuilder#withQueue} stores for message {@code messageId}: distinct per message and
+     * never zero. It stands in for a real running hash, which would be computed from the message payloads; the verifier
+     * never reads those, it only proves the stored value.
+     */
+    static byte[] messageRunningHash(final long messageId) {
+        return MiscCryptoUtils.keccak256DigestOf(toBytes32(BigInteger.valueOf(messageId)));
+    }
+
+    /**
+     * The slot of {@code _messageQueues[channelId][messageId].runningHashAfterProcessing}:
+     * {@code keccak256(channelId ‖ uint256(1))} is the slot of the channel's queue {@code _messageQueues[channelId]},
+     * {@code keccak256(uint256(messageId) ‖ queue)} the slot of its {@code MessageValue} for the message, which starts
+     * with {@code payload}, and the running hash is the next field, at +1.
+     */
+    private static byte[] messageRunningHashSlot(final byte[] channelId, final long messageId) {
+        final byte[] mappingSlot = new byte[32];
+        mappingSlot[31] = MESSAGE_QUEUES_BASE_SLOT;
+        final byte[] queueBase = MiscCryptoUtils.keccak256DigestOf(concat(channelId, mappingSlot));
+        final byte[] entry =
+                MiscCryptoUtils.keccak256DigestOf(concat(toBytes32(BigInteger.valueOf(messageId)), queueBase));
+        return toBytes32(new BigInteger(1, entry).add(BigInteger.valueOf(MESSAGE_RUNNING_HASH_OFFSET)));
+    }
+
     static byte[] manifestCommitmentSlot() {
         final byte[] slot = new byte[32];
         slot[31] = MANIFEST_COMMITMENT_SLOT;
@@ -737,6 +829,125 @@ final class EthereumBundleFixtures {
         final byte[] leaf =
                 Rlp.encodeList(List.of(Rlp.encodeBytes(concat(new byte[] {0x20}, path32)), Rlp.encodeBytes(value)));
         return new byte[][] {MiscCryptoUtils.keccak256DigestOf(leaf), leaf};
+    }
+
+    /**
+     * A Merkle-Patricia storage trie: its root and all its nodes, which prove every slot. Every node is at least 32
+     * bytes long, so each child is referenced by its hash.
+     */
+    private record StorageTrie(byte[] root, byte[][] nodes) {
+
+        /** The trie holding each non-zero {@code values[i]} under {@code keccak256(slots[i])}. */
+        static StorageTrie of(final byte[][] slots, final byte[][] values) {
+            final List<int[]> paths = new ArrayList<>();
+            final List<byte[]> leafValues = new ArrayList<>();
+            for (int i = 0; i < slots.length; i++) {
+                if (!Arrays.equals(values[i], new byte[values[i].length])) {
+                    paths.add(nibbles(MiscCryptoUtils.keccak256DigestOf(slots[i])));
+                    leafValues.add(values[i]);
+                }
+            }
+            if (paths.isEmpty()) {
+                return new StorageTrie(EMPTY_TRIE_ROOT, new byte[0][]);
+            }
+            final List<byte[]> nodes = new ArrayList<>();
+            final byte[] root = node(
+                    paths, leafValues, IntStream.range(0, paths.size()).boxed().toList(), 0, nodes);
+            return new StorageTrie(MiscCryptoUtils.keccak256DigestOf(root), nodes.toArray(byte[][]::new));
+        }
+
+        /**
+         * Adds to {@code nodes} the sub-trie holding the leaves {@code group}, whose paths share their first
+         * {@code depth} nibbles, and returns its top node.
+         */
+        private static byte[] node(
+                final List<int[]> paths,
+                final List<byte[]> values,
+                final List<Integer> group,
+                final int depth,
+                final List<byte[]> nodes) {
+            if (group.size() == 1) {
+                final int leaf = group.getFirst();
+                // The leaf value is RLP(RLP(bytes32)); the verifier peels one layer.
+                return add(
+                        nodes,
+                        Rlp.encodeList(List.of(
+                                Rlp.encodeBytes(hexPrefix(paths.get(leaf), depth, 64, true)),
+                                Rlp.encodeBytes(Rlp.encodeBytes(values.get(leaf))))));
+            }
+            int branchDepth = depth;
+            while (sameNibble(paths, group, branchDepth)) {
+                branchDepth++;
+            }
+            final byte[] branch = add(nodes, branch(paths, values, group, branchDepth, nodes));
+            if (branchDepth == depth) {
+                return branch;
+            }
+            // The paths share the nibbles [depth, branchDepth), so an extension node leads to the branch.
+            return add(
+                    nodes,
+                    Rlp.encodeList(List.of(
+                            Rlp.encodeBytes(hexPrefix(paths.get(group.getFirst()), depth, branchDepth, false)),
+                            Rlp.encodeBytes(MiscCryptoUtils.keccak256DigestOf(branch)))));
+        }
+
+        private static boolean sameNibble(final List<int[]> paths, final List<Integer> group, final int position) {
+            final int nibble = paths.get(group.getFirst())[position];
+            return group.stream().allMatch(leaf -> paths.get(leaf)[position] == nibble);
+        }
+
+        /** A branch node at {@code depth}: its child {@code n} holds the leaves of {@code group} with nibble n there. */
+        private static byte[] branch(
+                final List<int[]> paths,
+                final List<byte[]> values,
+                final List<Integer> group,
+                final int depth,
+                final List<byte[]> nodes) {
+            final List<byte[]> items = new ArrayList<>();
+            for (int nibble = 0; nibble < 16; nibble++) {
+                final int childNibble = nibble;
+                final List<Integer> child = group.stream()
+                        .filter(leaf -> paths.get(leaf)[depth] == childNibble)
+                        .toList();
+                items.add(Rlp.encodeBytes(
+                        child.isEmpty()
+                                ? new byte[0]
+                                : MiscCryptoUtils.keccak256DigestOf(node(paths, values, child, depth + 1, nodes))));
+            }
+            // A storage trie holds values only in its leaves.
+            items.add(Rlp.encodeBytes(new byte[0]));
+            return Rlp.encodeList(items);
+        }
+
+        private static byte[] add(final List<byte[]> nodes, final byte[] node) {
+            nodes.add(node);
+            return node;
+        }
+
+        /** Hex-prefix encoding of {@code path[from, to)}, flagged as a leaf or an extension path. */
+        private static byte[] hexPrefix(final int[] path, final int from, final int to, final boolean leaf) {
+            final int length = to - from;
+            final int flag = leaf ? 2 : 0;
+            final byte[] out = new byte[1 + length / 2];
+            final boolean oddLength = (length & 1) == 1;
+            // An odd-length path puts its first nibble in the flag byte; the rest pair up into the following bytes.
+            out[0] = oddLength ? (byte) (((flag + 1) << 4) | path[from]) : (byte) (flag << 4);
+            final int firstPairedNibble = oddLength ? from + 1 : from;
+            for (int i = 1; i < out.length; i++) {
+                final int nibble = firstPairedNibble + 2 * (i - 1);
+                out[i] = (byte) ((path[nibble] << 4) | path[nibble + 1]);
+            }
+            return out;
+        }
+
+        private static int[] nibbles(final byte[] bytes) {
+            final int[] out = new int[bytes.length * 2];
+            for (int i = 0; i < bytes.length; i++) {
+                out[2 * i] = (bytes[i] >> 4) & 0x0F;
+                out[2 * i + 1] = bytes[i] & 0x0F;
+            }
+            return out;
+        }
     }
 
     // -----------------------------------------------------------------------------------
