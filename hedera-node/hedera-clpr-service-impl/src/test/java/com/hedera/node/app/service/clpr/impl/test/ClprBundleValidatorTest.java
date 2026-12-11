@@ -693,32 +693,6 @@ class ClprBundleValidatorTest {
     // ========== prevalidation: what a stale channel read could wrongly reject is left to consensus ==========
 
     @Test
-    void prevalidationAcceptsBundleStartingPastAnOlderReceivedId() throws PreCheckException {
-        // Built for a channel that has already received 2 messages; this read is older and has received none
-        final var bundleAhead = bundle(RECEIVED_TWO, List.of(dataPayload(1)));
-
-        assertRejected(CHANNEL, bundleAhead, CLPR_BUNDLE_VERIFICATION_FAILED);
-        subject.prevalidate(CHANNEL, bundleAhead, LEDGER_CONFIG);
-    }
-
-    @Test
-    void prevalidationSkipsRunningHashForBundleStartingPastAnOlderReceivedId() throws PreCheckException {
-        // From this older read, the hash of the 2 messages in between is unknown
-        final var bundleAhead = withSentRunningHash(bundle(RECEIVED_TWO, List.of(dataPayload(1))), ANCHOR);
-
-        subject.prevalidate(CHANNEL, bundleAhead, LEDGER_CONFIG);
-    }
-
-    @Test
-    void prevalidationSkipsStoredConfigurationTimestampForBundleStartingPastAnOlderReceivedId()
-            throws PreCheckException {
-        // Not newer than this read's stored timestamp, which a configuration in between may have replaced
-        final var bundleAhead = bundle(RECEIVED_TWO, List.of(configPayload(PEER_TIMESTAMP)));
-
-        subject.prevalidate(CHANNEL, bundleAhead, LEDGER_CONFIG);
-    }
-
-    @Test
     void prevalidationAcceptsAckOfMessageNotYetSentInAnOlderRead() throws PreCheckException {
         // This read has sent nothing yet; the current channel may have sent 3 messages
         final var ackOfUnsent = withPeerAck(bundle(CHANNEL, List.of(dataPayload(1))), 3);
@@ -728,6 +702,16 @@ class ClprBundleValidatorTest {
     }
 
     // ========== prevalidation: what no newer channel could accept is rejected ==========
+
+    @Test
+    void prevalidationRejectsBundleStartingPastTheReceivedId() {
+        // Starts at message 3 while this read has received none. It may continue a newer channel, but it is not
+        // submitted: the node would pay for it if consensus has not received messages 1 and 2 either.
+        final var bundleAhead = bundle(RECEIVED_TWO, List.of(dataPayload(1)));
+
+        assertRejected(CHANNEL, bundleAhead, CLPR_BUNDLE_VERIFICATION_FAILED);
+        assertPrevalidationRejected(CHANNEL, bundleAhead, CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
 
     @Test
     void prevalidationRejectsRunningHashMismatchWhenBundleContinuesTheChannel() {

@@ -202,19 +202,26 @@ public class ClprBundleValidator {
      *   <li>progress ({@code CLPR_NO_PROGRESS});</li>
      *   <li>the bundle covers a message past {@code received_message_id}, and the peer ack is not below
      *       {@code acked_message_id};</li>
+     *   <li>the bundle continues from {@code received_message_id}, with no gap;</li>
      *   <li>control messages: known variant, protocol version, valid and increasing timestamps;</li>
-     *   <li>if the bundle continues from {@code received_message_id}: the running hash, and configuration timestamps
-     *       against {@code peer_config_timestamp}. The channel is one record, so these describe the same point.</li>
+     *   <li>the running hash, and configuration timestamps against {@code peer_config_timestamp}. The channel is one
+     *       record, so these describe the same point as {@code received_message_id}.</li>
      * </ul>
      *
-     * <p>Consensus decides gaps, acknowledgement bounds and reply ordering on consistent state. An aligned
-     * result lets the caller check queue capacity before submission. When a subsequent DATA-only frame is
-     * ahead and offers no acknowledgement or state progress, a full queue can defer it on this read alone.
+     * <p>The gap check is the one check a stale view can get wrong, and it errs only towards not submitting. A peer
+     * starts a bundle at the received id of this node's sync request, or at its own acknowledgement of this ledger's
+     * receipts. The first is never past this view, and the second is past it only when this node is far behind
+     * consensus. Such a bundle is not submitted, which only delays it: other nodes submit it, and the peer resends
+     * from its acknowledgement. A bundle that starts past this view and also past consensus would be rejected there,
+     * and the node would pay for it.
+     *
+     * <p>Consensus decides acknowledgement bounds and reply ordering on consistent state. An aligned result lets the
+     * caller check queue capacity before submission.
      *
      * @param channel this ledger's channel as read before gossip, possibly older than the state consensus applies
      * @param content the verifier's attested bundle content
      * @param ledgerConfig this ledger's configuration, which supplies the throttles and the protocol version
-     * @return the aligned bundle for capacity checks, or null if the proof is ahead of the local view
+     * @return the aligned bundle for capacity checks, or null if the peer acknowledges messages past this view
      * @throws PreCheckException with {@code CLPR_NO_PROGRESS}, {@code CLPR_PAYLOAD_TOO_LARGE},
      *     {@code CLPR_RUNNING_HASH_MISMATCH}, {@code CLPR_QUEUE_FULL}, or {@code CLPR_BUNDLE_VERIFICATION_FAILED}
      */
@@ -239,36 +246,23 @@ public class ClprBundleValidator {
         final boolean hasStateProgress = validateProgress(channel, content, metadata, shouldUpdateManifest);
         validateSizeLimits(messages, ledgerConfig.throttlesOrThrow());
 
+        // A bundle that starts past received_message_id is not submitted, even though this view may be stale (see the
+        // method documentation). Consensus would reject a real gap and charge the submitting node for it.
         final long lastIdBeforeBundle = metadata.nextMessageId() - messages.size() - 1;
-        validateTruePreCheck(lastIdBeforeBundle >= 0, CLPR_BUNDLE_VERIFICATION_FAILED);
+        validateTruePreCheck(
+                lastIdBeforeBundle >= 0 && lastIdBeforeBundle <= channel.receivedMessageId(),
+                CLPR_BUNDLE_VERIFICATION_FAILED);
         final long skipCount = channel.receivedMessageId() - lastIdBeforeBundle;
         validateTruePreCheck(skipCount <= messages.size(), CLPR_BUNDLE_VERIFICATION_FAILED);
         // The channel is read as one record, so its received id, running hash and peer configuration timestamp always
-        // describe the same point. When the bundle continues from that point, the tail can be checked against it.
-        final var continuesChannel = skipCount >= 0;
-        final var newMessages = continuesChannel ? messages.subList((int) skipCount, messages.size()) : messages;
-        if (continuesChannel) {
-            validateRunningHash(channel, metadata, newMessages);
-        }
+        // describe the same point, and the bundle continues from it.
+        final var newMessages = messages.subList((int) skipCount, messages.size());
+        validateRunningHash(channel, metadata, newMessages);
         validateTruePreCheck(metadata.receivedMessageId() >= channel.ackedMessageId(), CLPR_BUNDLE_VERIFICATION_FAILED);
         // Timestamps depend on the exact prefix. Delivery limits only grow beyond any stored advertisement.
-        validateControlMessages(
-                newMessages,
-                ledgerConfig,
-                continuesChannel ? channel.peerConfigTimestamp() : null,
-                channel.peerThrottles());
-        // A later DATA-only frame in the same stream can be ahead because its predecessor was deferred.
-        // With no new receipt or independent progress it cannot free a reply slot on this view either.
-        if (!continuesChannel
-                && !hasStateProgress
-                && metadata.receivedMessageId() == channel.ackedMessageId()
-                && !messages.isEmpty()
-                && messages.stream().allMatch(ClprMessagePayload::hasMessage)) {
-            validateTruePreCheck(hasReplyCapacity(channel, ledgerConfig.throttlesOrThrow()), CLPR_QUEUE_FULL);
-        }
-        if (!continuesChannel
-                || (metadata.receivedMessageId() >= channel.nextMessageId()
-                        && metadata.receivedMessageId() != channel.ackedMessageId())) {
+        validateControlMessages(newMessages, ledgerConfig, channel.peerConfigTimestamp(), channel.peerThrottles());
+        if (metadata.receivedMessageId() >= channel.nextMessageId()
+                && metadata.receivedMessageId() != channel.ackedMessageId()) {
             return null;
         }
         return new ValidatedBundle(
