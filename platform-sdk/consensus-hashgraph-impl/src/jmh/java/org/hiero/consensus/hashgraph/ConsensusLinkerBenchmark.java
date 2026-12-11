@@ -303,18 +303,17 @@ public class ConsensusLinkerBenchmark {
         final Result actual =
                 new Result(linkedEvents, linkedParents, removedEvents, heldEvents, lastAncientThreshold());
         final Result expected = expectedResult();
-        // Disabled until the work on the simulated network is done, then pin the expected values again
-        //        if (!actual.equals(expected)) {
-        //            throw new IllegalStateException("Expected %s, but got %s".formatted(expected, actual));
-        //        }
+        if (!actual.equals(expected)) {
+            throw new IllegalStateException("Expected %s, but got %s".formatted(expected, actual));
+        }
         recorder = null;
     }
 
     /** The work of an invocation. It depends on the recording. */
     private Result expectedResult() {
         return switch (numNodes) {
-            case 10 -> new Result(100_000, 497_898, 98_518, 1_482, 1_855);
-            case 28 -> new Result(100_000, 490_885, 95_025, 4_975, 550);
+            case 10 -> new Result(100_000, 497_867, 98_508, 1_492, 1_854);
+            case 28 -> new Result(100_000, 490_303, 95_180, 4_820, 557);
             default -> throw new IllegalArgumentException("No expected result for numNodes=" + numNodes);
         };
     }

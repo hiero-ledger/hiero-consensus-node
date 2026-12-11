@@ -42,7 +42,7 @@ jmh {
 }
 
 benchmarkTracking {
-    // the recording of 28 nodes takes more than the smoke run's heap and over a minute per fork;
-    // one parameter set is enough for the smoke run
-    smokeArgs = listOf("-p", "numNodes=10")
+    // the smoke run checks every parameter set, so that a change to the recording
+    // of 28 nodes fails it too; two benchmarks need a heap of 6 GB for that recording
+    smokeJvmArgs = "-Xms6g -Xmx6g"
 }
