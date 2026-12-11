@@ -162,8 +162,8 @@ jobs:
         id: gcloud-auth
         uses: step-security/google-github-auth@40f6deebd366f16c782d7a0ad0844e3b96a032a6 # v2.1.10
         with:
-          workload_identity_provider: ${{ vars.RELEASE_ARTIFACT_WIF_PROVIDER }}
-          service_account: ${{ vars.RELEASE_ARTIFACT_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ vars.RELEASE_ARTIFACT_READER_WIF_PROVIDER }}
+          service_account: ${{ vars.RELEASE_ARTIFACT_READER_SERVICE_ACCOUNT }}
           token_format: "access_token"
           create_credentials_file: true
 
