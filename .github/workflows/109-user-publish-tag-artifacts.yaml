@@ -218,8 +218,8 @@ jobs:
       - name: Authenticate to Google Cloud
         uses: step-security/google-github-auth@40f6deebd366f16c782d7a0ad0844e3b96a032a6 # v2.1.10
         with:
-          workload_identity_provider: "projects/235822363393/locations/global/workloadIdentityPools/hedera-builds-pool/providers/hedera-builds-gh-actions"
-          service_account: "hedera-artifact-builds@devops-1-254919.iam.gserviceaccount.com"
+          workload_identity_provider: "REPLACE_ME_NEW_WIF_PROVIDER"
+          service_account: "REPLACE_ME_NEW_SERVICE_ACCOUNT"
 
       - name: Setup Google Cloud SDK
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
@@ -227,6 +227,7 @@ jobs:
       - name: Download and Verify the Node Build
         env:
           BUCKET: ${{ secrets.RELEASE_ARTIFACT_BUCKET_NAME }}
+          VERSION_PREFIX: ${{ needs.resolve.outputs.version-prefix }}
         run: |
           ARTIFACT_NAME="build-v${VERSION}"
           RELEASE_DIR="${RUNNER_TEMP}/artifact-release"
@@ -234,7 +235,7 @@ jobs:
           mkdir -p "${RELEASE_DIR}" "${BUILD_DIR}"
 
           for FILE in "${ARTIFACT_NAME}.zip" "${ARTIFACT_NAME}.sha384"; do
-            if ! gsutil cp "gs://${BUCKET}/${FILE}" "${RELEASE_DIR}/${FILE}"; then
+            if ! gsutil cp "gs://${BUCKET}/node/software/v${VERSION_PREFIX}/${FILE}" "${RELEASE_DIR}/${FILE}"; then
               echo "::error title=Node Build Not Found::${FILE} is not in the DevOps bucket. Did the release build (301) for this tag upload it?"
               exit 1
             fi

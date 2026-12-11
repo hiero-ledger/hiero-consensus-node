@@ -162,8 +162,8 @@ jobs:
         id: gcloud-auth
         uses: step-security/google-github-auth@40f6deebd366f16c782d7a0ad0844e3b96a032a6 # v2.1.10
         with:
-          workload_identity_provider: "projects/235822363393/locations/global/workloadIdentityPools/hedera-builds-pool/providers/hedera-builds-gh-actions"
-          service_account: "hedera-artifact-builds@devops-1-254919.iam.gserviceaccount.com"
+          workload_identity_provider: "REPLACE_ME_NEW_WIF_PROVIDER"
+          service_account: "REPLACE_ME_NEW_SERVICE_ACCOUNT"
           token_format: "access_token"
           create_credentials_file: true
 
@@ -289,6 +289,8 @@ jobs:
 
       - name: Check Artifact Availability
         id: check-if-exist
+        env:
+          BUILD_COMMIT: ${{ steps.parameters.outputs.sha || steps.parameters.outputs.ref-commit }}
         timeout-minutes: 5 # step timeout
         run: |-
           # log functions
@@ -309,7 +311,18 @@ jobs:
             exit 1
           fi
 
-          ARTIFACT_PATH="gs://${BUCKET_NAME}/${ARTIFACT_NAME}.zip"
+          # Every build sits under its major.minor folder. A commit build's name carries no version,
+          # so it is read from version.txt at the commit the build was made from.
+          if [[ "${ARTIFACT_NAME}" =~ ^build-v([0-9]+)\.([0-9]+)\. ]]; then
+            VERSION_PREFIX="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+          elif [[ -n "${BUILD_COMMIT}" ]] && BUILD_VERSION="$(git show "${BUILD_COMMIT}:version.txt")" \
+            && [[ "${BUILD_VERSION}" =~ ^([0-9]+)\.([0-9]+)\. ]]; then
+            VERSION_PREFIX="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+          else
+            log_error "Cannot tell the version of ${ARTIFACT_NAME}, so its folder in the bucket is unknown"
+            exit 1
+          fi
+          ARTIFACT_PATH="gs://${BUCKET_NAME}/node/software/v${VERSION_PREFIX}/${ARTIFACT_NAME}.zip"
 
           # 223 is dispatched after the build is uploaded: a missing artifact fails at once
           log_info "Checking artifact availability......"
