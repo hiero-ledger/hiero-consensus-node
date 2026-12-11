@@ -3,8 +3,11 @@ package com.swirlds.logging.io;
 
 import static com.swirlds.logging.utils.StringUtils.toPaddedDigitsString;
 
+import com.swirlds.logging.api.Level;
+import com.swirlds.logging.api.extensions.emergency.EmergencyLogger;
+import com.swirlds.logging.api.extensions.emergency.EmergencyLoggerProvider;
 import edu.umd.cs.findbugs.annotations.NonNull;
-import java.io.File;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -17,18 +20,36 @@ import java.nio.file.StandardCopyOption;
  * {@link RolloverFileOutputStream} is an {@link OutputStream} implementation that supports rollover size  functionality
  * for the underlying file. Note: It's important to manage the lifecycle of the output stream properly by calling
  * {@link #flush()} and {@link #close()} methods when finished using it to ensure proper resource cleanup.
+ * <p>
+ * When the file reaches its maximum size, it is moved to a rolled file and a new file is started. Rolled files carry
+ * an index in their name, for example {@code example.0.log}. The higher the index, the newer the file. When all
+ * indexes are in use, the oldest rolled file is dropped and the others move down by one index.
+ * <p>
+ * If rolling fails, the stream reports the failure to the {@link EmergencyLogger} and keeps writing to the same file.
+ * It tries to roll again once it has written another maximum file size.
  */
 public class RolloverFileOutputStream extends OutputStream {
+
+    /**
+     * Reports failed rolls. This stream must not throw them, because the data has been written at that point.
+     */
+    private static final EmergencyLogger EMERGENCY_LOGGER = EmergencyLoggerProvider.getEmergencyLogger();
+
     protected final Path logPath;
     private final int maxFiles;
     private final long maxFileSize;
-    private final boolean append;
     private long remainingSize;
+    private boolean closed;
+    /**
+     * The stream of the current log file. It is {@code null} when the file could not be opened again after a roll. Then
+     * the next write opens it.
+     */
+    @Nullable
     private FileOutputStream outputStream;
+
     private final String baseName;
     private final String extension;
     private final int indexLength;
-    private int index;
 
     /**
      * Creates an {@link RolloverFileOutputStream}. Supporting size based rollover. Usage:
@@ -44,14 +65,15 @@ public class RolloverFileOutputStream extends OutputStream {
      * @param logPath     path where the logging file is located. Should contain the base dir + the name of the logging
      *                    file.
      * @param maxFileSize maximum size for the file. The limit is checked with best effort
-     * @param append      if true and the file exists, appends the content to the file. if not, the file is rolled.
-     * @param maxFiles Within a rolling period, how many rolling files are allowed.
+     * @param append      if true and the file exists, appends the content to the file. If false and the file has
+     *                    content, the file is rolled first, so that its content is kept as a rolled file.
+     * @param maxFiles    how many rolled files are kept besides the current file. A value below 1 is treated as 1.
+     * @throws IllegalStateException if the log file cannot be created
      */
     protected RolloverFileOutputStream(
             final @NonNull Path logPath, final long maxFileSize, final boolean append, final int maxFiles) {
         this.logPath = logPath.toAbsolutePath().getParent();
-        this.append = append;
-        this.maxFiles = maxFiles;
+        this.maxFiles = Math.max(1, maxFiles);
         this.maxFileSize = maxFileSize;
         final String baseFile = logPath.getFileName().toString();
         final int lastDotIndex = baseFile.lastIndexOf(".");
@@ -64,20 +86,23 @@ public class RolloverFileOutputStream extends OutputStream {
             this.extension = "";
         }
 
-        this.index = 0;
-        this.indexLength = String.valueOf(maxFiles).length();
+        this.indexLength = String.valueOf(this.maxFiles).length();
+
+        final Path logFile = logFilePath();
+        if (!append && Files.isRegularFile(logFile) && logFile.toFile().length() > 0) {
+            try {
+                moveToRolledFile();
+            } catch (final IOException e) {
+                reportFailedRoll(e);
+            }
+        }
         try {
-            this.outputStream = new FileOutputStream(logPath.toString(), this.append);
-        } catch (FileNotFoundException e) {
+            // Always append: after a roll the file is new, and after a failed roll its content must not be lost.
+            this.outputStream = new FileOutputStream(logFile.toFile(), true);
+        } catch (final FileNotFoundException e) {
             throw new IllegalStateException("Log file cannot be created", e);
         }
-
-        if (Files.exists(logPath) && append) {
-            this.remainingSize = maxFileSize - logPath.toFile().length();
-        } else {
-            this.remainingSize = maxFileSize;
-            this.roll();
-        }
+        this.remainingSize = maxFileSize - logFile.toFile().length();
     }
 
     /**
@@ -86,7 +111,7 @@ public class RolloverFileOutputStream extends OutputStream {
      */
     @Override
     public synchronized void write(@NonNull final byte[] bytes, final int offset, final int length) throws IOException {
-        ((OutputStream) outputStream).write(bytes, offset, length);
+        ((OutputStream) openStream()).write(bytes, offset, length);
         this.remainingSize -= length;
         this.rollIfNeeded();
     }
@@ -96,7 +121,7 @@ public class RolloverFileOutputStream extends OutputStream {
      */
     @Override
     public synchronized void write(@NonNull final byte[] bytes) throws IOException {
-        ((OutputStream) outputStream).write(bytes);
+        ((OutputStream) openStream()).write(bytes);
         this.remainingSize -= (bytes.length);
         this.rollIfNeeded();
     }
@@ -106,20 +131,22 @@ public class RolloverFileOutputStream extends OutputStream {
      */
     @Override
     public synchronized void write(final int b) throws IOException {
-        ((OutputStream) outputStream).write(b);
+        ((OutputStream) openStream()).write(b);
         this.remainingSize--;
         this.rollIfNeeded();
     }
 
     @Override
-    public void flush() throws IOException {
-        outputStream.flush();
+    public synchronized void flush() throws IOException {
+        if (outputStream != null) {
+            outputStream.flush();
+        }
     }
 
     @Override
-    public void close() throws IOException {
-        outputStream.flush();
-        ((OutputStream) outputStream).close();
+    public synchronized void close() throws IOException {
+        closed = true;
+        closeStream();
     }
 
     private String dotExtension() {
@@ -144,34 +171,77 @@ public class RolloverFileOutputStream extends OutputStream {
     }
 
     /**
-     * Rolls the file
+     * Returns the stream of the current log file. Opens the file if a roll left it closed.
+     */
+    @NonNull
+    private FileOutputStream openStream() throws IOException {
+        if (closed) {
+            throw new IOException("Stream Closed");
+        }
+        if (outputStream == null) {
+            outputStream = new FileOutputStream(logFilePath().toFile(), true);
+        }
+        return outputStream;
+    }
+
+    private void closeStream() throws IOException {
+        if (outputStream != null) {
+            final FileOutputStream stream = outputStream;
+            outputStream = null;
+            ((OutputStream) stream).close();
+        }
+    }
+
+    /**
+     * Rolls the file. Never throws: the caller has written its data at this point.
      */
     private void roll() {
-        final long maxIndex = maxFiles - 1;
-        int currentIndex = index;
-        Path newPath = getPathFor(currentIndex);
-
-        // Start by searching a new index if current index is in use
-        while (Files.exists(newPath) && currentIndex <= maxIndex) {
-            currentIndex++;
-            newPath = getPathFor(currentIndex % maxFiles);
-        }
-
-        if (currentIndex > maxIndex) {
-            currentIndex = index;
-            newPath = getPathFor(currentIndex % maxFiles);
-        }
-
-        final File file = logFilePath().toFile();
-        try {
-            outputStream.close();
-            Files.move(file.toPath(), newPath, StandardCopyOption.REPLACE_EXISTING);
-            outputStream = new FileOutputStream(file, append);
-        } catch (IOException e) {
-            throw new IllegalStateException("Something happened while rolling over", e);
-        }
-        index = currentIndex;
+        // Also after a failure, so that the next attempt follows only after another full file size.
         remainingSize = maxFileSize;
+        try {
+            closeStream();
+            moveToRolledFile();
+        } catch (final IOException e) {
+            reportFailedRoll(e);
+        }
+        try {
+            openStream();
+        } catch (final IOException e) {
+            // the next write tries again and reports the failure to its caller
+            EMERGENCY_LOGGER.log(Level.ERROR, "Unable to open log file '%s'".formatted(logFilePath()), e);
+        }
+    }
+
+    /**
+     * Moves the current log file to the rolled file with the highest index. The log file must be closed.
+     */
+    private void moveToRolledFile() throws IOException {
+        // Close gaps, so that the order of the indexes stays the order of age.
+        int usedIndexes = 0;
+        for (int i = 0; i < maxFiles; i++) {
+            final Path rolledFile = getPathFor(i);
+            if (Files.exists(rolledFile)) {
+                if (i != usedIndexes) {
+                    Files.move(rolledFile, getPathFor(usedIndexes));
+                }
+                usedIndexes++;
+            }
+        }
+        // No index is free: drop the oldest file and move the others down.
+        if (usedIndexes == maxFiles) {
+            for (int i = 1; i < maxFiles; i++) {
+                Files.move(getPathFor(i), getPathFor(i - 1), StandardCopyOption.REPLACE_EXISTING);
+            }
+            usedIndexes--;
+        }
+        Files.move(logFilePath(), getPathFor(usedIndexes), StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private void reportFailedRoll(@NonNull final IOException cause) {
+        EMERGENCY_LOGGER.log(
+                Level.ERROR,
+                "Unable to roll log file '%s'. Logging continues in the same file.".formatted(logFilePath()),
+                cause);
     }
 
     private Path getPathFor(int index) {

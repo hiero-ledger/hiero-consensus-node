@@ -30,10 +30,12 @@ import java.nio.file.Path;
  * The handler can be configured with the following properties:
  * <ul>
  *     <li>{@code file} - The {@link Path} of the log file.</li>
- *     <li>{@code append} - Determines whether to append to an existing file or overwrite it.</li>
+ *     <li>{@code append} - If true, the handler appends to an existing file. If false, an existing file is
+ *     overwritten. With rolling enabled it is not overwritten but kept as a rolled file.</li>
  *     <li>{@code formatTimestamp} - If set to true, epoch values are formatted as human-readable strings.</li>
  *     <li>{@code file-rolling.maxFileSize} - Maximum size of the file for size-based rolling.</li>
- *     <li>{@code file-rolling.maxFiles} - Maximum number of files used for rolling.</li>
+ *     <li>{@code file-rolling.maxFiles} - Number of rolled files that are kept besides the current file. When all
+ *     are in use, the oldest one is dropped.</li>
  * </ul>
  */
 public class FileHandler extends AbstractLogHandler {

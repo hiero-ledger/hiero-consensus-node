@@ -6,12 +6,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.swirlds.base.test.fixtures.io.WithSystemError;
+import com.swirlds.logging.api.extensions.event.LogEvent;
+import com.swirlds.logging.api.internal.emergency.EmergencyLoggerImpl;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.CleanupMode;
 import org.junit.jupiter.api.io.TempDir;
@@ -26,36 +30,138 @@ class RolloverFileOutputStreamTest {
     private Path testFolder;
 
     @Test
-    public void testDateSizeBaseRollingOverridingFirstExistingFile() throws IOException {
-        // given: a RolloverFileOutputStream configure to roll by size with max 2 roll file.
-        //   And 2 previously existing rolling files
-        // when: Writing just enough data to trigger the rolling 1 time
-        // then: the first previously existing file should be deleted and no newer roll file should exist
+    void testOldestFileIsDroppedWhenAllSlotsAreUsed() throws IOException {
+        // given: a stream that keeps 3 rolled files
+        final Path logFile = testFolder.resolve(FILE_BASE_NAME);
+        try (OutputStream stream = new RolloverFileOutputStream(logFile, MAX_FILE_SIZE, true, 3)) {
 
-        // given
-        createRolledFiles(testFolder.resolve(FILE_BASE_NAME), "0");
-        createRolledFiles(testFolder.resolve(FILE_BASE_NAME), "1");
-
-        try (OutputStream rolloverOutputStream = new RolloverFileOutputStream(
-                testFolder.resolve(FILE_BASE_NAME), MAX_FILE_SIZE, APPEND_TO_EXISTING, 2)) {
-
-            // when
-            // Write enough data to fill one file
-            writeDataToOutputStream(rolloverOutputStream, "Some data to fill one file.", MAX_FILE_SIZE);
-
-            // then
-            // Verify the existence of the rolled file
-            Path rolledFilePath = testFolder.resolve(FILE_BASE_NAME + ".0");
-            assertTrue(Files.exists(rolledFilePath), "no file %s found".formatted(rolledFilePath.toString()));
-            assertEquals(MAX_FILE_SIZE, rolledFilePath.toFile().length());
-            rolledFilePath = testFolder.resolve(FILE_BASE_NAME + ".1");
-            assertTrue(Files.exists(rolledFilePath), "no file %s found".formatted(rolledFilePath.toString()));
-            assertEquals(0, rolledFilePath.toFile().length());
-            rolledFilePath = testFolder.resolve(FILE_BASE_NAME + ".2");
-            assertFalse(
-                    Files.exists(rolledFilePath),
-                    "no file %s should have been found".formatted(rolledFilePath.toString()));
+            // when: 5 files are filled
+            for (final char content : "ABCDE".toCharArray()) {
+                stream.write(block(content));
+            }
         }
+
+        // then: the 3 newest files remain, the higher the index the newer the file
+        assertEquals(new String(block('C')), Files.readString(rolledFile(0)));
+        assertEquals(new String(block('D')), Files.readString(rolledFile(1)));
+        assertEquals(new String(block('E')), Files.readString(rolledFile(2)));
+        assertFalse(Files.exists(rolledFile(3)));
+        assertEquals(0, Files.size(logFile));
+    }
+
+    @Test
+    void testOldestFileIsDroppedAfterRestart() throws IOException {
+        // given: 3 rolled files of an earlier run, and a stream that keeps 3 rolled files
+        Files.writeString(rolledFile(0), "A");
+        Files.writeString(rolledFile(1), "B");
+        Files.writeString(rolledFile(2), "C");
+        final Path logFile = testFolder.resolve(FILE_BASE_NAME);
+
+        // when: one more file is filled
+        try (OutputStream stream = new RolloverFileOutputStream(logFile, MAX_FILE_SIZE, true, 3)) {
+            stream.write(block('D'));
+        }
+
+        // then: the oldest file is gone and the others moved down
+        assertEquals("B", Files.readString(rolledFile(0)));
+        assertEquals("C", Files.readString(rolledFile(1)));
+        assertEquals(new String(block('D')), Files.readString(rolledFile(2)));
+        assertFalse(Files.exists(rolledFile(3)));
+    }
+
+    @Test
+    void testGapBetweenRolledFilesIsClosed() throws IOException {
+        // given: the rolled files 0 and 2 of an earlier run, file 1 is missing
+        Files.writeString(rolledFile(0), "A");
+        Files.writeString(rolledFile(2), "C");
+        final Path logFile = testFolder.resolve(FILE_BASE_NAME);
+
+        // when: one more file is filled
+        try (OutputStream stream = new RolloverFileOutputStream(logFile, MAX_FILE_SIZE, true, 3)) {
+            stream.write(block('D'));
+        }
+
+        // then: no file is dropped and the files are in the order of their age
+        assertEquals("A", Files.readString(rolledFile(0)));
+        assertEquals("C", Files.readString(rolledFile(1)));
+        assertEquals(new String(block('D')), Files.readString(rolledFile(2)));
+    }
+
+    @Test
+    @WithSystemError // the failed rolls are reported on System.err
+    void testFailedRollDoesNotStopWriting() throws IOException {
+        // given: the only rolled file cannot be replaced, because it is a directory that is not empty
+        final Path logFile = testFolder.resolve(FILE_BASE_NAME);
+        final Path blocker = rolledFile(0);
+        Files.createDirectory(blocker);
+        Files.createFile(blocker.resolve("content"));
+        EmergencyLoggerImpl.getInstance().publishLoggedEvents();
+
+        try (OutputStream stream = new RolloverFileOutputStream(logFile, MAX_FILE_SIZE, true, 1)) {
+            // when: two files are filled
+            stream.write(block('A'));
+            stream.write(block('B'));
+
+            // then: everything is in the log file, and each failed roll was reported
+            assertEquals(new String(block('A')) + new String(block('B')), Files.readString(logFile));
+            final List<LogEvent> reported = EmergencyLoggerImpl.getInstance().publishLoggedEvents().stream()
+                    .filter(event -> event.message().getMessage().contains(logFile.toString()))
+                    .toList();
+            assertEquals(2, reported.size());
+
+            // when: the obstacle is gone and one more file is filled
+            Files.delete(blocker.resolve("content"));
+            Files.delete(blocker);
+            stream.write(block('C'));
+
+            // then: rolling works again
+            assertEquals(
+                    new String(block('A')) + new String(block('B')) + new String(block('C')),
+                    Files.readString(rolledFile(0)));
+            assertEquals(0, Files.size(logFile));
+        }
+    }
+
+    @Test
+    void testNoAppendKeepsTheExistingFileAsRolledFile() throws IOException {
+        // given: a log file of an earlier run
+        final Path logFile = testFolder.resolve(FILE_BASE_NAME);
+        Files.writeString(logFile, "earlier run");
+
+        // when: the stream is opened without append
+        try (OutputStream stream = new RolloverFileOutputStream(logFile, MAX_FILE_SIZE, false, 2)) {
+            stream.write("new run".getBytes(StandardCharsets.UTF_8));
+        }
+
+        // then: the earlier content is kept as a rolled file
+        assertEquals("earlier run", Files.readString(rolledFile(0)));
+        assertEquals("new run", Files.readString(logFile));
+        assertFalse(Files.exists(rolledFile(1)));
+    }
+
+    @Test
+    void testNoAppendWithoutExistingFileCreatesNoRolledFile() throws IOException {
+        // given: no log file
+        final Path logFile = testFolder.resolve(FILE_BASE_NAME);
+
+        // when: the stream is opened without append
+        try (OutputStream stream = new RolloverFileOutputStream(logFile, MAX_FILE_SIZE, false, 2)) {
+            // then: there is nothing to roll
+            assertTrue(Files.exists(logFile));
+            assertFalse(Files.exists(rolledFile(0)));
+        }
+    }
+
+    @Test
+    void testWriteAfterCloseFails() throws IOException {
+        // given: a closed stream
+        final OutputStream stream =
+                new RolloverFileOutputStream(testFolder.resolve(FILE_BASE_NAME), MAX_FILE_SIZE, true, 1);
+        stream.close();
+
+        // then: it does not open the file again
+        assertThrows(IOException.class, () -> stream.write('c'));
+        assertThrows(IOException.class, () -> stream.write(block('A')));
     }
 
     @Test
@@ -236,10 +342,18 @@ class RolloverFileOutputStreamTest {
     }
 
     /**
-     * Create rolled files with index suffixes
+     * Returns the path of the rolled file with the given index.
      */
-    private static void createRolledFiles(Path logPath, String index) throws IOException {
-        final String buffer = logPath.toString() + "." + index;
-        Files.createFile(Paths.get(buffer));
+    private Path rolledFile(final int index) {
+        return testFolder.resolve(FILE_BASE_NAME + "." + index);
+    }
+
+    /**
+     * Returns as many bytes as fit into one file, all with the given content.
+     */
+    private static byte[] block(final char content) {
+        final byte[] bytes = new byte[(int) MAX_FILE_SIZE];
+        Arrays.fill(bytes, (byte) content);
+        return bytes;
     }
 }
