@@ -390,6 +390,16 @@ jobs:
           parent: false
           process_gcloudignore: false
 
+      - name: Check CDN Bucket Name
+        if: ${{ github.event.repository.visibility == 'public' && inputs.dry-run-enabled != true && inputs.version-policy == 'specified' && !cancelled() && !failure() }}
+        env:
+          CDN_BUCKET_NAME: ${{ inputs.cdn-bucket-name }}
+        run: |
+          if [[ -z "${CDN_BUCKET_NAME// }" ]]; then
+            echo "::error title=Missing CDN Bucket::cdn-bucket-name is empty - check the CDN_ARTIFACT_BUCKET_NAME variable"
+            exit 1
+          fi
+
       # The release bucket's writer has no access to the CDN bucket.
       - name: Authenticate to Google Cloud (CDN Bucket)
         uses: step-security/google-github-auth@40f6deebd366f16c782d7a0ad0844e3b96a032a6 # v2.1.10
