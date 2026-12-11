@@ -65,7 +65,7 @@ jobs:
       new-version: ${{ needs.prepare-deploy-preview.outputs.version }}
       dry-run-enabled: ${{ github.event.inputs.dry-run-enabled == 'true' }}
       reset-enabled: ${{ github.event.inputs.reset-enabled == 'true' }}
+      bucket-name: ${{ vars.RELEASE_ARTIFACT_BUCKET_NAME }}
     secrets:
       access-token: ${{ secrets.GITHUB_TOKEN }}
-      bucket-name: ${{ secrets.RELEASE_ARTIFACT_BUCKET_NAME }}
       jenkins-preview-url: ${{ secrets.RELEASE_JENKINS_PREVIEW_URL }}
