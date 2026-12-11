@@ -27,11 +27,13 @@ on:
         type: string
         required: false
         default: "Deploy Preview"
+      bucket-name:
+        description: "The bucket the node build archive is read from."
+        type: string
+        required: true
 
     secrets:
       access-token:
-        required: true
-      bucket-name:
         required: true
       jenkins-preview-url:
         required: true
@@ -118,7 +120,7 @@ jobs:
           ARTIFACT_NAME="build-v${{ inputs.new-version }}"
           echo "ARTIFACT_NAME=${ARTIFACT_NAME}"
           VERSION_PREFIX="$(cut -d. -f1,2 <<<"${{ inputs.new-version }}")"
-          gsutil ls "gs://${{ secrets.bucket-name }}/node/software/v${VERSION_PREFIX}/${ARTIFACT_NAME}.zip"
+          gsutil ls "gs://${{ inputs.bucket-name }}/node/software/v${VERSION_PREFIX}/${ARTIFACT_NAME}.zip"
 
       - name: Prepare Jenkins Notification Request
         id: jenkins-preview-request

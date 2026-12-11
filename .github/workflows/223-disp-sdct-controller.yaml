@@ -301,13 +301,13 @@ jobs:
           set -euo pipefail
 
           ARTIFACT_NAME="${{ steps.parameters.outputs.artifact-name }}"
-          BUCKET_NAME="${{ secrets.RELEASE_ARTIFACT_BUCKET_NAME }}"
+          BUCKET_NAME="${{ vars.RELEASE_ARTIFACT_BUCKET_NAME }}"
           if [[ -z "${ARTIFACT_NAME// }" ]]; then
             log_error "Artifact name is empty or contains only whitespace"
             exit 1
           fi
           if [[ -z "${BUCKET_NAME// }" ]]; then
-            log_error "Bucket name is empty - check RELEASE_ARTIFACT_BUCKET_NAME secret"
+            log_error "Bucket name is empty - check the RELEASE_ARTIFACT_BUCKET_NAME variable"
             exit 1
           fi
 

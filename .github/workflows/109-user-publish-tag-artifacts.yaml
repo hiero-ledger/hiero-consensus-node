@@ -226,7 +226,7 @@ jobs:
 
       - name: Download and Verify the Node Build
         env:
-          BUCKET: ${{ secrets.RELEASE_ARTIFACT_BUCKET_NAME }}
+          BUCKET: ${{ vars.RELEASE_ARTIFACT_BUCKET_NAME }}
           VERSION_PREFIX: ${{ needs.resolve.outputs.version-prefix }}
         run: |
           ARTIFACT_NAME="build-v${VERSION}"

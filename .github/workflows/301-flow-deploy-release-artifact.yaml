@@ -131,9 +131,9 @@ jobs:
       ref-name: ${{ needs.prepare-tag-release.outputs.tag }}
       java-version: ${{ needs.extract-jdk-version.outputs.jdk-version }}
       java-distribution: "temurin"
+      bucket-name: ${{ vars.RELEASE_ARTIFACT_BUCKET_NAME }}
     secrets:
       access-token: ${{ secrets.GITHUB_TOKEN }}
-      bucket-name: ${{ secrets.RELEASE_ARTIFACT_BUCKET_NAME }}
       cdn-bucket-name: ${{ secrets.CDN_ARTIFACT_BUCKET_NAME }}
       central-publishing-username: ${{ secrets.CENTRAL_PUBLISHING_USERNAME }}
       central-publishing-password: ${{ secrets.CENTRAL_PUBLISHING_PASSWORD }}

@@ -65,14 +65,16 @@ on:
         type: string
         required: false
         default: "wrapper"
+      bucket-name:
+        description: "The bucket the node build archive is uploaded to."
+        type: string
+        required: true
 
     # Every version policy reads the required secrets. The optional ones are
     # read only by the `specified` (release) policy, so a branch-commit caller
     # such as 307 need not hold them.
     secrets:
       access-token:
-        required: true
-      bucket-name:
         required: true
       cdn-bucket-name:
         required: false
@@ -382,7 +384,7 @@ jobs:
         if: ${{ inputs.dry-run-enabled != true && !cancelled() && !failure() }}
         with:
           path: ${{ steps.artifact-release.outputs.folder }}
-          destination: ${{ secrets.bucket-name }}/node/software/v${{ needs.validate.outputs.version-prefix }}/
+          destination: ${{ inputs.bucket-name }}/node/software/v${{ needs.validate.outputs.version-prefix }}/
           parent: false
           process_gcloudignore: false
 
