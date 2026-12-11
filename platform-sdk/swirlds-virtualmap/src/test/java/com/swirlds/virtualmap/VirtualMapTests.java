@@ -46,6 +46,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -80,6 +81,8 @@ import org.junit.jupiter.api.Tags;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.ThrowingConsumer;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @SuppressWarnings({"DataFlowIssue", "unchecked"})
 class VirtualMapTests extends VirtualTestBase {
@@ -1296,6 +1299,45 @@ class VirtualMapTests extends VirtualTestBase {
     @DisplayName("Snapshot is not created when the flush is interrupted")
     void snapshotIsNotCreatedWhenFlushIsInterrupted() {
         assertDataSourceCopyIsClosedWhenFlushIsInterrupted(map -> map.createSnapshot(testDirectory));
+    }
+
+    @ParameterizedTest(name = "snapshot fails: {0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("A snapshot's data source copy is seen by all copies of the map until it's closed")
+    void snapshotCopyIsSeenUntilClosed(final boolean snapshotFails) throws Exception {
+        final AtomicReference<Duration> openDuringSnapshot = new AtomicReference<>();
+        final AtomicReference<VirtualMap> mutableCopy = new AtomicReference<>();
+        final VirtualDataSourceBuilder builder = new InMemoryBuilder() {
+            @NonNull
+            @Override
+            public Path snapshot(@Nullable final Path destinationDir, @NonNull final VirtualDataSource snapshotMe) {
+                // A reconnect checks the current mutable copy, not the one being snapshotted
+                openDuringSnapshot.set(mutableCopy.get().snapshotCopyOpenDuration());
+                if (snapshotFails) {
+                    throw new UncheckedIOException(new IOException("Test: snapshot failed"));
+                }
+                return super.snapshot(destinationDir, snapshotMe);
+            }
+        };
+        final VirtualMap map0 = new VirtualMap(builder, DEFAULT_CONFIGURATION);
+        map0.put(A_KEY, APPLE, TestValueCodec.INSTANCE);
+        final VirtualMap map1 = map0.copy();
+        mutableCopy.set(map1);
+        map0.getHash(); // forces copy to become hashed
+        try {
+            assertNull(map1.snapshotCopyOpenDuration(), "No snapshot copy is open yet");
+            if (snapshotFails) {
+                assertThrows(UncheckedIOException.class, () -> map0.createSnapshot(testDirectory));
+            } else {
+                map0.createSnapshot(testDirectory);
+            }
+            assertNotNull(openDuringSnapshot.get(), "The snapshot copy must be seen while the snapshot is written");
+            assertNull(map0.snapshotCopyOpenDuration(), "The snapshot copy must be unregistered when it's closed");
+            assertNull(map1.snapshotCopyOpenDuration(), "The snapshot copy must be unregistered when it's closed");
+        } finally {
+            map0.release();
+            map1.release();
+        }
     }
 
     @Test

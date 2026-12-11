@@ -1444,15 +1444,35 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
      */
     public void createSnapshot(@NonNull final Path outputDirectory) throws IOException {
         checkDataSourceCanBeCopied();
-        // The data source copy is only used to create the snapshot below, so it doesn't need compaction
-        final VirtualDataSource dataSourceCopy = createDataSourceCopy(false);
+        // The copy holds a full copy of the in-memory indexes until it's closed. It's registered before it's
+        // made, so that a reconnect, which makes another copy, can wait for it. See snapshotCopyOpenDuration()
+        pipeline.snapshotCopyOpened();
         try {
-            // Snapshot the copy to the target dir
-            dataSourceBuilder.snapshot(outputDirectory, dataSourceCopy);
+            // The data source copy is only used to create the snapshot below, so it doesn't need compaction
+            final VirtualDataSource dataSourceCopy = createDataSourceCopy(false);
+            try {
+                // Snapshot the copy to the target dir
+                dataSourceBuilder.snapshot(outputDirectory, dataSourceCopy);
+            } finally {
+                // And delete the data source copy directory
+                dataSourceCopy.close();
+            }
         } finally {
-            // And delete the data source copy directory
-            dataSourceCopy.close();
+            pipeline.snapshotCopyClosed();
         }
+    }
+
+    /**
+     * Returns how long a data source copy made by {@link #createSnapshot(Path)} for this map or any other
+     * copy of it has been open without a break. Such a copy holds a full copy of the data source's in-memory
+     * indexes until the snapshot is written, which takes up to a minute for large maps. A reconnect learner
+     * makes one more such copy, so starting a reconnect while a snapshot copy is open needs memory for both.
+     *
+     * @return the time since some snapshot data source copy has been open, or null if none is open
+     */
+    @Nullable
+    public Duration snapshotCopyOpenDuration() {
+        return pipeline.snapshotCopiesOpenDuration();
     }
 
     /**
