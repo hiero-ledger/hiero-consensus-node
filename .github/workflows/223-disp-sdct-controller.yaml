@@ -291,6 +291,8 @@ jobs:
         id: check-if-exist
         env:
           BUILD_COMMIT: ${{ steps.parameters.outputs.sha || steps.parameters.outputs.ref-commit }}
+          ARTIFACT_NAME: ${{ steps.parameters.outputs.artifact-name }}
+          BUCKET_NAME: ${{ vars.RELEASE_ARTIFACT_BUCKET_NAME }}
         timeout-minutes: 5 # step timeout
         run: |-
           # log functions
@@ -300,8 +302,6 @@ jobs:
 
           set -euo pipefail
 
-          ARTIFACT_NAME="${{ steps.parameters.outputs.artifact-name }}"
-          BUCKET_NAME="${{ vars.RELEASE_ARTIFACT_BUCKET_NAME }}"
           if [[ -z "${ARTIFACT_NAME// }" ]]; then
             log_error "Artifact name is empty or contains only whitespace"
             exit 1
