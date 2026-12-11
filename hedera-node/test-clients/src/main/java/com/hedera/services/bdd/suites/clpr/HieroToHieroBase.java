@@ -5,7 +5,6 @@ import static com.hedera.node.app.hapi.utils.blocks.BlockStreamAccess.BLOCK_STRE
 import static com.hedera.node.app.hapi.utils.blocks.BlockStreamAccess.computeMapFromUpdates;
 import static com.hedera.node.app.info.DiskStartupNetworks.OVERRIDE_NETWORK_JSON;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CHANNELS_STATE_ID;
-import static com.hedera.services.bdd.junit.hedera.ExternalPath.BLOCK_STREAMS_DIR;
 import static com.hedera.services.bdd.junit.hedera.ExternalPath.DATA_CONFIG_DIR;
 import static com.hedera.services.bdd.junit.hedera.NodeSelector.allNodes;
 import static com.hedera.services.bdd.junit.hedera.NodeSelector.byNodeId;
@@ -470,15 +469,16 @@ public abstract class HieroToHieroBase implements LifecycleTest {
             final AtomicLong version,
             final Supplier<List<Integer>> ports) {
         return DynamicTest.dynamicTest("Check committed manifest on " + peer.name(), () -> {
-            final var blocksDir = peer.nodes().getFirst().getExternalPath(BLOCK_STREAMS_DIR);
             final var key = Bytes.wrap(channelId);
             final var expectedPorts = ports.get();
             final var deadline = Instant.now().plus(MANIFEST_APPEAR_TIMEOUT);
             long lastVersion = 0;
             List<Integer> lastPorts = List.of();
             do {
+                // Partial updates need the channel's full history, which a node that replaced an earlier one
+                // only has together with the blocks of the nodes it replaced
                 final var channels = computeMapFromUpdates(
-                        BLOCK_STREAM_ACCESS.readBlocksIgnoringMarkersAndReadErrors(blocksDir),
+                        BLOCK_STREAM_ACCESS.readBlockHistory(peer.blockStreamHistoryDirs()),
                         MapChangeKey::protoBytesKeyOrThrow,
                         change -> Map.entry(
                                 change.keyOrThrow().protoBytesKeyOrThrow(),

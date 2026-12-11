@@ -1154,13 +1154,27 @@ public class HandleWorkflow {
             immediateStateChangeListener.resetKvStateChanges(null);
             immediateStateChangeListener.resetSingletonStateChanges();
         }
-        action.run();
-        if (writableStates instanceof CommittableWritableStates committableWritableStates) {
-            committableWritableStates.commit();
+        try {
+            action.run();
+            if (writableStates instanceof CommittableWritableStates committableWritableStates) {
+                committableWritableStates.commit();
+            }
+            if (entityIdWritableStates != null) {
+                ((CommittableWritableStates) entityIdWritableStates).commit();
+            }
+        } finally {
+            // Even if a commit fails partway, what it already wrote to state cannot be undone; so stream it
+            streamCapturedChanges(includeSingletons);
         }
-        if (entityIdWritableStates != null) {
-            ((CommittableWritableStates) entityIdWritableStates).commit();
-        }
+    }
+
+    /**
+     * Writes the key/value and transaction-owned singleton changes captured since the last reset to the block
+     * stream; and if requested, every boundary singleton change not yet externalized in this block.
+     *
+     * @param includeSingletons whether to also flush boundary singleton changes
+     */
+    private void streamCapturedChanges(final boolean includeSingletons) {
         if (streamMode != RECORDS) {
             final var kvStateChanges = new ArrayList<>(immediateStateChangeListener.getKvStateChanges());
             kvStateChanges.addAll(immediateStateChangeListener.getSingletonStateChanges());
@@ -1172,15 +1186,15 @@ public class HandleWorkflow {
             if (includeSingletons) {
                 // Flush every singleton change not yet externalized in this block, not just the action's own: a
                 // singleton first written earlier in the block must be inserted before any key the action adds
-                // when the stream is replayed. Reset only after streaming, so the block's closing flush neither
-                // drops nor repeats these changes.
+                // when the stream is replayed. Changes are marked emitted after streaming, so the block's closing
+                // flush neither drops nor repeats them.
                 final var singletonChanges = boundaryStateChangeListener.allStateChanges();
                 if (!singletonChanges.isEmpty()) {
                     blockStreamManager.writeItem((now) -> BlockItem.newBuilder()
                             .stateChanges(new StateChanges(now, new ArrayList<>(singletonChanges)))
                             .build());
+                    boundaryStateChangeListener.stateChangesEmitted(singletonChanges);
                 }
-                boundaryStateChangeListener.reset();
             }
         }
     }
