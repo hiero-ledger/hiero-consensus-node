@@ -184,6 +184,13 @@ public class HookStoreHandler implements TransactionHandler {
     }
 
     private void validateEntry(@NonNull final EvmHookMappingEntry entry) throws PreCheckException {
+        validateTruePreCheck(entry.hasKey() || entry.hasPreimage(), EMPTY_EVM_HOOK_STORAGE_UPDATE);
+        // An explicit key is left-padded to a word when deriving the slot, so it may not exceed one;
+        // a preimage may have any length
+        if (entry.hasKey()) {
+            validateTruePreCheck(
+                    entry.keyOrThrow().length() <= MAX_UPDATE_BYTES_LEN, EVM_HOOK_STORAGE_UPDATE_BYTES_TOO_LONG);
+        }
         validateWord(entry.value());
     }
 
