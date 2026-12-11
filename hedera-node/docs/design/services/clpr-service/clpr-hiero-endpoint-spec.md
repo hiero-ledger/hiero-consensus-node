@@ -266,11 +266,22 @@ channels, CPU for proof construction) on any single node.
 **Per-Channel limit.** At most one outbound sync per Channel may be in progress at any time. This prevents
 redundant work — if a sync is already in progress for a Channel, the orchestrator skips it on the current tick.
 
-**Inbound concurrency.** Inbound sync calls (from peer endpoints contacting this node) are handled by the gRPC
-server's thread pool. There is no hard limit on inbound concurrency beyond the gRPC server's max concurrent
-streams configuration. If `clpr.syncPeerExclusionEnabled=true` and a peer endpoint exceeds the local ledger's
-`max_syncs_per_sec`, the excess calls SHOULD be rejected with a gRPC `RESOURCE_EXHAUSTED` status; when the flag
-is false, this local exclusion path fails open.
+**Inbound concurrency.** Inbound sync calls (from peer endpoints contacting this node) never run on the gRPC
+server's event loops, which also serve HAPI; each admitted stream is handled on a small worker pool shared by all
+inbound streams. A node admits at most `clpr.inboundSyncMaxStreams` inbound streams, and
+`clpr.inboundSyncMaxStreamsPerSource` from one IPv4 address or IPv6 /64 (loopback callers are exempt from the
+per-source limit); it rejects any other stream with a gRPC `RESOURCE_EXHAUSTED` status before reading state. An
+admitted stream is closed with `DEADLINE_EXCEEDED` after `clpr.inboundSyncIdleTimeout` without progress from the
+caller, or after `clpr.syncTimeoutSeconds` in total, even while every worker is busy. It counts against these limits
+until the call has ended and none of its work is running or queued; a frame not yet handled when the call ends is
+dropped unread. Local verification of the bundles a caller delivers, and the
+bundles this node builds in reply, draw on per-second budgets for the node, the channel and the source; when one is
+exhausted the work is skipped, and the peer's next sync retries it. A limit or budget of zero refuses that work every
+time instead: zero `clpr.inboundSyncMaxStreams` turns inbound sync off, zero `clpr.inboundSyncMaxStreamsPerSource`
+refuses every caller but loopback, and a zero verification budget skips every bundle it applies to. A refused peer's
+bundles then reach the node only on syncs the node starts. If `clpr.syncPeerExclusionEnabled=true` and a peer
+endpoint exceeds the local ledger's `max_syncs_per_sec`, the excess calls SHOULD also be rejected with
+`RESOURCE_EXHAUSTED`; when the flag is false, this local exclusion path fails open.
 
 ## 3.4 Sync Call Flow (Initiator Side)
 
@@ -682,12 +693,18 @@ the standard Hiero configuration system. Parameters prefixed with `clpr.` in pro
 
 ## 9.2 Sync Parameters
 
-|         Parameter          |    Type     | Default |                          Description                           |
-|----------------------------|-------------|---------|----------------------------------------------------------------|
-| `clpr.maxConcurrentSyncs`  | `int`       | `4`     | Maximum simultaneous outbound sync calls per node.             |
-| `clpr.syncTimeoutSeconds`  | `int`       | `30`    | Deadline shared by DNS lookup and streaming sync.              |
-| `clpr.maxPayloadBufferAge` | `long` (ms) | `60000` | Maximum age of a buffered inbound payload before discard.      |
-| `clpr.maxStateAgeSeconds`  | `int`       | `30`    | Maximum acceptable age of signed state for proof construction. |
+|                          Parameter                          |    Type     |    Default     |                                             Description                                              |
+|-------------------------------------------------------------|-------------|----------------|------------------------------------------------------------------------------------------------------|
+| `clpr.maxConcurrentSyncs`                                   | `int`       | `4`            | Maximum simultaneous outbound sync calls per node.                                                   |
+| `clpr.syncTimeoutSeconds`                                   | `int`       | `30`           | Deadline shared by DNS lookup and streaming sync.                                                    |
+| `clpr.maxPayloadBufferAge`                                  | `long` (ms) | `60000`        | Maximum age of a buffered inbound payload before discard.                                            |
+| `clpr.maxStateAgeSeconds`                                   | `int`       | `30`           | Maximum acceptable age of signed state for proof construction.                                       |
+| `clpr.inboundSyncMaxStreams`                                | `int`       | `32`           | Node-local. Inbound sync streams admitted at once; `0` turns inbound sync off.                       |
+| `clpr.inboundSyncMaxStreamsPerSource`                       | `int`       | `4`            | Node-local. Inbound streams admitted at once from one IPv4 address or IPv6 /64.                      |
+| `clpr.inboundSyncIdleTimeout`                               | `Duration`  | `10s`          | Node-local. Longest wait for an inbound caller's next frame, or for it to read the reply.            |
+| `clpr.inboundVerificationsPerSecond[PerChannel\|PerSource]` | `int`       | `4`, `2`, `1`  | Node-local. Local verifier calls per second for bundles received on inbound streams.                 |
+| `clpr.inboundBundleBuildsPerSecond[PerChannel\|PerSource]`  | `int`       | `20`, `4`, `4` | Node-local. Bundles built per second in reply to inbound streams.                                    |
+| `clpr.bundleSubmissionInFlightWindow`                       | `Duration`  | `10s`          | Node-local. Longest a submitted bundle holds back bundles for its channel that do not go beyond it.  |
 
 ## 9.3 Peer Selection Parameters
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.workflows.clpr;
 
+import static com.hedera.hapi.node.base.ResponseCodeEnum.BUSY;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_VERIFICATION_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CHANNEL_NOT_FOUND;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INVALID_CHANNEL_STATUS;
@@ -14,8 +15,10 @@ import static java.util.Objects.requireNonNull;
 
 import com.hedera.hapi.node.base.ResponseHeader;
 import com.hedera.hapi.node.contract.ContractCallLocalQuery;
+import com.hedera.hapi.node.state.clpr.ClprBundleContent;
 import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
+import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprSyncPayload;
 import com.hedera.hapi.node.transaction.Query;
 import com.hedera.node.app.fees.ExchangeRateManager;
@@ -25,6 +28,7 @@ import com.hedera.node.app.service.clpr.ReadableChannelStore;
 import com.hedera.node.app.service.clpr.ReadableLedgerConfigurationStore;
 import com.hedera.node.app.service.clpr.ReadableMessageQueueStore;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator;
+import com.hedera.node.app.service.clpr.impl.ClprBundleValidator.ValidatedBundle;
 import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierFactory;
 import com.hedera.node.app.service.contract.impl.handlers.ContractHandlers;
 import com.hedera.node.app.spi.records.RecordCache;
@@ -41,6 +45,7 @@ import com.swirlds.common.utility.AutoCloseableWrapper;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.state.State;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.function.Supplier;
 import javax.inject.Inject;
 import javax.inject.Provider;
@@ -63,6 +68,9 @@ import javax.inject.Singleton;
  * <p>The verifier runs in a static EVM frame here, but as a non-static child dispatch at consensus. A verifier whose
  * {@code verifyBundle} changes state, for example by writing storage or emitting events, therefore always fails here,
  * even when consensus would accept its result.
+ *
+ * <p>A bundle received on an inbound sync stream is verified only if the stream's
+ * {@link ClprInboundSyncLimits.Permit} has budget for the call; bundles this node fetched itself are not charged.
  */
 @Singleton
 public class ClprBundlePrevalidator {
@@ -116,8 +124,8 @@ public class ClprBundlePrevalidator {
      *
      * <p>The checks run in this order, and the first failure is reported: CLPR is enabled; the channel id is 32 bytes;
      * the channel exists and is neither {@code CLOSED} nor {@code PENDING}; the raw payload fits
-     * {@code max_sync_bytes}; the proof verifies; the successor trust-anchor invariant holds;
-     * and {@link ClprBundleValidator#prevalidate} passes.
+     * {@code max_sync_bytes} and the verifier's call data limit; the proof verifies; the successor trust-anchor
+     * invariant holds; and {@link ClprBundleValidator#prevalidate} passes.
      *
      * <p>This runs on the working state while the handle thread changes it, so the channel read here can be older than
      * the state consensus applies the bundle to. When the proof aligns with that view, a full queue
@@ -131,11 +139,34 @@ public class ClprBundlePrevalidator {
      *
      * @param payload the inbound sync payload
      * @param configuration the node configuration
+     * @return what validation established, for the caller to decide whether the bundle is worth submitting
      * @throws PreCheckException with the response code consensus handling reports for the same failure, including
      *     {@code CLPR_NO_PROGRESS} for a bundle that is valid but changes nothing. Other unexpected failures propagate
      *     as runtime exceptions, which callers must treat as a rejection.
      */
-    public void validate(@NonNull final ClprSyncPayload payload, @NonNull final Configuration configuration)
+    @NonNull
+    public Prevalidation validate(@NonNull final ClprSyncPayload payload, @NonNull final Configuration configuration)
+            throws PreCheckException {
+        return validate(payload, configuration, null);
+    }
+
+    /**
+     * Same as {@link #validate(ClprSyncPayload, Configuration)}, for a bundle received on an inbound sync stream whose
+     * permit is charged for the local verifier call. A payload too large for the verifier's call data is rejected
+     * before it is encoded.
+     *
+     * @param payload the inbound sync payload
+     * @param configuration the node configuration
+     * @param permit the inbound stream's permit, or {@code null} for a bundle this node fetched itself
+     * @return what validation established, for the caller to decide whether the bundle is worth submitting
+     * @throws PreCheckException as {@link #validate(ClprSyncPayload, Configuration)} does, or with {@code BUSY} if the
+     *     permit's verification budget is exhausted, in which case the verifier was not run
+     */
+    @NonNull
+    public Prevalidation validate(
+            @NonNull final ClprSyncPayload payload,
+            @NonNull final Configuration configuration,
+            @Nullable final ClprInboundSyncLimits.Permit permit)
             throws PreCheckException {
         requireNonNull(payload);
         requireNonNull(configuration);
@@ -153,13 +184,18 @@ public class ClprBundlePrevalidator {
             final var ledgerConfig =
                     stores.readableStore(ReadableLedgerConfigurationStore.class).getConfiguration();
             bundleValidator.validatePayloadSize(payload.bundlePayload(), ledgerConfig.throttlesOrThrow());
+            // The verifier's call data holds the whole payload, so a payload over the call data limit cannot verify.
+            // Rejecting it here spares encoding it, with the code the verifier call would report.
+            validateTruePreCheck(
+                    payload.bundlePayload().length() <= maxCallDataSize(configuration),
+                    CLPR_BUNDLE_VERIFICATION_FAILED);
             final var verifier = verifierFactory.getVerifier(channel.verifierContractOrThrow());
             final var content = verifier.verifyBundleLocally(
                     payload.bundlePayload(),
                     channel.trustAnchor(),
                     channel.channelContext(),
-                    callData ->
-                            callVerifier(state, stores, channel, configuration, config.verifierGasLimit(), callData));
+                    callData -> callVerifier(
+                            state, stores, channel, configuration, config.verifierGasLimit(), callData, permit));
             bundleValidator.validateTrustAnchor(content);
             // Pure acks may be rejected as NoProgress. Still retain the peer's proven view of our
             // manifest so the sync runtime does not keep resending an already observed manifest.
@@ -170,16 +206,87 @@ public class ClprBundlePrevalidator {
                                 channel.channelId(), content.metadataOrThrow().endpointManifestVersion());
             }
             final var aligned = bundleValidator.prevalidate(channel, content, ledgerConfig);
-            if (aligned != null) {
-                bundleValidator.prevalidateCapacity(
-                        channel,
-                        aligned,
-                        ledgerConfig.throttlesOrThrow(),
-                        configuration,
-                        stores.readableStore(ReadableMessageQueueStore.class));
+            if (aligned == null) {
+                return new Prevalidation(channel, null);
             }
+            final var queue = stores.readableStore(ReadableMessageQueueStore.class);
+            bundleValidator.prevalidateCapacity(
+                    channel, aligned, ledgerConfig.throttlesOrThrow(), configuration, queue);
+            final var metadata = content.metadata();
+            // As in validateReplies, the acknowledgement passes the next DATA message only with a reply among the new
+            // messages; without any reply, it stays where it is.
+            final boolean ackWaitsForReply = metadata != null
+                    && metadata.receivedMessageId() > channel.ackedMessageId()
+                    && aligned.newMessages().stream().noneMatch(ClprMessagePayload::hasMessageReply)
+                    && ClprBundleValidator.acknowledgementNeedsReply(channel, queue);
+            return new Prevalidation(channel, aligned, ackWaitsForReply);
         } catch (final HandleException e) {
             throw new PreCheckException(e.getStatus());
+        }
+    }
+
+    /**
+     * What {@link #validate} established about a bundle that passed it.
+     *
+     * @param channel the channel as read for validation, possibly older than the state consensus applies the bundle to
+     * @param aligned the bundle validated against {@code channel}, or {@code null} if it is ahead of that view, so
+     *     only a later state can tell whether consensus will accept it
+     * @param ackWaitsForReply whether the bundle acknowledges past {@code acked_message_id} while the next message to
+     *     acknowledge is a DATA message and none of the bundle's new messages is a reply, so consensus keeps the
+     *     acknowledgement where it is ({@link ClprBundleValidator#acknowledgementNeedsReply})
+     */
+    public record Prevalidation(
+            @NonNull ClprChannel channel, @Nullable ValidatedBundle aligned, boolean ackWaitsForReply) {
+        public Prevalidation {
+            requireNonNull(channel);
+        }
+
+        /** A result whose acknowledgement, if it has one, does not wait for a reply. */
+        public Prevalidation(@NonNull final ClprChannel channel, @Nullable final ValidatedBundle aligned) {
+            this(channel, aligned, false);
+        }
+
+        /**
+         * Whether the bundle moves {@link #channel()} forward at consensus: new messages, an acknowledgement past
+         * {@code acked_message_id} that does not wait for a reply, a new trust anchor, a newer endpoint manifest, a
+         * status transition, or, for a {@code PAUSED} channel, any messages at all. Consensus resumes a paused channel
+         * with every bundle it accepts, including one whose messages the channel has all received. A bundle that passes
+         * validation without any of these, such as a copy of the bundle last applied to an active channel, changes
+         * nothing at consensus.
+         *
+         * @return whether the bundle is aligned with the channel and moves it forward
+         */
+        public boolean advancesChannel() {
+            if (aligned == null) {
+                return false;
+            }
+            final var content = aligned.content();
+            final var metadata = content.metadata();
+            if (metadata == null) {
+                return advancesTrustAnchor(content) || aligned.shouldUpdateManifest();
+            }
+            return !aligned.newMessages().isEmpty()
+                    || acknowledgedThrough() > channel.ackedMessageId()
+                    || aligned.hasStateProgress()
+                    || (channel.status() == ClprChannelStatus.PAUSED
+                            && !content.messages().isEmpty());
+        }
+
+        /**
+         * The last of this ledger's messages acknowledged once consensus applies the bundle: the bundle's
+         * acknowledgement, or {@link #channel()}'s if the bundle has no queue metadata or its acknowledgement waits for
+         * a reply ({@link #ackWaitsForReply()}).
+         *
+         * @return the acknowledgement the bundle leaves on its channel
+         */
+        public long acknowledgedThrough() {
+            final var metadata = aligned == null ? null : aligned.content().metadata();
+            return metadata == null || ackWaitsForReply ? channel.ackedMessageId() : metadata.receivedMessageId();
+        }
+
+        private boolean advancesTrustAnchor(@NonNull final ClprBundleContent content) {
+            return content.newTrustAnchor().length() > 0
+                    && !content.newTrustAnchorId().equals(channel.trustAnchorId());
         }
     }
 
@@ -198,9 +305,10 @@ public class ClprBundlePrevalidator {
      * @param configuration the node configuration
      * @param gasLimit the gas available to the verifier, {@code clpr.verifierGasLimit}
      * @param callData the ABI-encoded {@code verifyBundle} call
+     * @param permit the inbound stream's permit, charged for the call before it runs; or {@code null}
      * @return the raw EVM return bytes
      * @throws HandleException with {@code CLPR_BUNDLE_VERIFICATION_FAILED} if the call fails or reverts, or returns no
-     *     result
+     *     result; or with {@code BUSY} if the permit's verification budget is exhausted
      */
     private Bytes callVerifier(
             @NonNull final State state,
@@ -208,10 +316,13 @@ public class ClprBundlePrevalidator {
             @NonNull final ClprChannel channel,
             @NonNull final Configuration configuration,
             final long gasLimit,
-            @NonNull final Bytes callData) {
-        if (callData.length()
-                > configuration.getConfigData(JumboTransactionsConfig.class).ethereumMaxCallDataSize()) {
+            @NonNull final Bytes callData,
+            @Nullable final ClprInboundSyncLimits.Permit permit) {
+        if (callData.length() > maxCallDataSize(configuration)) {
             throw new HandleException(CLPR_BUNDLE_VERIFICATION_FAILED);
+        }
+        if (permit != null && !permit.tryStartVerification(channel.channelId())) {
+            throw new HandleException(BUSY);
         }
         final var query = Query.newBuilder()
                 .contractCallLocal(ContractCallLocalQuery.newBuilder()
@@ -249,5 +360,9 @@ public class ClprBundlePrevalidator {
             throw new HandleException(CLPR_BUNDLE_VERIFICATION_FAILED);
         }
         return response.functionResultOrThrow().contractCallResult();
+    }
+
+    private static int maxCallDataSize(@NonNull final Configuration configuration) {
+        return configuration.getConfigData(JumboTransactionsConfig.class).ethereumMaxCallDataSize();
     }
 }

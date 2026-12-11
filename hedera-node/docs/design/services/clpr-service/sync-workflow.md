@@ -65,24 +65,18 @@ channel setup and the Solidity fixture tests.
 ## Class roles at a glance
 
 ```
-                    ┌─────────────────────┐
-   peer →  gRPC →   │ ClprStreamingSync   │     (Netty server route,
-                    │ Method              │      bidi stream)
-                    └─────────┬───────────┘
-                              │
+                    ┌─────────────────────┐      ┌──────────────────┐
+   peer →  gRPC →   │ ClprStreamingSync   │ ───► │ ClprInbound      │  admits the stream; its
+                    │ Method              │      │ SyncLimits       │  permit budgets builds
+                    └─────────┬───────────┘      └──────────────────┘  and verification
+                              │ worker lane (off the event loop)
                     ┌─────────▼───────────┐
                     │ ClprStreamingSync   │
                     │ Session (per stream)│
                     └──┬──────────┬───────┘
    outbound (read     │           │   inbound bundle ingest
-   from latest        │           │
+   from latest        │           │   (on the stream's permit)
    immutable state)   │           ▼
-                      │      ┌──────────────────┐
-                      │      │ InboundSync      │
-                      │      │ Throttle         │
-                      │      └────────┬─────────┘
-                      │               │ pass
-                      │               ▼
                       │      ┌──────────────────┐
                       │      │ ClprBundle       │  → AppContext.Gossip.submit(
                       │      │ Submitter        │       ClprSubmitBundleTxBody)
@@ -114,6 +108,21 @@ Server routes (in `hedera-app/.../grpc/impl/`) for `proto.ClprEndpointService`:
   asks `ClprSyncWorkflow.openStreamingSync` for a fresh `ClprStreamingSyncSession` per stream. There is no unary
   `sync`: a peer that only speaks the old unary RPC cannot sync with this node.
 
+`ClprStreamingSyncMethod` is a raw `ServerCallHandler`, because the gRPC server calls handlers directly on the Netty
+event loops that also serve HAPI:
+
+- **Admission.** `ClprInboundSyncLimits` must admit a stream before any session opens or state is read. A refused
+  stream is closed with `RESOURCE_EXHAUSTED`. An admitted stream keeps its slot until the call has ended and none of
+  its work is running or queued; a frame not yet handled when the call ends is dropped unread.
+- **Threads.** The gRPC callbacks only copy a frame and queue it, or take a short step such as asking for the next
+  frame or closing the call. Session work (parsing, local verification, bundle builds) runs on a per-stream
+  sequential lane over a two-thread pool shared by every inbound stream, and only session work needs a worker.
+- **Flow control.** The caller's next frame is requested only after the previous one is answered and the transport
+  can take more, so a stream holds at most one inbound frame and one unread reply.
+- **Deadlines.** A stream is closed with `DEADLINE_EXCEEDED` when its caller neither sends its next frame nor reads
+  the reply for `clpr.inboundSyncIdleTimeout`, or once it has been open for `clpr.syncTimeoutSeconds`. The timer
+  closes the call itself, so a deadline holds even while every worker is busy.
+
 There is no endpoint-discovery RPC: peers learn each other's endpoints from the on-ledger
 `ClprEndpointManifest` (see `getEndpointManifest`), not by gossiping with each other.
 
@@ -124,22 +133,60 @@ There is no endpoint-discovery RPC: peers learn each other's endpoints from the 
 `openStreamingSync`: rejects the stream with `UNAVAILABLE` when CLPR is disabled; otherwise returns a new
 `ClprStreamingSyncSession`. The session drives the server side of the two-phase exchange: it answers the peer's
 `ClprBundleRequest` with its own request and a bundle built from the latest **immutable** state, hands every bundle
-the peer sends to `ClprBundleSubmitter.submitBundle(...)`, and replies to each non-terminal message until either
-side has nothing left to send.
+the peer sends to `ClprBundleSubmitter.submitInboundBundle(...)` with the stream's permit, and replies to each
+non-terminal message until either side has nothing left to send.
 
-### `InboundSyncThrottle`
+A session accepts at most what the protocol allows: an opening bundle plus one per exchange
+(`MAX_BUNDLE_EXCHANGES + 1` bundles), and those plus a terminal message (`MAX_BUNDLE_EXCHANGES + 2` messages). The
+next message closes the session before it is parsed or its bundle submitted. A reply carries a bundle only if the
+permit's build budget allows one.
 
-`@Singleton`. Sliding-window rate limiter keyed by peer identity. Limit is
-`clpr.maxInboundSyncsPerSec`. When `clpr.syncPeerExclusionEnabled=true`, exceeding it
-puts the peer on a temporary shun list for `clpr.shunDurationSeconds`. When false, all
-requests are allowed and existing shun state is ignored/cleared. This is Hiero's
-app-layer realisation of spec §1.6 (misbehaviour — local-only).
+### `ClprInboundSyncLimits`
+
+Node-local limits on the work callers of this node's `sync` RPC can start, created once by
+`NettyGrpcServerManager`. A source is the caller's IPv4 address or IPv6 /64. Per-source limits skip loopback callers,
+and assume no proxy sits in front of the node.
+
+- **Streams.** At most `clpr.inboundSyncMaxStreams` admitted streams, and `clpr.inboundSyncMaxStreamsPerSource` per
+  source. Zero `clpr.inboundSyncMaxStreams` turns inbound sync off, and zero `clpr.inboundSyncMaxStreamsPerSource`
+  refuses every caller but loopback. A refused peer's bundles then reach this node only on syncs this node starts,
+  and it starts one for a channel only while it has messages queued for the peer, is closing the channel, or has a
+  manifest version the peer has not seen. If every endpoint a peer can reach refuses it, messages from that peer wait
+  until one of those holds.
+- **Verification.** Each local verifier call for an inbound bundle is charged before it runs:
+  `clpr.inboundVerificationsPerSecond` node-wide, `...PerChannel` and `...PerSource`. A call is counted, not metered
+  by gas, because the EVM reports most of the gas limit as used whatever the call costs. An exhausted budget skips
+  the bundle with `BUSY`; the peer resends it on its next cycle. A zero budget skips every bundle it applies to (for
+  `...PerSource`, every caller's but loopback's), which has the same effect as refusing the stream.
+- **Bundle builds.** `clpr.inboundBundleBuildsPerSecond` node-wide, `...PerChannel` and `...PerSource`. An
+  exhausted budget sends the reply without a bundle. With a zero budget, peers get this node's bundles, and the
+  acknowledgements they carry, only on syncs this node starts.
+
+A charge applies to all three budgets or to none. The node's own outbound syncs are not charged. Decisions are
+reported as `clpr` metrics; refused streams are logged at most once a minute at WARN, and exhausted budgets at INFO.
 
 ### `ClprBundleSubmitter`
 
 `@Singleton`. Wraps a received `ClprSyncPayload` into a `ClprSubmitBundleTransactionBody`
 and submits via `AppContext.Gossip.submit(TransactionBody)` — the same path used by
 TSS and Hints submissions.
+
+The node pays for each submission, so a bundle is submitted only if `ClprBundlePrevalidator` accepts it and it moves
+its channel forward:
+
+- The same bytes get the same answer for a minute without being verified again, unless a later state could change it.
+- The bundle must be aligned with this node's view of its channel and advance it. A bundle ahead of that view, or one
+  that repeats the last applied bundle to an active channel, is skipped. An acknowledgement does not count when the
+  next message to acknowledge is a DATA message and the bundle carries no reply, since consensus acknowledges a DATA
+  message only with its reply. On a `PAUSED` channel, any bundle with messages advances it, since consensus resumes
+  the channel.
+- For `clpr.bundleSubmissionInFlightWindow` after a submission, a bundle for the same channel is submitted only if it
+  goes beyond what committed state and every submission still in flight carry together: a message delivered or
+  acknowledged past all of them, or a change to the channel's state while none of them makes one. The hold ends sooner
+  once committed state shows the submission landed: its messages and the acknowledgement consensus applies reached,
+  and every trust anchor, manifest or status change it carried applied. A submission whose gossip fails holds nothing
+  back.
+- Nothing is submitted while the platform is `FREEZING`; the status is checked before and after verification.
 
 Key Hiero choices:
 - **No `SignatureMap`.** The platform event-level signature is the endpoint's signature
@@ -246,11 +293,11 @@ the requested destination and creating a client under the new setting.
 
 ## Spec-step → code mapping cheat sheet
 
-|           Spec            |                                    Code                                    |
-|---------------------------|----------------------------------------------------------------------------|
-| §1.5 sync RPC             | `ClprStreamingSyncMethod` → `ClprStreamingSyncSession`                     |
-| §1.5 endpoint signature   | platform event-level signature; `ClprBundleSubmitter` empty `SignatureMap` |
-| §1.6 misbehaviour (local) | `InboundSyncThrottle` shun list, gated by `clpr.syncPeerExclusionEnabled`  |
-| §4.2 bundle verification  | `ClprSubmitBundleHandler` (consensus path)                                 |
-| §5.2 endpoint manifests   | `ClprChannelManager` dial targets from `Channel.endpoint_manifest`         |
-| §6.2 lifecycle hooks      | `ClprChannelLifecycle` ↔ `ClprChannelManager`                              |
+|           Spec            |                                              Code                                               |
+|---------------------------|-------------------------------------------------------------------------------------------------|
+| §1.5 sync RPC             | `ClprStreamingSyncMethod` → `ClprStreamingSyncSession`                                          |
+| §1.5 endpoint signature   | platform event-level signature; `ClprBundleSubmitter` empty `SignatureMap`                      |
+| §1.6 misbehaviour (local) | `ClprInboundSyncLimits`; `ClprPeerSelector` exclusion, gated by `clpr.syncPeerExclusionEnabled` |
+| §4.2 bundle verification  | `ClprSubmitBundleHandler` (consensus path)                                                      |
+| §5.2 endpoint manifests   | `ClprChannelManager` dial targets from `Channel.endpoint_manifest`                              |
+| §6.2 lifecycle hooks      | `ClprChannelLifecycle` ↔ `ClprChannelManager`                                                   |

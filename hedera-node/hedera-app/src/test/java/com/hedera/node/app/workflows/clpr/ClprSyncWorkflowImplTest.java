@@ -3,18 +3,27 @@ package com.hedera.node.app.workflows.clpr;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
+import com.hedera.hapi.node.state.clpr.ClprBundleResponse;
+import com.hedera.hapi.node.state.clpr.ClprStreamingSyncPayload;
 import com.hedera.node.app.service.clpr.impl.ClprStateProofManager;
 import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.VersionedConfiguration;
 import com.hedera.node.config.data.ClprConfig;
 import com.hedera.node.config.testfixtures.ClprConfigBuilder;
+import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
+import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.common.utility.AutoCloseableWrapper;
 import com.swirlds.state.State;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import java.util.function.Supplier;
+import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -94,6 +103,47 @@ class ClprSyncWorkflowImplTest {
 
             assertThat(subject.openStreamingSync()).isNotNull();
             assertThatThrownBy(subject::openStreamingSync).isInstanceOf(StatusRuntimeException.class);
+        }
+    }
+
+    @Nested
+    class OpenInboundStreamingSync {
+
+        @Test
+        @DisplayName("an inbound stream's session submits the peer's bundles on the stream's permit")
+        void sessionUsesThePermit() {
+            givenClprEnabled(true);
+            final var permit = new ClprInboundSyncLimits(
+                            HederaTestConfigBuilder.createConfigProvider(), new NoOpMetrics())
+                    .tryAdmit("192.0.2.1");
+            assertThat(permit).isNotNull();
+            final var session = newWorkflow().openStreamingSync("inbound-test", permit);
+            final var bundle = ClprStreamingSyncPayload.newBuilder()
+                    .channelId(Bytes.wrap(new byte[32]))
+                    .bundleResponse(ClprBundleResponse.newBuilder().bundlePayload(Bytes.wrap("peer-bundle")))
+                    .build();
+
+            // The reply needs state, which this test does not provide; the bundle was submitted before that.
+            given(stateAccessor.get()).willThrow(new IllegalStateException("no state in this test"));
+            assertThatThrownBy(() -> session.onMessage(ClprStreamingSyncPayload.PROTOBUF.toBytes(bundle)))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("no state in this test");
+
+            verify(bundleSubmitter).submitInboundBundle(any(), eq(permit));
+            verify(bundleSubmitter, never()).submitBundle(any());
+        }
+
+        @Test
+        @DisplayName("rejects as UNAVAILABLE when CLPR is disabled")
+        void rejectsWhenClprDisabled() {
+            givenClprEnabled(false);
+            final var permit = new ClprInboundSyncLimits(
+                            HederaTestConfigBuilder.createConfigProvider(), new NoOpMetrics())
+                    .tryAdmit("192.0.2.1");
+
+            assertThatThrownBy(() -> newWorkflow().openStreamingSync("inbound-test", permit))
+                    .isInstanceOf(StatusRuntimeException.class)
+                    .hasMessageContaining("CLPR is not enabled");
         }
     }
 

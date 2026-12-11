@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.workflows.clpr;
 
+import static com.hedera.hapi.node.base.ResponseCodeEnum.BUSY;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_VERIFICATION_FAILED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -8,20 +9,42 @@ import static org.mockito.Mockito.*;
 
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
+import com.hedera.hapi.node.state.clpr.ClprBundleContent;
+import com.hedera.hapi.node.state.clpr.ClprChannel;
+import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
+import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
+import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
+import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
 import com.hedera.hapi.node.state.clpr.ClprSyncPayload;
 import com.hedera.hapi.node.transaction.TransactionBody;
+import com.hedera.node.app.info.CurrentPlatformStatus;
+import com.hedera.node.app.service.clpr.impl.ClprBundleValidator.ValidatedBundle;
 import com.hedera.node.app.spi.AppContext;
 import com.hedera.node.app.spi.info.NodeInfo;
 import com.hedera.node.app.spi.workflows.PreCheckException;
+import com.hedera.node.app.workflows.clpr.ClprBundlePrevalidator.Prevalidation;
 import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.VersionedConfiguration;
 import com.hedera.node.config.data.ClprConfig;
 import com.hedera.node.config.data.HederaConfig;
+import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.config.api.Configuration;
+import com.swirlds.metrics.api.Counter;
+import com.swirlds.metrics.api.Metrics;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import org.hiero.consensus.fakes.noop.NoOpMetrics;
+import org.hiero.consensus.model.status.PlatformStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -41,6 +64,16 @@ class ClprBundleSubmitterTest {
     private static final Bytes BUNDLE_PAYLOAD = Bytes.wrap(new byte[] {1, 2, 3, 4});
     private static final long SELF_NODE_ID = 7L;
     private static final long ONE_HBAR_IN_TINYBARS = 100_000_000L;
+    private static final Duration IN_FLIGHT_WINDOW = Duration.ofSeconds(10);
+    private static final ClprChannel CHANNEL = ClprChannel.newBuilder()
+            .channelId(CHANNEL_ID)
+            .receivedMessageId(0L)
+            .ackedMessageId(0L)
+            .build();
+    private static final Bytes ANCHOR_0 = Bytes.wrap(new byte[] {10});
+    private static final Bytes ANCHOR_1 = Bytes.wrap(new byte[] {11});
+    private static final Bytes ANCHOR_2 = Bytes.wrap(new byte[] {12});
+    private static final Bytes ANCHOR_3 = Bytes.wrap(new byte[] {13});
 
     @Mock
     private AppContext appContext;
@@ -72,13 +105,22 @@ class ClprBundleSubmitterTest {
     @Mock
     private ClprBundlePrevalidator prevalidator;
 
+    @Mock
+    private CurrentPlatformStatus platformStatus;
+
+    @Mock
+    private Metrics metrics;
+
+    private final Map<String, Counter> counters = new HashMap<>();
+    private final AtomicReference<Instant> clock = new AtomicReference<>(Instant.parse("2026-01-01T00:00:00Z"));
+
     private ClprBundleSubmitter subject;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws PreCheckException {
         lenient().when(appContext.gossip()).thenReturn(gossip);
         lenient().when(appContext.instantSource()).thenReturn(instantSource);
-        lenient().when(instantSource.instant()).thenAnswer(_ -> Instant.now());
+        lenient().when(instantSource.instant()).thenAnswer(_ -> clock.get());
         lenient().when(gossip.isAvailable()).thenReturn(true);
         final Supplier<NodeInfo> selfNodeSupplier = () -> selfNodeInfo;
         lenient().when(appContext.selfNodeInfoSupplier()).thenReturn(selfNodeSupplier);
@@ -90,37 +132,36 @@ class ClprBundleSubmitterTest {
         lenient().when(hederaConfig.transactionMaxValidDuration()).thenReturn(180L);
         lenient().when(clprConfig.enabled()).thenReturn(true);
         lenient().when(clprConfig.nodeSubmitBundleMaxFee()).thenReturn(100_000_000L);
-        subject = new ClprBundleSubmitter(appContext, configProvider, prevalidator);
+        lenient().when(clprConfig.bundleSubmissionInFlightWindow()).thenReturn(IN_FLIGHT_WINDOW);
+        lenient().when(platformStatus.get()).thenReturn(PlatformStatus.ACTIVE);
+        lenient().when(prevalidator.validate(any(), any(), any())).thenReturn(delivering(1));
+        lenient()
+                .when(metrics.getOrCreate(any(Counter.Config.class)))
+                .thenAnswer(inv -> counters.computeIfAbsent(
+                        inv.<Counter.Config>getArgument(0).getName(), _ -> mock(Counter.class)));
+        subject = new ClprBundleSubmitter(appContext, configProvider, prevalidator, platformStatus, metrics);
     }
 
     @Test
     void skipsSubmissionWhenClprIsDisabled() {
         when(clprConfig.enabled()).thenReturn(false);
-        final var payload = ClprSyncPayload.newBuilder()
-                .channelId(CHANNEL_ID)
-                .bundlePayload(BUNDLE_PAYLOAD)
-                .build();
 
-        assertThat(subject.submitBundle(payload)).isFalse();
+        assertThat(subject.submitBundle(payload(BUNDLE_PAYLOAD))).isFalse();
         verify(gossip, never()).submit(any());
     }
 
     @Test
     void submitsBundleSuccessfully() throws PreCheckException {
-        final var payload = ClprSyncPayload.newBuilder()
-                .channelId(CHANNEL_ID)
-                .bundlePayload(BUNDLE_PAYLOAD)
-                .build();
+        final var payload = payload(BUNDLE_PAYLOAD);
 
         final var result = subject.submitBundle(payload);
 
         assertThat(result).isTrue();
 
         final var txBodyCaptor = ArgumentCaptor.forClass(TransactionBody.class);
-        final var ordered = inOrder(prevalidator, selfNodeInfo, instantSource, gossip);
-        ordered.verify(prevalidator).validate(payload, versionedConfig);
+        final var ordered = inOrder(prevalidator, selfNodeInfo, gossip);
+        ordered.verify(prevalidator).validate(payload, versionedConfig, null);
         ordered.verify(selfNodeInfo).accountId();
-        ordered.verify(instantSource).instant();
         ordered.verify(gossip).submit(txBodyCaptor.capture());
 
         final var txBody = txBodyCaptor.getValue();
@@ -132,42 +173,35 @@ class ClprBundleSubmitterTest {
         assertThat(txBody.transactionIDOrThrow().accountID()).isEqualTo(SELF_ACCOUNT_ID);
         assertThat(txBody.nodeAccountID()).isEqualTo(SELF_ACCOUNT_ID);
         assertThat(txBody.transactionFee()).isEqualTo(ONE_HBAR_IN_TINYBARS);
+        verify(counter("bundleSubmissions")).increment();
     }
 
     @Test
     void rejectsInvalidBundleBeforeConstructingOrGossipingTransaction() throws PreCheckException {
-        final var payload = ClprSyncPayload.newBuilder()
-                .channelId(CHANNEL_ID)
-                .bundlePayload(BUNDLE_PAYLOAD)
-                .build();
+        final var payload = payload(BUNDLE_PAYLOAD);
         doThrow(new PreCheckException(CLPR_BUNDLE_VERIFICATION_FAILED))
                 .when(prevalidator)
-                .validate(payload, versionedConfig);
+                .validate(payload, versionedConfig, null);
 
         assertThat(subject.submitBundle(payload)).isFalse();
 
         verify(gossip, never()).submit(any());
-        verifyNoInteractions(selfNodeInfo, instantSource);
+        verifyNoInteractions(selfNodeInfo);
         verify(appContext, never()).selfNodeInfoSupplier();
-        verify(appContext, never()).instantSource();
     }
 
     @Test
     void failsClosedWhenLocalValidationCannotRun() throws PreCheckException {
-        final var payload = ClprSyncPayload.newBuilder()
-                .channelId(CHANNEL_ID)
-                .bundlePayload(BUNDLE_PAYLOAD)
-                .build();
+        final var payload = payload(BUNDLE_PAYLOAD);
         doThrow(new IllegalStateException("State unavailable"))
                 .when(prevalidator)
-                .validate(payload, versionedConfig);
+                .validate(payload, versionedConfig, null);
 
         assertThat(subject.submitBundle(payload)).isFalse();
 
         verify(gossip, never()).submit(any());
-        verifyNoInteractions(selfNodeInfo, instantSource);
+        verifyNoInteractions(selfNodeInfo);
         verify(appContext, never()).selfNodeInfoSupplier();
-        verify(appContext, never()).instantSource();
     }
 
     @ParameterizedTest
@@ -176,28 +210,19 @@ class ClprBundleSubmitterTest {
             names = {"CLPR_NO_PROGRESS", "CLPR_QUEUE_FULL"})
     void skipsBundleWithoutPayingForGossipOrReportingPeerFailure(final ResponseCodeEnum status)
             throws PreCheckException {
-        final var payload = ClprSyncPayload.newBuilder()
-                .channelId(CHANNEL_ID)
-                .bundlePayload(BUNDLE_PAYLOAD)
-                .build();
-        doThrow(new PreCheckException(status)).when(prevalidator).validate(payload, versionedConfig);
+        final var payload = payload(BUNDLE_PAYLOAD);
+        doThrow(new PreCheckException(status)).when(prevalidator).validate(payload, versionedConfig, null);
 
         assertThat(subject.submitBundle(payload)).isTrue();
 
         verify(gossip, never()).submit(any());
-        verifyNoInteractions(selfNodeInfo, instantSource);
+        verifyNoInteractions(selfNodeInfo);
         verify(appContext, never()).selfNodeInfoSupplier();
-        verify(appContext, never()).instantSource();
     }
 
     @Test
     void skipsEmptyBundlePayload() {
-        final var payload = ClprSyncPayload.newBuilder()
-                .channelId(CHANNEL_ID)
-                .bundlePayload(Bytes.EMPTY)
-                .build();
-
-        final var result = subject.submitBundle(payload);
+        final var result = subject.submitBundle(payload(Bytes.EMPTY));
 
         assertThat(result).isFalse();
         verify(gossip, never()).submit(any());
@@ -207,34 +232,22 @@ class ClprBundleSubmitterTest {
     void returnsFalseWhenGossipUnavailable() {
         when(gossip.isAvailable()).thenReturn(false);
 
-        final var payload = ClprSyncPayload.newBuilder()
-                .channelId(CHANNEL_ID)
-                .bundlePayload(BUNDLE_PAYLOAD)
-                .build();
-
-        final var result = subject.submitBundle(payload);
+        final var result = subject.submitBundle(payload(BUNDLE_PAYLOAD));
 
         assertThat(result).isFalse();
         verify(gossip, never()).submit(any());
     }
 
     @Test
-    void successiveSubmissionsWithSameClockInstantHaveStrictlyIncreasingValidStart() {
+    void successiveSubmissionsWithSameClockInstantHaveStrictlyIncreasingValidStart() throws PreCheckException {
         // Two bundles submitted when the wall clock does not advance (fast hardware or mocked clock)
         // would produce identical transactionValidStart values, colliding in Hedera's deduplication
         // window and causing the second bundle to be silently dropped. The submitter must guarantee
         // strictly monotonic valid-start timestamps even when the underlying clock is frozen.
-        final var fixedInstant = Instant.parse("2026-01-01T00:00:00Z");
-        when(instantSource.instant()).thenReturn(fixedInstant);
-
-        final var payload1 = ClprSyncPayload.newBuilder()
-                .channelId(CHANNEL_ID)
-                .bundlePayload(BUNDLE_PAYLOAD)
-                .build();
-        final var payload2 = ClprSyncPayload.newBuilder()
-                .channelId(CHANNEL_ID)
-                .bundlePayload(Bytes.wrap(new byte[] {5, 6, 7, 8}))
-                .build();
+        final var payload1 = payload(BUNDLE_PAYLOAD);
+        final var payload2 = payload(Bytes.wrap(new byte[] {5, 6, 7, 8}));
+        when(prevalidator.validate(eq(payload1), any(), any())).thenReturn(delivering(1));
+        when(prevalidator.validate(eq(payload2), any(), any())).thenReturn(delivering(2));
 
         subject.submitBundle(payload1);
         subject.submitBundle(payload2);
@@ -253,13 +266,589 @@ class ClprBundleSubmitterTest {
     void returnsFalseWhenSubmitThrowsIllegalArgument() {
         Mockito.doThrow(new IllegalArgumentException("rejected")).when(gossip).submit(any());
 
-        final var payload = ClprSyncPayload.newBuilder()
-                .channelId(CHANNEL_ID)
-                .bundlePayload(BUNDLE_PAYLOAD)
-                .build();
-
-        final var result = subject.submitBundle(payload);
+        final var result = subject.submitBundle(payload(BUNDLE_PAYLOAD));
 
         assertThat(result).isFalse();
+    }
+
+    @Test
+    void answersAReplayWithoutVerifyingItAgain() throws PreCheckException {
+        final var payload = payload(BUNDLE_PAYLOAD);
+
+        assertThat(subject.submitBundle(payload)).isTrue();
+        assertThat(subject.submitBundle(payload)).isTrue();
+
+        verify(prevalidator, times(1)).validate(any(), any(), any());
+        verify(gossip, times(1)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_replay")).increment();
+    }
+
+    @Test
+    void answersAReplayOfARejectedBundleWithTheSameRejection() throws PreCheckException {
+        final var payload = payload(BUNDLE_PAYLOAD);
+        doThrow(new PreCheckException(CLPR_BUNDLE_VERIFICATION_FAILED))
+                .when(prevalidator)
+                .validate(any(), any(), any());
+
+        assertThat(subject.submitBundle(payload)).isFalse();
+        assertThat(subject.submitBundle(payload)).isFalse();
+
+        verify(prevalidator, times(1)).validate(any(), any(), any());
+    }
+
+    @Test
+    void verifiesAReplayAgainOnceItIsForgotten() throws PreCheckException {
+        final var payload = payload(BUNDLE_PAYLOAD);
+
+        assertThat(subject.submitBundle(payload)).isTrue();
+        clock.set(clock.get().plus(ClprBundleSubmitter.REPLAY_MEMORY));
+        assertThat(subject.submitBundle(payload)).isTrue();
+
+        verify(prevalidator, times(2)).validate(any(), any(), any());
+        verify(gossip, times(2)).submit(any());
+    }
+
+    @Test
+    void verifiesAgainAfterARejectionThatALaterStateCouldReverse() throws PreCheckException {
+        final var payload = payload(BUNDLE_PAYLOAD);
+        when(prevalidator.validate(any(), any(), any()))
+                .thenThrow(new PreCheckException(BUSY))
+                .thenReturn(delivering(1));
+
+        assertThat(subject.submitBundle(payload)).isFalse();
+        assertThat(subject.submitBundle(payload)).isTrue();
+
+        verify(prevalidator, times(2)).validate(any(), any(), any());
+        verify(gossip, times(1)).submit(any());
+    }
+
+    @Test
+    void doesNotSubmitABundleAheadOfThisNodesViewOfItsChannel() throws PreCheckException {
+        final var payload = payload(BUNDLE_PAYLOAD);
+        when(prevalidator.validate(any(), any(), any())).thenReturn(new Prevalidation(CHANNEL, null));
+
+        assertThat(subject.submitBundle(payload)).isTrue();
+        // Once a predecessor lands, the same bytes may continue the channel, so they are verified again.
+        assertThat(subject.submitBundle(payload)).isTrue();
+
+        verify(prevalidator, times(2)).validate(any(), any(), any());
+        verify(gossip, never()).submit(any());
+        verify(counter("bundleSubmissionsSkipped_ahead_of_local_state"), times(2))
+                .increment();
+    }
+
+    @Test
+    void doesNotSubmitABundleThatChangesNothing() throws PreCheckException {
+        final var payload = payload(BUNDLE_PAYLOAD);
+        when(prevalidator.validate(any(), any(), any())).thenReturn(repeatingLastApplied());
+
+        assertThat(subject.submitBundle(payload)).isTrue();
+        assertThat(subject.submitBundle(payload)).isTrue();
+
+        verify(prevalidator, times(1)).validate(any(), any(), any());
+        verify(gossip, never()).submit(any());
+        verify(counter("bundleSubmissionsSkipped_not_advancing")).increment();
+    }
+
+    @Test
+    void holdsBackBundlesThatDoNotGoBeyondTheSubmissionInFlight() throws PreCheckException {
+        final var first = payload(Bytes.wrap(new byte[] {1}));
+        final var shorter = payload(Bytes.wrap(new byte[] {2}));
+        final var longer = payload(Bytes.wrap(new byte[] {3}));
+        final var sameAsLonger = payload(Bytes.wrap(new byte[] {4}));
+        when(prevalidator.validate(eq(first), any(), any())).thenReturn(delivering(3));
+        when(prevalidator.validate(eq(shorter), any(), any())).thenReturn(delivering(2));
+        when(prevalidator.validate(eq(longer), any(), any())).thenReturn(delivering(5));
+        when(prevalidator.validate(eq(sameAsLonger), any(), any())).thenReturn(delivering(5));
+
+        assertThat(subject.submitBundle(first)).isTrue();
+        assertThat(subject.submitBundle(shorter)).isTrue();
+        assertThat(subject.submitBundle(longer)).isTrue();
+        assertThat(subject.submitBundle(sameAsLonger)).isTrue();
+        verify(gossip, times(2)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight"), times(2)).increment();
+
+        // Once the window passes, the submission in flight no longer holds anything back.
+        clock.set(clock.get().plus(IN_FLIGHT_WINDOW));
+        assertThat(subject.submitBundle(sameAsLonger)).isTrue();
+        verify(gossip, times(3)).submit(any());
+    }
+
+    @Test
+    void anEarlierSubmissionInFlightHoldsBackWhatItAlreadyCarries() throws PreCheckException {
+        final var messages = payload(Bytes.wrap(new byte[] {1}));
+        final var manifest = payload(Bytes.wrap(new byte[] {2}));
+        final var sameMessages = payload(Bytes.wrap(new byte[] {3}));
+        when(prevalidator.validate(eq(messages), any(), any())).thenReturn(delivering(3));
+        when(prevalidator.validate(eq(manifest), any(), any())).thenReturn(updatingManifest(1, 2));
+        // Another proof of the messages the first submission delivers; it goes beyond the manifest update only.
+        when(prevalidator.validate(eq(sameMessages), any(), any())).thenReturn(delivering(3));
+
+        assertThat(subject.submitBundle(messages)).isTrue();
+        assertThat(subject.submitBundle(manifest)).isTrue();
+        assertThat(subject.submitBundle(sameMessages)).isTrue();
+
+        verify(gossip, times(2)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+    }
+
+    @Test
+    void holdsBackABundleThatTheSubmissionsInFlightCarryTogether() throws PreCheckException {
+        final var messages = payload(Bytes.wrap(new byte[] {1}));
+        final var manifest = payload(Bytes.wrap(new byte[] {2}));
+        final var both = payload(Bytes.wrap(new byte[] {3}));
+        final var more = payload(Bytes.wrap(new byte[] {4}));
+        when(prevalidator.validate(eq(messages), any(), any())).thenReturn(delivering(3));
+        when(prevalidator.validate(eq(manifest), any(), any())).thenReturn(updatingManifest(1, 2));
+        final var atManifestOne =
+                CHANNEL.copyBuilder().endpointManifestVersion(1L).build();
+        when(prevalidator.validate(eq(both), any(), any())).thenReturn(delivering(atManifestOne, 3, 0, 2));
+        when(prevalidator.validate(eq(more), any(), any())).thenReturn(delivering(atManifestOne, 4, 0, 2));
+
+        assertThat(subject.submitBundle(messages)).isTrue();
+        assertThat(subject.submitBundle(manifest)).isTrue();
+        assertThat(subject.submitBundle(both)).isTrue();
+        assertThat(subject.submitBundle(more)).isTrue();
+
+        verify(gossip, times(3)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+    }
+
+    @Test
+    void aBundleMustGoBeyondWhatCommittedStateAlreadyShows() throws PreCheckException {
+        final var messages = payload(Bytes.wrap(new byte[] {1}));
+        final var manifest = payload(Bytes.wrap(new byte[] {2}));
+        final var both = payload(Bytes.wrap(new byte[] {3}));
+        when(prevalidator.validate(eq(messages), any(), any())).thenReturn(delivering(CHANNEL, 3, 2, 0));
+        // Checked against the same state as the first, so it delivers and acknowledges nothing.
+        when(prevalidator.validate(eq(manifest), any(), any())).thenReturn(updatingManifest(1, 2));
+        // The first submission landed; the manifest update has not.
+        final var afterFirst = CHANNEL.copyBuilder()
+                .receivedMessageId(3L)
+                .ackedMessageId(2L)
+                .endpointManifestVersion(1L)
+                .build();
+        when(prevalidator.validate(eq(both), any(), any())).thenReturn(delivering(afterFirst, 3, 2, 2));
+
+        assertThat(subject.submitBundle(messages)).isTrue();
+        assertThat(subject.submitBundle(manifest)).isTrue();
+        assertThat(subject.submitBundle(both)).isTrue();
+
+        verify(gossip, times(2)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+    }
+
+    @Test
+    void aFailedSubmissionDoesNotReleaseTheOneItReplaced() throws PreCheckException {
+        final var first = payload(Bytes.wrap(new byte[] {1}));
+        final var failing = payload(Bytes.wrap(new byte[] {2}));
+        final var sameAsFirst = payload(Bytes.wrap(new byte[] {3}));
+        when(prevalidator.validate(eq(first), any(), any())).thenReturn(delivering(3));
+        when(prevalidator.validate(eq(failing), any(), any())).thenReturn(delivering(5));
+        when(prevalidator.validate(eq(sameAsFirst), any(), any())).thenReturn(delivering(3));
+        doNothing()
+                .doThrow(new IllegalStateException("Platform not active"))
+                .when(gossip)
+                .submit(any());
+
+        assertThat(subject.submitBundle(first)).isTrue();
+        assertThat(subject.submitBundle(failing)).isFalse();
+        assertThat(subject.submitBundle(sameAsFirst)).isTrue();
+
+        verify(gossip, times(2)).submit(any());
+    }
+
+    @Test
+    void aSubmissionWhoseGossipFailedHoldsNothingBackWhenALaterOneFailsToo() throws Exception {
+        final var first = payload(Bytes.wrap(new byte[] {1}));
+        final var beyondFirst = payload(Bytes.wrap(new byte[] {2}));
+        final var sameAsFirst = payload(Bytes.wrap(new byte[] {3}));
+        when(prevalidator.validate(eq(first), any(), any())).thenReturn(delivering(3));
+        when(prevalidator.validate(eq(beyondFirst), any(), any())).thenReturn(delivering(5));
+        when(prevalidator.validate(eq(sameAsFirst), any(), any())).thenReturn(delivering(3));
+        // The first gossip fails while the second, which went beyond it, is being gossiped; then the second one fails.
+        final var firstInGossip = new CountDownLatch(1);
+        final var secondInGossip = new CountDownLatch(1);
+        final var firstFailed = new CountDownLatch(1);
+        doAnswer(ignored -> {
+                    firstInGossip.countDown();
+                    assertThat(secondInGossip.await(10, TimeUnit.SECONDS)).isTrue();
+                    throw new IllegalStateException("Platform not active");
+                })
+                .doAnswer(ignored -> {
+                    secondInGossip.countDown();
+                    assertThat(firstFailed.await(10, TimeUnit.SECONDS)).isTrue();
+                    throw new IllegalStateException("Platform not active");
+                })
+                .doNothing()
+                .when(gossip)
+                .submit(any());
+        final var executor = Executors.newFixedThreadPool(2);
+        try {
+            final var firstResult = executor.submit(() -> subject.submitBundle(first));
+            assertThat(firstInGossip.await(10, TimeUnit.SECONDS)).isTrue();
+            final var secondResult = executor.submit(() -> subject.submitBundle(beyondFirst));
+            assertThat(firstResult.get(10, TimeUnit.SECONDS)).isFalse();
+            firstFailed.countDown();
+            assertThat(secondResult.get(10, TimeUnit.SECONDS)).isFalse();
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assertThat(subject.submitBundle(sameAsFirst)).isTrue();
+
+        verify(gossip, times(3)).submit(any());
+    }
+
+    @Test
+    void forgetsTheOldestSubmissionsInFlightBeyondTheLimitForAChannel() throws PreCheckException {
+        // The first submission holds back its channel for an hour, every later one for the usual window.
+        when(clprConfig.bundleSubmissionInFlightWindow()).thenReturn(Duration.ofHours(1), IN_FLIGHT_WINDOW);
+        for (int i = 1; i <= ClprBundleSubmitter.MAX_IN_FLIGHT_PER_CHANNEL + 1; i++) {
+            final var beyondPrevious = payload(Bytes.wrap(new byte[] {(byte) i}));
+            when(prevalidator.validate(eq(beyondPrevious), any(), any())).thenReturn(delivering(i));
+            assertThat(subject.submitBundle(beyondPrevious)).isTrue();
+        }
+        final var sameAsFirst = payload(Bytes.wrap(new byte[] {0}));
+        when(prevalidator.validate(eq(sameAsFirst), any(), any())).thenReturn(delivering(1));
+
+        // Only the first submission would still hold, but the limit made room by forgetting it.
+        clock.set(clock.get().plus(IN_FLIGHT_WINDOW));
+        assertThat(subject.submitBundle(sameAsFirst)).isTrue();
+
+        verify(gossip, times(ClprBundleSubmitter.MAX_IN_FLIGHT_PER_CHANNEL + 2)).submit(any());
+    }
+
+    @Test
+    void keepsHoldingBackUntilCommittedStateReachesTheSubmissionInFlight() throws PreCheckException {
+        final var first = payload(Bytes.wrap(new byte[] {1}));
+        final var copy = payload(Bytes.wrap(new byte[] {2}));
+        when(prevalidator.validate(eq(first), any(), any())).thenReturn(delivering(5));
+        // Another node's shorter bundle landed meanwhile: committed state has the messages through 3, not through 5.
+        when(prevalidator.validate(eq(copy), any(), any())).thenReturn(delivering(5, 3));
+
+        assertThat(subject.submitBundle(first)).isTrue();
+        assertThat(subject.submitBundle(copy)).isTrue();
+
+        verify(gossip, times(1)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+    }
+
+    @Test
+    void submitsTheNextTrustAnchorUpdateOnceThePreviousOneHasLanded() throws PreCheckException {
+        assertNextUpdateWaitsOnlyUntilThePreviousLands(
+                rotatingTrustAnchor(ANCHOR_1, ANCHOR_2),
+                // A concurrent check may read state older than the first submission's, showing an earlier anchor.
+                rotatingTrustAnchor(ANCHOR_0, ANCHOR_3),
+                rotatingTrustAnchor(ANCHOR_2, ANCHOR_3));
+    }
+
+    @Test
+    void submitsTheNextManifestUpdateOnceThePreviousOneHasLanded() throws PreCheckException {
+        assertNextUpdateWaitsOnlyUntilThePreviousLands(
+                updatingManifest(1, 2),
+                // A concurrent check may read state older than the first submission's, showing an earlier manifest.
+                updatingManifest(0, 3),
+                updatingManifest(2, 3));
+    }
+
+    @Test
+    void submitsTheNextStatusTransitionOnceThePreviousOneHasLanded() throws PreCheckException {
+        assertNextUpdateWaitsOnlyUntilThePreviousLands(
+                closing(ClprChannelStatus.ACTIVE, ClprChannelStatus.CLOSING),
+                // The channel was paused meanwhile, which is not the transition the first one carried.
+                closing(ClprChannelStatus.PAUSED, ClprChannelStatus.DRAINED),
+                closing(ClprChannelStatus.CLOSING, ClprChannelStatus.DRAINED));
+    }
+
+    @Test
+    void holdsBackBundlesForAPausedChannelUntilItResumes() throws PreCheckException {
+        assertNextUpdateWaitsOnlyUntilThePreviousLands(
+                allReceived(ClprChannelStatus.PAUSED, ClprChannelStatus.ACTIVE),
+                allReceived(ClprChannelStatus.PAUSED, ClprChannelStatus.CLOSING),
+                allReceived(ClprChannelStatus.ACTIVE, ClprChannelStatus.CLOSING));
+    }
+
+    @Test
+    void waitsForTheStatusTransitionOfASubmissionThatAlsoUpdatesTheManifest() throws PreCheckException {
+        assertNextUpdateWaitsOnlyUntilThePreviousLands(
+                updatingManifestWhileClosing(ClprChannelStatus.ACTIVE, 1, 2),
+                // A manual recovery installed the first one's manifest, but the channel is still active.
+                updatingManifestWhileClosing(ClprChannelStatus.ACTIVE, 2, 3),
+                updatingManifestWhileClosing(ClprChannelStatus.CLOSING, 2, 3));
+    }
+
+    @Test
+    void aManifestUpdateLandsWhileItsAcknowledgementWaitsForAReply() throws PreCheckException {
+        assertNextUpdateWaitsOnlyUntilThePreviousLands(
+                updatingManifestAcknowledgingAnUnansweredDataMessage(1, 2),
+                updatingManifestAcknowledgingAnUnansweredDataMessage(1, 3),
+                // The first update installed its manifest; consensus kept the acknowledgement, as the reply is missing.
+                updatingManifestAcknowledgingAnUnansweredDataMessage(2, 3));
+    }
+
+    @Test
+    void stateProgressThatCommittedStateCannotShowNeverCountsAsLanded() {
+        final var progress = new ClprBundleSubmitter.Progress(0L, 0L, true, null, 0L, false, null);
+
+        assertThat(progress.landedIn(CHANNEL)).isFalse();
+    }
+
+    @Test
+    void waitsUntilEveryUpdateOfTheSubmissionInFlightHasLanded() throws PreCheckException {
+        assertNextUpdateWaitsOnlyUntilThePreviousLands(
+                rotatingTrustAnchorAndManifest(ANCHOR_0, ANCHOR_1, 1, 2),
+                // Another submission installed the first one's trust anchor, but not its manifest.
+                rotatingTrustAnchorAndManifest(ANCHOR_1, ANCHOR_2, 1, 3),
+                rotatingTrustAnchorAndManifest(ANCHOR_1, ANCHOR_2, 2, 3));
+    }
+
+    @Test
+    void submitsNothingWhileFreezing() throws PreCheckException {
+        when(platformStatus.get()).thenReturn(PlatformStatus.FREEZING);
+
+        // Not the sender's fault, so the exchange still counts as a success.
+        assertThat(subject.submitBundle(payload(BUNDLE_PAYLOAD))).isTrue();
+
+        verify(prevalidator, never()).validate(any(), any(), any());
+        verify(gossip, never()).submit(any());
+        verify(counter("bundleSubmissionsSkipped_freezing")).increment();
+    }
+
+    @Test
+    void submitsNothingIfAFreezeBeginsDuringVerification() throws PreCheckException {
+        final var status = new AtomicReference<>(PlatformStatus.ACTIVE);
+        when(platformStatus.get()).thenAnswer(ignored -> status.get());
+        when(prevalidator.validate(any(), any(), any())).thenAnswer(ignored -> {
+            status.set(PlatformStatus.FREEZING);
+            return delivering(1);
+        });
+
+        // Not the sender's fault, so the exchange still counts as a success.
+        assertThat(subject.submitBundle(payload(BUNDLE_PAYLOAD))).isTrue();
+
+        verify(gossip, never()).submit(any());
+        verify(counter("bundleSubmissionsSkipped_freezing")).increment();
+    }
+
+    @Test
+    void chargesAnInboundBundlesVerificationToItsStreamsPermit() throws PreCheckException {
+        final var limitsConfig = HederaTestConfigBuilder.createConfigProvider();
+        final var permit = new ClprInboundSyncLimits(limitsConfig, new NoOpMetrics()).tryAdmit("192.0.2.1");
+        assertThat(permit).isNotNull();
+        final var payload = payload(BUNDLE_PAYLOAD);
+
+        assertThat(subject.submitInboundBundle(payload, permit)).isTrue();
+
+        verify(prevalidator).validate(payload, versionedConfig, permit);
+    }
+
+    private Counter counter(final String name) {
+        return counters.get(name);
+    }
+
+    private static ClprSyncPayload payload(final Bytes bundle) {
+        return ClprSyncPayload.newBuilder()
+                .channelId(CHANNEL_ID)
+                .bundlePayload(bundle)
+                .build();
+    }
+
+    /**
+     * Submits a first update, then checks a different one twice: against committed state that does not show the first
+     * update yet, when it must wait for the first, and against state that does, when it goes out within the window.
+     */
+    private void assertNextUpdateWaitsOnlyUntilThePreviousLands(
+            final Prevalidation first, final Prevalidation nextBeforeLanding, final Prevalidation nextAfterLanding)
+            throws PreCheckException {
+        final var firstPayload = payload(Bytes.wrap(new byte[] {1}));
+        final var nextPayload = payload(Bytes.wrap(new byte[] {2}));
+        when(prevalidator.validate(eq(firstPayload), any(), any())).thenReturn(first);
+        when(prevalidator.validate(eq(nextPayload), any(), any())).thenReturn(nextBeforeLanding, nextAfterLanding);
+
+        assertThat(subject.submitBundle(firstPayload)).isTrue();
+        assertThat(subject.submitBundle(nextPayload)).isTrue();
+        verify(gossip, times(1)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+
+        assertThat(subject.submitBundle(nextPayload)).isTrue();
+        verify(gossip, times(2)).submit(any());
+    }
+
+    /** A bundle aligned with {@link #CHANNEL} that delivers its messages 1 through {@code lastMessageId}. */
+    private static Prevalidation delivering(final long lastMessageId) {
+        return delivering(lastMessageId, 0L);
+    }
+
+    /**
+     * A bundle that delivers messages through {@code lastMessageId}, checked against a channel that has received the
+     * messages through {@code receivedThrough}.
+     */
+    private static Prevalidation delivering(final long lastMessageId, final long receivedThrough) {
+        final var channel =
+                CHANNEL.copyBuilder().receivedMessageId(receivedThrough).build();
+        final var content = ClprBundleContent.newBuilder()
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(lastMessageId + 1)
+                        .receivedMessageId(0L)
+                        .build())
+                .build();
+        return new Prevalidation(
+                channel, new ValidatedBundle(content, List.of(ClprMessagePayload.DEFAULT), Bytes.EMPTY, false, false));
+    }
+
+    /**
+     * A bundle checked against {@code channel} that delivers messages through {@code lastMessageId}, acknowledges this
+     * ledger's messages through {@code ackedThrough} and, unless {@code manifestVersion} is zero, installs that manifest.
+     */
+    private static Prevalidation delivering(
+            final ClprChannel channel, final long lastMessageId, final long ackedThrough, final long manifestVersion) {
+        final var content = ClprBundleContent.newBuilder()
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(lastMessageId + 1)
+                        .receivedMessageId(ackedThrough)
+                        .build());
+        final boolean updatesManifest = manifestVersion > 0;
+        if (updatesManifest) {
+            content.newEndpointManifest(
+                    ClprEndpointManifest.newBuilder().version(manifestVersion).build());
+        }
+        final List<ClprMessagePayload> newMessages =
+                lastMessageId > channel.receivedMessageId() ? List.of(ClprMessagePayload.DEFAULT) : List.of();
+        return new Prevalidation(
+                channel,
+                new ValidatedBundle(content.build(), newMessages, Bytes.EMPTY, updatesManifest, updatesManifest));
+    }
+
+    /** A bundle with no new messages that installs trust anchor {@code anchorId} on a channel trusting {@code current}. */
+    private static Prevalidation rotatingTrustAnchor(final Bytes current, final Bytes anchorId) {
+        final var channel = CHANNEL.copyBuilder().trustAnchorId(current).build();
+        final var content = noNewMessages()
+                .newTrustAnchor(Bytes.wrap(new byte[] {1}))
+                .newTrustAnchorId(anchorId)
+                .build();
+        return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, true, false));
+    }
+
+    /** A bundle with no new messages that installs manifest {@code version} on a channel at {@code current}. */
+    private static Prevalidation updatingManifest(final long current, final long version) {
+        final var channel =
+                CHANNEL.copyBuilder().endpointManifestVersion(current).build();
+        final var content = noNewMessages()
+                .newEndpointManifest(
+                        ClprEndpointManifest.newBuilder().version(version).build())
+                .build();
+        return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, true, true));
+    }
+
+    /**
+     * A bundle with no new messages that installs manifest {@code version} on a channel at {@code current}, and
+     * acknowledges the channel's next DATA message, whose reply it does not carry.
+     */
+    private static Prevalidation updatingManifestAcknowledgingAnUnansweredDataMessage(
+            final long current, final long version) {
+        final var channel =
+                CHANNEL.copyBuilder().endpointManifestVersion(current).build();
+        final var content = ClprBundleContent.newBuilder()
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(1L)
+                        .receivedMessageId(1L)
+                        .build())
+                .newEndpointManifest(
+                        ClprEndpointManifest.newBuilder().version(version).build())
+                .build();
+        return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, true, true), true);
+    }
+
+    /**
+     * A bundle with no new messages that installs trust anchor {@code anchorId} and manifest {@code version}, on a
+     * channel trusting {@code currentAnchor} at manifest {@code currentVersion}.
+     */
+    private static Prevalidation rotatingTrustAnchorAndManifest(
+            final Bytes currentAnchor, final Bytes anchorId, final long currentVersion, final long version) {
+        final var channel = CHANNEL.copyBuilder()
+                .trustAnchorId(currentAnchor)
+                .endpointManifestVersion(currentVersion)
+                .build();
+        final var content = noNewMessages()
+                .newTrustAnchor(Bytes.wrap(new byte[] {1}))
+                .newTrustAnchorId(anchorId)
+                .newEndpointManifest(
+                        ClprEndpointManifest.newBuilder().version(version).build())
+                .build();
+        return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, true, true));
+    }
+
+    /** A bundle with no new messages from a peer at {@code peerStatus}, on a channel at {@code current}. */
+    private static Prevalidation closing(final ClprChannelStatus current, final ClprChannelStatus peerStatus) {
+        final var channel = CHANNEL.copyBuilder().status(current).build();
+        final var content = ClprBundleContent.newBuilder()
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(1L)
+                        .receivedMessageId(0L)
+                        .status(peerStatus)
+                        .build())
+                .build();
+        return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, true, false));
+    }
+
+    /**
+     * A bundle from a peer at {@code peerStatus} whose one message a channel at {@code current} has received; consensus
+     * accepts it, and resumes the channel if it is paused.
+     */
+    private static Prevalidation allReceived(final ClprChannelStatus current, final ClprChannelStatus peerStatus) {
+        final var channel =
+                CHANNEL.copyBuilder().status(current).receivedMessageId(1L).build();
+        final var content = ClprBundleContent.newBuilder()
+                .messages(List.of(ClprMessagePayload.DEFAULT))
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(2L)
+                        .receivedMessageId(0L)
+                        .status(peerStatus)
+                        .build())
+                .build();
+        final boolean closing = peerStatus == ClprChannelStatus.CLOSING;
+        return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, closing, false));
+    }
+
+    /**
+     * A bundle with no new messages from a closing peer that also installs manifest {@code version}, on a channel at
+     * {@code current} and manifest {@code currentVersion}.
+     */
+    private static Prevalidation updatingManifestWhileClosing(
+            final ClprChannelStatus current, final long currentVersion, final long version) {
+        final var channel = CHANNEL.copyBuilder()
+                .status(current)
+                .endpointManifestVersion(currentVersion)
+                .build();
+        final var content = ClprBundleContent.newBuilder()
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(1L)
+                        .receivedMessageId(0L)
+                        .status(ClprChannelStatus.CLOSING)
+                        .build())
+                .newEndpointManifest(
+                        ClprEndpointManifest.newBuilder().version(version).build())
+                .build();
+        return new Prevalidation(channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, true, true));
+    }
+
+    private static ClprBundleContent.Builder noNewMessages() {
+        return ClprBundleContent.newBuilder()
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(1L)
+                        .receivedMessageId(0L)
+                        .build());
+    }
+
+    /** A bundle aligned with {@link #CHANNEL} that carries nothing new, as a copy of the last applied bundle does. */
+    private static Prevalidation repeatingLastApplied() {
+        final var content = ClprBundleContent.newBuilder()
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(1L)
+                        .receivedMessageId(0L)
+                        .build())
+                .build();
+        return new Prevalidation(CHANNEL, new ValidatedBundle(content, List.of(), Bytes.EMPTY, false, false));
     }
 }

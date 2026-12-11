@@ -79,6 +79,32 @@ public record ClprConfig(
         // When false, CLPR does not reject inbound requests or remove outbound candidates
         // due to local shunning or open circuit-breaker state.
         @ConfigProperty(defaultValue = "false") boolean syncPeerExclusionEnabled,
+        // --- Inbound sync limits (node-local) ---
+        // Bound the work that callers of this node's sync RPC can start; the node's own outbound syncs are not
+        // charged. A source is the caller's IPv4 address or IPv6 /64; per-source limits skip loopback callers.
+        // A positive limit or budget only delays a caller, which retries on its next sync; a zero one refuses it every
+        // time. Zero inboundSyncMaxStreams turns inbound sync off, zero inboundSyncMaxStreamsPerSource refuses every
+        // caller but loopback, and a zero verification budget skips every bundle it applies to. Peers' bundles then
+        // arrive only on syncs this node starts, which it does only while it has something to send, so if every
+        // endpoint a peer can reach refuses it, that peer's messages wait until then. With a zero build budget, peers
+        // likewise get this node's bundles, and the acknowledgements they carry, only on syncs this node starts.
+        // syncTimeoutSeconds also caps how long an inbound stream may stay open.
+        @ConfigProperty(defaultValue = "32") @Min(0) int inboundSyncMaxStreams,
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundSyncMaxStreamsPerSource,
+        // Longest wait for the caller's next message, or for it to read this node's reply, before the stream is closed.
+        @ConfigProperty(defaultValue = "10s") Duration inboundSyncIdleTimeout,
+        // Local verifier calls per second for bundles received on inbound streams: node-wide, per channel, and per
+        // source. Each call may use up to verifierGasLimit gas.
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundVerificationsPerSecond,
+        @ConfigProperty(defaultValue = "2") @Min(0) int inboundVerificationsPerSecondPerChannel,
+        @ConfigProperty(defaultValue = "1") @Min(0) int inboundVerificationsPerSecondPerSource,
+        // Bundles built per second in reply to inbound streams: node-wide, per channel, and per source.
+        @ConfigProperty(defaultValue = "20") @Min(0) int inboundBundleBuildsPerSecond,
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundBundleBuildsPerSecondPerChannel,
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundBundleBuildsPerSecondPerSource,
+        // Longest a submitted bundle holds back further submissions for its channel that do not go beyond it; the hold
+        // ends once committed state shows the submission landed.
+        @ConfigProperty(defaultValue = "10s") Duration bundleSubmissionInFlightWindow,
         // --- Queue monopolization protection (CLPR-3.5) ---
         @ConfigProperty(defaultValue = "50") @NetworkProperty
         int connectorQueueQuotaPct,

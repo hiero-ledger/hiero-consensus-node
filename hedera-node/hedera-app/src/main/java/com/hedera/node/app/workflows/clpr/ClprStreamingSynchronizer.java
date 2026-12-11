@@ -68,6 +68,12 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
     private final int maxBundlesPerCycle;
 
     /**
+     * Most messages read from the peer in one cycle: its answer to our request, one answer per bundle we send, and a
+     * terminal message. Every bundle the peer sends is verified locally, so this also bounds that work per stream.
+     */
+    private final int maxPeerMessages;
+
+    /**
      * Creates the synchronizer with the production per-cycle bundle limit, {@link ClprBundleProducer#MAX_BUNDLE_EXCHANGES}.
      *
      * @param configProvider    source of the live {@link ClprConfig}
@@ -109,6 +115,7 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
         this.clientCache = requireNonNull(clientCache);
         this.peerSelector = requireNonNull(peerSelector);
         this.maxBundlesPerCycle = maxBundlesPerCycle;
+        this.maxPeerMessages = maxBundlesPerCycle > Integer.MAX_VALUE - 2 ? Integer.MAX_VALUE : maxBundlesPerCycle + 2;
     }
 
     @Override
@@ -204,7 +211,7 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
         private final String peerId;
 
         /**
-         * Messages read from the peer so far, against {@link ClprStreamingSyncSession#MAX_INBOUND_MESSAGES}.
+         * Messages read from the peer so far, against {@link #maxPeerMessages}.
          */
         private int inboundMessages;
 
@@ -373,13 +380,13 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
                 return false;
             }
             inboundMessages++;
-            if (inboundMessages > ClprStreamingSyncSession.MAX_INBOUND_MESSAGES) {
+            if (inboundMessages > maxPeerMessages) {
                 logger.warn(
                         "[CLPR-SYNC-OUTBOUND] inbound message limit reached conn={} peer={} limit={}; "
                                 + "abandoning the stream",
                         channelId,
                         peerId,
-                        ClprStreamingSyncSession.MAX_INBOUND_MESSAGES);
+                        maxPeerMessages);
                 return false;
             }
             submitInbound(message);
