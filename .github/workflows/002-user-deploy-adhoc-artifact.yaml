@@ -63,11 +63,11 @@ jobs:
       gradle-version: ${{ github.event.inputs.gradle-version || 'wrapper' }}
       ref: ${{ github.event.inputs.ref }}
       ref-name: ${{ github.event.inputs.ref-name }}
+      bucket-name: ${{ vars.RELEASE_ARTIFACT_BUCKET_NAME }}
+      cdn-bucket-name: ${{ vars.CDN_ARTIFACT_BUCKET_NAME }}
 
     secrets:
       access-token: ${{ secrets.GITHUB_TOKEN }}
-      bucket-name: ${{ secrets.RELEASE_ARTIFACT_BUCKET_NAME }}
-      cdn-bucket-name: ${{ secrets.CDN_ARTIFACT_BUCKET_NAME }}
       central-publishing-username: ${{ secrets.CENTRAL_PUBLISHING_USERNAME }}
       central-publishing-password: ${{ secrets.CENTRAL_PUBLISHING_PASSWORD }}
       sdk-gpg-key-contents: ${{ secrets.PLATFORM_GPG_KEY_CONTENTS }}

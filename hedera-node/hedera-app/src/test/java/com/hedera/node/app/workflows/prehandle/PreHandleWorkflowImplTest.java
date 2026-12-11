@@ -154,6 +154,11 @@ final class PreHandleWorkflowImplTest extends AppTestBase implements Scenarios {
                                                 .copyBuilder()
                                                 .deleted(true)
                                                 .build(),
+                                CAROL.accountID(),
+                                        CAROL.account()
+                                                .copyBuilder()
+                                                .smartContract(true)
+                                                .build(),
                                 ERIN.accountID(), ERIN.account(),
                                 STAKING_REWARD_ACCOUNT.accountID(), STAKING_REWARD_ACCOUNT.account()),
                         ALIASES_STATE_ID,
@@ -341,6 +346,24 @@ final class PreHandleWorkflowImplTest extends AppTestBase implements Scenarios {
             assertThat(result1.responseCode()).isEqualTo(PAYER_ACCOUNT_DELETED);
             assertThat(result1.payer()).isEqualTo(NODE_1.nodeAccountID());
             // But we do see this transaction registered with the deduplication cache
+            verify(deduplicationCache).add(txInfo.txBody().transactionIDOrThrow());
+        }
+
+        @Test
+        @DisplayName("Fail pre-handle because the payer account is a contract")
+        void preHandlePayerAccountIsContract() throws PreCheckException {
+            final var txInfo = scenario().withPayer(CAROL.accountID()).txInfo();
+
+            final Transaction platformTx = createAppPayloadWrapper(asByteArray(txInfo.signedTx()));
+            when(transactionChecker.parseSignedAndCheck(any(Bytes.class), anyInt()))
+                    .thenReturn(txInfo);
+
+            workflow.preHandle(storeFactory, NODE_1.asInfo(), Stream.of(platformTx), (txns, bytes) -> {});
+
+            final PreHandleResult result1 = platformTx.getMetadata();
+            assertThat(result1.status()).isEqualTo(NODE_DUE_DILIGENCE_FAILURE);
+            assertThat(result1.responseCode()).isEqualTo(PAYER_ACCOUNT_NOT_FOUND);
+            assertThat(result1.payer()).isEqualTo(NODE_1.nodeAccountID());
             verify(deduplicationCache).add(txInfo.txBody().transactionIDOrThrow());
         }
 
