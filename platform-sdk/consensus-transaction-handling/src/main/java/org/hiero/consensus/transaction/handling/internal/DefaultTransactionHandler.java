@@ -58,6 +58,8 @@ import org.hiero.consensus.state.signed.SignedState;
 import org.hiero.consensus.state.signed.StateWithHashComplexity;
 import org.hiero.consensus.status.monitor.StatusMonitorModule;
 import org.hiero.consensus.status.monitor.actions.FreezePeriodEnteredAction;
+import org.hiero.consensus.tracing.Point;
+import org.hiero.consensus.tracing.Tracer;
 import org.hiero.consensus.transaction.handling.TransactionCallbacks;
 import org.hiero.consensus.transaction.handling.config.TransactionHandlingWiringConfig;
 import org.hiero.consensus.wiring.framework.schedulers.builders.TaskSchedulerType;
@@ -209,6 +211,20 @@ public class DefaultTransactionHandler implements TransactionHandler {
     @Override
     @Nullable
     public TransactionHandlerResult handleConsensusRound(@NonNull final ConsensusRound consensusRound) {
+        if (Tracer.ENABLED) {
+            Tracer.round(consensusRound.getRoundNum(), Point.ROUND_HANDLE_START);
+        }
+        try {
+            return handleConsensusRoundInternal(consensusRound);
+        } finally {
+            if (Tracer.ENABLED) {
+                Tracer.round(consensusRound.getRoundNum(), Point.ROUND_HANDLE_END);
+            }
+        }
+    }
+
+    @Nullable
+    private TransactionHandlerResult handleConsensusRoundInternal(@NonNull final ConsensusRound consensusRound) {
         // consensus rounds with no events are ignored
         if (consensusRound.isEmpty()) {
             // Future work: the long term goal is for empty rounds to not be ignored here. For now, the way that the
@@ -260,11 +276,20 @@ public class DefaultTransactionHandler implements TransactionHandler {
             }
 
             handlerMetrics.setPhase(HANDLING_CONSENSUS_ROUND);
+            if (Tracer.ENABLED) {
+                Tracer.round(consensusRound.getRoundNum(), Point.ROUND_TXN_HANDLING_START);
+            }
             final var systemTransactions = doHandleConsensusRound(consensusRound);
 
             handlerMetrics.setPhase(UPDATING_PLATFORM_STATE_RUNNING_HASH);
+            if (Tracer.ENABLED) {
+                Tracer.round(consensusRound.getRoundNum(), Point.ROUND_TXN_HANDLING_END);
+            }
             updateRunningEventHash(consensusRound);
 
+            if (Tracer.ENABLED) {
+                Tracer.round(consensusRound.getRoundNum(), Point.ROUND_RUNNING_HASH_UPDATED);
+            }
             return createSignedState(consensusRound, systemTransactions);
         } catch (final InterruptedException e) {
             logger.error(EXCEPTION.getMarker(), "onHandleConsensusRound interrupted");

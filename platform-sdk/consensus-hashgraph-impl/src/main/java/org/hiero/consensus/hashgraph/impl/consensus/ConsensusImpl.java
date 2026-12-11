@@ -44,6 +44,9 @@ import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.hashgraph.GenesisSnapshotFactory;
 import org.hiero.consensus.model.roster.RosterWrapper;
+import org.hiero.consensus.tracing.Point;
+import org.hiero.consensus.tracing.TraceIds;
+import org.hiero.consensus.tracing.Tracer;
 
 /**
  * All the code for calculating the consensus for events in a hashgraph. This calculates the
@@ -727,6 +730,19 @@ public class ConsensusImpl implements Consensus {
                         .toList();
         // all rounds before this round are now decided, and appropriate events marked consensus
         consensusMetrics.consensusReachedOnRound(decidedRoundNumber);
+
+        if (Tracer.ENABLED) {
+            for (final PlatformEvent event : consensusEvents) {
+                Tracer.event(
+                        TraceIds.eventTraceId(
+                                event.getCreatorId().id(),
+                                event.getBirthRound(),
+                                event.getTimeCreated().getEpochSecond(),
+                                event.getTimeCreated().getNano()),
+                        decidedRoundNumber,
+                        Point.EVENT_REACHED_CONSENSUS);
+            }
+        }
 
         // lastConsensusTime is updated above with the last transaction in the last event that reached consensus
         // if no events reach consensus, then we need to calculate the lastConsensusTime differently

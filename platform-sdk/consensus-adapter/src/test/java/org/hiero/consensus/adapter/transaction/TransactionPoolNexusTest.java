@@ -220,6 +220,36 @@ class TransactionPoolNexusTest {
     }
 
     @Test
+    void submitApplicationTransactionWithTraceIdThreadsItThrough() {
+        final Bytes tx = Bytes.wrap(new byte[] {1, 2, 3});
+        assertTrue(nexus.submitApplicationTransaction(tx, 42L));
+
+        final var transactions = nexus.getTransactionsForEvent();
+        assertEquals(1, transactions.size());
+        assertEquals(42L, transactions.get(0).traceId());
+    }
+
+    @Test
+    void submitApplicationTransactionWithoutTraceIdDefaultsToZero() {
+        final Bytes tx = Bytes.wrap(new byte[] {1, 2, 3});
+        assertTrue(nexus.submitApplicationTransaction(tx));
+
+        final var transactions = nexus.getTransactionsForEvent();
+        assertEquals(1, transactions.size());
+        assertEquals(0L, transactions.get(0).traceId());
+    }
+
+    @Test
+    void submitPriorityTransactionWithTraceIdThreadsItThrough() {
+        final Bytes tx = Bytes.wrap(new byte[] {4, 5, 6});
+        nexus.submitPriorityTransaction(tx, 99L);
+
+        final var transactions = nexus.getTransactionsForEvent();
+        assertEquals(1, transactions.size());
+        assertEquals(99L, transactions.get(0).traceId());
+    }
+
+    @Test
     void drainReturnsOnlyApplicationTransactionsAndKeepsPriorityOnes() {
         final Bytes app1 = Bytes.wrap(new byte[] {1});
         final Bytes app2 = Bytes.wrap(new byte[] {2});

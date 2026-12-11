@@ -31,6 +31,9 @@ import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.round.EventWindowUtils;
+import org.hiero.consensus.tracing.Point;
+import org.hiero.consensus.tracing.TraceIds;
+import org.hiero.consensus.tracing.Tracer;
 
 /**
  * The default implementation of the {@link ConsensusEngine} interface
@@ -105,6 +108,17 @@ public class DefaultConsensusEngine implements ConsensusEngine {
     @NonNull
     public ConsensusEngineOutput addEvent(@NonNull final PlatformEvent event) {
         Objects.requireNonNull(event);
+
+        if (Tracer.ENABLED) {
+            Tracer.event(
+                    TraceIds.eventTraceId(
+                            event.getCreatorId().id(),
+                            event.getBirthRound(),
+                            event.getTimeCreated().getEpochSecond(),
+                            event.getTimeCreated().getNano()),
+                    0L,
+                    Point.EVENT_CONSENSUS_ENGINE_START);
+        }
 
         if (freezeRoundController.isFrozen()) {
             // Once the freeze round has been reached, no further rounds should reach consensus. But the platform may
