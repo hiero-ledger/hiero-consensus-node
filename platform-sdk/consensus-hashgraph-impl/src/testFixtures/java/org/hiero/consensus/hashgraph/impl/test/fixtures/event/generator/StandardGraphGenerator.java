@@ -27,7 +27,6 @@ import java.util.Random;
 import java.util.stream.Collectors;
 import org.hiero.consensus.crypto.DefaultEventHasher;
 import org.hiero.consensus.event.IntakeEventCounter;
-import org.hiero.consensus.hashgraph.config.ConsensusConfig;
 import org.hiero.consensus.hashgraph.impl.EventImpl;
 import org.hiero.consensus.hashgraph.impl.consensus.ConsensusImpl;
 import org.hiero.consensus.hashgraph.impl.linking.ConsensusLinker;
@@ -36,6 +35,7 @@ import org.hiero.consensus.hashgraph.impl.metrics.NoOpConsensusMetrics;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.event.DynamicValue;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.event.DynamicValueGenerator;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.event.source.EventSource;
+import org.hiero.consensus.main.model.ConsensusLayerConfig;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.ConsensusConstants;
@@ -563,7 +563,7 @@ public class StandardGraphGenerator implements GraphGenerator {
         initializeInternalConsensus();
         consensus.loadSnapshot(consensusSnapshot);
         final int roundsNonAncient =
-                configuration.getConfigData(ConsensusConfig.class).roundsNonAncient();
+                configuration.getConfigData(ConsensusLayerConfig.class).roundsNonAncient();
         EventWindowUtils.createEventWindow(consensusSnapshot, roundsNonAncient);
         linker.setEventWindow(EventWindowUtils.createEventWindow(consensusSnapshot, roundsNonAncient));
         // re-add all non-ancient events

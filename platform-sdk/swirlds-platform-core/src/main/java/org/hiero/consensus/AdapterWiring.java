@@ -1,22 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus;
 
-import static org.hiero.consensus.main.model.ConsensusLayerConstants.ROUND_FIRST;
-import static org.hiero.consensus.platformstate.PlatformStateAccessor.GENESIS_ROUND;
 import static org.hiero.consensus.wiring.framework.wires.SolderType.INJECT;
 
 import com.hedera.hapi.platform.event.StateSignatureTransaction;
 import com.hedera.hapi.platform.state.ConsensusSnapshot;
-import com.hedera.hapi.platform.state.MinimumJudgeInfo;
 import com.swirlds.platform.components.AppNotifier;
 import com.swirlds.platform.listeners.StateWriteToDiskCompleteNotification;
 import com.swirlds.platform.system.state.notifications.StateHashedNotification;
 import edu.umd.cs.findbugs.annotations.NonNull;
-import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
-import java.util.List;
 import java.util.Objects;
 import java.util.Queue;
+import org.hiero.consensus.adapter.IssNotification;
 import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.event.stream.ConsensusEventStream;
 import org.hiero.consensus.gossip.GossipModule;
@@ -26,7 +22,6 @@ import org.hiero.consensus.main.model.RunningEventHashOverride;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.notification.IssNotification;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.pces.PcesModule;
 import org.hiero.consensus.state.StateModule;
@@ -219,11 +214,12 @@ public class AdapterWiring {
                         inputs.executionLayer()::submitStateSignature);
 
         state.stateSavingResultOutputWire()
-                .buildTransformer(
-                        "oldestRestartableConsensusSnapshot",
-                        "stateSavingResult",
-                        AdapterWiring::getMinimumNonAncientBirthRound)
-                .solderTo(buildingBlocks.pcesModule().minimumBirthRoundInputWire(), INJECT);
+                .solderTo("oldestRestartableConsensusSnapshot", "stateSavingResult", (ssr) -> {
+                    final ConsensusSnapshot oldestRestartableSnapshot = ssr.oldestRestartableConsensusSnapshot();
+                    if (oldestRestartableSnapshot != null) {
+                        buildingBlocks.consensusLayer().oldestRestartableSnapshot(oldestRestartableSnapshot);
+                    }
+                });
 
         final OutputWire<StateSavingResult> stateSavingResultOutputWire = state.stateSavingResultOutputWire();
         stateSavingResultOutputWire
@@ -246,25 +242,6 @@ public class AdapterWiring {
                 "stateWrittenToDiskActionInputWire",
                 "stateWrittenToDiskActionInputWire",
                 ssr -> buildingBlocks.consensusLayer().stateWrittenToDisk(ssr.round(), ssr.freezeState()));
-    }
-
-    private static long getMinimumNonAncientBirthRound(@Nullable final StateSavingResult stateSavingResult) {
-        if (stateSavingResult == null) {
-            return ROUND_FIRST;
-        }
-        final ConsensusSnapshot consensusSnapshot = stateSavingResult.oldestRestartableConsensusSnapshot();
-        if (consensusSnapshot == null) {
-            return ROUND_FIRST;
-        }
-        final List<MinimumJudgeInfo> minimumJudgeInfos = consensusSnapshot.minimumJudgeInfoList();
-        if (minimumJudgeInfos.isEmpty()) {
-            if (consensusSnapshot.round() == GENESIS_ROUND) {
-                return ROUND_FIRST;
-            }
-            throw new IllegalStateException(String.format(
-                    "No minimum judge info found in state for round %d, list is empty", consensusSnapshot.round()));
-        }
-        return minimumJudgeInfos.getFirst().minimumJudgeBirthRound();
     }
 
     /**

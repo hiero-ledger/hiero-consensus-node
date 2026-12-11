@@ -18,6 +18,10 @@ public final class ConsensusLayerConstants {
     public static final long ROUND_UNDEFINED = -1;
     /** the first round number */
     public static final long ROUND_FIRST = 1;
+    /**
+     * The round of the genesis state.
+     */
+    public static final long GENESIS_ROUND = 0;
 
     /**
      * Private constructor so that this class is never instantiated

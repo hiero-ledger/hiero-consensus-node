@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.swirlds.platform.builder;
 
-import static com.swirlds.platform.builder.ConsensusModuleBuilder.createModule;
 import static com.swirlds.platform.state.NoOpConsensusStateEventHandler.NO_OP_CONSENSUS_STATE_EVENT_HANDLER;
+import static org.hiero.consensus.AdapterModuleBuilder.createModule;
 
 import com.hedera.hapi.node.base.SemanticVersion;
 import com.hedera.hapi.node.base.ServiceEndpoint;
@@ -38,6 +38,8 @@ import org.hiero.consensus.io.RecycleBin;
 import org.hiero.consensus.io.SimpleRecycleBin;
 import org.hiero.consensus.iss.detection.FatalErrorConsumer;
 import org.hiero.consensus.iss.detection.IssDetectionModule;
+import org.hiero.consensus.main.ConsensusModuleBuilder;
+import org.hiero.consensus.main.ModulesConfig;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.TransactionLimits;
@@ -84,7 +86,10 @@ public class ConsensusNoOpModules {
         final RosterEntry rosterEntry = new RosterEntry(selfId.id(), 0L, Bytes.EMPTY, List.of());
         final RosterWrapper roster = RosterWrapper.of(new Roster(List.of(rosterEntry)));
 
-        final EventCreatorModule eventCreatorModule = createModule(EventCreatorModule.class, configuration);
+        final String eventCreatorImplementation =
+                configuration.getConfigData(ModulesConfig.class).eventCreator();
+        final EventCreatorModule eventCreatorModule =
+                createModule(EventCreatorModule.class, eventCreatorImplementation);
         eventCreatorModule.initialize(
                 model, configuration, metrics, time, random, keysAndCerts, roster, selfId, List::of, () -> false);
         return eventCreatorModule;
@@ -110,7 +115,9 @@ public class ConsensusNoOpModules {
         final TransactionLimits transactionLimits = new TransactionLimits(0, 0);
         final EventPipelineTracker eventPipelineTracker = null;
 
-        final EventIntakeModule eventIntakeModule = createModule(EventIntakeModule.class, configuration);
+        final String eventIntakeImplementation =
+                configuration.getConfigData(ModulesConfig.class).eventIntake();
+        final EventIntakeModule eventIntakeModule = createModule(EventIntakeModule.class, eventIntakeImplementation);
         eventIntakeModule.initialize(
                 model,
                 configuration,
@@ -146,8 +153,8 @@ public class ConsensusNoOpModules {
         final Runnable signalEndOfPcesReplay = () -> {};
         final EventPipelineTracker eventPipelineTracker = null;
 
-        final PcesModule pcesModule =
-                createModule(PcesModule.class, "org.hiero.consensus.pces.noop.impl.test.fixtures");
+        final PcesModule pcesModule = ConsensusModuleBuilder.createModule(
+                PcesModule.class, "org.hiero.consensus.pces.noop.impl.test.fixtures");
         pcesModule.initialize(
                 model,
                 configuration,
@@ -178,7 +185,9 @@ public class ConsensusNoOpModules {
         final NodeId selfId = NodeId.FIRST_NODE_ID;
         final RosterEntry rosterEntry = new RosterEntry(selfId.id(), 0L, Bytes.EMPTY, List.of());
         final RosterWrapper roster = RosterWrapper.of(new Roster(List.of(rosterEntry)));
-        final HashgraphModule hashgraphModule = createModule(HashgraphModule.class, configuration);
+        final String hashgraphImplementation =
+                configuration.getConfigData(ModulesConfig.class).hashgraph();
+        final HashgraphModule hashgraphModule = createModule(HashgraphModule.class, hashgraphImplementation);
         final EventPipelineTracker eventPipelineTracker = null;
         hashgraphModule.initialize(
                 model, configuration, metrics, time, roster, selfId, instant -> false, eventPipelineTracker, 0L);
@@ -218,7 +227,9 @@ public class ConsensusNoOpModules {
         final BlockingResourceProvider<ReservedSignedStateResult> reservedSignedStateResultPromise =
                 new BlockingResourceProvider<>();
         final FallenBehindMonitor fallenBehindMonitor = new FallenBehindMonitor(roster, metrics, selfId, 0);
-        final GossipModule gossipModule = createModule(GossipModule.class, configuration);
+        final String gossipImplementation =
+                configuration.getConfigData(ModulesConfig.class).gossip();
+        final GossipModule gossipModule = createModule(GossipModule.class, gossipImplementation);
         gossipModule.initialize(
                 model,
                 configuration,

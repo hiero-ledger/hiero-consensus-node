@@ -45,7 +45,7 @@ public class SnapshotPlatformStateAccessor implements PlatformStateAccessor {
     public long getRound() {
         final var consensusSnapshot = stateOrThrow().consensusSnapshot();
         if (consensusSnapshot == null) {
-            return GENESIS_ROUND;
+            return ConsensusLayerConstants.GENESIS_ROUND;
         } else {
             return consensusSnapshot.round();
         }
@@ -83,7 +83,7 @@ public class SnapshotPlatformStateAccessor implements PlatformStateAccessor {
         requireNonNull(consensusSnapshot, "No minimum judge info found in state for round, snapshot is null");
         final var minimumJudgeInfos = consensusSnapshot.minimumJudgeInfoList();
         if (minimumJudgeInfos.isEmpty()) {
-            if (consensusSnapshot.round() == GENESIS_ROUND) {
+            if (consensusSnapshot.round() == ConsensusLayerConstants.GENESIS_ROUND) {
                 return ConsensusLayerConstants.ROUND_FIRST;
             }
             throw new IllegalStateException(
