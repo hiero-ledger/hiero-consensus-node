@@ -11,7 +11,6 @@ import static com.hedera.services.bdd.junit.hedera.utils.NetworkUtils.CLASSIC_NO
 import static com.hedera.services.bdd.junit.hedera.utils.NetworkUtils.classicFeeCollectorIdFor;
 import static com.hedera.services.bdd.junit.hedera.utils.NetworkUtils.entryById;
 import static com.hedera.services.bdd.junit.hedera.utils.NetworkUtils.nodeIdsFrom;
-import static com.hedera.services.bdd.junit.hedera.utils.WorkingDirUtils.VALID_CERT;
 import static com.hedera.services.bdd.junit.hedera.utils.WorkingDirUtils.workingDirFor;
 import static com.hedera.services.bdd.spec.HapiPropertySource.asAccountString;
 import static com.hedera.services.bdd.spec.HapiPropertySource.asServiceEndpoint;
@@ -45,6 +44,7 @@ import static com.hedera.services.bdd.suites.HapiSuite.FUNDING;
 import static com.hedera.services.bdd.suites.HapiSuite.NODE_DETAILS;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_BILLION_HBARS;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_MILLION_HBARS;
+import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.uniqueGossipCertificate;
 import static com.hedera.services.bdd.suites.regression.system.LifecycleTest.configVersionOf;
 import static com.hedera.services.bdd.suites.regression.system.MixedOperations.burstOfTps;
 import static com.hedera.services.bdd.suites.utils.sysfiles.AddressBookPojo.nodeDetailsFrom;
@@ -80,6 +80,7 @@ import com.hederahashgraph.api.proto.java.NodeAddressBook;
 import com.hederahashgraph.api.proto.java.SemanticVersion;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.nio.file.Path;
+import java.security.cert.CertificateEncodingException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -257,11 +258,12 @@ public class DabEnabledUpgradeTest implements LifecycleTest {
                         .adminKey(DEFAULT_PAYER)
                         .description(CLASSIC_NODE_NAMES[4])
                         .withAvailableSubProcessPorts()
-                        .gossipCaCertificate(VALID_CERT),
+                        .gossipCaCertificate(uniqueGossipCaCertificate()),
                 prepareFakeUpgrade(),
                 // node4 was not active before this upgrade, so it could not have exported a candidate roster
-                validateCandidateRoster(exceptNodeIds(4L), addressBook -> assertThat(nodeIdsFrom(addressBook))
-                        .contains(4L)),
+                validateCandidateRoster(
+                        exceptNodeIds(4L),
+                        addressBook -> assertThat(nodeIdsFrom(addressBook)).contains(4L)),
                 upgradeToNextConfigVersion(ENV_OVERRIDES, FakeNmt.addNode(4L)));
     }
 
@@ -285,17 +287,17 @@ public class DabEnabledUpgradeTest implements LifecycleTest {
                             .adminKey(DEFAULT_PAYER)
                             .description(CLASSIC_NODE_NAMES[5])
                             .withAvailableSubProcessPorts()
-                            .gossipCaCertificate(VALID_CERT),
+                            .gossipCaCertificate(uniqueGossipCaCertificate()),
                     nodeCreate("toBeDeletedNode6", classicFeeCollectorIdFor(6))
                             .adminKey(DEFAULT_PAYER)
                             .description(CLASSIC_NODE_NAMES[6])
                             .withAvailableSubProcessPorts()
-                            .gossipCaCertificate(VALID_CERT),
+                            .gossipCaCertificate(uniqueGossipCaCertificate()),
                     nodeCreate("disallowedNode7", classicFeeCollectorIdFor(7))
                             .adminKey(DEFAULT_PAYER)
                             .description(CLASSIC_NODE_NAMES[7])
                             .withAvailableSubProcessPorts()
-                            .gossipCaCertificate(VALID_CERT)
+                            .gossipCaCertificate(uniqueGossipCaCertificate())
                             .hasKnownStatus(MAX_NODES_CREATED),
                     // Delete a pending node
                     nodeDelete("6"),
@@ -372,7 +374,7 @@ public class DabEnabledUpgradeTest implements LifecycleTest {
                             .adminKey(DEFAULT_PAYER)
                             .description(CLASSIC_NODE_NAMES[4])
                             .withAvailableSubProcessPorts()
-                            .gossipCaCertificate(VALID_CERT)
+                            .gossipCaCertificate(uniqueGossipCaCertificate())
                             .exposingCreatedIdTo(nodeId::set),
                     doingContextual(spec -> {
                         allRunFor(
@@ -515,5 +517,16 @@ public class DabEnabledUpgradeTest implements LifecycleTest {
                 assertThat(blockPath.toFile().exists()).isTrue();
             }
         });
+    }
+
+    /**
+     * Returns a gossip CA certificate whose subject no other node uses.
+     */
+    private static byte[] uniqueGossipCaCertificate() {
+        try {
+            return uniqueGossipCertificate();
+        } catch (CertificateEncodingException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

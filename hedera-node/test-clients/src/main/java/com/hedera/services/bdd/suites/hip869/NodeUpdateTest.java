@@ -26,7 +26,7 @@ import static com.hedera.services.bdd.suites.HapiSuite.NONSENSE_KEY;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HBAR;
 import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.GRPC_PROXY_ENDPOINT_FQDN;
 import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.GRPC_PROXY_ENDPOINT_IP;
-import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.generateX509Certificates;
+import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.uniqueGossipCertificate;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.GOSSIP_ENDPOINTS_EXCEEDED_LIMIT;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.GOSSIP_ENDPOINT_CANNOT_HAVE_FQDN;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.GRPC_WEB_PROXY_NOT_SUPPORTED;
@@ -54,23 +54,15 @@ import com.hedera.services.bdd.junit.HapiTestLifecycle;
 import com.hedera.services.bdd.junit.LeakyEmbeddedHapiTest;
 import com.hederahashgraph.api.proto.java.AccountID;
 import java.security.cert.CertificateEncodingException;
-import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.DynamicTest;
 
 @DisplayName("updateNode")
 @HapiTestLifecycle
 public class NodeUpdateTest {
-    private static List<X509Certificate> gossipCertificates;
-
-    @BeforeAll
-    static void beforeAll() {
-        gossipCertificates = generateX509Certificates(2);
-    }
 
     @LeakyEmbeddedHapiTest(
             reason = NEEDS_STATE_ACCESS,
@@ -84,7 +76,7 @@ public class NodeUpdateTest {
                 cryptoCreate("attacker").balance(100 * ONE_HBAR),
                 nodeCreate("testNode", "oldAccount")
                         .adminKey("nodeAdmin")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                        .gossipCaCertificate(uniqueGossipCertificate()),
                 nodeUpdate("testNode")
                         .accountId("newAccount")
                         .payingWith("attacker")
@@ -119,9 +111,7 @@ public class NodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeDelete("testNode"),
                 nodeUpdate("testNode").hasKnownStatus(INVALID_NODE_ID));
     }
@@ -132,9 +122,7 @@ public class NodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeUpdate("testNode").adminKey(NONSENSE_KEY).hasPrecheck(KEY_REQUIRED),
                 nodeUpdate("testNode")
                         .adminKey(WRONG_LENGTH_EDDSA_KEY)
@@ -148,9 +136,7 @@ public class NodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeUpdate("testNode").gossipCaCertificate(new byte[0]).hasPrecheck(INVALID_GOSSIP_CA_CERTIFICATE));
     }
 
@@ -163,9 +149,7 @@ public class NodeUpdateTest {
                 overriding("nodes.updateAccountIdAllowed", "false"),
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeUpdate("testNode").accountId("0.0.100").hasKnownStatus(UPDATE_NODE_ACCOUNT_NOT_ALLOWED));
     }
 
@@ -175,9 +159,7 @@ public class NodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeUpdate("testNode")
                         .adminKey("adminKey")
                         .gossipEndpoint(List.of(asServiceEndpoint("127.0.0.2:60"), invalidServiceEndpoint()))
@@ -194,9 +176,7 @@ public class NodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeUpdate("testNode")
                         .adminKey("adminKey")
                         .serviceEndpoint(List.of(asServiceEndpoint("127.0.0.2:60"), invalidServiceEndpoint()))
@@ -209,9 +189,7 @@ public class NodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeUpdate("testNode")
                         .adminKey("adminKey")
                         .grpcProxyEndpoint(invalidServiceEndpoint())
@@ -229,7 +207,7 @@ public class NodeUpdateTest {
                 cryptoCreate(nodeAccount),
                 nodeCreate("testNode", nodeAccount)
                         .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .withNoWebProxyEndpoint()
                         .description("newNode"),
                 viewNode("testNode", node -> assertNull(node.grpcProxyEndpoint())),
@@ -242,6 +220,7 @@ public class NodeUpdateTest {
 
     @EmbeddedHapiTest(NEEDS_STATE_ACCESS)
     final Stream<DynamicTest> updateMultipleFieldsWork() throws CertificateEncodingException {
+        final var updatedCertificate = uniqueGossipCertificate();
         final var proxyWebEndpoint = toPbj(endpointFor("grpc.web.proxy.com", 123));
         final var updateOp = nodeUpdate("testNode")
                 .adminKey("adminKey2")
@@ -253,7 +232,7 @@ public class NodeUpdateTest {
                         asServiceEndpoint("127.0.0.3:60")))
                 .grpcProxyEndpoint(proxyWebEndpoint)
                 .serviceEndpoint(List.of(asServiceEndpoint("127.0.1.1:60"), asServiceEndpoint("127.0.1.2:60")))
-                .gossipCaCertificate(gossipCertificates.getLast().getEncoded())
+                .gossipCaCertificate(updatedCertificate)
                 .grpcCertificateHash("grpcCert".getBytes());
         final var nodeAccount = "nodeAccount";
         return hapiTest(
@@ -263,7 +242,7 @@ public class NodeUpdateTest {
                 nodeCreate("testNode", nodeAccount)
                         .description("description to be changed")
                         .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                        .gossipCaCertificate(uniqueGossipCertificate()),
                 updateOp,
                 viewNode("testNode", node -> {
                     assertEquals("updated description", node.description(), "Node description should be updated");
@@ -279,14 +258,10 @@ public class NodeUpdateTest {
                             node.serviceEndpoint(),
                             "Node serviceEndpoint should be updated");
                     assertEquals(proxyWebEndpoint, node.grpcProxyEndpoint());
-                    try {
-                        assertEquals(
-                                Bytes.wrap(gossipCertificates.getLast().getEncoded()),
-                                node.gossipCaCertificate(),
-                                "Node gossipCaCertificate should be updated");
-                    } catch (CertificateEncodingException e) {
-                        throw new RuntimeException(e);
-                    }
+                    assertEquals(
+                            Bytes.wrap(updatedCertificate),
+                            node.gossipCaCertificate(),
+                            "Node gossipCaCertificate should be updated");
                     assertEquals(
                             Bytes.wrap("grpcCert"),
                             node.grpcCertificateHash(),
@@ -299,6 +274,7 @@ public class NodeUpdateTest {
             reason = NEEDS_STATE_ACCESS,
             overrides = {"nodes.updateAccountIdAllowed"})
     final Stream<DynamicTest> updateAccountIdWork() throws CertificateEncodingException {
+        final var updatedCertificate = uniqueGossipCertificate();
         final var newAccount = "newAccount";
         AtomicReference<AccountID> newAccountId = new AtomicReference<>();
         final var updateOp = nodeUpdate("testNode")
@@ -311,7 +287,7 @@ public class NodeUpdateTest {
                         asServiceEndpoint("127.0.0.2:60"),
                         asServiceEndpoint("127.0.0.3:60")))
                 .serviceEndpoint(List.of(asServiceEndpoint("127.0.1.1:60"), asServiceEndpoint("127.0.1.2:60")))
-                .gossipCaCertificate(gossipCertificates.getLast().getEncoded())
+                .gossipCaCertificate(updatedCertificate)
                 .grpcCertificateHash("grpcCert".getBytes())
                 .signedByPayerAnd("adminKey", "adminKey2", newAccount);
         final var nodeAccount = "nodeAccount";
@@ -324,7 +300,7 @@ public class NodeUpdateTest {
                 nodeCreate("testNode", nodeAccount)
                         .description("description to be changed")
                         .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                        .gossipCaCertificate(uniqueGossipCertificate()),
                 updateOp,
                 withOpContext((spec, log) -> allRunFor(spec, viewNode("testNode", node -> {
                     assertEquals("updated description", node.description(), "Node description should be updated");
@@ -339,14 +315,10 @@ public class NodeUpdateTest {
                             List.of(asServiceEndpoint("127.0.1.1:60"), asServiceEndpoint("127.0.1.2:60")),
                             node.serviceEndpoint(),
                             "Node serviceEndpoint should be updated");
-                    try {
-                        assertEquals(
-                                Bytes.wrap(gossipCertificates.getLast().getEncoded()),
-                                node.gossipCaCertificate(),
-                                "Node gossipCaCertificate should be updated");
-                    } catch (CertificateEncodingException e) {
-                        throw new RuntimeException(e);
-                    }
+                    assertEquals(
+                            Bytes.wrap(updatedCertificate),
+                            node.gossipCaCertificate(),
+                            "Node gossipCaCertificate should be updated");
                     assertEquals(
                             Bytes.wrap("grpcCert"),
                             node.grpcCertificateHash(),
@@ -368,7 +340,7 @@ public class NodeUpdateTest {
                         .adminKey("adminKey")
                         .description(description)
                         .fee(ONE_HBAR)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .via("nodeCreation"),
                 nodeUpdate("ntb")
                         .payingWith("payer")
@@ -387,9 +359,7 @@ public class NodeUpdateTest {
                 overriding("nodes.maxServiceEndpoint", "2"),
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeUpdate("testNode")
                         .adminKey("adminKey")
                         .serviceEndpoint(List.of(
@@ -408,9 +378,7 @@ public class NodeUpdateTest {
                 overriding("nodes.maxGossipEndpoint", "2"),
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeUpdate("testNode")
                         .adminKey("adminKey")
                         .gossipEndpoint(List.of(
@@ -428,7 +396,7 @@ public class NodeUpdateTest {
                 cryptoCreate(nodeAccount),
                 nodeCreate("testNode", nodeAccount)
                         .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .grpcWebProxyEndpoint(GRPC_PROXY_ENDPOINT_FQDN)
                         .description("newNode"),
                 viewNode("testNode", node -> assertNotNull(node.grpcProxyEndpoint())),
@@ -447,7 +415,7 @@ public class NodeUpdateTest {
                 cryptoCreate(nodeAccount),
                 nodeCreate("testNode", nodeAccount)
                         .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .grpcWebProxyEndpoint(GRPC_PROXY_ENDPOINT_FQDN)
                         .description("newNode"),
                 viewNode("testNode", node -> assertNotNull(node.grpcProxyEndpoint())),
@@ -466,9 +434,7 @@ public class NodeUpdateTest {
                 overriding("nodes.nodeMaxDescriptionUtf8Bytes", "3"),
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeUpdate("testNode")
                         .adminKey("adminKey")
                         .description("toolarge")
@@ -484,9 +450,7 @@ public class NodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 overriding("nodes.enableDAB", "false"),
                 nodeUpdate("testNode")
                         .adminKey("adminKey")
@@ -500,9 +464,7 @@ public class NodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeUpdate("testNode").signedBy(ADDRESS_BOOK_CONTROL).hasKnownStatus(INVALID_SIGNATURE));
     }
 
@@ -513,9 +475,7 @@ public class NodeUpdateTest {
                 newKeyNamed("adminKey"),
                 cryptoCreate("payer").balance(10_000_000_000L),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeUpdate("testNode")
                         .payingWith("payer")
                         .signedBy("payer", "adminKey")
@@ -530,9 +490,7 @@ public class NodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeUpdate("testNode")
                         .signedByPayerAnd("adminKey")
                         .grpcProxyEndpoint(toPbj(GRPC_PROXY_ENDPOINT_IP))
