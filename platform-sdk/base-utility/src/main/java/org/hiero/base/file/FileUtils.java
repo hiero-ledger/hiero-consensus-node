@@ -14,8 +14,10 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystems;
+import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,9 +25,11 @@ import java.nio.file.Paths;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Stream;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -135,6 +139,86 @@ public final class FileUtils {
             Files.delete(directoryToBeDeleted);
         } else {
             Files.deleteIfExists(directoryToBeDeleted);
+        }
+    }
+
+    /**
+     * Deletes all contents of a directory, but not the directory itself.
+     *
+     * <p>If {@code directory} is a symbolic link to a directory, the contents of the link's target are deleted and
+     * the link itself is kept. Symbolic links found inside {@code directory} are deleted themselves and never
+     * followed, so nothing outside {@code directory} is touched. Every entry is attempted even if deleting another
+     * entry fails; all failures are reported together once every entry has been attempted.
+     *
+     * @param directory the directory to clean
+     * @throws IOException if {@code directory} is not a directory, or if any entry in it cannot be deleted, in which
+     *     case each individual failure is attached as a suppressed exception
+     */
+    public static void cleanDirectory(@NonNull final Path directory) throws IOException {
+        requireNonNull(directory);
+        if (!Files.isDirectory(directory)) {
+            throw new IOException(directory + " is not a directory");
+        }
+        final List<IOException> failures = new ArrayList<>();
+        // newDirectoryStream follows a symlinked root, so the link's target is cleaned and the link kept
+        try (final DirectoryStream<Path> children = Files.newDirectoryStream(directory)) {
+            for (final Path child : children) {
+                deleteTreeWithoutFollowingLinks(child, failures);
+            }
+        }
+        if (!failures.isEmpty()) {
+            final IOException exception =
+                    new IOException("Unable to delete " + failures.size() + " entries in " + directory);
+            failures.forEach(exception::addSuppressed);
+            throw exception;
+        }
+    }
+
+    /**
+     * Deletes a file, a symbolic link, or a directory tree without following symbolic links. Failures are collected
+     * instead of thrown, and deletion continues with the remaining entries.
+     *
+     * @param path the path to delete
+     * @param failures the list collecting every failure
+     */
+    private static void deleteTreeWithoutFollowingLinks(
+            @NonNull final Path path, @NonNull final List<IOException> failures) {
+        try {
+            Files.walkFileTree(path, new SimpleFileVisitor<>() {
+                @NonNull
+                @Override
+                public FileVisitResult visitFile(@NonNull final Path file, @NonNull final BasicFileAttributes attrs) {
+                    deleteAndCollect(file, failures);
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @NonNull
+                @Override
+                public FileVisitResult visitFileFailed(@NonNull final Path file, @NonNull final IOException e) {
+                    failures.add(e);
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @NonNull
+                @Override
+                public FileVisitResult postVisitDirectory(@NonNull final Path dir, @Nullable final IOException e) {
+                    if (e != null) {
+                        failures.add(e);
+                    }
+                    deleteAndCollect(dir, failures);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (final IOException e) {
+            failures.add(e);
+        }
+    }
+
+    private static void deleteAndCollect(@NonNull final Path path, @NonNull final List<IOException> failures) {
+        try {
+            Files.delete(path);
+        } catch (final IOException e) {
+            failures.add(e);
         }
     }
 
@@ -383,6 +467,22 @@ public final class FileUtils {
      * @throws IOException if the source does not exist or an I/O error occurs during the operation
      */
     public static void copyDirectory(@NonNull final Path source, @NonNull final Path target) throws IOException {
+        copyDirectory(source, target, new FileVisitOption[0]);
+    }
+
+    /**
+     * Same as {@link #copyDirectory(Path, Path)}, but walks {@code source} with the given options. Pass
+     * {@link FileVisitOption#FOLLOW_LINKS} to copy the contents of symbolic links to directories; without it, such a
+     * link is copied as an empty directory.
+     *
+     * @param source the path of the directory to be copied, must not be null
+     * @param target the path where the directory should be copied, must not be null
+     * @param options the options used to walk {@code source}
+     * @throws IOException if the source does not exist or an I/O error occurs during the operation
+     */
+    public static void copyDirectory(
+            @NonNull final Path source, @NonNull final Path target, @NonNull final FileVisitOption... options)
+            throws IOException {
         Objects.requireNonNull(source, "Source path cannot be null");
         Objects.requireNonNull(target, "Target path cannot be null");
 
@@ -393,7 +493,7 @@ public final class FileUtils {
             Files.createDirectories(target);
         }
 
-        Files.walkFileTree(source, new SimpleFileVisitor<>() {
+        Files.walkFileTree(source, Set.copyOf(List.of(options)), Integer.MAX_VALUE, new SimpleFileVisitor<>() {
             @NonNull
             @Override
             public FileVisitResult preVisitDirectory(@NonNull final Path dir, @NonNull final BasicFileAttributes attrs)

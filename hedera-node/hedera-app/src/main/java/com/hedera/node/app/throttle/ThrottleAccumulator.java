@@ -76,6 +76,7 @@ import com.hedera.node.config.data.NetworkAdminConfig;
 import com.hedera.node.config.data.SchedulingConfig;
 import com.hedera.node.config.data.TokensConfig;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
+import com.swirlds.base.utility.Pair;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.state.State;
 import edu.umd.cs.findbugs.annotations.NonNull;
@@ -92,7 +93,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -1274,8 +1274,8 @@ public class ThrottleAccumulator {
                                 .toList(),
                         isHighVolume);
                 var mapping = utilThrottleBucket.asThrottleMapping(capacitySplitSource.getAsInt());
-                var throttle = mapping.getLeft();
-                var reqs = mapping.getRight();
+                var throttle = mapping.left();
+                var reqs = mapping.right();
 
                 // Route to appropriate req lists based on high-volume flag
                 final var targetReqLists = isHighVolume ? highVolumeReqLists : reqLists;
@@ -1283,8 +1283,8 @@ public class ThrottleAccumulator {
 
                 for (var req : reqs) {
                     targetReqLists
-                            .computeIfAbsent(req.getLeft(), ignore -> new ArrayList<>())
-                            .add(Pair.of(throttle, req.getRight()));
+                            .computeIfAbsent(req.left(), ignore -> new ArrayList<>())
+                            .add(Pair.of(throttle, req.right()));
                 }
                 targetThrottles.add(throttle);
             } catch (IllegalStateException badBucket) {

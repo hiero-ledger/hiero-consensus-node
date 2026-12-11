@@ -13,7 +13,6 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import org.apache.commons.lang3.exception.UncheckedInterruptedException;
 import org.hiero.consensus.PathsConfig;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.otter.fixtures.util.OtterSavedStateUtils;
@@ -64,7 +63,8 @@ public class ContainerUtils {
                     client.execStartCmd(exec.getId()).start()) {
                 stream.awaitCompletion();
             } catch (final InterruptedException e) {
-                throw new UncheckedInterruptedException(e);
+                Thread.currentThread().interrupt();
+                throw new AssertionError("Interrupted while changing ownership of the saved state directory", e);
             }
         } catch (final IOException exception) {
             throw new UncheckedIOException("Unable to copy saved state directory", exception);

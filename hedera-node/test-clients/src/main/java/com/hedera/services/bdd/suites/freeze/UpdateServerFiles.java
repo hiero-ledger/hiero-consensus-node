@@ -12,15 +12,17 @@ import com.hedera.services.bdd.spec.utilops.UtilVerbs;
 import com.hedera.services.bdd.suites.HapiSuite;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.FileVisitOption;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
-import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.hiero.base.file.FileUtils;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DynamicTest;
 
@@ -79,14 +81,14 @@ public class UpdateServerFiles extends HapiSuite {
             final File directory = new File(temp_dir);
             if (directory.exists()) {
                 // delete everything in it recursively
-                FileUtils.cleanDirectory(directory);
+                FileUtils.cleanDirectory(directory.toPath());
             } else {
                 directory.mkdir();
             }
 
             (new File(sdk_dir)).mkdir();
             // copy files to sdk directory
-            FileUtils.copyDirectory(new File(uploadPath), new File(sdk_dir));
+            FileUtils.copyDirectory(Path.of(uploadPath), Path.of(sdk_dir), FileVisitOption.FOLLOW_LINKS);
             createZip(temp_dir, zipFile, DEFAULT_SCRIPT);
             final String uploadFile = zipFile;
 

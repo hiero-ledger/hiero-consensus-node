@@ -39,9 +39,9 @@ import java.util.Map;
 import java.util.SplittableRandom;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.ArrayUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.hiero.base.utility.ArrayUtils;
 import org.hiero.base.utility.CommonUtils;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DynamicTest;
@@ -249,11 +249,12 @@ public class ProtectedFilesUpdateSuite {
         final String newFileName = "NEW_" + specialFile;
 
         return defaultHapiSpec(specialAccount + "CanUpdate" + specialFile)
-                .given(ArrayUtils.add(givenOps(specialAccount, specialFile), UtilVerbs.withOpContext((spec, ctxLog) -> {
-                    var origContents = spec.registry().getBytes(specialFile);
-                    var newContents = contentsTransformer.apply(origContents);
-                    spec.registry().saveBytes(newFileName, ByteString.copyFrom(newContents));
-                })))
+                .given(ArrayUtils.append(
+                        givenOps(specialAccount, specialFile), UtilVerbs.withOpContext((spec, ctxLog) -> {
+                            var origContents = spec.registry().getBytes(specialFile);
+                            var newContents = contentsTransformer.apply(origContents);
+                            spec.registry().saveBytes(newFileName, ByteString.copyFrom(newContents));
+                        })))
                 .when(UtilVerbs.updateLargeFile(specialAccount, specialFile, newFileName))
                 .then(validateAndCleanUpOps(
                         getFileContents(specialFile).hasContents(newFileName), specialAccount, specialFile, isFree));
@@ -279,7 +280,7 @@ public class ProtectedFilesUpdateSuite {
         if (account.equals(GENESIS) || !isFree) {
             return opsArray;
         }
-        return ArrayUtils.addAll(accountBalanceUnchanged, opsArray);
+        return ArrayUtils.concat(accountBalanceUnchanged, opsArray);
     }
 
     final Stream<DynamicTest> unauthorizedAccountCannotUpdateSpecialFile(

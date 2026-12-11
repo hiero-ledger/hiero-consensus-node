@@ -26,6 +26,7 @@ import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.T
 import static java.util.Objects.requireNonNull;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hiero.base.utility.test.fixtures.RandomUtils.randomByteArray;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -110,7 +111,7 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
-import org.apache.commons.lang3.RandomUtils;
+import java.util.concurrent.ThreadLocalRandom;
 import org.apache.logging.log4j.LogManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -130,8 +131,7 @@ class ClprSubmitBundleHandlerTest {
     private static final Bytes CHANNEL_ID = Bytes.wrap(new byte[32]);
     private static final long ENDPOINT_NODE_ID = 12345L;
     private static final Bytes ZERO_HASH = Bytes.wrap(new byte[32]);
-    private static final Bytes INTERMEDIATE_HASH =
-            Bytes.wrap(RandomUtils.insecure().randomBytes(32));
+    private static final Bytes INTERMEDIATE_HASH = Bytes.wrap(randomByteArray(ThreadLocalRandom.current(), 32));
     private static final Bytes CONNECTOR_ADDRESS = Bytes.wrap(new byte[] {10, 20, 30});
     private static final Bytes TARGET_APP = Bytes.wrap(new byte[] {40, 50});
     private static final Bytes SENDER = Bytes.wrap(new byte[] {60, 70});

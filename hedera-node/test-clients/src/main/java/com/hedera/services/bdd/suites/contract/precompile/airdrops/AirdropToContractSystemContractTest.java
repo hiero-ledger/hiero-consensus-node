@@ -80,6 +80,7 @@ import com.hedera.services.bdd.spec.dsl.operations.queries.GetBalanceOperation;
 import com.hedera.services.bdd.spec.transactions.token.TokenMovement;
 import com.hedera.services.bdd.suites.contract.precompile.token.TransferTokenTest;
 import com.hederahashgraph.api.proto.java.AccountID;
+import com.swirlds.base.function.TriFunction;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.math.BigInteger;
 import java.util.List;
@@ -88,7 +89,6 @@ import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.function.TriFunction;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.DynamicTest;
@@ -673,8 +673,8 @@ public class AirdropToContractSystemContractTest {
                     sourcing(() -> getTxnRecord("pendingNFTAirdrop")
                             .logged()
                             .hasChildRecords(recordWith()
-                                    .pendingAirdrops(includingNftPendingAirdrop(
-                                            TokenMovement.movingUnique(nft.name(), 1L)
+                                    .pendingAirdrops(
+                                            includingNftPendingAirdrop(TokenMovement.movingUnique(nft.name(), 1L)
                                                     .between(sender.name(), hollowCreationAddress.get()))))),
                     // check there is no ERC20 event for pendingFTAirdrop
                     TransferTokenTest.validateErcEvent(getTxnRecord("pendingFTAirdrop")),

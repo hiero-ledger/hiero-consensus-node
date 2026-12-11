@@ -5,6 +5,7 @@ import static java.nio.file.Files.delete;
 import static java.nio.file.Files.exists;
 import static java.nio.file.Files.isDirectory;
 import static org.hiero.base.concurrent.interrupt.Uninterruptable.abortAndThrowIfInterrupted;
+import static org.hiero.base.file.FileUtils.cleanDirectory;
 import static org.hiero.base.file.FileUtils.deleteDirectoryAndLog;
 import static org.hiero.base.file.FileUtils.executeAndRename;
 import static org.hiero.base.file.FileUtils.getAbsolutePath;
@@ -24,8 +25,10 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.FileVisitOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -612,5 +615,127 @@ class FileUtilsTests {
 
         assertThrows(IOException.class, () -> FileUtils.moveDirectory(source, target));
         assertFalse(Files.exists(target), "target directory should not be created on failure");
+    }
+
+    @Test
+    @DisplayName("cleanDirectory() deletes contents but keeps the directory")
+    void cleanDirectoryDeletesContentsTest() throws IOException {
+        final Path dir = testDirectory.resolve("clean");
+        Files.createDirectories(dir.resolve("a/b"));
+        Files.writeString(dir.resolve("top.txt"), "top");
+        Files.writeString(dir.resolve("a/b/nested.txt"), "nested");
+
+        cleanDirectory(dir);
+
+        assertTrue(isDirectory(dir));
+        try (final Stream<Path> children = Files.list(dir)) {
+            assertEquals(0, children.count());
+        }
+    }
+
+    @Test
+    @DisplayName("cleanDirectory() does not follow symbolic links")
+    void cleanDirectoryDoesNotFollowLinksTest() throws IOException {
+        final Path outside = testDirectory.resolve("outside");
+        Files.createDirectories(outside);
+        final Path keep = Files.writeString(outside.resolve("keep.txt"), "keep");
+        final Path dir = testDirectory.resolve("cleanWithLink");
+        Files.createDirectories(dir);
+        try {
+            Files.createSymbolicLink(dir.resolve("link"), outside);
+        } catch (final UnsupportedOperationException | IOException e) {
+            return; // symbolic links not supported on this file system
+        }
+
+        cleanDirectory(dir);
+
+        assertFalse(exists(dir.resolve("link"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertTrue(exists(keep));
+    }
+
+    @Test
+    @DisplayName("cleanDirectory() rejects a regular file")
+    void cleanDirectoryRejectsFileTest() throws IOException {
+        final Path file = Files.writeString(testDirectory.resolve("notADir.txt"), "x");
+        assertThrows(IOException.class, () -> cleanDirectory(file));
+    }
+
+    @Test
+    @DisplayName("cleanDirectory() cleans the target of a symlinked root and keeps the link")
+    void cleanDirectoryWithSymlinkedRootTest() throws IOException {
+        final Path target = testDirectory.resolve("realDir");
+        Files.createDirectories(target.resolve("sub"));
+        Files.writeString(target.resolve("file.txt"), "x");
+        Files.writeString(target.resolve("sub/nested.txt"), "y");
+        final Path link = testDirectory.resolve("linkToRealDir");
+        try {
+            Files.createSymbolicLink(link, target);
+        } catch (final UnsupportedOperationException | IOException e) {
+            return; // symbolic links not supported on this file system
+        }
+
+        cleanDirectory(link);
+
+        assertTrue(Files.isSymbolicLink(link));
+        assertTrue(isDirectory(target));
+        try (final Stream<Path> children = Files.list(target)) {
+            assertEquals(0, children.count());
+        }
+    }
+
+    @Test
+    @DisplayName("cleanDirectory() attempts every entry and reports all failures at the end")
+    void cleanDirectoryContinuesAfterFailureTest() throws IOException {
+        final Path dir = testDirectory.resolve("cleanWithFailure");
+        final Path locked = dir.resolve("locked");
+        Files.createDirectories(locked);
+        Files.writeString(locked.resolve("stuck.txt"), "stuck");
+        Files.writeString(dir.resolve("a.txt"), "a");
+        Files.writeString(dir.resolve("z.txt"), "z");
+        // Without write permission on "locked", its contents cannot be deleted
+        try {
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("r-x------"));
+        } catch (final UnsupportedOperationException e) {
+            return; // POSIX permissions not supported on this file system
+        }
+        try {
+            if (Files.isWritable(locked)) {
+                return; // running with privileges that ignore permissions, e.g. as root
+            }
+            final IOException e = assertThrows(IOException.class, () -> cleanDirectory(dir));
+            assertTrue(e.getSuppressed().length > 0);
+            assertFalse(exists(dir.resolve("a.txt")));
+            assertFalse(exists(dir.resolve("z.txt")));
+            assertTrue(exists(locked.resolve("stuck.txt")));
+        } finally {
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    @Test
+    @DisplayName("copyDirectory() follows directory links only when asked to")
+    void copyDirectoryFollowLinksTest() throws IOException {
+        final Path real = testDirectory.resolve("realContents");
+        Files.createDirectories(real);
+        Files.writeString(real.resolve("inner.txt"), "inner");
+        final Path source = testDirectory.resolve("copySource");
+        Files.createDirectories(source);
+        Files.writeString(source.resolve("top.txt"), "top");
+        try {
+            Files.createSymbolicLink(source.resolve("linked"), real);
+        } catch (final UnsupportedOperationException | IOException e) {
+            return; // symbolic links not supported on this file system
+        }
+
+        final Path plainCopy = testDirectory.resolve("plainCopy");
+        FileUtils.copyDirectory(source, plainCopy);
+        assertEquals("top", Files.readString(plainCopy.resolve("top.txt")));
+        assertFalse(exists(plainCopy.resolve("linked/inner.txt")));
+
+        final Path followedCopy = testDirectory.resolve("followedCopy");
+        FileUtils.copyDirectory(source, followedCopy, FileVisitOption.FOLLOW_LINKS);
+        assertEquals("top", Files.readString(followedCopy.resolve("top.txt")));
+        assertEquals("inner", Files.readString(followedCopy.resolve("linked/inner.txt")));
+        assertFalse(Files.isSymbolicLink(followedCopy.resolve("linked")));
     }
 }

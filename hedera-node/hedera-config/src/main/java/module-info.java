@@ -14,7 +14,6 @@ module com.hedera.node.config {
     requires transitive com.swirlds.config.extensions;
     requires transitive org.hiero.base.crypto;
     requires org.hiero.base.utility;
-    requires org.apache.commons.lang3;
     requires org.apache.logging.log4j;
     requires static transitive com.github.spotbugs.annotations;
 }

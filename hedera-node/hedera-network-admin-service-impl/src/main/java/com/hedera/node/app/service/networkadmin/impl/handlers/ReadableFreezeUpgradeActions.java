@@ -4,6 +4,7 @@ package com.hedera.node.app.service.networkadmin.impl.handlers;
 import static com.hedera.node.app.hapi.utils.CommonUtils.noThrowSha384HashOf;
 import static java.util.Objects.requireNonNull;
 import static java.util.concurrent.CompletableFuture.runAsync;
+import static org.hiero.base.file.FileUtils.cleanDirectory;
 import static org.hiero.base.file.FileUtils.getAbsolutePath;
 
 import com.hedera.hapi.node.base.FileID;
@@ -22,7 +23,6 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
-import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.consensus.platformstate.ReadablePlatformStateStore;
@@ -207,11 +207,8 @@ public class ReadableFreezeUpgradeActions {
             @NonNull final String marker,
             @Nullable final Timestamp now) {
         try {
-            final var artifactsDir = artifactsLoc.toFile();
-            if (!FileUtils.isDirectory(artifactsDir)) {
-                FileUtils.forceMkdir(artifactsDir);
-            }
-            FileUtils.cleanDirectory(artifactsDir);
+            Files.createDirectories(artifactsLoc);
+            cleanDirectory(artifactsLoc);
             UnzipUtility.unzip(archiveData.toByteArray(), artifactsLoc);
             log.info("Finished unzipping {} bytes for {} update into {}", size, desc, artifactsLoc);
             writeSecondMarker(marker, now);

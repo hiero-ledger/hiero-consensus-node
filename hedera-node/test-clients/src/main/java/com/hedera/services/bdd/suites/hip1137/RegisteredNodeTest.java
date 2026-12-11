@@ -47,7 +47,6 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.DynamicTest;
@@ -849,7 +848,7 @@ public class RegisteredNodeTest {
     final Stream<DynamicTest> registeredNodeViaGovernanceAccount() {
         final int OVERSIZED_TXN_SIZE = 130 * 1024; // ~130KB
         final int LARGE_TXN_SIZE = 90 * 1024; // ~90KB
-        final String LARGE_SIZE_MEMO = StringUtils.repeat("a", LARGE_TXN_SIZE);
+        final String LARGE_SIZE_MEMO = "a".repeat(LARGE_TXN_SIZE);
         return hapiTest(
                 overriding("hedera.transaction.maxMemoUtf8Bytes", OVERSIZED_TXN_SIZE + ""),
                 newKeyNamed(ADMIN_KEY),
