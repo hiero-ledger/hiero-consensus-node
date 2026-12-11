@@ -984,14 +984,20 @@ public class ThrottleAccumulator {
             return 0;
         }
         for (var transfer : cryptoTransferBody.tokenTransfers()) {
+            // Unset ids are skipped; such a body is rejected by pureChecks, but it can be throttled before that
             final var tokenID = transfer.token();
+            if (tokenID == null) {
+                continue;
+            }
             autoAssociationsCount += (int) transfer.transfers().stream()
                     .filter(accountAmount -> accountAmount.amount() > 0)
                     .map(AccountAmount::accountID)
+                    .filter(Objects::nonNull)
                     .filter(accountID -> hasNoRelation(relationStore, accountID, tokenID))
                     .count();
             autoAssociationsCount += (int) transfer.nftTransfers().stream()
                     .map(NftTransfer::receiverAccountID)
+                    .filter(Objects::nonNull)
                     .filter(receiverID -> hasNoRelation(relationStore, receiverID, tokenID))
                     .count();
         }
