@@ -393,10 +393,6 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
      */
     private final NodeId selfId;
     /**
-     * The current status of the platform.
-     */
-    private PlatformStatus platformStatus = STARTING_UP;
-    /**
      * The configuration for this node; non-final because its sources depend on whether
      * we are initializing the first consensus state from genesis or a saved state.
      */
@@ -407,6 +403,12 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
      * basis for applying consensus transactions.
      */
     private HederaInjectionComponent daggerApp;
+    /**
+     * The accessor of block-proven states, if CLPR is enabled; non-final because it is recreated
+     * together with {@link #daggerApp}, and the previous one must be closed to release its states.
+     */
+    @Nullable
+    private BlockProvenStateAccessor blockProvenStateAccessor;
 
     /**
      * When initializing the State API, the state being initialized.
@@ -740,7 +742,6 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
     @Override
     public void newPlatformStatus(@NonNull final PlatformStatus platformStatus) {
         final var app = requireNonNull(daggerApp);
-        this.platformStatus = platformStatus;
         transactionPool.updatePlatformStatus(platformStatus);
         // No-op if quiescence is disabled
         app.quiescenceController().platformStatusUpdate(platformStatus);
@@ -1575,6 +1576,12 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
                 app.blockNodeConnectionManager().shutdown();
             }
         }
+        if (blockProvenStateAccessor != null) {
+            // The node stopped handling rounds before this re-initialization, so the old accessor won't
+            // evict its cached states anymore. Release them, or they keep the old state's data source open
+            notifications.unregister(StateHashedListener.class, blockProvenStateAccessor);
+            blockProvenStateAccessor.close();
+        }
         if (trigger == RECONNECT) {
             // During a reconnect, we wait for reconnect to complete successfully and then set the initial hash
             // from the immutable state in the ReconnectCompleteNotification
@@ -1613,7 +1620,7 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
                 .getConfiguration()
                 .getConfigData(ClprConfig.class)
                 .enabled();
-        final var blockProvenStateAccessor = clprEnabled ? new BlockProvenStateAccessor(stateLifecycleManager) : null;
+        blockProvenStateAccessor = clprEnabled ? new BlockProvenStateAccessor(stateLifecycleManager) : null;
         // Fully qualified so as to not confuse javadoc
         daggerApp = DaggerHederaInjectionComponent.builder()
                 .configProviderImpl(configProvider)

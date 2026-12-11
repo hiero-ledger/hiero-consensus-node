@@ -26,9 +26,7 @@ import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.swirlds.virtualmap.sync.MerkleSynchronizationException;
 import com.swirlds.virtualmap.test.fixtures.sync.BlockingOutputStream;
 import java.io.BufferedOutputStream;
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -61,6 +59,8 @@ class AsyncOutputStreamTest {
     private static final int DEFAULT_QUEUE_SIZE = 100;
     private static final Duration DEFAULT_FLUSH_INTERVAL = Duration.ofMillis(50);
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(5);
+    /// A frame with a long: a one-byte length and the long.
+    private static final int LONG_FRAME_SIZE = 1 + Long.BYTES;
 
     /**
      * Tests to validate constructor, basic properties and methods without starting background thread.
@@ -173,7 +173,7 @@ class AsyncOutputStreamTest {
     class SingleThreadBasics {
 
         @Test
-        @DisplayName("done() with no messages writes only the termination marker")
+        @DisplayName("done() with no messages writes only the end of stream marker")
         void doneWithNoMessagesWritesOnlyMarker() throws IOException, ParallelExecutionException, InterruptedException {
             final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
@@ -191,7 +191,7 @@ class AsyncOutputStreamTest {
         }
 
         @Test
-        @DisplayName("Less than queue size messages drain in order followed by -1")
+        @DisplayName("Less than queue size messages drain in order followed by the end of stream marker")
         void lessMessagesThanQueueSize() throws IOException, InterruptedException, ParallelExecutionException {
             final int count = DEFAULT_QUEUE_SIZE - 1;
             final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
@@ -314,9 +314,9 @@ class AsyncOutputStreamTest {
                 out.done();
                 workGroup.join();
 
-                final DataInputStream dataIn = new DataInputStream(new ByteArrayInputStream(byteOut.toByteArray()));
-                assertEquals(0, dataIn.readInt(), "zero-length frame header should be present");
-                assertEquals(-1, dataIn.readInt(), "termination marker should follow");
+                final BufferedData dataIn = BufferedData.wrap(byteOut.toByteArray());
+                assertEquals(0, dataIn.readVarInt(false), "zero length should be present");
+                assertEquals(AsyncOutputStream.END_OF_STREAM, dataIn.readVarInt(false), "end of stream should follow");
             }
         }
 
@@ -337,14 +337,14 @@ class AsyncOutputStreamTest {
                 out.done();
                 workGroup.join();
 
-                final DataInputStream dataIn = new DataInputStream(new ByteArrayInputStream(byteOut.toByteArray()));
-                assertEquals(payload.length, dataIn.readInt(), "length header should match");
+                final BufferedData dataIn = BufferedData.wrap(byteOut.toByteArray());
+                assertEquals(payload.length, dataIn.readVarInt(false), "length should match");
                 final byte[] received = new byte[payload.length];
-                dataIn.readFully(received);
+                assertEquals(payload.length, dataIn.readBytes(received), "the whole payload should follow the length");
                 for (int i = 0; i < payload.length; i++) {
                     assertEquals(payload[i], received[i], "byte " + i + " must round-trip exactly");
                 }
-                assertEquals(-1, dataIn.readInt(), "termination marker should follow");
+                assertEquals(AsyncOutputStream.END_OF_STREAM, dataIn.readVarInt(false), "end of stream should follow");
             }
         }
 
@@ -404,7 +404,7 @@ class AsyncOutputStreamTest {
 
                 out.sendAsync(serializeLong(42));
                 assertEventuallyEquals(
-                        Integer.BYTES + Long.BYTES,
+                        LONG_FRAME_SIZE,
                         sink::size,
                         Duration.ofSeconds(2),
                         "the frame should be flushed once the queue is empty");
@@ -611,7 +611,7 @@ class AsyncOutputStreamTest {
         }
 
         @Test
-        @DisplayName("Interrupted writer exits without draining or writing the termination marker")
+        @DisplayName("Interrupted writer exits without draining or writing the end of stream marker")
         void interruptedWriterWritesNoTerminator() throws InterruptedException, ParallelExecutionException {
             final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
             final AtomicReference<Thread> writerThread = new AtomicReference<>();
@@ -638,16 +638,16 @@ class AsyncOutputStreamTest {
                         () -> writerThread.get() != null, Duration.ofSeconds(5), "writer should write the frame");
                 // Wait until the frame is complete (length prefix + payload) before interrupting.
                 assertEventuallyEquals(
-                        Integer.BYTES + Long.BYTES, byteOut::size, Duration.ofSeconds(5), "frame should be written");
+                        LONG_FRAME_SIZE, byteOut::size, Duration.ofSeconds(5), "frame should be written");
 
                 writerThread.get().interrupt();
                 workGroup.join();
 
                 assertEquals(AsyncOutputStream.Status.DONE, out.getStatus(), "status must reach DONE");
                 assertEquals(
-                        Integer.BYTES + Long.BYTES,
+                        LONG_FRAME_SIZE,
                         byteOut.size(),
-                        "only the already-written frame, no -1 terminator, may be present");
+                        "only the already-written frame, no end of stream marker, may be present");
             }
         }
 
@@ -917,11 +917,11 @@ class AsyncOutputStreamTest {
                 workGroup.join();
 
                 final Map<Integer, List<Integer>> perProducerSeqs = new HashMap<>();
-                final DataInputStream dataIn = new DataInputStream(new ByteArrayInputStream(byteOut.toByteArray()));
+                final BufferedData dataIn = BufferedData.wrap(byteOut.toByteArray());
                 int total = 0;
                 while (true) {
-                    final int len = dataIn.readInt();
-                    if (len < 0) {
+                    final int len = dataIn.readVarInt(false);
+                    if (len == AsyncOutputStream.END_OF_STREAM) {
                         break;
                     }
                     assertEquals(Long.BYTES, len, "every framed message should be a long");
@@ -1026,13 +1026,14 @@ class AsyncOutputStreamTest {
     }
 
     private void verifyOrderedMessages(int messagesCount, byte[] data) throws IOException {
-        final DataInputStream dataIn = new DataInputStream(new ByteArrayInputStream(data));
+        final BufferedData dataIn = BufferedData.wrap(data);
         for (int i = 0; i < messagesCount; i++) {
-            assertEquals(Long.BYTES, dataIn.readInt(), "message length should be Long.BYTES");
+            assertEquals(Long.BYTES, dataIn.readVarInt(false), "message length should be Long.BYTES");
             assertEquals(i, dataIn.readLong(), "messages should be drained in send order");
         }
-        assertEquals(-1, dataIn.readInt(), "termination marker should follow all messages");
-        assertEquals(0, dataIn.available(), "no bytes after the termination marker");
+        assertEquals(
+                AsyncOutputStream.END_OF_STREAM, dataIn.readVarInt(false), "end of stream should follow all messages");
+        assertEquals(0, dataIn.remaining(), "no bytes after the end of stream marker");
     }
 
     private static byte[] serializeLong(final long value) {
