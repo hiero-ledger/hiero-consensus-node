@@ -48,12 +48,12 @@ jobs:
       dry-run-enabled: ${{ inputs.dry-run-enabled }}
       java-version: ${{ needs.extract-jdk-version.outputs.jdk-version }}
       java-distribution: "temurin"
+      bucket-name: ${{ vars.RELEASE_ARTIFACT_BUCKET_NAME }}
     # Only the secrets the branch-commit path of 850 reads. The release-only
     # secrets (Maven Central, the CDN bucket, the release notification webhook)
     # are optional in 850 and deliberately not passed here.
     secrets:
       access-token: ${{ secrets.GITHUB_TOKEN }}
-      bucket-name: ${{ secrets.RELEASE_ARTIFACT_BUCKET_NAME }}
       sdk-gpg-key-contents: ${{ secrets.PLATFORM_GPG_KEY_CONTENTS }}
       sdk-gpg-key-passphrase: ${{ secrets.PLATFORM_GPG_KEY_PASSPHRASE }}
       jf-url: ${{ vars.JF_URL }}
