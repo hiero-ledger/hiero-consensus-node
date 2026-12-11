@@ -4,9 +4,11 @@ package com.hedera.services.bdd.suites.contract.precompile;
 import static com.hedera.node.app.service.contract.impl.utils.ConversionUtils.asEvmAddress;
 import static com.hedera.services.bdd.junit.TestTags.SMART_CONTRACT;
 import static com.hedera.services.bdd.spec.HapiSpec.hapiTest;
+import static com.hedera.services.bdd.spec.assertions.TransactionRecordAsserts.recordWith;
 import static com.hedera.services.bdd.spec.dsl.entities.SpecTokenKey.ADMIN_KEY;
 import static com.hedera.services.bdd.spec.dsl.entities.SpecTokenKey.FEE_SCHEDULE_KEY;
 import static com.hedera.services.bdd.spec.dsl.entities.SpecTokenKey.SUPPLY_KEY;
+import static com.hedera.services.bdd.spec.queries.QueryVerbs.getTxnRecord;
 import static com.hedera.services.bdd.spec.transactions.contract.HapiParserUtil.asHeadlongAddress;
 import static com.hedera.services.bdd.spec.transactions.token.CustomFeeTests.fixedHbarFeeInSchedule;
 import static com.hedera.services.bdd.spec.transactions.token.CustomFeeTests.fixedHtsFeeInSchedule;
@@ -14,19 +16,26 @@ import static com.hedera.services.bdd.spec.transactions.token.CustomFeeTests.fra
 import static com.hedera.services.bdd.spec.transactions.token.CustomFeeTests.royaltyFeeWithFallbackInHbarsInSchedule;
 import static com.hedera.services.bdd.spec.transactions.token.CustomFeeTests.royaltyFeeWithFallbackInTokenInSchedule;
 import static com.hedera.services.bdd.spec.transactions.token.CustomFeeTests.royaltyFeeWithoutFallbackInSchedule;
+import static com.hedera.services.bdd.spec.utilops.CustomSpecAssert.allRunFor;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.overriding;
+import static com.hedera.services.bdd.spec.utilops.UtilVerbs.withOpContext;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HUNDRED_HBARS;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CONTRACT_REVERT_EXECUTED;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CUSTOM_FEES_LIST_TOO_LONG;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CUSTOM_FEE_DENOMINATION_MUST_BE_FUNGIBLE_COMMON;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CUSTOM_FEE_MUST_BE_POSITIVE;
+import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CUSTOM_FEE_NOT_FULLY_SPECIFIED;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CUSTOM_SCHEDULE_ALREADY_HAS_NO_FEES;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.FRACTION_DIVIDES_BY_ZERO;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_CUSTOM_FEE_COLLECTOR;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_TOKEN_ID_IN_CUSTOM_FEES;
+import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.SUCCESS;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.TOKEN_HAS_NO_FEE_SCHEDULE_KEY;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.TOKEN_NOT_ASSOCIATED_TO_FEE_COLLECTOR;
 
+import com.esaulpaugh.headlong.abi.Address;
+import com.esaulpaugh.headlong.abi.Function;
+import com.esaulpaugh.headlong.abi.Tuple;
 import com.hedera.services.bdd.junit.HapiTest;
 import com.hedera.services.bdd.junit.HapiTestLifecycle;
 import com.hedera.services.bdd.junit.LeakyHapiTest;
@@ -34,6 +43,7 @@ import com.hedera.services.bdd.junit.OrderedInIsolation;
 import com.hedera.services.bdd.junit.RepeatableHapiTest;
 import com.hedera.services.bdd.junit.RepeatableReason;
 import com.hedera.services.bdd.junit.support.TestLifecycle;
+import com.hedera.services.bdd.spec.SpecOperation;
 import com.hedera.services.bdd.spec.dsl.annotations.Account;
 import com.hedera.services.bdd.spec.dsl.annotations.Contract;
 import com.hedera.services.bdd.spec.dsl.annotations.FungibleToken;
@@ -44,7 +54,11 @@ import com.hedera.services.bdd.spec.dsl.entities.SpecFungibleToken;
 import com.hedera.services.bdd.spec.dsl.entities.SpecNonFungibleToken;
 import com.hedera.services.bdd.spec.queries.token.HapiGetTokenInfo;
 import com.hedera.services.bdd.suites.utils.contracts.precompile.TokenKeyType;
+import com.hederahashgraph.api.proto.java.ResponseCodeEnum;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.OptionalLong;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
@@ -231,10 +245,11 @@ public class UpdateTokenFeeScheduleTest {
     public Stream<DynamicTest> updateFungibleTokenWithNHbarFixedFee() {
         return hapiTest(
                 updateTokenFeeSchedules.call("updateFungibleFixedHbarFees", fungibleToken, 3, 10L, feeCollector),
-                fungibleToken.getInfo().andAssert(info -> info.hasCustom(
-                                fixedHbarFeeInSchedule(10L, feeCollector.name()))
-                        .hasCustom(fixedHbarFeeInSchedule(10L, feeCollector.name()))
-                        .hasCustom(fixedHbarFeeInSchedule(10L, feeCollector.name()))));
+                fungibleToken
+                        .getInfo()
+                        .andAssert(info -> info.hasCustom(fixedHbarFeeInSchedule(10L, feeCollector.name()))
+                                .hasCustom(fixedHbarFeeInSchedule(10L, feeCollector.name()))
+                                .hasCustom(fixedHbarFeeInSchedule(10L, feeCollector.name()))));
     }
 
     @HapiTest
@@ -245,11 +260,13 @@ public class UpdateTokenFeeScheduleTest {
                 token.authorizeContracts(updateTokenFeeSchedules).alsoAuthorizing(TokenKeyType.FEE_SCHEDULE_KEY),
                 feeCollector.associateTokens(token),
                 updateTokenFeeSchedules.call("updateFungibleFractionalFees", token, 3, 1L, 10L, false, feeCollector),
-                token.getInfo().andAssert(info -> info.hasCustom(
-                                fractionalFeeInSchedule(1L, 10L, 0L, OptionalLong.of(0), false, feeCollector.name()))
-                        .hasCustom(fractionalFeeInSchedule(1L, 10L, 0L, OptionalLong.of(0), false, feeCollector.name()))
-                        .hasCustom(
-                                fractionalFeeInSchedule(1L, 10L, 0L, OptionalLong.of(0), false, feeCollector.name()))));
+                token.getInfo()
+                        .andAssert(info -> info.hasCustom(fractionalFeeInSchedule(
+                                        1L, 10L, 0L, OptionalLong.of(0), false, feeCollector.name()))
+                                .hasCustom(fractionalFeeInSchedule(
+                                        1L, 10L, 0L, OptionalLong.of(0), false, feeCollector.name()))
+                                .hasCustom(fractionalFeeInSchedule(
+                                        1L, 10L, 0L, OptionalLong.of(0), false, feeCollector.name()))));
     }
 
     @HapiTest
@@ -258,10 +275,12 @@ public class UpdateTokenFeeScheduleTest {
         return hapiTest(
                 updateTokenFeeSchedules.call(
                         "updateNonFungibleRoyaltyFees", nonFungibleToken, 3, 1L, 10L, feeCollector),
-                nonFungibleToken.getInfo().andAssert(info -> info.hasCustom(
-                                royaltyFeeWithoutFallbackInSchedule(1L, 10L, feeCollector.name()))
-                        .hasCustom(royaltyFeeWithoutFallbackInSchedule(1L, 10L, feeCollector.name()))
-                        .hasCustom(royaltyFeeWithoutFallbackInSchedule(1L, 10L, feeCollector.name()))));
+                nonFungibleToken
+                        .getInfo()
+                        .andAssert(info -> info.hasCustom(
+                                        royaltyFeeWithoutFallbackInSchedule(1L, 10L, feeCollector.name()))
+                                .hasCustom(royaltyFeeWithoutFallbackInSchedule(1L, 10L, feeCollector.name()))
+                                .hasCustom(royaltyFeeWithoutFallbackInSchedule(1L, 10L, feeCollector.name()))));
     }
 
     @HapiTest
@@ -286,12 +305,14 @@ public class UpdateTokenFeeScheduleTest {
         return hapiTest(
                 updateTokenFeeSchedules.call(
                         "updateNonFungibleFees", nonFungibleToken, feeToken, 1L, 1L, 10L, feeCollector),
-                nonFungibleToken.getInfo().andAssert(info -> info.hasCustom(
-                                fixedHtsFeeInSchedule(1L, feeToken.name(), feeCollector.name()))
-                        .hasCustom(royaltyFeeWithoutFallbackInSchedule(1L, 10L, feeCollector.name()))
-                        .hasCustom(royaltyFeeWithFallbackInHbarsInSchedule(1L, 10L, 1L, feeCollector.name()))
-                        .hasCustom(royaltyFeeWithFallbackInTokenInSchedule(
-                                1L, 10L, 1L, feeToken.name(), feeCollector.name()))));
+                nonFungibleToken
+                        .getInfo()
+                        .andAssert(info -> info.hasCustom(
+                                        fixedHtsFeeInSchedule(1L, feeToken.name(), feeCollector.name()))
+                                .hasCustom(royaltyFeeWithoutFallbackInSchedule(1L, 10L, feeCollector.name()))
+                                .hasCustom(royaltyFeeWithFallbackInHbarsInSchedule(1L, 10L, 1L, feeCollector.name()))
+                                .hasCustom(royaltyFeeWithFallbackInTokenInSchedule(
+                                        1L, 10L, 1L, feeToken.name(), feeCollector.name()))));
     }
 
     @HapiTest
@@ -467,5 +488,128 @@ public class UpdateTokenFeeScheduleTest {
                 .call("updateNonFungibleFixedTokenFee", nonFungibleToken, 1L, feeCollector)
                 .andAssert(txn -> txn.hasKnownStatuses(
                         CONTRACT_REVERT_EXECUTED, CUSTOM_FEE_DENOMINATION_MUST_BE_FUNGIBLE_COMMON)));
+    }
+
+    private static final Address HTS_ADDRESS = asHeadlongAddress("0x0000000000000000000000000000000000000167");
+    private static final Address ZERO_ADDRESS = asHeadlongAddress(new byte[20]);
+    private static final Function UPDATE_FUNGIBLE_TOKEN_CUSTOM_FEES = new Function(
+            "updateFungibleTokenCustomFees(address,(int64,address,bool,bool,address)[],(int64,int64,int64,int64,bool,address)[])");
+    private static final Function UPDATE_NON_FUNGIBLE_TOKEN_CUSTOM_FEES = new Function(
+            "updateNonFungibleTokenCustomFees(address,(int64,address,bool,bool,address)[],(int64,int64,int64,address,bool,address)[])");
+
+    @HapiTest
+    @DisplayName("fees naming more than one denomination are rejected")
+    public Stream<DynamicTest> feesWithContradictoryDenominationsAreRejected(
+            @Contract(contract = "MakeCalls", creationGas = 3_000_000L) final SpecContract makeCalls,
+            @FungibleToken(keys = {ADMIN_KEY, FEE_SCHEDULE_KEY}) final SpecFungibleToken updatedToken,
+            @NonFungibleToken(keys = {ADMIN_KEY, FEE_SCHEDULE_KEY, SUPPLY_KEY}) final SpecNonFungibleToken updatedNft) {
+        return hapiTest(
+                // The test contract forwards arbitrary call data to the token service, so its fees can set any
+                // combination of explicit token, hbars and current token
+                updatedToken.authorizeContracts(makeCalls).alsoAuthorizing(TokenKeyType.FEE_SCHEDULE_KEY),
+                updatedNft.authorizeContracts(makeCalls).alsoAuthorizing(TokenKeyType.FEE_SCHEDULE_KEY),
+                feeCollector.associateTokens(updatedToken),
+                withOpContext((spec, opLog) -> {
+                    final var network = spec.targetNetworkOrThrow();
+                    final var token = updatedToken.addressOn(network);
+                    final var nft = updatedNft.addressOn(network);
+                    final var other = feeToken.addressOn(network);
+                    final var collector = feeCollector.addressOn(network);
+                    final var noFees = new Tuple[0];
+                    final var contradictoryFixedFees = new Tuple[] {
+                        Tuple.of(10L, ZERO_ADDRESS, true, true, collector),
+                        Tuple.of(10L, other, true, false, collector),
+                        Tuple.of(10L, other, false, true, collector),
+                        Tuple.of(10L, other, true, true, collector)
+                    };
+                    final var ops = new ArrayList<SpecOperation>();
+                    var n = 0;
+                    for (final var fixedFee : contradictoryFixedFees) {
+                        ops.addAll(forwardedUpdate(
+                                makeCalls,
+                                "contradictoryFungible" + n,
+                                UPDATE_FUNGIBLE_TOKEN_CUSTOM_FEES.encodeCallWithArgs(
+                                        token, new Tuple[] {fixedFee}, noFees),
+                                CUSTOM_FEE_NOT_FULLY_SPECIFIED));
+                        ops.addAll(forwardedUpdate(
+                                makeCalls,
+                                "contradictoryNonFungible" + n++,
+                                UPDATE_NON_FUNGIBLE_TOKEN_CUSTOM_FEES.encodeCallWithArgs(
+                                        nft, new Tuple[] {fixedFee}, noFees),
+                                CUSTOM_FEE_NOT_FULLY_SPECIFIED));
+                    }
+                    // A royalty fallback fee that sets both an explicit token and hbars
+                    ops.addAll(forwardedUpdate(
+                            makeCalls,
+                            "contradictoryFallback",
+                            UPDATE_NON_FUNGIBLE_TOKEN_CUSTOM_FEES.encodeCallWithArgs(
+                                    nft, noFees, new Tuple[] {Tuple.of(1L, 10L, 10L, other, true, collector)}),
+                            CUSTOM_FEE_NOT_FULLY_SPECIFIED));
+                    allRunFor(spec, ops);
+                }),
+                // None of the rejected updates changed a fee schedule
+                updatedToken.getInfo().andAssert(HapiGetTokenInfo::hasEmptyCustom),
+                updatedNft.getInfo().andAssert(HapiGetTokenInfo::hasEmptyCustom),
+                // And the same forwarded calls still succeed when each fee names exactly one denomination
+                withOpContext((spec, opLog) -> {
+                    final var network = spec.targetNetworkOrThrow();
+                    final var other = feeToken.addressOn(network);
+                    final var collector = feeCollector.addressOn(network);
+                    final var ops = new ArrayList<SpecOperation>();
+                    ops.addAll(forwardedUpdate(
+                            makeCalls,
+                            "singleDenominationFungible",
+                            UPDATE_FUNGIBLE_TOKEN_CUSTOM_FEES.encodeCallWithArgs(
+                                    updatedToken.addressOn(network),
+                                    new Tuple[] {
+                                        Tuple.of(1L, ZERO_ADDRESS, true, false, collector),
+                                        Tuple.of(2L, other, false, false, collector),
+                                        Tuple.of(3L, ZERO_ADDRESS, false, true, collector)
+                                    },
+                                    new Tuple[0]),
+                            SUCCESS));
+                    ops.addAll(forwardedUpdate(
+                            makeCalls,
+                            "singleDenominationNonFungible",
+                            UPDATE_NON_FUNGIBLE_TOKEN_CUSTOM_FEES.encodeCallWithArgs(
+                                    updatedNft.addressOn(network),
+                                    new Tuple[] {Tuple.of(1L, ZERO_ADDRESS, true, false, collector)},
+                                    new Tuple[] {
+                                        Tuple.of(1L, 10L, 10L, ZERO_ADDRESS, true, collector),
+                                        Tuple.of(1L, 10L, 10L, other, false, collector)
+                                    }),
+                            SUCCESS));
+                    allRunFor(spec, ops);
+                }),
+                updatedToken
+                        .getInfo()
+                        .andAssert(info -> info.hasCustom(fixedHbarFeeInSchedule(1L, feeCollector.name()))
+                                .hasCustom(fixedHtsFeeInSchedule(2L, feeToken.name(), feeCollector.name()))
+                                .hasCustom(fixedHtsFeeInSchedule(3L, updatedToken.name(), feeCollector.name()))),
+                updatedNft
+                        .getInfo()
+                        .andAssert(info -> info.hasCustom(fixedHbarFeeInSchedule(1L, feeCollector.name()))
+                                .hasCustom(royaltyFeeWithFallbackInHbarsInSchedule(1L, 10L, 10L, feeCollector.name()))
+                                .hasCustom(royaltyFeeWithFallbackInTokenInSchedule(
+                                        1L, 10L, 10L, feeToken.name(), feeCollector.name()))));
+    }
+
+    /**
+     * Has the given contract forward the given call data to the token service, and expects the token service to
+     * answer the forwarded call with the given status.
+     */
+    private static List<SpecOperation> forwardedUpdate(
+            final SpecContract forwarder,
+            final String txn,
+            final ByteBuffer encodedCall,
+            final ResponseCodeEnum expectedStatus) {
+        return List.of(
+                forwarder
+                        .call("makeCallWithoutAmount", HTS_ADDRESS, encodedCall.array())
+                        .gas(1_000_000L)
+                        .via(txn),
+                getTxnRecord(txn)
+                        .andAllChildRecords()
+                        .hasChildRecords(recordWith().status(expectedStatus)));
     }
 }
