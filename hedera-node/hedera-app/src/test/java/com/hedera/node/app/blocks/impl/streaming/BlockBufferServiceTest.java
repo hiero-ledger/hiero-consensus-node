@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.doubleThat;
 import static org.mockito.ArgumentMatchers.longThat;
@@ -27,6 +28,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.hedera.hapi.block.internal.BufferedBlock;
 import com.hedera.hapi.block.stream.BlockItem;
 import com.hedera.hapi.block.stream.BlockItem.ItemOneOfType;
 import com.hedera.hapi.block.stream.output.BlockHeader;
@@ -59,6 +61,7 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.AbstractList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -2302,6 +2305,35 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
     }
 
     @Test
+    void testStartupRestoredBlocksAreEarliestAvailableBeforeFirstPrune() throws Exception {
+        final Configuration config = HederaTestConfigBuilder.create()
+                .withConfigDataType(BlockStreamConfig.class)
+                .withConfigDataType(BlockBufferConfig.class)
+                .withValue("blockStream.writerMode", "GRPC")
+                .withValue("blockStream.blockPeriod", Duration.ofSeconds(1))
+                .withValue("blockStream.buffer.workerInterval", Duration.ofMinutes(10))
+                .withValue("blockStream.buffer.isBufferPersistenceEnabled", true)
+                .withValue("blockStream.buffer.bufferDirectory", testDir)
+                .getOrCreateConfig();
+        when(configProvider.getConfiguration()).thenReturn(new VersionedConfigImpl(config, 1));
+
+        final File blockDir = new File(testDirFile, Long.toString(Instant.now().toEpochMilli()));
+        Files.createDirectories(blockDir.toPath());
+        for (long blockNumber = 5; blockNumber <= 9; ++blockNumber) {
+            final BlockState block = BlockTestUtils.generateRandomBlock(blockNumber);
+            writeBlockToDisk(block, false, new File(blockDir, "block-" + blockNumber + ".bin"));
+        }
+
+        blockBufferService = new BlockBufferService(configProvider, blockStreamMetrics, streamingObs);
+        blockBufferService.start();
+        // the worker interval is long, so no prune runs before the assertion
+        blockBufferService.openBlock(10L);
+
+        assertThat(blockBuffer(blockBufferService)).containsOnlyKeys(5L, 6L, 7L, 8L, 9L, 10L);
+        assertThat(blockBufferService.getEarliestAvailableBlockNumber()).isEqualTo(5L);
+    }
+
+    @Test
     void testStartupSkipsInvalidBlockOnDisk() throws Exception {
         final Configuration config = HederaTestConfigBuilder.create()
                 .withConfigDataType(BlockStreamConfig.class)
@@ -2335,6 +2367,56 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         assertThat(blockBuffer(blockBufferService)).containsOnlyKeys(0L, 1L, 2L);
         // The worker is scheduled, so the service finished starting
         assertThat(execSvcHandle.get(blockBufferService)).isNotNull();
+    }
+
+    @Test
+    void testStartupSkipsPersistDuringRestore() throws Exception {
+        final Configuration config = HederaTestConfigBuilder.create()
+                .withConfigDataType(BlockStreamConfig.class)
+                .withConfigDataType(BlockBufferConfig.class)
+                .withValue("blockStream.writerMode", "GRPC")
+                .withValue("blockStream.blockPeriod", Duration.ofSeconds(1))
+                .withValue("blockStream.buffer.maxBlocks", 10)
+                .withValue("blockStream.buffer.isBufferPersistenceEnabled", true)
+                .withValue("blockStream.buffer.bufferDirectory", testDir)
+                .getOrCreateConfig();
+        when(configProvider.getConfiguration()).thenReturn(new VersionedConfigImpl(config, 1));
+
+        final File blockDir = new File(testDirFile, Long.toString(Instant.now().toEpochMilli()));
+        Files.createDirectories(blockDir.toPath());
+        for (final BlockState block : generateRandomBlocks(10)) {
+            writeBlockToDisk(block, false, new File(blockDir, "block-" + block.blockNumber() + ".bin"));
+        }
+        final BlockBufferIO diskIO = new BlockBufferIO(testDir, 512);
+
+        try (final MockedConstruction<BlockBufferIO> mockBufferIO = mockConstruction(
+                BlockBufferIO.class,
+                (bufferIO, ctx) -> when(bufferIO.read()).thenAnswer(_ -> {
+                    final List<BufferedBlock> blocks = diskIO.read();
+                    // a persist triggered by a saved state lands halfway through the restore
+                    return new AbstractList<BufferedBlock>() {
+                        @Override
+                        public BufferedBlock get(final int index) {
+                            if (index == blocks.size() / 2) {
+                                blockBufferService.persistBuffer();
+                            }
+                            return blocks.get(index);
+                        }
+
+                        @Override
+                        public int size() {
+                            return blocks.size();
+                        }
+                    };
+                }))) {
+            blockBufferService = new BlockBufferService(configProvider, blockStreamMetrics, streamingObs);
+            blockBufferService.start();
+
+            // writing the half-restored buffer would replace the complete copy on disk
+            verify(mockBufferIO.constructed().getFirst(), never()).write(anyList(), anyLong());
+        }
+
+        assertThat(blockBuffer(blockBufferService)).hasSize(10);
     }
 
     @Test
