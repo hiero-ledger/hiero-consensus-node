@@ -119,10 +119,12 @@ public class VirtualMapStateImplTest extends MerkleTestBase {
             assertTrue(virtualMapState.getServices().containsKey(steamMetadata.serviceName()));
             assertDoesNotThrow(() -> virtualMapState
                     .getReadableStates(steamMetadata.serviceName())
-                    .getQueue(queueStateId));
+                    .getQueue(queueStateId)
+                    .peek());
             assertDoesNotThrow(() -> virtualMapState
                     .getWritableStates(steamMetadata.serviceName())
-                    .getQueue(queueStateId));
+                    .getQueue(queueStateId)
+                    .peek());
         }
 
         @Test
@@ -1306,6 +1308,7 @@ public class VirtualMapStateImplTest extends MerkleTestBase {
         assertThat(virtualMapState.peekQueueHead(STEAM_STATE_ID)).isNull();
         assertThat(virtualMapState.peekQueueTail(STEAM_STATE_ID)).isNull();
         assertThat(virtualMapState.peekQueue(STEAM_STATE_ID, 1)).isNull();
+        assertThat(virtualMapState.getQueueAsList(STEAM_STATE_ID)).isNull();
     }
 
     @Test
