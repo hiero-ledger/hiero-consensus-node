@@ -3,6 +3,7 @@ package org.hiero.consensus.gossip.impl.network;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -16,6 +17,7 @@ import java.net.SocketTimeoutException;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.SSLSocket;
 import org.hiero.consensus.fakes.crypto.KeysAndCertsGenerator;
 import org.hiero.consensus.gossip.impl.network.connectivity.SocketFactory;
@@ -133,5 +135,36 @@ class OutboundConnectionManagerTest {
 
             assertFalse(connection.connected(), "the connection should be closed");
         }
+    }
+
+    @Test
+    void unresolvableHostIsRetried() throws Exception {
+        // the .invalid TLD is guaranteed never to resolve (RFC 6761)
+        peerInfo = new PeerInfo(PEER_ID, "peer.invalid", peerPort, peerKeys.sigCert());
+        final OutboundConnectionManager manager = createManager();
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        final AtomicReference<Connection> result = new AtomicReference<>();
+        final Thread connector = new Thread(
+                () -> {
+                    try {
+                        result.set(manager.waitForConnection());
+                    } catch (final Throwable t) {
+                        failure.set(t);
+                    }
+                },
+                "test-connector");
+        connector.setDaemon(true);
+        connector.start();
+
+        // give the manager time for several resolution attempts
+        connector.join(1_000);
+        assertTrue(connector.isAlive(), "the manager should keep retrying while the host cannot be resolved");
+        assertNull(failure.get(), "a resolution failure must not escape the manager");
+
+        connector.interrupt();
+        connector.join(PEER_READ_TIMEOUT_MS);
+        assertFalse(connector.isAlive(), "the manager should stop retrying when interrupted");
+        assertNull(failure.get(), "a resolution failure must not escape the manager");
+        assertFalse(result.get().connected(), "there should be no connection");
     }
 }
