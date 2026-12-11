@@ -10,6 +10,7 @@ import com.hedera.node.app.spi.info.NetworkInfo;
 import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.data.ClprConfig;
 import com.hedera.node.config.data.GrpcConfig;
+import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
@@ -28,7 +29,12 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 /**
- * Chooses which peer endpoint an outbound sync dials, and keeps the per-peer failure tracking that drives that choice.
+ * Chooses which peer endpoint an outbound sync dials, and keeps the failure tracking that drives that choice.
+ *
+ * <p>Failure tracking (retry delay, circuit breaker and reputation) is kept per Channel and peer endpoint. Channels are
+ * created without permission and their endpoints come from their verifiers, so one Channel can list another Channel's
+ * peer addresses with settings that always fail. Tracking by address alone would let those failures delay or exclude
+ * the same address for every Channel.
  *
  * <p>Thread-safe: the per-peer state lives in concurrent maps, and the trackers themselves are thread-safe.
  */
@@ -40,14 +46,14 @@ public final class ClprPeerSelector {
     private final ConfigProvider configProvider;
     private final NetworkInfo networkInfo;
     private final LongSupplier nanoTime;
-    private final Map<String, CircuitBreaker> circuitBreakers = new ConcurrentHashMap<>();
-    private final Map<String, PeerReputation> peerReputations = new ConcurrentHashMap<>();
-    private final Map<String, RetrySchedule> retrySchedules = new ConcurrentHashMap<>();
+    private final Map<PeerKey, CircuitBreaker> circuitBreakers = new ConcurrentHashMap<>();
+    private final Map<PeerKey, PeerReputation> peerReputations = new ConcurrentHashMap<>();
+    private final Map<PeerKey, RetrySchedule> retrySchedules = new ConcurrentHashMap<>();
 
     /**
      * A peer endpoint chosen for one sync.
      *
-     * @param peerId   the {@code host:port} key the peer's failure tracking is filed under
+     * @param peerId   the {@code host:port} of the peer; with the Channel ID, the key its failure tracking is filed under
      * @param endpoint the endpoint to dial
      */
     record SelectedPeer(@NonNull String peerId, @NonNull ClprEndpoint endpoint) {}
@@ -118,7 +124,7 @@ public final class ClprPeerSelector {
                     providedEndpoints.size());
             return null;
         }
-        final var selectedPeer = selectPeerByReputation(channelId, endpointsById.keySet());
+        final var selectedPeer = selectPeerByReputation(channel.channelId(), endpointsById.keySet());
         return selectedPeer == null ? null : new SelectedPeer(selectedPeer, endpointsById.get(selectedPeer));
     }
 
@@ -132,22 +138,25 @@ public final class ClprPeerSelector {
     }
 
     /**
-     * Records a sync with {@code peerId} that went as expected.
+     * Records a sync of {@code channelId} with {@code peerId} that went as expected.
      */
-    void recordSuccess(@NonNull final String peerId) {
-        retrySchedules.remove(peerId);
-        getCircuitBreaker(peerId).recordSuccess();
-        getReputation(peerId).recordSuccess();
+    void recordSuccess(@NonNull final Bytes channelId, @NonNull final String peerId) {
+        final var key = new PeerKey(channelId, peerId);
+        retrySchedules.remove(key);
+        getCircuitBreaker(key).recordSuccess();
+        getReputation(key).recordSuccess();
     }
 
     /**
-     * Records a sync with {@code peerId} that failed, counting against its breaker and reputation.
+     * Records a sync of {@code channelId} with {@code peerId} that failed, counting against the breaker and reputation
+     * that this Channel keeps for the peer. Other Channels that list the same peer are not affected.
      */
-    void recordFailure(@NonNull final String peerId) {
+    void recordFailure(@NonNull final Bytes channelId, @NonNull final String peerId) {
+        final var key = new PeerKey(channelId, peerId);
         final var clprConfig = configProvider.getConfiguration().getConfigData(ClprConfig.class);
         final long initialDelayMs = Math.max(0, clprConfig.retryInitialDelayMs());
         final long maxDelayMs = Math.max(0, clprConfig.retryMaxDelayMs());
-        retrySchedules.compute(peerId, (id, previous) -> {
+        retrySchedules.compute(key, (id, previous) -> {
             final long delayMs;
             if (previous == null) {
                 delayMs = Math.min(initialDelayMs, maxDelayMs);
@@ -158,13 +167,13 @@ public final class ClprPeerSelector {
             }
             return new RetrySchedule(delayMs, nanoTime.getAsLong());
         });
-        final var breaker = getCircuitBreaker(peerId);
+        final var breaker = getCircuitBreaker(key);
         final boolean wasOpen = breaker.state() == CircuitBreaker.State.OPEN;
         breaker.recordFailure();
-        getReputation(peerId).recordFailure();
+        getReputation(key).recordFailure();
         // Logged on the transition only: while the breaker stays open, every sync tick would otherwise repeat it.
         if (!wasOpen && breaker.state() == CircuitBreaker.State.OPEN) {
-            logger.warn("[CLPR-SYNC-OUTBOUND] circuit breaker opened peer={}", peerId);
+            logger.warn("[CLPR-SYNC-OUTBOUND] circuit breaker opened channel={} peer={}", channelId.toHex(), peerId);
         }
     }
 
@@ -179,13 +188,13 @@ public final class ClprPeerSelector {
      * independently of peer exclusion. When peer exclusion is enabled, peers with open circuit breakers are also
      * filtered out. Returns null if no peer is available.
      *
-     * @param channelId       the Channel ID in hex, for logging
+     * @param channelId       the Channel being synced, whose failure tracking applies
      * @param peerEndpointIds the set of known peer endpoint IDs
      * @return the selected peer endpoint ID, or null if none available
      */
     @Nullable
     private String selectPeerByReputation(
-            @NonNull final String channelId, @NonNull final Collection<String> peerEndpointIds) {
+            @NonNull final Bytes channelId, @NonNull final Collection<String> peerEndpointIds) {
         final var clprConfig = configProvider.getConfiguration().getConfigData(ClprConfig.class);
         final boolean peerExclusionEnabled = clprConfig.syncPeerExclusionEnabled();
         final long now = nanoTime.getAsLong();
@@ -196,16 +205,17 @@ public final class ClprPeerSelector {
         double totalWeight = 0.0;
 
         for (final var peerId : peerEndpointIds) {
-            final var retry = retrySchedules.get(peerId);
+            final var key = new PeerKey(channelId, peerId);
+            final var retry = retrySchedules.get(key);
             if (retry != null && now - retry.failedAtNanos() < TimeUnit.MILLISECONDS.toNanos(retry.delayMs())) {
                 logger.debug("[CLPR-SYNC-OUTBOUND] peer waiting for retry delay peer={}", peerId);
                 continue;
             }
-            if (peerExclusionEnabled && !getCircuitBreaker(peerId).allowRequest()) {
+            if (peerExclusionEnabled && !getCircuitBreaker(key).allowRequest()) {
                 logger.debug("[CLPR-SYNC-OUTBOUND] peer excluded by circuit breaker peer={}", peerId);
                 continue;
             }
-            final var rep = getReputation(peerId);
+            final var rep = getReputation(key);
             final double weight = rep.score();
             candidates.add(peerId);
             weights.add(weight);
@@ -216,7 +226,7 @@ public final class ClprPeerSelector {
             // Every tick repeats this while retry delays or circuit breakers defer the next attempt.
             logger.debug(
                     "[CLPR-SYNC-OUTBOUND] no candidate peer is ready for sync channel={} candidates={}",
-                    channelId,
+                    channelId.toHex(),
                     peerEndpointIds.size());
             return null;
         }
@@ -239,16 +249,20 @@ public final class ClprPeerSelector {
     }
 
     /**
-     * Returns the circuit breaker for a peer endpoint, creating one if needed.
+     * Returns the circuit breaker a Channel keeps for a peer endpoint, creating one if needed.
      */
     @NonNull
-    CircuitBreaker getCircuitBreaker(@NonNull final String peerEndpointId) {
+    CircuitBreaker getCircuitBreaker(@NonNull final Bytes channelId, @NonNull final String peerEndpointId) {
+        return getCircuitBreaker(new PeerKey(channelId, peerEndpointId));
+    }
+
+    private CircuitBreaker getCircuitBreaker(@NonNull final PeerKey key) {
         // Read retryMaxAttempts fresh from config on every recordFailure(), so a network-wide
         // override via fileUpdate(APP_PROPERTIES) takes effect on live breakers without
         // requiring node restart or peer-endpoint churn. cooldownDuration is locked at the
         // breaker's first construction — acceptable since it only governs OPEN→HALF_OPEN
         // transitions and changes mid-life would race the openedAt instant in unhelpful ways.
-        return circuitBreakers.computeIfAbsent(peerEndpointId, id -> {
+        return circuitBreakers.computeIfAbsent(key, id -> {
             final var bootConfig = configProvider.getConfiguration().getConfigData(ClprConfig.class);
             return new CircuitBreaker(
                     () -> configProvider
@@ -260,14 +274,22 @@ public final class ClprPeerSelector {
     }
 
     /**
-     * Returns the reputation tracker for a peer endpoint, creating one if needed.
+     * Returns the reputation tracker a Channel keeps for a peer endpoint, creating one if needed.
      */
     @NonNull
-    PeerReputation getReputation(@NonNull final String peerEndpointId) {
+    PeerReputation getReputation(@NonNull final Bytes channelId, @NonNull final String peerEndpointId) {
+        return getReputation(new PeerKey(channelId, peerEndpointId));
+    }
+
+    private PeerReputation getReputation(@NonNull final PeerKey key) {
         final var clprConfig = configProvider.getConfiguration().getConfigData(ClprConfig.class);
         return peerReputations.computeIfAbsent(
-                peerEndpointId, id -> new PeerReputation(Duration.ofSeconds(clprConfig.reputationDecaySeconds())));
+                key, id -> new PeerReputation(Duration.ofSeconds(clprConfig.reputationDecaySeconds())));
     }
+
+    /** The key failure tracking is filed under: one Channel's view of one peer endpoint ({@code host:port}). */
+    private record PeerKey(
+            @NonNull Bytes channelId, @NonNull String peerId) {}
 
     /** A bounded delay measured from the last failure using monotonic time. */
     private record RetrySchedule(long delayMs, long failedAtNanos) {}
