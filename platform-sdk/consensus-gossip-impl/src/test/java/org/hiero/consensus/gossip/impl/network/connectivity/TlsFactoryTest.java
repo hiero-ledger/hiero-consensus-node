@@ -4,16 +4,21 @@ package org.hiero.consensus.gossip.impl.network.connectivity;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.hedera.hapi.node.state.roster.Roster;
 import com.hedera.hapi.node.state.roster.RosterEntry;
 import com.swirlds.config.api.Configuration;
+import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
 import java.util.List;
@@ -21,6 +26,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.hiero.base.crypto.config.CryptoConfig;
 import org.hiero.base.crypto.config.CryptoConfig_;
+import org.hiero.consensus.gossip.config.SocketConfig_;
 import org.hiero.consensus.gossip.impl.gossip.Utilities;
 import org.hiero.consensus.gossip.impl.network.NetworkUtils;
 import org.hiero.consensus.gossip.impl.network.PeerInfo;
@@ -187,6 +193,45 @@ class TlsFactoryTest extends ConnectivityTestBase {
                 "TlsFactory should fail fast when " + CryptoConfig_.KEYSTORE_PASSWORD + " is blank";
 
         assertEquals(expectedMessage, exception.getMessage(), assertionMessage);
+    }
+
+
+    @Test
+    void clientSocketIsClosedWhenHandshakeTimesOut() throws Throwable {
+        final RosterWithKeys rosterAndCerts = genRosterLoadKeys(2);
+        final RosterWrapper roster = rosterAndCerts.roster();
+        final NodeId nodeId = roster.nodeIdAtIndex(0);
+        final Configuration shortTimeoutConfig = new TestConfigBuilder()
+                .withValue(SocketConfig_.IP_TOS, "-1")
+                .withValue(SocketConfig_.TIMEOUT_SYNC_CLIENT_SOCKET, "200")
+                .getOrCreateConfig();
+        final SocketFactory socketFactory = NetworkUtils.createSocketFactory(
+                nodeId,
+                Utilities.createPeerInfoList(roster, nodeId),
+                rosterAndCerts.privateKeys().get(nodeId),
+                shortTimeoutConfig);
+
+        // a plain TCP server that accepts the connection but never answers the TLS ClientHello
+        try (final ServerSocket stallingServer = new ServerSocket(0, 1, InetAddress.getByName(STRING_IP))) {
+            assertThrows(
+                    SocketTimeoutException.class,
+                    () -> socketFactory.createClientSocket(STRING_IP, stallingServer.getLocalPort()));
+
+            try (final Socket accepted = stallingServer.accept()) {
+                // if the client socket was closed, the server sees end-of-stream after draining the ClientHello;
+                // if it leaked, the read blocks and times out
+                accepted.setSoTimeout(5_000);
+                final InputStream in = accepted.getInputStream();
+                final byte[] buffer = new byte[4096];
+                try {
+                    while (in.read(buffer) != -1) {
+                        // drain the ClientHello
+                    }
+                } catch (final SocketTimeoutException e) {
+                    fail("Client socket was not closed after the TLS handshake timed out", e);
+                }
+            }
+        }
     }
 
     /**
