@@ -94,6 +94,14 @@ class DualBlockHashSignerTest {
     }
 
     @Test
+    void delegatesHeldSignatureReleasesToSuccinctSignatureDelegate() {
+        subject.releaseHeldSignatures(BlockHashSigner.HoldRelease.QUIESCENCE);
+
+        verify(succinctSignatureDelegate).releaseHeldSignatures(BlockHashSigner.HoldRelease.QUIESCENCE);
+        verifyNoInteractions(rsaContext, submissions);
+    }
+
+    @Test
     void forwardsKeyWitnessesToTheSuccinctDelegate() {
         final var vk = Bytes.wrap("captured hinTS key");
         final var witness =

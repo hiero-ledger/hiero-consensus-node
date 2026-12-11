@@ -99,7 +99,7 @@ class HintsPolicyRevalidationReplayTest {
         final var warm = new Harness(true, Map.of());
         warm.reconcile(invalidHistory);
         final var oldController = warm.controllers.getInProgressById(NEXT_ID).orElseThrow();
-        final var oldSigning = warm.signingContext.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var oldSigning = warm.signingContext.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         warm.vote(0L);
         warm.vote(1L);
         assertEquals(List.of("vote:0", "vote:1"), warm.writes);

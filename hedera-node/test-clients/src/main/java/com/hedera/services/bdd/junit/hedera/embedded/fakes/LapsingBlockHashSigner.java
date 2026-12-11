@@ -60,6 +60,11 @@ public class LapsingBlockHashSigner implements BlockHashSigner {
     }
 
     @Override
+    public void releaseHeldSignatures(@NonNull final HoldRelease reason) {
+        delegate.releaseHeldSignatures(reason);
+    }
+
+    @Override
     public void publishKeyWitness(@NonNull final Bytes verificationKey, @NonNull final HintsKeyWitness witness) {
         // A completed signing attempt remains publishable even after new signing requests are paused.
         delegate.publishKeyWitness(verificationKey, witness);

@@ -1802,6 +1802,8 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
         final var nowFrozenWriteTimeout =
                 config.getConfigData(HederaConfig.class).nowFrozenWriteTimeout();
         final var blockStreamConfig = config.getConfigData(BlockStreamConfig.class);
+        // The freeze must not wait on any signature held for a preferred signer set
+        hintsService.releaseHeldSignatures(BlockHashSigner.HoldRelease.FREEZE);
         try {
             // Capture the freeze block's number here, on the handle thread right after endRound() closed it;
             // the buffer's lastProducedBlockNumber can still lag behind the freeze block at this point, so

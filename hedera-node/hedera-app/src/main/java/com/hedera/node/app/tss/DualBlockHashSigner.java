@@ -47,6 +47,11 @@ public class DualBlockHashSigner implements BlockHashSigner {
     }
 
     @Override
+    public void releaseHeldSignatures(@NonNull final HoldRelease reason) {
+        succinctSignatureDelegate.releaseHeldSignatures(reason);
+    }
+
+    @Override
     public void publishKeyWitness(@NonNull final Bytes verificationKey, @NonNull final HintsKeyWitness witness) {
         succinctSignatureDelegate.publishKeyWitness(verificationKey, witness);
     }

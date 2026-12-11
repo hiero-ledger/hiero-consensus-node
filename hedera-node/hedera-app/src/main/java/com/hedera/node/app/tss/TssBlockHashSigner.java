@@ -124,6 +124,14 @@ public class TssBlockHashSigner implements BlockHashSigner {
     }
 
     @Override
+    public void releaseHeldSignatures(@NonNull final HoldRelease reason) {
+        requireNonNull(reason);
+        if (hintsService != null) {
+            hintsService.releaseHeldSignatures(reason);
+        }
+    }
+
+    @Override
     public void publishKeyWitness(@NonNull final Bytes verificationKey, @NonNull final HintsKeyWitness witness) {
         requireNonNull(verificationKey);
         requireNonNull(witness);

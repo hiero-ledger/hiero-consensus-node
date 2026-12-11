@@ -102,7 +102,7 @@ class HintsPreparationLivenessTest {
         final var signingContext = new HintsContext(library, () -> config, mock(HintsSigningMetrics.class), () -> self);
         signingContext.setConstruction(
                 active.construction(), active.crsState(), HintsGenerationTestUtils.weightsFor(active.construction()));
-        final var signing = signingContext.newSigningForActiveConstruction(MESSAGE, () -> {});
+        final var signing = signingContext.newSigningForActiveConstruction(MESSAGE, ignore -> {});
         final var signings = new ConcurrentHashMap<SigningAttemptId, HintsContext.Signing>();
         signings.put(new SigningAttemptId(MESSAGE, signing.constructionId()), signing);
         final var handler = new HintsPartialSignatureHandler(

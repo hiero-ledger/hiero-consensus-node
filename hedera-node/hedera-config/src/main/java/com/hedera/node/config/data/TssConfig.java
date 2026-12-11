@@ -3,11 +3,13 @@ package com.hedera.node.config.data;
 
 import com.hedera.node.config.NetworkProperty;
 import com.hedera.node.config.NodeProperty;
+import com.hedera.node.config.types.PreferredSignerSetMode;
 import com.swirlds.config.api.ConfigData;
 import com.swirlds.config.api.ConfigProperty;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.config.api.validation.ConfigViolation;
 import com.swirlds.config.api.validation.annotation.ConstraintMethod;
+import com.swirlds.config.api.validation.annotation.Max;
 import com.swirlds.config.api.validation.annotation.Min;
 import com.swirlds.config.extensions.validators.DefaultConfigViolation;
 import edu.umd.cs.findbugs.annotations.NonNull;
@@ -78,7 +80,27 @@ public record TssConfig(
         // made by its predecessor. Applies to every upgrade while set, and has no effect once block proofs
         // carry the chain of trust
         @ConfigProperty(defaultValue = "false") @NetworkProperty
-        boolean needsFreshGenesisWrapsProof) {
+        boolean needsFreshGenesisWrapsProof,
+
+        // Whether hinTS block signing learns a preferred signer set (SHADOW), and also briefly holds a ready
+        // ordinary signature while waiting for that set's exact aggregate (ENABLED); ignored with deterministic
+        // hinTS signatures
+        @ConfigProperty(defaultValue = "DISABLED") @NetworkProperty
+        PreferredSignerSetMode preferredSignerSetMode,
+
+        // The longest a ready ordinary signature can be held for the preferred signer set, measured from when
+        // sufficient signing weight first arrives; never extended, and zero holds nothing
+        @ConfigProperty(defaultValue = "200ms") @NetworkProperty
+        Duration preferredSignerSetGracePeriod,
+
+        // How many of the last 16 local blocks a preferred signer can miss before it is replaced (1 to 16)
+        @ConfigProperty(defaultValue = "3") @Min(1) @Max(16) @NetworkProperty
+        int preferredSignerSetMissThreshold,
+
+        // How many consecutive local blocks a replaced signer must sign in time before it can be preferred again
+        // (1 to 64)
+        @ConfigProperty(defaultValue = "8") @Min(1) @Max(64) @NetworkProperty
+        int preferredSignerSetRecoveryThreshold) {
     /** Real hinTS history needs attainable block signatures with strictly more than one third of the weight. */
     public @Nullable ConfigViolation witnessSigningThreshold(@NonNull final Configuration configuration) {
         if (hintsEnabled
