@@ -170,8 +170,18 @@ public class VirtualMapStateImpl implements VirtualMapState {
     public void registerCommitListener(@NonNull final StateChangeListener listener) {
         requireNonNull(listener);
         listeners.add(listener);
+        // Writable states created from now on get the listener when they are created; the ones that already exist
+        // must get it here, or their changes would not be reported until the next copy of this state
+        writableStatesMap.values().forEach(states -> states.registerListener(listener));
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Implementation notes: the unregistered listener may still be called for changes
+     * in the current VirtualMapStateImpl copy, but starting from the next copy it is
+     * guaranteed to not receive any notifications.
+     */
     @Override
     public void unregisterCommitListener(@NonNull final StateChangeListener listener) {
         requireNonNull(listener);
@@ -594,8 +604,9 @@ public class VirtualMapStateImpl implements VirtualMapState {
         @Override
         public void commit() {
             // Ensure all commits always happen in lexicographic order by state ID
-            kvInstances.keySet().stream().sorted().forEach(stateId -> ((WritableKVStateBase) kvInstances.get(stateId))
-                    .commit());
+            kvInstances.keySet().stream()
+                    .sorted()
+                    .forEach(stateId -> ((WritableKVStateBase) kvInstances.get(stateId)).commit());
             singletonInstances.keySet().stream()
                     .sorted()
                     .forEach(stateId -> ((WritableSingletonStateBase) singletonInstances.get(stateId)).commit());
@@ -618,6 +629,28 @@ public class VirtualMapStateImpl implements VirtualMapState {
             kvInstances.remove(stateId);
             singletonInstances.remove(stateId);
             queueInstances.remove(stateId);
+        }
+
+        /**
+         * Registers the listener on every state instance of this service that already exists.
+         *
+         * @param listener the listener to register
+         */
+        private void registerListener(@NonNull final StateChangeListener listener) {
+            final var stateTypes = listener.stateTypes();
+            if (stateTypes.contains(MAP)) {
+                kvInstances.values().forEach(state -> registerKVListener((WritableKVStateBase) state, listener));
+            }
+            if (stateTypes.contains(SINGLETON)) {
+                singletonInstances
+                        .values()
+                        .forEach(state -> registerSingletonListener((WritableSingletonStateBase) state, listener));
+            }
+            if (stateTypes.contains(QUEUE)) {
+                queueInstances
+                        .values()
+                        .forEach(state -> registerQueueListener((WritableQueueStateBase) state, listener));
+            }
         }
 
         private <V> void registerSingletonListener(
