@@ -88,12 +88,15 @@ class ClprConfigTest {
         assertThat(config.verifierGasLimit()).isGreaterThan(21_000L + 40L * (128 * 1024));
     }
 
-    @Test
-    void verifierGasLimitDoesNotExceedMaxGasPerTransaction() {
-        final var configuration = HederaTestConfigBuilder.createConfig();
-        // EvmClprVerifier rejects a verifier dispatch above contracts.maxGasPerTransaction
-        assertThat(configuration.getConfigData(ClprConfig.class).verifierGasLimit())
-                .isLessThanOrEqualTo(
-                        configuration.getConfigData(ContractsConfig.class).maxGasPerTransaction());
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void verifierGasLimitDoesNotExceedEffectiveMaxGasPerTransaction(final boolean throttleByGas) {
+        final var configuration = HederaTestConfigBuilder.create()
+                .withValue("contracts.throttle.throttleByGas", throttleByGas)
+                .getOrCreateConfig();
+        // EvmClprVerifier rejects a verifier dispatch above the EVM's effective per-transaction gas limit
+        final ClprConfig clprConfig = configuration.getConfigData(ClprConfig.class);
+        final ContractsConfig contractsConfig = configuration.getConfigData(ContractsConfig.class);
+        assertThat(clprConfig.verifierGasLimit()).isLessThanOrEqualTo(contractsConfig.effectiveMaxGasPerTransaction());
     }
 }

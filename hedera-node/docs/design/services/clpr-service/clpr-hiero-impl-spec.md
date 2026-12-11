@@ -889,13 +889,13 @@ classpath resource `clpr/clprLedgerConfiguration.json`), and a changed copy of t
 `networkAdmin.upgradeSysFilesLoc` is applied at upgrade with a synthetic `ClprUpdateLedgerConfiguration`, the same
 way `throttles.json` is applied. The bundled defaults are:
 
-|       Spec Parameter        |                      Hiero Default                      |
-|-----------------------------|---------------------------------------------------------|
-| `max_queue_depth`           | `10000`                                                 |
-| `max_message_payload_bytes` | `65536`                                                 |
-| `max_messages_per_bundle`   | `1000`                                                  |
-| `max_gas_per_message`       | `15000000` (capped at `contracts.maxGasPerTransaction`) |
-| `max_sync_bytes`            | `4194304`                                               |
+|       Spec Parameter        |                        Hiero Default                         |
+|-----------------------------|--------------------------------------------------------------|
+| `max_queue_depth`           | `10000`                                                      |
+| `max_message_payload_bytes` | `65536`                                                      |
+| `max_messages_per_bundle`   | `1000`                                                       |
+| `max_gas_per_message`       | `15000000` (capped at the effective max gas per transaction) |
+| `max_sync_bytes`            | `4194304`                                                    |
 
 ## 9.2 Relationship Between Config and State
 
