@@ -92,22 +92,23 @@ import org.openjdk.jmh.annotations.Warmup;
  * is the time of a whole invocation, the untimed calls included. Each invocation's setup ends with {@code System.gc()};
  * an invocation during whose measured part a garbage collection runs is discarded and replaced by the next one.
  *
- * <p>On the benchmark machine, the forks allocate either about 212 or 243 B per call with 10 nodes, and about 232 or
- * 259 B with 28, and these modes differ by up to 1% in latency. The noise between forks in the block includes it.
+ * <p>On the benchmark machine, the forks allocate either about 212 or 242 B per call with 10 nodes, and about 233 or
+ * 260 B with 28. These modes differ by 0.25% and 0.63% in latency.mean, and by up to 3% in single percentiles. The
+ * noise between forks in the block includes them.
  *
  * <p>Run with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}.
  *
  * <h2>Calibration</h2>
  * <ul>
- *   <li>Date / commit: 2026-12-02, daccc596c7</li>
+ *   <li>Date / commit: 2026-12-11, 785780a218</li>
  *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms3g -Xmx3g -XX:+AlwaysPreTouch</li>
  *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
  *   <li>Steady state after: 5 s / 5 s</li>
- *   <li>Noise (latency.mean, CV): 0.28% / 0.20% per 5 s iteration, 2.36% / 2.40% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
- *   <li>Expected detectable regression: 2.07% / 2.11% (95 % CI half-width of one run)</li>
- *   <li>Samples per iteration: 1.5 M / 1.4 M; expected stable: mean, p50, p90, p99, p99.9, p99.99 / mean, p50, p90, p99, p99.9, p99.99</li>
- *   <li>Runtime: 2.8 / 8.6 min per parameter set</li>
- *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46876896618, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46912113376</li>
+ *   <li>Noise (latency.mean, CV): 0.45% / 0.42% per 5 s iteration, 2.19% / 1.86% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+ *   <li>Expected detectable regression: 1.94% / 1.65% (95 % CI half-width of one run)</li>
+ *   <li>Samples per iteration: 1.4 M / 1.3 M; expected stable: mean, p50, p90, p99, p99.9, p99.99 / mean, p50, p90, p99, p99.9, p99.99</li>
+ *   <li>Runtime: 2.2 / 2.9 min per parameter set</li>
+ *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48736476365, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48747100955</li>
  * </ul>
  */
 @State(Scope.Thread)
