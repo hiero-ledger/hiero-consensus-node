@@ -277,6 +277,8 @@ when the slot is empty: the sender deletes acknowledged messages, so a bundle wi
 prove an emptied slot, and a bundle with messages and an empty running hash fails the running-hash
 check. When a bundle stops before `nextMessageId - 1`, their system contracts scope the queue
 metadata to it: `next_message_id = L + 1` and `sent_running_hash` is the proven running hash of `L`.
+They also reject a bundle whose first message, `L - messageCount + 1`, is at or before the proven
+`ackedMessageId`, taking `L = nextMessageId - 1` when the Ethereum bundle proves no last-message slot.
 Proof order is irrelevant; duplicate, missing, and unrelated keys are rejected. A valid
 state proof for another channel cannot satisfy these checks, even if its counters and
 running hashes have the same values.

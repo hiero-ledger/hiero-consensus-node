@@ -45,8 +45,9 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
  * trust anchor is <i>computed</i> from proven validator-set rotation rather than echoed from the
  * payload:
  * <ul>
- *   <li>the relayed {@code metadata} must equal the Merkle-proven queue metadata, and is then scoped to the bundle's
- *       last message when the bundle stops before the peer's last queued message; and</li>
+ *   <li>the relayed {@code metadata} must equal the Merkle-proven queue metadata, the bundle's messages must start
+ *       after the peer's proven {@code ackedMessageId}, and the metadata is then scoped to the bundle's last message
+ *       when the bundle stops before the peer's last queued message; and</li>
  *   <li>{@code new_trust_anchor} is set on the returned content iff the payload carried verified
  *       rotation evidence, and is always the verifier-computed successor (never the relay's claim).</li>
  * </ul>
@@ -165,10 +166,15 @@ public class SeiVerifyBundleCall extends AbstractCall {
                 content.newTrustAnchor().length(),
                 content.newTrustAnchorId().toHex());
 
-        // 2. Scope the queue metadata to the bundle's last message.
+        // 2. The bundle's messages must start after the peer's proven acked message.
+        if (!startsAfterAckedMessage(content, proven)) {
+            return fail();
+        }
+
+        // 3. Scope the queue metadata to the bundle's last message.
         final ClprBundleContent scopedContent = scopeToLastMessage(content, proven);
 
-        // 3. Reconcile trust-anchor rotation: the verifier-computed successor is authoritative.
+        // 4. Reconcile trust-anchor rotation: the verifier-computed successor is authoritative.
         final ClprBundleContent outContent;
         if (verified.newTrustAnchor() == null) {
             if (content.newTrustAnchor().length() != 0) {
@@ -199,6 +205,30 @@ public class SeiVerifyBundleCall extends AbstractCall {
         }
 
         return bundleSuccess(outContent, verified);
+    }
+
+    /**
+     * Checks that a bundle with messages starts after the peer's proven {@code ackedMessageId}: the peer has seen every
+     * message up to it acknowledged, so a valid bundle never carries those again (verifier interface spec, section 3).
+     * A bundle with messages has a proven last message; {@link #execute} rejects one without it.
+     */
+    private static boolean startsAfterAckedMessage(
+            @NonNull final ClprBundleContent content, @NonNull final ProvenQueueMetadata proven) {
+        final int messageCount = content.messages().size();
+        if (messageCount == 0) {
+            return true;
+        }
+        final long firstMessageId = proven.lastBundleMessageId() - messageCount + 1;
+        if (firstMessageId > proven.ackedMessageId()) {
+            return true;
+        }
+        log.warn(
+                "verifyBundle (Sei): bundle of {} messages starts at message {}, at or before the peer's acked message"
+                        + " {}",
+                messageCount,
+                firstMessageId,
+                proven.ackedMessageId());
+        return false;
     }
 
     /**
@@ -318,6 +348,7 @@ public class SeiVerifyBundleCall extends AbstractCall {
                 + ", status=" + metadata.status()
                 + ", sentRunningHash=" + Bytes.wrap(metadata.sentRunningHash())
                 + ", receivedRunningHash=" + Bytes.wrap(metadata.receivedRunningHash())
+                + ", ackedMessageId=" + metadata.ackedMessageId()
                 + ", lastBundleMessageId=" + metadata.lastBundleMessageId()
                 + ", lastMessageRunningHash=" + Bytes.wrap(metadata.lastMessageRunningHash());
     }

@@ -191,6 +191,13 @@ class ClprContractStorageTest {
         }
 
         @Test
+        @DisplayName("given the queue's message counters, then decodeQueueMetadata reads the acked message id")
+        void givenQueueCounters_thenDecodesAckedMessageId() {
+            assertThat(queueStorage().decodeQueueMetadata(CHANNEL_ID).ackedMessageId())
+                    .isEqualTo(ACKED_MESSAGE_ID);
+        }
+
+        @Test
         @DisplayName("given a status byte of 0xFF, then decodeQueueMetadata reads it unsigned")
         void givenStatusByteFF_thenDecodesItUnsigned() {
             final ClprContractStorage storage =
@@ -332,8 +339,8 @@ class ClprContractStorageTest {
 
             assertThatThrownBy(() -> storage.decodeQueueMetadata(CHANNEL_ID))
                     .isInstanceOf(ProofException.class)
-                    .hasMessageContaining("last-message running-hash slot 0x" + HEX.formatHex(slotKey)
-                            + " matches neither last queued message " + (nextMessageId - 1) + " nor any of the "
+                    .hasMessage("ClprContractStorage: no message running hash matches the proven last-message"
+                            + " running-hash slot: tried last queued message " + (nextMessageId - 1) + " and up to "
                             + ClprContractStorage.MAX_LAST_MESSAGE_PROBES + " messages after acked message "
                             + ACKED_MESSAGE_ID + " (nextMessageId " + nextMessageId + ")");
         }
@@ -377,7 +384,8 @@ class ClprContractStorageTest {
 
             assertThatThrownBy(() -> storage.decodeQueueMetadata(CHANNEL_ID))
                     .isInstanceOf(ProofException.class)
-                    .hasMessageContaining("matches neither last queued message " + (nextMessageId - 1));
+                    .hasMessageContaining("no message running hash matches the proven last-message running-hash slot:"
+                            + " tried last queued message " + (nextMessageId - 1));
         }
 
         @Test

@@ -34,6 +34,8 @@ class SeiVerifyBundleCallTest extends CallTestBase {
     private static final byte[] RECEIVED_HASH = filled(32, 0x03);
     private static final byte[] LAST_HASH = filled(32, 0x04);
     private static final long PROVEN_MANIFEST_VERSION = 5L;
+    /** The highest message the peer has seen acknowledged, unless a test sets another one. */
+    private static final long ACKED_MESSAGE_ID = 16L;
 
     @Test
     void allowsStaticFrame() {
@@ -156,6 +158,40 @@ class SeiVerifyBundleCallTest extends CallTestBase {
                             ClprChannelStatus.ACTIVE.protoOrdinal(),
                             BigInteger.valueOf(PROVEN_MANIFEST_VERSION)));
             assertThat((byte[][]) out.get(1)).hasNumberOfRows(content.messages().size());
+        }
+    }
+
+    @Test
+    void acceptsBundleStartingRightAfterTheAckedMessage() {
+        // Messages 29 and 30; the peer has seen up to message 28 acknowledged.
+        final var verified = verifiedBundle()
+                .blockHash(BLOCK_HASH)
+                .content(twoMessageContent())
+                .metadata(proven(28L, 30L, LAST_HASH))
+                .build();
+
+        try (final var verifier = mockStatic(SeiCometBftProofVerifier.class)) {
+            verifier.when(() -> SeiCometBftProofVerifier.verifyBundle(BUNDLE_PAYLOAD, TRUST_ANCHOR, CHANNEL_CONTEXT))
+                    .thenReturn(verified);
+
+            assertThat(subject().execute(frame).responseCode()).isEqualTo(SUCCESS);
+        }
+    }
+
+    @Test
+    void rejectsBundleStartingAtTheAckedMessage() {
+        // Messages 29 and 30; the peer has seen message 29 acknowledged, so no valid bundle carries it again.
+        final var verified = verifiedBundle()
+                .blockHash(BLOCK_HASH)
+                .content(twoMessageContent())
+                .metadata(proven(29L, 30L, LAST_HASH))
+                .build();
+
+        try (final var verifier = mockStatic(SeiCometBftProofVerifier.class)) {
+            verifier.when(() -> SeiCometBftProofVerifier.verifyBundle(BUNDLE_PAYLOAD, TRUST_ANCHOR, CHANNEL_CONTEXT))
+                    .thenReturn(verified);
+
+            assertFailed(subject().execute(frame));
         }
     }
 
@@ -480,7 +516,15 @@ class SeiVerifyBundleCallTest extends CallTestBase {
         // PBJ reads a uint64 >= 2^63 as a negative long; it cannot be ABI-encoded as uint64, so the call must fail.
         final var content = content(metadata(), Bytes.EMPTY, Bytes.EMPTY);
         final var provenWithNegativeVersion = new ProvenQueueMetadata(
-                42, SENT_HASH, 17, RECEIVED_HASH, ClprChannelStatus.ACTIVE.protoOrdinal(), 0L, new byte[32], -1L);
+                42,
+                SENT_HASH,
+                17,
+                RECEIVED_HASH,
+                ClprChannelStatus.ACTIVE.protoOrdinal(),
+                ACKED_MESSAGE_ID,
+                0L,
+                new byte[32],
+                -1L);
         final var verified = verifiedBundle()
                 .blockHash(BLOCK_HASH)
                 .content(content)
@@ -568,15 +612,33 @@ class SeiVerifyBundleCallTest extends CallTestBase {
 
     /** The proven queue state of {@link #metadata()}, for a bundle whose last message is {@code lastMessageId}. */
     private static ProvenQueueMetadata proven(final long lastMessageId, final byte[] lastMessageRunningHash) {
+        return proven(ACKED_MESSAGE_ID, lastMessageId, lastMessageRunningHash);
+    }
+
+    /**
+     * The proven queue state of {@link #metadata()}, from a peer that has seen up to {@code ackedMessageId}
+     * acknowledged, for a bundle whose last message is {@code lastMessageId}.
+     */
+    private static ProvenQueueMetadata proven(
+            final long ackedMessageId, final long lastMessageId, final byte[] lastMessageRunningHash) {
         return new ProvenQueueMetadata(
                 42,
                 SENT_HASH,
                 17,
                 RECEIVED_HASH,
                 ClprChannelStatus.ACTIVE.protoOrdinal(),
+                ackedMessageId,
                 lastMessageId,
                 lastMessageRunningHash,
                 PROVEN_MANIFEST_VERSION);
+    }
+
+    /** Content with {@link #metadata()} and two messages. */
+    private static ClprBundleContent twoMessageContent() {
+        return ClprBundleContent.newBuilder()
+                .metadata(metadata())
+                .messages(List.of(ClprMessagePayload.DEFAULT, ClprMessagePayload.DEFAULT))
+                .build();
     }
 
     private static ClprQueueMetadata metadata() {

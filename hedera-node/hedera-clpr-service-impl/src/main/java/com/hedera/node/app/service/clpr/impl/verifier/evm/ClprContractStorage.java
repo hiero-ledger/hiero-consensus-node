@@ -157,7 +157,7 @@ public final class ClprContractStorage {
         final long endpointManifestVersion = readUint64BigEndian(manifestVersionSlot, 24);
 
         final LastMessage lastMessage = hasLastMessageSlot()
-                ? findLastMessage(channelId32, channelSlotKeys, ackedMessageId, nextMessageId)
+                ? findLastMessage(channelId32, ackedMessageId, nextMessageId)
                 : new LastMessage(0L, new byte[SLOT_VALUE_LENGTH]);
         return new ProvenQueueMetadata(
                 nextMessageId,
@@ -165,6 +165,7 @@ public final class ClprContractStorage {
                 receivedMessageId,
                 channelSlotValues.get(ChannelSlot.RECEIVED_RUNNING_HASH),
                 status,
+                ackedMessageId,
                 lastMessage.id(),
                 lastMessage.runningHash(),
                 endpointManifestVersion);
@@ -218,10 +219,7 @@ public final class ClprContractStorage {
      */
     @NonNull
     private LastMessage findLastMessage(
-            @NonNull final byte[] channelId32,
-            @NonNull final Map<ChannelSlot, Bytes> channelSlotKeys,
-            final long ackedMessageId,
-            final long nextMessageId) {
+            @NonNull final byte[] channelId32, final long ackedMessageId, final long nextMessageId) {
         final byte[] queueBase = messageQueueBase(channelId32);
         final long lastQueuedMessageId = nextMessageId - 1;
         if (lastQueuedMessageId > 0) {
@@ -238,7 +236,12 @@ public final class ClprContractStorage {
                 return new LastMessage(messageId, runningHash);
             }
         }
-        throw new ProofException(SOURCE, "no message running hash matches the proven last-message running-hash slot");
+        throw new ProofException(
+                SOURCE,
+                "no message running hash matches the proven last-message running-hash slot: tried last queued message "
+                        + lastQueuedMessageId + " and up to " + MAX_LAST_MESSAGE_PROBES
+                        + " messages after acked message "
+                        + ackedMessageId + " (nextMessageId " + nextMessageId + ")");
     }
 
     /**
@@ -291,9 +294,7 @@ public final class ClprContractStorage {
     /**
      * The bundle's last message: its id and its proven running hash.
      */
-    private record LastMessage(long id, @NonNull byte[] runningHash) {
-
-    }
+    private record LastMessage(long id, @NonNull byte[] runningHash) {}
 
     /**
      * The storage slots of a ClprService {@code Channel} struct that a bundle proves. Each constant is one 32-byte

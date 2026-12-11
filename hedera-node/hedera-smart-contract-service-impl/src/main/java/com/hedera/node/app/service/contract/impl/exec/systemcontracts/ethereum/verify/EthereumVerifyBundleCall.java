@@ -46,8 +46,9 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
  * The Ethereum verifier proves the queue metadata via execution-layer storage proofs and computes any trust-anchor
  * rotation itself, so this call enforces two service-level invariants before returning:
  * <ul>
- *   <li>the relayed {@code metadata} must equal the Merkle-proven queue metadata, and is then scoped to the bundle's
- *       last message when the bundle stops before the peer's last queued message; and</li>
+ *   <li>the relayed {@code metadata} must equal the Merkle-proven queue metadata, the bundle's messages must start
+ *       after the peer's proven {@code ackedMessageId}, and the metadata is then scoped to the bundle's last message
+ *       when the bundle stops before the peer's last queued message; and</li>
  *   <li>{@code new_trust_anchor} is set iff the payload carried a verified sync-committee rotation,
  *       and is always the verifier-computed successor anchor (never the relay's claim).</li>
  * </ul>
@@ -105,6 +106,10 @@ public class EthereumVerifyBundleCall extends AbstractCall {
         }
 
         if (!relayedMetadataMatchesProven(content, verified.queueMetadata())) {
+            return fail();
+        }
+
+        if (!startsAfterAckedMessage(content, verified.queueMetadata())) {
             return fail();
         }
 
@@ -234,6 +239,32 @@ public class EthereumVerifyBundleCall extends AbstractCall {
                 metadataSummary(metadata),
                 content.newTrustAnchor().length());
         return true;
+    }
+
+    /**
+     * Checks that a bundle with messages starts after the peer's proven {@code ackedMessageId}: the peer has seen every
+     * message up to it acknowledged, so a valid bundle never carries those again (verifier interface spec, section 3).
+     * A bundle that proves no last-message slot ends at the peer's last queued message, {@code nextMessageId - 1}.
+     */
+    private static boolean startsAfterAckedMessage(
+            @NonNull final ClprBundleContent content, @NonNull final ProvenQueueMetadata proven) {
+        final int messageCount = content.messages().size();
+        if (messageCount == 0) {
+            return true;
+        }
+        final long lastMessageId =
+                proven.lastBundleMessageId() == 0 ? proven.nextMessageId() - 1 : proven.lastBundleMessageId();
+        final long firstMessageId = lastMessageId - messageCount + 1;
+        if (firstMessageId > proven.ackedMessageId()) {
+            return true;
+        }
+        log.warn(
+                "[EthereumVerifier] verifyBundle: bundle of {} messages starts at message {}, at or before the peer's"
+                        + " acked message {}",
+                messageCount,
+                firstMessageId,
+                proven.ackedMessageId());
+        return false;
     }
 
     /**
@@ -430,6 +461,7 @@ public class EthereumVerifyBundleCall extends AbstractCall {
                 + ", status=" + metadata.status()
                 + ", sentRunningHash=" + Bytes.wrap(metadata.sentRunningHash())
                 + ", receivedRunningHash=" + Bytes.wrap(metadata.receivedRunningHash())
+                + ", ackedMessageId=" + metadata.ackedMessageId()
                 + ", lastBundleMessageId=" + metadata.lastBundleMessageId()
                 + ", lastMessageRunningHash=" + Bytes.wrap(metadata.lastMessageRunningHash());
     }

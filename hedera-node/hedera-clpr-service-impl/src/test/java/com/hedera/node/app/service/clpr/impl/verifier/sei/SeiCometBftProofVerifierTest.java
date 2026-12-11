@@ -509,7 +509,8 @@ class SeiCometBftProofVerifierTest {
 
             assertThatThrownBy(() -> verifyForChannel(bundlePayload(chain, null), anchorBytes()))
                     .isInstanceOf(ProofException.class)
-                    .hasMessageContaining("matches neither last queued message 41");
+                    .hasMessageContaining("no message running hash matches the proven last-message running-hash slot:"
+                            + " tried last queued message 41");
         }
 
         @Test
@@ -527,7 +528,7 @@ class SeiCometBftProofVerifierTest {
             final var entries = new ArrayList<>(chain.stateProof().storageProofs());
             // The slot of message 41 sorts before every Channel slot, so its neighbor is the left-most proven slot.
             final var rightNeighbor = entries.getFirst();
-            final byte[] missingKey = concat(new byte[]{0x03}, SERVICE, LAST_MESSAGE_RUNNING_HASH_SLOT);
+            final byte[] missingKey = concat(new byte[] {0x03}, SERVICE, LAST_MESSAGE_RUNNING_HASH_SLOT);
             entries.add(SeiStorageProofEntry.newBuilder()
                     .key(Bytes.wrap(missingKey))
                     .value(Bytes.EMPTY)
@@ -1511,8 +1512,8 @@ class SeiCometBftProofVerifierTest {
         void manifestOnlyBundleRejectsStorageSlots() {
             final byte[] preimage = preimageOf(manifest(5L, SERVICE));
             final var chain = SyntheticSeiChain.stateProof(
-                    VALIDATORS, VALIDATORS, VALIDATORS, new byte[][]{endpointManifestCommitmentSlot()}, new byte[][]{
-                            MiscCryptoUtils.keccak256DigestOf(preimage)
+                    VALIDATORS, VALIDATORS, VALIDATORS, new byte[][] {endpointManifestCommitmentSlot()}, new byte[][] {
+                        MiscCryptoUtils.keccak256DigestOf(preimage)
                     });
             // Unlike manifestOnlyBundle, the state proof keeps its storage proof.
             final byte[] payload = ClprSeiBundlePayload.PROTOBUF

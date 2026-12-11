@@ -705,7 +705,9 @@ class EthereumSyncCommitteeProofVerifierTest {
                     .withSingleSlotStorage(
                             slotKey(0x50), deterministicBytes(32, 0xC2), channelSlotsAnd(CHANNEL_ID, slotKey(0x50)));
 
-            assertRejected(bundle(builder.build()), "matches neither last queued message");
+            assertRejected(
+                    bundle(builder.build()),
+                    "no message running hash matches the proven last-message running-hash slot");
         }
 
         @Test

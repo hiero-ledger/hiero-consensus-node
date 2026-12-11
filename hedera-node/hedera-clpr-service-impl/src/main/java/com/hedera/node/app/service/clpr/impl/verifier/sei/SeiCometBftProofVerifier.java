@@ -335,11 +335,11 @@ public final class SeiCometBftProofVerifier {
             // NOTE: this wire shape is not yet produced by the clpr-evm-endpoint relay (a cross-repo
             // follow-up); today it is exercised only by the synthetic fixtures in the unit tests.
             final boolean manifestOnly = payload.bundleContent().length() == 0 && hasManifestProof;
+            if (manifestOnly && proven.slotKeys().length != 0) {
+                throw ProofException.sei(
+                        "manifest-only bundle must prove no queue storage slots, got " + proven.slotKeys().length);
+            }
             if (manifestOnly) {
-                if (proven.slotKeys().length != 0) {
-                    throw ProofException.sei(
-                            "manifest-only bundle must prove no queue storage slots, got " + proven.slotKeys().length);
-                }
                 newEndpointManifestBytes = verifyEndpointManifestProof(
                         payload.manifestStorageProof(),
                         payload.endpointManifest().toByteArray(),
