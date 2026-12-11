@@ -677,6 +677,42 @@ public class VirtualMapStateImplTest extends MerkleTestBase {
             verifyNoMoreInteractions(queueListener);
         }
 
+        @Test
+        @DisplayName("Listeners registered after the writable states were created are invoked on commit")
+        void listenersRegisteredOnExistingWritableStatesAreInvokedOnCommit() {
+            virtualMapState.initializeState(fruitMetadata);
+            virtualMapState.initializeState(countryMetadata);
+            virtualMapState.initializeState(steamMetadata);
+
+            // the writable states and their state instances exist before the listeners are registered
+            final var states = virtualMapState.getWritableStates(FIRST_SERVICE);
+            final var fruitState = states.get(FRUIT_STATE_ID);
+            final var countryState = states.getSingleton(COUNTRY_STATE_ID);
+            final var steamState = states.getQueue(STEAM_STATE_ID);
+
+            virtualMapState.registerCommitListener(kvListener);
+            virtualMapState.registerCommitListener(singletonListener);
+            virtualMapState.registerCommitListener(queueListener);
+
+            fruitState.put(E_KEY, EGGPLANT);
+            fruitState.remove(C_KEY);
+            countryState.put(ESTONIA);
+            steamState.poll();
+            steamState.add(BIOLOGY);
+
+            ((CommittableWritableStates) states).commit();
+
+            verify(kvListener).mapUpdateChange(FRUIT_STATE_ID, E_KEY, EGGPLANT);
+            verify(kvListener).mapDeleteChange(FRUIT_STATE_ID, C_KEY);
+            verify(singletonListener).singletonUpdateChange(COUNTRY_STATE_ID, ESTONIA);
+            verify(queueListener).queuePushChange(STEAM_STATE_ID, BIOLOGY);
+            verify(queueListener).queuePopChange(STEAM_STATE_ID);
+
+            verifyNoMoreInteractions(kvListener);
+            verifyNoMoreInteractions(singletonListener);
+            verifyNoMoreInteractions(queueListener);
+        }
+
         @AfterEach
         void tearDown() {
             fruitVirtualMap.release();
