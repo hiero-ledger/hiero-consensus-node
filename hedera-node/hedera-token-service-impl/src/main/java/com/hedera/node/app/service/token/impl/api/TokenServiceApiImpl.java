@@ -115,6 +115,7 @@ public class TokenServiceApiImpl implements TokenServiceApi {
 
         // Compute the account ID's for funding (normally 0.0.98) and staking rewards (normally 0.0.800).
         final var hederaConfig = config.getConfigData(HederaConfig.class);
+        final var accountsConfig = config.getConfigData(AccountsConfig.class);
         fundingAccountID = AccountID.newBuilder()
                 .shardNum(hederaConfig.shard())
                 .realmNum(hederaConfig.realm())
@@ -123,17 +124,17 @@ public class TokenServiceApiImpl implements TokenServiceApi {
         stakingRewardAccountID = AccountID.newBuilder()
                 .shardNum(hederaConfig.shard())
                 .realmNum(hederaConfig.realm())
-                .accountNum(config.getConfigData(AccountsConfig.class).stakingRewardAccount())
+                .accountNum(accountsConfig.stakingRewardAccount())
                 .build();
         nodeRewardAccountID = AccountID.newBuilder()
                 .shardNum(hederaConfig.shard())
                 .realmNum(hederaConfig.realm())
-                .accountNum(config.getConfigData(AccountsConfig.class).nodeRewardAccount())
+                .accountNum(accountsConfig.nodeRewardAccount())
                 .build();
         feeCollectionAccountID = AccountID.newBuilder()
                 .shardNum(hederaConfig.shard())
                 .realmNum(hederaConfig.realm())
-                .accountNum(config.getConfigData(AccountsConfig.class).feeCollectionAccount())
+                .accountNum(accountsConfig.feeCollectionAccount())
                 .build();
     }
 

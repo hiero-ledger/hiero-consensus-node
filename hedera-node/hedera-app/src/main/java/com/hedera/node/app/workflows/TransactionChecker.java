@@ -491,21 +491,25 @@ public class TransactionChecker {
      */
     private int getMaxAllowedTransactionSize(
             @NonNull final HederaFunctionality functionality, @Nullable final AccountID payerAccountId) {
-        final boolean isJumboEnabled = jumboTransactionsConfig().isEnabled();
-        final boolean isGovernanceEnabled = governanceTransactionsConfig().isEnabled();
+        final var jumboConfig = jumboTransactionsConfig();
+        final var governanceConfig = governanceTransactionsConfig();
+        final boolean isJumboEnabled = jumboConfig.isEnabled();
+        final boolean isGovernanceEnabled = governanceConfig.isEnabled();
 
         // If governance is enabled, allow governance max size when:
         // - payer is unknown (preliminary check, be permissive for later validation), OR
         // - payer is a governance account
-        if (isGovernanceEnabled && (payerAccountId == null || isGovernanceAccount(payerAccountId))) {
-            return governanceTransactionsConfig().maxTxnSize();
+        if (isGovernanceEnabled
+                && (payerAccountId == null
+                        || governanceConfig.accountsRange().contains(payerAccountId.accountNumOrElse(-1L)))) {
+            return governanceConfig.maxTxnSize();
         }
 
         // If jumbo is enabled, check if this functionality is allowed for jumbo
         if (isJumboEnabled) {
-            final var allowedJumboFunctionalities = jumboTransactionsConfig().allowedHederaFunctionalities();
+            final var allowedJumboFunctionalities = jumboConfig.allowedHederaFunctionalities();
             if (allowedJumboFunctionalities.contains(fromPbj(functionality))) {
-                return jumboTransactionsConfig().maxTxnSize();
+                return jumboConfig.maxTxnSize();
             }
         }
 
@@ -561,10 +565,11 @@ public class TransactionChecker {
         final var duration = txBody.transactionValidDurationOrThrow();
 
         // Get the configured boundaries
-        final var min = hederaConfig().transactionMinValidDuration();
-        final var max = hederaConfig().transactionMaxValidDuration();
+        final var hederaConfig = hederaConfig();
+        final var min = hederaConfig.transactionMinValidDuration();
+        final var max = hederaConfig.transactionMaxValidDuration();
         final var minValidityBufferSecs = requireMinValidLifetimeBuffer == RequireMinValidLifetimeBuffer.YES
-                ? hederaConfig().transactionMinValidityBufferSecs()
+                ? hederaConfig.transactionMinValidityBufferSecs()
                 : 0;
 
         // The transaction duration must not be longer than the configured maximum transaction duration
@@ -597,9 +602,10 @@ public class TransactionChecker {
         // the shard and realm match the shard and realm of this node, AND if the account number is positive
         // alias payer account is not allowed to submit transactions.
         final var accountID = txnId.accountID();
+        final var hederaConfig = hederaConfig();
         final var isPlausibleAccount = accountID != null
-                && accountID.shardNum() == hederaConfig().shard()
-                && accountID.realmNum() == hederaConfig().realm()
+                && accountID.shardNum() == hederaConfig.shard()
+                && accountID.realmNum() == hederaConfig.realm()
                 && accountID.hasAccountNum()
                 && accountID.accountNumOrElse(0L) > 0;
 
@@ -846,11 +852,13 @@ public class TransactionChecker {
     }
 
     private int maxIngestParseSize() {
-        final boolean jumboTxnEnabled = jumboTransactionsConfig().isEnabled();
-        final int jumboMaxTxnSize = jumboTransactionsConfig().maxTxnSize();
+        final var jumboConfig = jumboTransactionsConfig();
+        final var governanceConfig = governanceTransactionsConfig();
+        final boolean jumboTxnEnabled = jumboConfig.isEnabled();
+        final int jumboMaxTxnSize = jumboConfig.maxTxnSize();
         final int transactionMaxBytes = hederaConfig().transactionMaxBytes();
-        final boolean governanceTxnEnabled = governanceTransactionsConfig().isEnabled();
-        final int governanceTxnSize = governanceTransactionsConfig().maxTxnSize();
+        final boolean governanceTxnEnabled = governanceConfig.isEnabled();
+        final int governanceTxnSize = governanceConfig.maxTxnSize();
         return governanceTxnEnabled ? governanceTxnSize : jumboTxnEnabled ? jumboMaxTxnSize : transactionMaxBytes;
     }
 }
