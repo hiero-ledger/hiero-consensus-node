@@ -88,6 +88,21 @@ class DispatchOptionsTest {
     }
 
     @Test
+    void hookExecutionDispatchTreatsNoKeyAsSigned() {
+        final var options = DispatchOptions.hookDispatchForExecution(
+                AccountID.DEFAULT,
+                TransactionBody.DEFAULT,
+                StreamBuilder.class,
+                NOOP_SIGNED_TX_CUSTOMIZER,
+                HandleContext.DispatchMetadata.EMPTY_METADATA);
+
+        final var keyVerifier = options.effectiveKeyVerifier();
+        assertNotNull(keyVerifier);
+        assertFalse(keyVerifier.test(Key.DEFAULT));
+        assertEquals(StreamBuilder.ReversingBehavior.REVERSIBLE, options.reversingBehavior());
+    }
+
+    @Test
     void propagatesSubDispatchCustomFeeChargingViaExpectedKeyIfRequested() {
         final var options = DispatchOptions.subDispatch(
                 AccountID.DEFAULT,

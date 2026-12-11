@@ -572,6 +572,9 @@ public record DispatchOptions<T extends StreamBuilder>(
     /**
      * Returns options for a dispatch that is a step in the parent dispatch's business logic, but only appropriate
      * to externalize if the parent succeeds. This is used for hook dispatches.
+     * <p>
+     * The hook's code is chosen by the hook owner, and no transaction signature authorizes it; so no cryptographic
+     * key counts as signed while it runs. Authority from contract ids and the hook owner's account still applies.
      *
      * @param <T> the type of stream builder to use for the dispatch
      * @param payerId the account to pay for the dispatch
@@ -588,6 +591,7 @@ public record DispatchOptions<T extends StreamBuilder>(
             @NonNull final StreamBuilder.SignedTxCustomizer signedTxCustomizer,
             @NonNull final DispatchMetadata metadata) {
         return stepDispatch(
-                payerId, body, streamBuilderType, signedTxCustomizer, ReversingBehavior.REVERSIBLE, metadata);
+                        payerId, body, streamBuilderType, signedTxCustomizer, ReversingBehavior.REVERSIBLE, metadata)
+                .withNoAuthorizedKeys();
     }
 }
