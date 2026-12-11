@@ -144,12 +144,19 @@ public class CryptoGetAccountBalanceHandler extends FreeQueryHandler {
             final var account = op.hasAccountID()
                     ? accountStore.getAliasedAccountById(op.accountIDOrThrow())
                     : accountStore.getContractById(op.contractIDOrThrow());
-            requireNonNull(account);
-            response.accountID(account.accountIdOrThrow()).balance(account.tinybarBalance());
-            if (config.balancesInQueriesEnabled()) {
-                final var tokenBalances = getTokenBalances(config, account, tokenStore, tokenRelationStore);
-                balanceSpeedometer.update(tokenBalances.size());
-                response.tokenBalances(tokenBalances);
+            if (account == null) {
+                // Queries read the working state, so an alias that validate() resolved can be removed by an account
+                // deletion before this second lookup; answer as validate() would have
+                response.header(header.copyBuilder()
+                        .nodeTransactionPrecheckCode(op.hasAccountID() ? INVALID_ACCOUNT_ID : INVALID_CONTRACT_ID)
+                        .build());
+            } else {
+                response.accountID(account.accountIdOrThrow()).balance(account.tinybarBalance());
+                if (config.balancesInQueriesEnabled()) {
+                    final var tokenBalances = getTokenBalances(config, account, tokenStore, tokenRelationStore);
+                    balanceSpeedometer.update(tokenBalances.size());
+                    response.tokenBalances(tokenBalances);
+                }
             }
         }
 
