@@ -98,19 +98,20 @@ import org.openjdk.jmh.annotations.Warmup;
  * <p>{@link LatencyProfiler} reports the mean, the percentiles, and the allocation per timed call. JMH's primary score
  * is the time of a whole invocation, the untimed calls included; the number of timed calls per invocation differs
  * between the parameter sets. Each invocation's setup ends with {@code System.gc()}; an invocation during whose
- * measured part a garbage collection runs is discarded and replaced by the next invocation. The heap is sized for the
- * recording of 28 nodes, which keeps up to 1.5 GB live: in a local heap sweep, it needed no full collection at 2 GB or
- * more.
+ * measured part a garbage collection runs is discarded and replaced by the next invocation. The recording of 28 nodes
+ * keeps less than 0.75 GB live, and 0.2 GB once it ends: with a 2 GB heap, no garbage collection besides
+ * {@code System.gc()} was a full one, and no invocation was discarded.
  *
  * <p>The two benchmark methods differ in how many calls they time per second, so each has its own {@code @Fork},
  * {@code @Warmup}, and {@code @Measurement}, and its calibration block in its Javadoc. On the benchmark machine, each
- * fork of {@link #linkEvent()} settles at a latency level of its own: the forks differ by about 4%, many times more than
- * the iterations of one fork, and that sets how small a regression one night detects. The cause is open (#27940).
+ * fork of {@link #linkEvent()} settles at a latency level of its own: the forks differ by about 2% with 10 nodes and 4%
+ * with 28, many times more than the iterations of one fork, and that sets how small a regression one night detects. The
+ * cause is open (#27940).
  *
  * <p>Run with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}.
  */
 @State(Scope.Thread)
-@Fork(jvmArgsAppend = {"-Xms3g", "-Xmx3g", "-XX:+AlwaysPreTouch"})
+@Fork(jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
 public class ConsensusLinkerBenchmark {
 
     /** The seed of the recording. The same seed gives the same recording. */
@@ -324,15 +325,15 @@ public class ConsensusLinkerBenchmark {
      *
      * <h2>Calibration</h2>
      * <ul>
-     *   <li>Date / commit: 2026-12-02, 02facddddd</li>
+     *   <li>Date / commit: 2026-12-11, 7b68b5883f</li>
      *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms3g -Xmx3g -XX:+AlwaysPreTouch</li>
      *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
      *   <li>Steady state after: 0 s / 0 s</li>
-     *   <li>Noise (latency.mean, CV): 0.29% / 0.22% per 5 s iteration, 4.38% / 3.92% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
-     *   <li>Expected detectable regression: 3.84% / 3.43% (95 % CI half-width of one run)</li>
-     *   <li>Samples per iteration: 4.4 M / 4.0 M; expected stable: mean, p90, p99, p99.99 / mean, p50, p90, p99.99</li>
-     *   <li>Runtime: 2.3 / 7.3 min per parameter set</li>
-     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46876339897, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46910163502</li>
+     *   <li>Noise (latency.mean, CV): 0.37% / 0.46% per 5 s iteration, 1.94% / 3.86% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+     *   <li>Expected detectable regression: 1.71% / 3.38% (95 % CI half-width of one run)</li>
+     *   <li>Samples per iteration: 4.5 M / 3.9 M; expected stable: mean, p50, p90, p99, p99.9, p99.99 / mean, p50, p90, p99, p99.99</li>
+     *   <li>Runtime: 1.8 / 2.6 min per parameter set</li>
+     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48747775243, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48760713646</li>
      * </ul>
      */
     @Benchmark
@@ -351,21 +352,21 @@ public class ConsensusLinkerBenchmark {
      *
      * <h2>Calibration</h2>
      * <ul>
-     *   <li>Date / commit: 2026-12-02, 02facddddd</li>
+     *   <li>Date / commit: 2026-12-11, 7b68b5883f</li>
      *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms3g -Xmx3g -XX:+AlwaysPreTouch</li>
      *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
      *   <li>Steady state after: 5 s / 5 s</li>
-     *   <li>Noise (latency.mean, CV): 1.44% / 1.32% per 30 s iteration, 2.18% / 1.81% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
-     *   <li>Expected detectable regression: 2.73% / 2.31% (95 % CI half-width of one run)</li>
-     *   <li>Samples per iteration: 433 k / 124 k; expected stable: mean, p50, p90 / mean, p50, p90, p99.9; unmeasured: p99.99 / p99.99</li>
-     *   <li>Runtime: 4.1 / 7.2 min per parameter set</li>
-     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46876358546, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46910188200</li>
+     *   <li>Noise (latency.mean, CV): 1.11% / 1.23% per 30 s iteration, 1.99% / 3.00% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+     *   <li>Expected detectable regression: 1.87% / 2.74% (95 % CI half-width of one run)</li>
+     *   <li>Samples per iteration: 450 k / 128 k; expected stable: mean, p50, p90, p99, p99.9 / mean, p50, p90, p99; unmeasured: p99.99 / p99.99</li>
+     *   <li>Runtime: 6.4 / 7.2 min per parameter set</li>
+     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48760727406, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48803695889</li>
      * </ul>
      */
     @Benchmark
     @BenchmarkMode(Mode.AverageTime)
     @OutputTimeUnit(TimeUnit.MILLISECONDS)
-    @Fork(3)
+    @Fork(5)
     @Warmup(iterations = 1, time = 10)
     @Measurement(iterations = 2, time = 30)
     public void setEventWindow() {
