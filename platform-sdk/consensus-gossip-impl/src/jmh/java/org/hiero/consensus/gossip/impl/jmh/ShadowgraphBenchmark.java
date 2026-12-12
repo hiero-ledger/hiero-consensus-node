@@ -83,9 +83,9 @@ import org.openjdk.jmh.annotations.Warmup;
  * <p>{@link LatencyProfiler} reports the mean, the percentiles, and the allocation per timed call. JMH's primary score
  * is the time of a whole invocation, the untimed calls included; the number of timed calls per invocation differs
  * between the parameter sets. Each invocation's setup ends with {@code System.gc()}; an invocation during whose
- * measured part a garbage collection runs is discarded and replaced by the next invocation. The heap is sized for the
- * recording of 28 nodes, which keeps more than 5 GB live while it runs: in a local heap sweep, it needed 27 full
- * collections at 6 GB and none at 8 GB.
+ * measured part a garbage collection runs is discarded and replaced by the next invocation. The heap of 2 GB is the
+ * default for the consensus-layer benchmarks: in a local heap sweep with the recording of 28 nodes, no invocation was
+ * discarded at 2 GB. The calibration on the benchmark machine ran with 8 GB.
  *
  * <p>The two benchmark methods differ in how many calls they time per second, so each has its own {@code @Fork},
  * {@code @Warmup}, and {@code @Measurement}, and its calibration block in its Javadoc. On the benchmark machine, each
@@ -288,15 +288,12 @@ public class ShadowgraphBenchmark {
                         .formatted(roster.nodeIdAtIndex(i).id()));
             }
         }
-        // Disabled until the work on the simulated network is done, then pin the expected values again
-        /*
         final Result actual = new Result(
                 addedEvents, expiredEvents, shadowgraph.getEventWindow().expiredThreshold());
         final Result expected = expectedResult();
         if (!actual.equals(expected)) {
             throw new IllegalStateException("Expected %s, but got %s".formatted(expected, actual));
         }
-         */
         shadowgraph = null;
         intakeEventCounter = null;
         recorder = null;
@@ -305,8 +302,8 @@ public class ShadowgraphBenchmark {
     /** The work of an invocation. It depends on the recording. */
     private Result expectedResult() {
         return switch (numNodes) {
-            case 10 -> new Result(296_723, 296_667, 5_587);
-            case 28 -> new Result(177_540, 177_721, 1_036);
+            case 10 -> new Result(296_696, 296_919, 5_587);
+            case 28 -> new Result(179_259, 179_439, 1_054);
             default -> throw new IllegalArgumentException("No expected result for numNodes=" + numNodes);
         };
     }
@@ -333,7 +330,7 @@ public class ShadowgraphBenchmark {
     @OutputTimeUnit(TimeUnit.MICROSECONDS)
     @Fork(
             value = 5,
-            jvmArgsAppend = {"-Xms8g", "-Xmx8g", "-XX:+AlwaysPreTouch"})
+            jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
     @Warmup(iterations = 1, time = 10)
     @Measurement(iterations = 2, time = 5)
     public void addEvent() {
@@ -370,7 +367,7 @@ public class ShadowgraphBenchmark {
     @OutputTimeUnit(TimeUnit.MICROSECONDS)
     @Fork(
             value = 5,
-            jvmArgsAppend = {"-Xms8g", "-Xmx8g", "-XX:+AlwaysPreTouch"})
+            jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
     @Warmup(iterations = 1, time = 10)
     @Measurement(iterations = 2, time = 10)
     public void updateEventWindow() {

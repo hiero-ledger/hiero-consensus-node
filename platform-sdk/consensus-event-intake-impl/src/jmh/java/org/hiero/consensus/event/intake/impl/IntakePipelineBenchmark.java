@@ -66,7 +66,9 @@ import org.openjdk.jmh.annotations.Warmup;
  * {@code -prof} and the profiler's class name. JMH's primary score is the time of a replay, which the recording fixes.
  *
  * <p>Replaying one recording results in 100,000 latencies that p99.9 needs. The heap holds what a replay allocates in
- * the young generation, so that no garbage collection occurs during the measurement; the calibration discarded none.
+ * the young generation, so that no garbage collection occurs during the measurement: in a local heap sweep, both
+ * invocations were discarded at 4 GB and none at 6 GB. The calibration on the benchmark machine ran with 8 GB and
+ * discarded none.
  *
  * <h2>Calibration</h2>
  * <ul>
@@ -84,7 +86,7 @@ import org.openjdk.jmh.annotations.Warmup;
 @State(Scope.Thread)
 @Fork(
         value = 2,
-        jvmArgsAppend = {"-Xms8g", "-Xmx8g", "-XX:+AlwaysPreTouch"})
+        jvmArgsAppend = {"-Xms6g", "-Xmx6g", "-XX:+AlwaysPreTouch"})
 @Warmup(iterations = 1, time = 1)
 @Measurement(iterations = 2, time = 1)
 @BenchmarkMode(Mode.AverageTime)
@@ -101,7 +103,7 @@ public class IntakePipelineBenchmark {
     private static final int NUMBER_OF_EVENTS = 115_000;
 
     /** The number of received events whose latencies a replay records. */
-    private static final int EXPECTED_ARRIVALS = 104_902;
+    private static final int EXPECTED_ARRIVALS = 105_556;
 
     /** The ancient threshold of the genesis event window; the first window above it starts the measurement. */
     private static final long GENESIS_ANCIENT_THRESHOLD =
@@ -192,11 +194,9 @@ public class IntakePipelineBenchmark {
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
         context.exceptions().throwIfAny();
-        // disabled for now (2026-12-01), as it requires re-pinning after major network changes are done
-        //        if (timer.arrivals() != EXPECTED_ARRIVALS) {
-        //            throw new IllegalStateException("Expected " + EXPECTED_ARRIVALS + " arrivals, but got " +
-        // timer.arrivals());
-        //        }
+        if (timer.arrivals() != EXPECTED_ARRIVALS) {
+            throw new IllegalStateException("Expected " + EXPECTED_ARRIVALS + " arrivals, but got " + timer.arrivals());
+        }
         context.stop();
     }
 }

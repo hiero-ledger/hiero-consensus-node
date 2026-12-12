@@ -26,8 +26,10 @@ jmh {
 - A module that already applies the plugin only adds the benchmark to the list.
 - The smoke run runs every benchmark of the module, tracked or not. If another benchmark of the module fails or hangs
   in it, tell the developer before applying the plugin.
-- A benchmark with an expensive setup, or one that needs more than the plugin's default smoke heap, sets
-  `benchmarkTracking { smokeJvmArgs = "..."; smokeArgs = listOf("-p", "<one representative parameter set>") }`.
+- A benchmark that needs more than the plugin's default smoke heap sets `benchmarkTracking { smokeJvmArgs = "..." }`.
+- The smoke run runs every parameter set that pins its own expected value, so that every pull request checks each of
+  them; don't limit these with `smokeArgs` to save time
+  ([the smoke run](/platform-sdk/docs/consensus-layer/benchmarks/operations.md#the-smoke-run)).
 
 **Check:** the manifest names the benchmark, and the nightly driver runs every parameter set from it.
 

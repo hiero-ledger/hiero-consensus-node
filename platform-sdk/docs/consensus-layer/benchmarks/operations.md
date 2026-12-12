@@ -39,8 +39,11 @@ check.
   short iteration. Running the jar catches packaging problems too.
 - **One heap for all benchmarks.** `benchmarkTracking { smokeJvmArgs }` replaces every benchmark's `jvmArgsAppend`, so
   one value limits the memory of all benchmarks in the jar.
-- **One parameter set for an expensive setup.** `benchmarkTracking { smokeArgs }` passes, for example, `-p` with one
-  representative set. The setup still runs in full, which is what the smoke run checks.
+- **Every parameter set with its own expected value runs.** The output check pins an expected value per parameter set,
+  for example per number of nodes, and the smoke run is where every pull request checks it; a parameter set that does
+  not run there goes unchecked until the nightly run. `benchmarkTracking { smokeArgs }` passes, for example, `-p` to
+  leave out only parameter sets whose check pins no value of its own, such as a slow rate of `WiringHopBenchmark`,
+  whose check compares the arrivals with the items it sent.
 - **The result is cached by the jar's content.** The jar contains a `git.properties` with the commit id, which the
   plugin tells Gradle to ignore when it compares the classpath. A pull request that leaves the jar unchanged takes the
   result from the build cache.

@@ -78,8 +78,9 @@ import org.openjdk.jmh.infra.Blackhole;
  * <p>Each invocation's setup ends with {@code System.gc()}, so usually no garbage collection falls into the measured
  * part. An invocation during whose measured part one does is discarded and replaced by the next invocation, so the
  * latency results and {@code latency.mean} exclude garbage collection. JMH's primary score, measured by JMH itself,
- * still includes discarded invocations. As in {@link ConsensusImplBenchmark}, the heap is sized for the recording of 28
- * nodes. The calibration on the benchmark machine discarded no invocation.
+ * still includes discarded invocations. The heap of 2 GB is the default for the consensus-layer benchmarks: in a local
+ * heap sweep with the recording of 28 nodes, no invocation was discarded down to 1 GB. The calibration on the benchmark
+ * machine ran with 6 GB and discarded no invocation.
  *
  * <p>Run with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}.
  *
@@ -99,7 +100,7 @@ import org.openjdk.jmh.infra.Blackhole;
 @State(Scope.Thread)
 @Fork(
         value = 3,
-        jvmArgsAppend = {"-Xms6g", "-Xmx6g", "-XX:+AlwaysPreTouch"})
+        jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
 @Warmup(iterations = 1, time = 10)
 @Measurement(iterations = 2, time = 40)
 public class ConsensusEngineBenchmark {
@@ -172,11 +173,11 @@ public class ConsensusEngineBenchmark {
         }
         switch (numNodes) {
             case 10 -> {
-                expectedRounds = 1934;
+                expectedRounds = 1881;
                 expectedStaleEvents = 0;
             }
             case 28 -> {
-                expectedRounds = 601;
+                expectedRounds = 585;
                 expectedStaleEvents = 0;
             }
             default -> throw new IllegalArgumentException("No expected output for numNodes=" + numNodes);
@@ -233,13 +234,10 @@ public class ConsensusEngineBenchmark {
             throw new IllegalStateException(
                     "Expected %d pre-consensus events, but got %d".formatted(NUMBER_OF_EVENTS, preConsensusEvents));
         }
-        // Disabled until the work on the simulated network is done, then pin the expected values again
-        /*
         if (decidedRounds != expectedRounds || staleEvents != expectedStaleEvents) {
             throw new IllegalStateException("Expected %d consensus rounds and %d stale events, but got %d and %d"
                     .formatted(expectedRounds, expectedStaleEvents, decidedRounds, staleEvents));
         }
-         */
         events = null;
         engine = null;
         recorder = null;

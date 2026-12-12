@@ -83,13 +83,14 @@ import org.openjdk.jmh.annotations.Warmup;
  * <p>{@link LatencyProfiler} reports the mean, the percentiles, and the allocation per timed call. JMH's primary score
  * is the time of a whole invocation, the untimed calls included; the number of timed calls per invocation differs
  * between the parameter sets. Each invocation's setup ends with {@code System.gc()}; an invocation during whose
- * measured part a garbage collection runs is discarded and replaced by the next invocation. The heap is sized for the
- * recording of 28 nodes: in a local heap sweep, it needed 10 full collections at 2 GB and none at 3 GB.
+ * measured part a garbage collection runs is discarded and replaced by the next invocation. The heap of 2 GB is the
+ * default for the consensus-layer benchmarks: in a local heap sweep with the recording of 28 nodes, no invocation was
+ * discarded down to 1 GB. The calibration on the benchmark machine ran with 3 GB.
  *
  * <p>Run with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}.
  */
 @State(Scope.Thread)
-@Fork(jvmArgsAppend = {"-Xms3g", "-Xmx3g", "-XX:+AlwaysPreTouch"})
+@Fork(jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
 public class SequenceMapBenchmark {
 
     /** The seed of the recording. The same seed gives the same recording. */
@@ -237,20 +238,19 @@ public class SequenceMapBenchmark {
      */
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
-        // Disabled until the work on the simulated network is done, then pin the expected values again
-        //        final Result actual = new Result(foundParents, map.getSize(), map.getFirstSequenceNumberInWindow());
-        //        final Result expected = expectedResult();
-        //        if (!actual.equals(expected)) {
-        //            throw new IllegalStateException("Expected %s, but got %s".formatted(expected, actual));
-        //        }
+        final Result actual = new Result(foundParents, map.getSize(), map.getFirstSequenceNumberInWindow());
+        final Result expected = expectedResult();
+        if (!actual.equals(expected)) {
+            throw new IllegalStateException("Expected %s, but got %s".formatted(expected, actual));
+        }
         recorder = null;
     }
 
     /** The state of the map after an invocation. It depends on the recording. */
     private Result expectedResult() {
         return switch (numNodes) {
-            case 10 -> new Result(241_184, 1_420, 939);
-            case 28 -> new Result(217_893, 4_720, 270);
+            case 10 -> new Result(241_185, 1_507, 913);
+            case 28 -> new Result(218_599, 4_841, 263);
             default -> throw new IllegalArgumentException("No expected result for numNodes=" + numNodes);
         };
     }

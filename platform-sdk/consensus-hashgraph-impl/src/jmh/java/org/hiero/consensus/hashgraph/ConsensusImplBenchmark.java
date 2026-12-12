@@ -67,10 +67,9 @@ import org.openjdk.jmh.infra.Blackhole;
  * <p>Each invocation's setup ends with {@code System.gc()}, so usually no garbage collection falls into the measured
  * part. An invocation during whose measured part one does is discarded and replaced by the next invocation, so the
  * latency results and {@code latency.mean} exclude garbage collection. JMH's primary score, measured by JMH itself,
- * still includes discarded invocations. The heap is sized for the recording of 28 nodes, which keeps less than 3 GB
- * live: in a local heap sweep, it did not finish within four minutes at 2 GB, and it needed 63 full collections at 3
- * GB, 2 at 4 GB, and 1 at the configured 6 GB. No collection fell into the measured calls. The calibration on the
- * benchmark machine discarded no invocation.
+ * still includes discarded invocations. The heap of 2 GB is the default for the consensus-layer benchmarks: in a local
+ * heap sweep with the recording of 28 nodes, no invocation was discarded down to 1 GB. The calibration on the benchmark
+ * machine ran with 6 GB and discarded no invocation.
  *
  * <p>Run with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}.
  *
@@ -90,7 +89,7 @@ import org.openjdk.jmh.infra.Blackhole;
 @State(Scope.Thread)
 @Fork(
         value = 3,
-        jvmArgsAppend = {"-Xms6g", "-Xmx6g", "-XX:+AlwaysPreTouch"})
+        jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
 @Warmup(iterations = 1, time = 10)
 @Measurement(iterations = 2, time = 30)
 public class ConsensusImplBenchmark {
@@ -146,8 +145,8 @@ public class ConsensusImplBenchmark {
             }
         }
         expectedRounds = switch (numNodes) {
-            case 10 -> 1932;
-            case 28 -> 601;
+            case 10 -> 1881;
+            case 28 -> 585;
             default -> throw new IllegalArgumentException("No expected round count for numNodes=" + numNodes);
         };
     }
@@ -185,13 +184,10 @@ public class ConsensusImplBenchmark {
      */
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
-        // Disabled until the work on the simulated network is done, then pin the expected values again
-        /*
         if (decidedRounds != expectedRounds) {
             throw new IllegalStateException(
                     "Expected " + expectedRounds + " consensus rounds, but got " + decidedRounds);
         }
-         */
         linkedEvents = null;
         consensus = null;
         recorder = null;

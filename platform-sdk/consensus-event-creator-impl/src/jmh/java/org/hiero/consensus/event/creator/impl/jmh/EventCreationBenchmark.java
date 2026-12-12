@@ -362,12 +362,11 @@ public class EventCreationBenchmark {
             throw new IllegalStateException("Expected %d creation attempts, but got %d".formatted(attempt, attempts));
         }
 
-        // Disabled until the work on the simulated network is done, then pin the expected values again
-        //        final String expectedLastCreated = expectedLastCreated();
-        //        if (lastCreated == null || !lastCreated.toHex(16).equals(expectedLastCreated)) {
-        //            throw new IllegalStateException("Expected the last created event %s, but got %s"
-        //                    .formatted(expectedLastCreated, lastCreated == null ? "none" : lastCreated.toHex(16)));
-        //        }
+        final String expectedLastCreated = expectedLastCreated();
+        if (lastCreated == null || !lastCreated.toHex(16).equals(expectedLastCreated)) {
+            throw new IllegalStateException("Expected the last created event %s, but got %s"
+                    .formatted(expectedLastCreated, lastCreated == null ? "none" : lastCreated.toHex(16)));
+        }
         manager = null;
         recorder = null;
     }
@@ -379,8 +378,8 @@ public class EventCreationBenchmark {
      */
     private String expectedLastCreated() {
         return switch (numNodes) {
-            case 10 -> "d600327ef033dec06eadfff0221fd1a4";
-            case 28 -> "976448271408d71c3f7ef40f4e048a76";
+            case 10 -> "d38fbbf18ea75fea88735e40d05f47fc";
+            case 28 -> "cc100d9577f038887837ac433616cbbb";
             default -> throw new IllegalArgumentException("No expected last event for numNodes=" + numNodes);
         };
     }
@@ -406,7 +405,7 @@ public class EventCreationBenchmark {
     @OutputTimeUnit(TimeUnit.MILLISECONDS)
     @Fork(
             value = 3,
-            jvmArgsAppend = {"-Xms6g", "-Xmx6g", "-XX:+AlwaysPreTouch"})
+            jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
     @Warmup(iterations = 1, time = 10)
     @Measurement(iterations = 2, time = 10)
     public void createEvent() {
@@ -434,7 +433,7 @@ public class EventCreationBenchmark {
     @OutputTimeUnit(TimeUnit.MILLISECONDS)
     @Fork(
             value = 10,
-            jvmArgsAppend = {"-Xms6g", "-Xmx6g", "-XX:+AlwaysPreTouch"})
+            jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
     @Warmup(iterations = 1, time = 10)
     @Measurement(iterations = 2, time = 5)
     public void registerEvent() {

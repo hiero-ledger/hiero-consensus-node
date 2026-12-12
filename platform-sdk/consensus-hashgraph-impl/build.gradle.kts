@@ -38,9 +38,3 @@ jmh {
     // the benchmarks that are tracked; -PjmhTests=<pattern> runs others instead
     includes.convention(listOf("ConsensusEngineBenchmark", "ConsensusImplBenchmark"))
 }
-
-benchmarkTracking {
-    // the recording of 28 nodes takes more than the smoke run's heap and over a minute per fork;
-    // one parameter set is enough for the smoke run
-    smokeArgs = listOf("-p", "numNodes=10")
-}

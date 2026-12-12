@@ -91,7 +91,8 @@ import org.openjdk.jmh.annotations.Warmup;
  * configured {@code sync.*FilterThreshold}.
  *
  * <p>The simulation delivers every event to every node within one latency, so the filter holds back everything the peer
- * lacks, and every send list is empty. On mainnet, a sync sends 1 to 5 events on average ({@code ev_per_syncS},
+ * lacks, and every send list is empty. The output check expects this, so an event in a send list shows that the
+ * simulation or the filter changed. On mainnet, a sync sends 1 to 5 events on average ({@code ev_per_syncS},
  * November 2026). This hardly matters for the cost: in a local A/B, deciding as if broadcast were paused sent 13 to 17
  * events per sync and changed the latency by at most 0.2%.
  *
@@ -123,7 +124,7 @@ import org.openjdk.jmh.annotations.Warmup;
 @State(Scope.Thread)
 @Fork(
         value = 3,
-        jvmArgsAppend = {"-Xms6g", "-Xmx6g", "-XX:+AlwaysPreTouch"})
+        jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
 @Warmup(iterations = 1, time = 10)
 @Measurement(iterations = 2, time = 15)
 public class SyncDecisionBenchmark {
@@ -223,9 +224,6 @@ public class SyncDecisionBenchmark {
 
     /** The number of events in the send lists of the invocation so far. */
     private long eventsSent;
-
-    /** A checksum over the hashes of the events in the send lists of the invocation so far, in order. */
-    private long checksum;
 
     /** The latency recorder of the invocation. */
     private LatencyHistogramRecorder recorder;
@@ -392,7 +390,6 @@ public class SyncDecisionBenchmark {
         decisions = 0;
         knownAncestors = 0;
         eventsSent = 0;
-        checksum = 0;
         recorder = LatencyProfiler.recorder();
 
         // Collect the garbage of the setup and of the previous invocation now, so that it is not collected during the
@@ -405,11 +402,10 @@ public class SyncDecisionBenchmark {
      */
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
-        // Disabled until the work on the simulated network is done, then pin the expected values again
-        //        final Result actual = new Result(decisions, knownAncestors, eventsSent, checksum);
-        //        if (!actual.equals(expected())) {
-        //            throw new IllegalStateException("Expected %s, but got %s".formatted(expected(), actual));
-        //        }
+        final Result actual = new Result(decisions, knownAncestors, eventsSent);
+        if (!actual.equals(expected())) {
+            throw new IllegalStateException("Expected %s, but got %s".formatted(expected(), actual));
+        }
         if (reservation != null) {
             throw new IllegalStateException("A sync is still in progress at the end of the replay");
         }
@@ -425,15 +421,14 @@ public class SyncDecisionBenchmark {
      * @param decisions the number of decisions
      * @param knownAncestors the sum of the sizes of their known sets
      * @param eventsSent the number of events in all send lists
-     * @param checksum the checksum over the hashes of these events, in order
      */
-    private record Result(int decisions, long knownAncestors, long eventsSent, long checksum) {}
+    private record Result(int decisions, long knownAncestors, long eventsSent) {}
 
     /** Returns the expected result of an invocation. */
     private Result expected() {
         return switch (numNodes) {
-            case 10 -> new Result(1593, 2_395_473, 0, 0);
-            case 28 -> new Result(551, 2_746_929, 0, 0);
+            case 10 -> new Result(1593, 2_387_411, 0);
+            case 28 -> new Result(555, 2_777_475, 0);
             default -> throw new IllegalArgumentException("No expected result for numNodes=" + numNodes);
         };
     }
@@ -490,9 +485,6 @@ public class SyncDecisionBenchmark {
         reservation = null;
         decisions++;
         eventsSent += sendList.size();
-        for (final PlatformEvent event : sendList) {
-            checksum = 31 * checksum + event.getHash().hashCode();
-        }
     }
 
     /**
