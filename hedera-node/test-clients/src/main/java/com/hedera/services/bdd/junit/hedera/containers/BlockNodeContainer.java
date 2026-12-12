@@ -149,7 +149,7 @@ public class BlockNodeContainer extends GenericContainer<BlockNodeContainer> {
     private static String loggingProperties() {
         return """
                 .level=INFO
-                org.hiero.block.level=DEBUG
+                org.hiero.block.level=FINE
                 org.hiero.block.node.block.verification.level=%1$s
                 org.hiero.block.node.stream.publisher.level=%1$s
                 org.hiero.block.node.blocks.files.recent.level=%1$s
