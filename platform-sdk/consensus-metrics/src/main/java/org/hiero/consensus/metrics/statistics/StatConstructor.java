@@ -3,7 +3,7 @@ package org.hiero.consensus.metrics.statistics;
 
 import java.util.Arrays;
 import java.util.function.Supplier;
-import org.hiero.base.UniqueId;
+import java.util.function.ToIntFunction;
 import org.hiero.consensus.metrics.StatEntry;
 
 /**
@@ -24,16 +24,22 @@ public class StatConstructor {
      * 		the category of the stat
      * @param enumValues
      * 		all possible values for the enum
+     * @param idOf
+     * 		function returning the unique ID of an enum value
      * @param enumSupplier
      * 		supplier of the current value
      * @param <T>
      * 		The Enum type to track
      * @return a StatEntry that tracks an enum value
      */
-    public static <T extends Enum<T> & UniqueId> StatEntry.Config<Integer> createEnumStat(
-            final String name, final String category, final T[] enumValues, final Supplier<T> enumSupplier) {
+    public static <T extends Enum<T>> StatEntry.Config<Integer> createEnumStat(
+            final String name,
+            final String category,
+            final T[] enumValues,
+            final ToIntFunction<T> idOf,
+            final Supplier<T> enumSupplier) {
         // check if the reserved value is being used
-        if (Arrays.stream(enumValues).anyMatch((v) -> v.getId() == NO_VALUE)) {
+        if (Arrays.stream(enumValues).anyMatch((v) -> idOf.applyAsInt(v) == NO_VALUE)) {
             throw new IllegalArgumentException("Unique ID must not be equal to " + NO_VALUE);
         }
 
@@ -41,15 +47,17 @@ public class StatConstructor {
         final StringBuilder desc = new StringBuilder();
         desc.append(NO_VALUE).append('=').append("NO_VALUE").append(' ');
         Arrays.stream(enumValues)
-                .forEach((v) ->
-                        desc.append(v.getId()).append('=').append(v.name()).append(' '));
+                .forEach((v) -> desc.append(idOf.applyAsInt(v))
+                        .append('=')
+                        .append(v.name())
+                        .append(' '));
 
         final Supplier<Integer> statValueSupplier = () -> {
             T t = enumSupplier.get();
             if (t == null) {
                 return NO_VALUE;
             }
-            return t.getId();
+            return idOf.applyAsInt(t);
         };
 
         return new StatEntry.Config<>(category, name, Integer.class, statValueSupplier)

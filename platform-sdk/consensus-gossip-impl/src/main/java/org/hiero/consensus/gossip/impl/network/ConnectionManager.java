@@ -42,4 +42,10 @@ public interface ConnectionManager {
      * connection
      */
     boolean isOutbound();
+
+    /**
+     * Close the current connection of this manager, if there is one. Used when gossip is destroyed, after the threads
+     * using this manager have been stopped.
+     */
+    void disconnect();
 }

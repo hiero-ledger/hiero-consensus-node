@@ -5,7 +5,6 @@ plugins {
     id("org.hiero.gradle.feature.benchmark")
     id("org.hiero.gradle.feature.benchmark-tracking")
     id("org.hiero.gradle.feature.test-fixtures")
-    id("org.hiero.gradle.feature.test-timing-sensitive")
 }
 
 description = "Consensus Model"
@@ -37,12 +36,4 @@ jmh {
 benchmarkTracking {
     // the recording of 28 nodes needs more than the default heap of 2 GB
     smokeJvmArgs = "-Xms3g -Xmx3g"
-}
-
-timingSensitiveModuleInfo {
-    requires("org.hiero.base.concurrent")
-    requires("org.hiero.base.concurrent.test.fixtures")
-    requires("org.hiero.base.utility.test.fixtures")
-    requires("org.junit.jupiter.api")
-    requires("org.junit.jupiter.params")
 }

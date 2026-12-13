@@ -2,8 +2,8 @@
 package org.hiero.consensus.model.event;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
+import org.hiero.base.sequence.map.SequenceMap;
 import org.hiero.consensus.main.model.EventDescriptorWrapper;
-import org.hiero.consensus.model.sequence.map.SequenceMap;
 
 /**
  * The non-deterministic generation calculated locally by each node. NGen is calculated for every event that is not an
