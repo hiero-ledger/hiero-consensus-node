@@ -86,30 +86,31 @@ import org.openjdk.jmh.annotations.Warmup;
  * <p>A replay takes about 3.5 minutes, longer than the 1 s of an iteration, so every iteration is one replay. The young
  * generation holds what a replay allocates, about 3.4 GB, so that no garbage collection falls into a replay. Its size
  * is fixed: G1 otherwise sizes it by the pause times of the collections during the recording, and in some forks it left
- * too little for a replay.
+ * too little for a replay. The rest of the heap holds the live set of the recording, about 1 GB.
  *
- * <p>The replays of a fork vary more than the forks do, so a fork measures three replays: a third replay costs less
- * than another fork, which records the network again.
+ * <p>The replays of a fork vary far more than the forks do: 1.89% against 0.00%. Only the number of measured replays
+ * lowers that noise, so a fork measures two replays, and three forks are the fewest whose noise reaches the target.
+ * Each further fork records the network again.
  *
  * <h2>Calibration</h2>
  * <ul>
- *   <li>Date / commit: 2026-12-01, c347d88b0e</li>
+ *   <li>Date / commit: 2026-12-11, 727161a4cf</li>
  *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms10g -Xmx10g -Xmn6g -XX:+AlwaysPreTouch</li>
  *   <li>Parameter sets: NodePipelineBenchmark.node</li>
  *   <li>Steady state after: 2 s</li>
- *   <li>Noise (latency.mean, CV): 1.12% per 1 s iteration, 0.20% between forks, - between runs (1 of 1 runs quiet)</li>
- *   <li>Expected detectable regression: 0.94% (95 % CI half-width of one run)</li>
- *   <li>Samples per iteration: 105 k; expected stable: mean, p50, p90, p99, p99.9, max; unmeasured: p99.99</li>
- *   <li>Runtime: 41.0 min per parameter set</li>
- *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46468091401, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46588271612</li>
+ *   <li>Noise (latency.mean, CV): 1.89% per 1 s iteration, 0.00% between forks, 0.00% between runs (2 of 2 runs quiet)</li>
+ *   <li>Expected detectable regression: 0.98% (95 % CI half-width of one run)</li>
+ *   <li>Samples per iteration: 106 k; expected stable: mean, p90, p99, p99.9, max; unmeasured: p99.99</li>
+ *   <li>Runtime: 47.4 min per parameter set</li>
+ *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48653432426, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48748653530, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48803715233</li>
  * </ul>
  */
 @State(Scope.Thread)
 @Fork(
-        value = 2,
-        jvmArgsAppend = {"-Xms10g", "-Xmx10g", "-Xmn6g", "-XX:+AlwaysPreTouch"})
-@Warmup(iterations = 1, time = 1)
-@Measurement(iterations = 3, time = 1)
+        value = 3,
+        jvmArgsAppend = {"-Xms8g", "-Xmx8g", "-Xmn6g", "-XX:+AlwaysPreTouch"})
+@Warmup(iterations = 1, time = 5)
+@Measurement(iterations = 2, time = 1)
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
 public class NodePipelineBenchmark {
