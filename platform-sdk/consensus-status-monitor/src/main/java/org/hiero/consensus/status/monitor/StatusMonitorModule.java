@@ -131,4 +131,11 @@ public class StatusMonitorModule {
     public void flush() {
         platformMonitorWiring.flush();
     }
+
+    /**
+     * Destroys the module.
+     */
+    public void destroy() {
+        // Nothing to destroy
+    }
 }

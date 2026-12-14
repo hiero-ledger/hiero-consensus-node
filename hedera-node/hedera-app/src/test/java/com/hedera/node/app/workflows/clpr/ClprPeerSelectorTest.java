@@ -164,6 +164,17 @@ class ClprPeerSelectorTest {
         }
 
         @Test
+        @DisplayName("given an endpoint with an empty address, then it is skipped")
+        void givenEndpointWithEmptyAddress_thenItIsSkipped() {
+            final var outboundOnly = endpoint("");
+
+            assertThat(requireNonNull(subject.selectEndpoint(channel(), List.of(outboundOnly, PEER_2)))
+                            .peerId())
+                    .isEqualTo(PEER_2_ID);
+            assertThat(subject.selectEndpoint(channel(), List.of(outboundOnly))).isNull();
+        }
+
+        @Test
         @DisplayName("given this node's own endpoint, then it is skipped")
         void givenSelfEndpoint_thenItIsSkipped() {
             final var self = endpoint("127.0.0.1")

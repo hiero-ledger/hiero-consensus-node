@@ -201,6 +201,18 @@ public class OutboundConnectionManager implements ConnectionManager {
      * {@inheritDoc}
      */
     @Override
+    public void disconnect() {
+        currentConn.disconnect();
+        // the connection held by the lock can be newer than currentConn
+        try (final LockedResource<Connection> lockedConn = lock.lock()) {
+            lockedConn.getResource().disconnect();
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
     public boolean isOutbound() {
         return true;
     }

@@ -191,4 +191,12 @@ public class TurtleGossipModule implements GossipModule {
     public void flush() {
         requireNonNull(gossipWiring, "Not initialized").flush();
     }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public void destroy() {
+        // Nothing to destroy
+    }
 }
