@@ -922,6 +922,42 @@ public class LoggingSystemTest {
     }
 
     @Test
+    void testFileHandlerDropsOldestRolledFile(@TempDir final Path tempDir) throws IOException {
+        // given: a file handler that keeps 3 rolled files. Every statement is longer than the 10 bytes that fit
+        // into a file, so the file rolls after every statement
+        final Configuration configuration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.level", "trace")
+                .withValue("logging.handler.file.type", "file")
+                .withValue("logging.handler.file.enabled", "true")
+                .withValue(
+                        "logging.handler.file.file", tempDir.resolve(LOG_FILE).toString())
+                .withValue("logging.handler.file.file-rolling.maxFileSize", "10")
+                .withValue("logging.handler.file.file-rolling.maxFiles", "3")
+                .getOrCreateConfig();
+        final LoggingSystem loggingSystem = new LoggingSystem(configuration);
+        loggingSystem.installHandlers();
+        final Logger logger = loggingSystem.getLogger("test");
+
+        // when: 5 statements are logged
+        try {
+            for (int i = 1; i <= 5; i++) {
+                logger.info("statement " + i);
+                // the handler buffers; without the flush all statements would reach the file as one write
+                loggingSystem.getHandlers().forEach(LogHandler::flush);
+            }
+        } finally {
+            loggingSystem.stopAndFinalize();
+        }
+
+        // then: the 3 newest statements are kept, the higher the index the newer the file
+        assertThat(tempDir.resolve("logging.0.log")).content().contains("statement 3");
+        assertThat(tempDir.resolve("logging.1.log")).content().contains("statement 4");
+        assertThat(tempDir.resolve("logging.2.log")).content().contains("statement 5");
+        assertThat(tempDir.resolve("logging.3.log")).doesNotExist();
+        assertThat(tempDir.resolve(LOG_FILE)).isEmptyFile();
+    }
+
+    @Test
     void testSimpleConfigUpdate() {
         // given
         final Configuration initialConfiguration = LoggingTestUtils.getConfigBuilder()
