@@ -2,14 +2,19 @@
 package org.hiero.consensus.main.internal;
 
 import static java.util.Objects.requireNonNull;
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.GENESIS_ROUND;
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.ROUND_FIRST;
 
 import com.hedera.hapi.node.state.roster.Roster;
 import com.hedera.hapi.platform.state.ConsensusSnapshot;
+import com.hedera.hapi.platform.state.MinimumJudgeInfo;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
+import java.util.List;
 import org.hiero.consensus.main.ConsensusLayer;
 import org.hiero.consensus.main.model.QuiescenceCommand;
+import org.hiero.consensus.pces.PcesModule;
 import org.hiero.consensus.status.monitor.StatusMonitorModule;
 import org.hiero.consensus.status.monitor.actions.CatastrophicFailureAction;
 import org.hiero.consensus.status.monitor.actions.FreezeCompleteAction;
@@ -18,9 +23,14 @@ import org.hiero.consensus.status.monitor.actions.StateWrittenToDiskAction;
 public class ConsensusLayerImpl implements ConsensusLayer {
 
     @NonNull
+    private final PcesModule pcesModule;
+
+    @NonNull
     private final StatusMonitorModule statusMonitorModule;
 
-    public ConsensusLayerImpl(@NonNull final StatusMonitorModule statusMonitorModule) {
+    public ConsensusLayerImpl(
+            @NonNull final PcesModule pcesModule, @NonNull final StatusMonitorModule statusMonitorModule) {
+        this.pcesModule = requireNonNull(pcesModule);
         this.statusMonitorModule = requireNonNull(statusMonitorModule);
     }
 
@@ -37,7 +47,9 @@ public class ConsensusLayerImpl implements ConsensusLayer {
     public void sendQuiescenceCommand(@NonNull final QuiescenceCommand command) {}
 
     @Override
-    public void oldestRestartableSnapshot(@NonNull final ConsensusSnapshot consensusSnapshot) {}
+    public void oldestRestartableSnapshot(@NonNull final ConsensusSnapshot consensusSnapshot) {
+        pcesModule.minimumBirthRoundInputWire().inject(getMinimumNonAncientBirthRound(consensusSnapshot));
+    }
 
     @Override
     public void setReconnectPeerProtocolFactory() {}
@@ -63,5 +75,25 @@ public class ConsensusLayerImpl implements ConsensusLayer {
     @Override
     public StatusMonitorModule getStatusMonitorModule() {
         return statusMonitorModule;
+    }
+
+    @Override
+    public PcesModule getPcesModule() {
+        return pcesModule;
+    }
+
+    private static long getMinimumNonAncientBirthRound(@Nullable final ConsensusSnapshot consensusSnapshot) {
+        if (consensusSnapshot == null) {
+            return ROUND_FIRST;
+        }
+        final List<MinimumJudgeInfo> minimumJudgeInfos = consensusSnapshot.minimumJudgeInfoList();
+        if (minimumJudgeInfos.isEmpty()) {
+            if (consensusSnapshot.round() == GENESIS_ROUND) {
+                return ROUND_FIRST;
+            }
+            throw new IllegalStateException(String.format(
+                    "No minimum judge info found in state for round %d, list is empty", consensusSnapshot.round()));
+        }
+        return minimumJudgeInfos.getFirst().minimumJudgeBirthRound();
     }
 }

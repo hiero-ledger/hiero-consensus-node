@@ -3,8 +3,8 @@ package org.hiero.consensus;
 
 import static com.swirlds.logging.legacy.LogMarker.EXCEPTION;
 import static com.swirlds.logging.legacy.LogMarker.STARTUP;
-import static com.swirlds.platform.builder.ConsensusModuleBuilder.createModule;
 import static org.hiero.base.concurrent.manager.AdHocThreadManager.getStaticThreadManager;
+import static org.hiero.consensus.AdapterModuleBuilder.createModule;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.isInFreezePeriod;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.latestFreezeRoundOf;
 import static org.hiero.consensus.wiring.framework.schedulers.builders.TaskSchedulerConfiguration.DIRECT_THREADSAFE_CONFIGURATION;
@@ -15,7 +15,6 @@ import com.swirlds.common.notification.NotificationEngine;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.metrics.api.Metrics;
 import com.swirlds.platform.builder.ExecutionLayer;
-import com.swirlds.platform.builder.ModulesConfig;
 import com.swirlds.platform.components.AppNotifier;
 import com.swirlds.platform.components.DefaultAppNotifier;
 import com.swirlds.platform.reconnect.ReconnectModule;
@@ -41,6 +40,7 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.concurrent.BlockingResourceProvider;
 import org.hiero.base.concurrent.ExecutorFactory;
 import org.hiero.base.file.FileSystemManager;
+import org.hiero.consensus.adapter.system.SystemExitUtils;
 import org.hiero.consensus.crypto.PlatformSigner;
 import org.hiero.consensus.event.DefaultIntakeEventCounter;
 import org.hiero.consensus.event.IntakeEventCounter;
@@ -59,6 +59,7 @@ import org.hiero.consensus.iss.detection.IssDetectionModule;
 import org.hiero.consensus.main.ConsensusLayer;
 import org.hiero.consensus.main.ConsensusLayerFactory;
 import org.hiero.consensus.main.ConsensusLayerInputs;
+import org.hiero.consensus.main.ModulesConfig;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.metrics.statistics.EventPipelineTracker;
@@ -77,7 +78,6 @@ import org.hiero.consensus.state.nexus.SignedStateNexus;
 import org.hiero.consensus.state.persistence.DefaultSavedStateController;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.status.monitor.StatusMonitorModule;
-import org.hiero.consensus.system.SystemExitUtils;
 import org.hiero.consensus.transaction.handling.TransactionHandlingModule;
 import org.hiero.consensus.wiring.framework.WiringConfig;
 import org.hiero.consensus.wiring.framework.component.ComponentWiring;
@@ -226,7 +226,7 @@ public class AdapterFactory {
         final SavedStateController savedStateController = new DefaultSavedStateController(configuration);
         final StateModule stateModule = createStateModule(latestCompleteStateNexus, savedStateController);
 
-        final PcesModule pcesModule = createModule(PcesModule.class, modulesConfig.pces());
+        final PcesModule pcesModule = consensusLayer.getPcesModule();
 
         final ComponentWiring<ConsensusEventStream, Void> eventStreamWiring = createConsensusEventStreamWiring();
 
@@ -342,7 +342,9 @@ public class AdapterFactory {
      */
     public void setupReconnectModule(
             @NonNull final Platform platform, @NonNull final AdapterBuildingBlocks buildingBlocks) {
-        final ReconnectModule reconnectModule = createModule(ReconnectModule.class, modulesConfig.reconnect());
+        // Not configurable: there is a single implementation. The empty selection still fails if a second
+        // provider appears on the module path, instead of picking one non-deterministically.
+        final ReconnectModule reconnectModule = createModule(ReconnectModule.class, "");
         reconnectModule.initialize(
                 configuration,
                 time,

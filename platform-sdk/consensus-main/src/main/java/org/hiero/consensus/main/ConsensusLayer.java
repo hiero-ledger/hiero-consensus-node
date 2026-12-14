@@ -8,6 +8,7 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
 import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.main.model.Round;
+import org.hiero.consensus.pces.PcesModule;
 import org.hiero.consensus.status.monitor.StatusMonitorModule;
 
 /**
@@ -139,4 +140,10 @@ public interface ConsensusLayer {
      */
     @Deprecated
     StatusMonitorModule getStatusMonitorModule();
+
+    /**
+     * This method is temporary and will be removed when the adapter work is complete.
+     */
+    @Deprecated
+    PcesModule getPcesModule();
 }

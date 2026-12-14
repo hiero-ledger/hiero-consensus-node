@@ -4,13 +4,13 @@ package org.hiero.otter.fixtures.container;
 import static org.hiero.otter.fixtures.internal.AbstractMiniNode.LifeCycle.RUNNING;
 import static org.hiero.otter.fixtures.internal.InstrumentedModules.INSTRUMENTED_EVENT_CREATOR;
 
-import com.swirlds.platform.builder.ModulesConfig_;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.hiero.consensus.main.ModulesConfig_;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.otter.fixtures.InstrumentedNode;
