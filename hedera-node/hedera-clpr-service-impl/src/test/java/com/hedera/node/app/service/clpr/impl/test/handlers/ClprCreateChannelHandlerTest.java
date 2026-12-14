@@ -11,6 +11,7 @@ import static com.hedera.hapi.node.base.SubType.DEFAULT;
 import static com.hedera.node.app.hapi.utils.CommonUtils.asEvmAddress;
 import static com.hedera.node.app.service.clpr.ClprServiceConstants.CLPR_EVM_ADDRESS_BYTES;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CHANNELS_STATE_ID;
+import static com.hedera.node.app.service.clpr.impl.test.handlers.ChannelIndexStubs.stubChannelIndex;
 import static com.hedera.node.app.spi.fixtures.workflows.ExceptionConditions.responseCode;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -49,6 +50,7 @@ import com.hedera.node.app.service.clpr.impl.test.verifier.PassThroughClprVerifi
 import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierFactory;
 import com.hedera.node.app.service.clpr.impl.verifier.VerifiedConfig;
 import com.hedera.node.app.service.contract.api.SmartContractServiceApi;
+import com.hedera.node.app.service.entityid.WritableEntityCounters;
 import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.spi.fees.ExchangeRateInfo;
 import com.hedera.node.app.spi.fees.FeeCharging;
@@ -212,7 +214,8 @@ class ClprCreateChannelHandlerTest {
         lenient()
                 .when(writableStates.<ProtoBytes, ClprChannel>get(CHANNELS_STATE_ID))
                 .thenReturn(writableChannels);
-        channelStore = new WritableChannelStore(writableStates);
+        stubChannelIndex(writableStates);
+        channelStore = new WritableChannelStore(writableStates, mock(WritableEntityCounters.class));
     }
 
     @Test
@@ -618,7 +621,6 @@ class ClprCreateChannelHandlerTest {
 
         assertThat(channelStore.getChannel(CHANNEL_ID).endpointManifestOrThrow().endpoints())
                 .isEmpty();
-        then(channelLifecycle).should().seedPeerEndpoints(CHANNEL_ID, List.of());
     }
 
     @Test
@@ -725,7 +727,9 @@ class ClprCreateChannelHandlerTest {
 
         subject.handle(handleContext);
 
-        then(channelLifecycle).should().seedPeerEndpoints(CHANNEL_ID, peerManifest.endpoints());
+        final var stored = channelStore.getChannel(CHANNEL_ID);
+        assertThat(stored).isNotNull();
+        assertThat(stored.endpointManifestOrThrow().endpoints()).isEqualTo(peerManifest.endpoints());
     }
 
     @Test
@@ -736,9 +740,24 @@ class ClprCreateChannelHandlerTest {
 
         subject.handle(handleContext);
 
-        then(channelLifecycle)
-                .should()
-                .seedPeerEndpoints(CHANNEL_ID, peerManifest.endpoints().subList(0, 3));
+        final var stored = channelStore.getChannel(CHANNEL_ID);
+        assertThat(stored).isNotNull();
+        assertThat(stored.endpointManifestOrThrow().endpoints())
+                .isEqualTo(peerManifest.endpoints().subList(0, 3));
+    }
+
+    @Test
+    void rejectsChannelWhoseSerializedLeafLeavesNoRoomForATerminalReply() {
+        final var peerConfig = PEER_CONFIG
+                .copyBuilder()
+                .throttles(ClprThrottles.newBuilder().maxSyncBytes(80 * 1024))
+                .initialTrustAnchor(Bytes.wrap(new byte[64 * 1024]))
+                .build();
+        setupHandleContext(validOpenTxnWithPeerConfig(peerConfig));
+        setupVerifierAccount(true);
+
+        assertThatThrownBy(() -> subject.handle(handleContext)).has(responseCode(CLPR_VERIFIER_CONFIG_FAILED));
+        assertThat(channelStore.getChannel(CHANNEL_ID)).isNull();
     }
 
     @Test
@@ -770,6 +789,73 @@ class ClprCreateChannelHandlerTest {
         assertThatThrownBy(() -> subject.handle(handleContext))
                 .isInstanceOf(HandleException.class)
                 .has(responseCode(CLPR_VERIFIER_CONFIG_FAILED));
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "",
+                "hedera:\u0000testnet",
+                "hedera:testnet\n",
+                "hedera testnet",
+                "hedera:tëstnet",
+                "hedera",
+                "besu:qbft:testnet"
+            })
+    void rejectsPeerConfigWithMalformedChainId(final String chainId) {
+        final var peerConfig = PEER_CONFIG.copyBuilder().chainId(chainId).build();
+        setupHandleContext(validOpenTxnWithPeerConfig(peerConfig));
+        setupVerifierAccount(true);
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_VERIFIER_CONFIG_FAILED));
+        assertThat(channelStore.getChannel(CHANNEL_ID)).isNull();
+    }
+
+    @Test
+    void storesOutboundOnlyPeerEndpointsAlongsideDialableOnes() {
+        final var dialable = manifestWithEndpointCount(1).endpoints().getFirst();
+        final var noServiceEndpoint = dialable.copyBuilder()
+                .serviceEndpoint((ClprServiceEndpoint) null)
+                .build();
+        final var emptyHost = dialable.copyBuilder()
+                .serviceEndpoint(dialable.serviceEndpointOrThrow().copyBuilder().ipAddress(""))
+                .build();
+        final var manifest = ClprEndpointManifest.newBuilder()
+                .version(1L)
+                .serviceAddress(PEER_CONFIG.serviceAddress())
+                .endpoints(noServiceEndpoint, emptyHost, dialable)
+                .build();
+        setupHandleContext(validOpenTxnWithManifest(manifest));
+        setupVerifierAccount(true);
+
+        subject.handle(handleContext);
+
+        assertThat(channelStore.getChannel(CHANNEL_ID).endpointManifestOrThrow())
+                .isEqualTo(manifest);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\u0000", "10.0.0.1\u0000", "peer\u0000.example.com", "fe80::1%eth0", "peer_1.example.com"})
+    void dropsPeerEndpointWithMalformedHostAndStoresTheRest(final String host) {
+        final var dialable = manifestWithEndpointCount(1).endpoints().getFirst();
+        final var malformed = dialable.copyBuilder()
+                .serviceEndpoint(dialable.serviceEndpointOrThrow().copyBuilder().ipAddress(host))
+                .build();
+        final var manifest = ClprEndpointManifest.newBuilder()
+                .version(1L)
+                .serviceAddress(PEER_CONFIG.serviceAddress())
+                .endpoints(malformed, dialable)
+                .build();
+        setupHandleContext(validOpenTxnWithManifest(manifest));
+        setupVerifierAccount(true);
+
+        subject.handle(handleContext);
+
+        final var stored = channelStore.getChannel(CHANNEL_ID).endpointManifestOrThrow();
+        assertThat(stored.version()).isEqualTo(1L);
+        assertThat(stored.endpoints()).containsExactly(dialable);
     }
 
     @Test

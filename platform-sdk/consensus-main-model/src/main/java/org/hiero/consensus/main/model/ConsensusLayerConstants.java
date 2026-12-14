@@ -9,6 +9,17 @@ import org.hiero.base.crypto.DigestType;
 public final class ConsensusLayerConstants {
 
     /**
+     * the consensus timestamp of a transaction is guaranteed to be at least this many nanoseconds
+     * later than that of the transaction immediately before it in consensus order, and to be a
+     * multiple of this (must be positive and a multiple of 10)
+     */
+    public static final long MIN_TRANS_TIMESTAMP_INCR_NANOS = 1_000;
+    /** the number used to represent that a round has not been defined */
+    public static final long ROUND_UNDEFINED = -1;
+    /** the first round number */
+    public static final long ROUND_FIRST = 1;
+
+    /**
      * Private constructor so that this class is never instantiated
      */
     private ConsensusLayerConstants() {}

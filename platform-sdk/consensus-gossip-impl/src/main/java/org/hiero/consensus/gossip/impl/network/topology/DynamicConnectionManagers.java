@@ -116,6 +116,26 @@ public class DynamicConnectionManagers {
     }
 
     /**
+     * Close the current connection of every connection manager without waiting for any manager lock. This unblocks
+     * threads stuck in socket I/O. A manager may open a new connection afterwards if its thread is still running.
+     */
+    public void closeCurrentConnections() {
+        for (final ConnectionManager manager : connectionManagers.values()) {
+            manager.getConnection().disconnect();
+        }
+    }
+
+    /**
+     * Close every connection held by the connection managers. Must be called only after the threads using the
+     * managers have been stopped, as it waits for each manager's lock.
+     */
+    public void disconnectAll() {
+        for (final ConnectionManager manager : connectionManagers.values()) {
+            manager.disconnect();
+        }
+    }
+
+    /**
      * Update information about possible peers; In the case data for the same peer changes (one with the same nodeId),
      * it should be present in both removed and added lists, with old data in removed and fresh data in added.
      *

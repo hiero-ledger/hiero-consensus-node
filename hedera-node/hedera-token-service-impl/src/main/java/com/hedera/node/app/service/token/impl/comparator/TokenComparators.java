@@ -10,6 +10,7 @@ import com.hedera.hapi.node.base.PendingAirdropId;
 import com.hedera.hapi.node.base.TokenID;
 import com.hedera.hapi.node.base.TokenTransferList;
 import com.hedera.hapi.node.state.token.Account;
+import com.hedera.hapi.node.transaction.PendingAirdropRecord;
 import java.util.Comparator;
 import java.util.Objects;
 
@@ -60,6 +61,10 @@ public final class TokenComparators {
                     }
                 }
             });
+    /** Orders pending airdrops consistently in block streams and transaction records. */
+    public static final Comparator<PendingAirdropRecord> PENDING_AIRDROP_RECORD_COMPARATOR =
+            Comparator.comparing(PendingAirdropRecord::pendingAirdropIdOrThrow, PENDING_AIRDROP_ID_COMPARATOR);
+
     /**
      * Comparator for {@link TokenTransferList} objects.
      */

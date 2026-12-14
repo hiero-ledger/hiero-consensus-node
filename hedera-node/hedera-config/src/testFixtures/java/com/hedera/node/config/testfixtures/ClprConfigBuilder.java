@@ -15,6 +15,7 @@ public final class ClprConfigBuilder {
     private int protocolVersion = 1;
     private String ledgerConfigurationFile = "data/config/clprLedgerConfiguration.json";
     private String upgradeLedgerConfigurationFile = "clprLedgerConfiguration.json";
+    private int maxQueueDepthCeiling = 10_000;
     private long minLockedStake = 100_000_000L;
     private long stakingAccount = 803L;
     private long slashBasePenalty = 10_000_000L;
@@ -38,7 +39,6 @@ public final class ClprConfigBuilder {
     private int connectorQueueQuotaPct = 50;
     private long verifierGasLimit = 300_000L;
     private boolean verifyProofsAtSender = true;
-    private String peerEndpointsFile = "data/clpr/peer-endpoints.json";
     private long nodeSubmitBundleMaxFee = 1_000_000_000L;
     private Duration manifestGracePeriod = Duration.ofSeconds(300);
     private Duration manifestGraceExtension = Duration.ofSeconds(300);
@@ -75,6 +75,11 @@ public final class ClprConfigBuilder {
 
     public ClprConfigBuilder minLockedStake(final long minLockedStake) {
         this.minLockedStake = minLockedStake;
+        return this;
+    }
+
+    public ClprConfigBuilder maxQueueDepthCeiling(final int maxQueueDepthCeiling) {
+        this.maxQueueDepthCeiling = maxQueueDepthCeiling;
         return this;
     }
 
@@ -193,11 +198,6 @@ public final class ClprConfigBuilder {
         return this;
     }
 
-    public ClprConfigBuilder peerEndpointsFile(final String peerEndpointsFile) {
-        this.peerEndpointsFile = peerEndpointsFile;
-        return this;
-    }
-
     public ClprConfigBuilder manifestGracePeriod(final Duration manifestGracePeriod) {
         this.manifestGracePeriod = manifestGracePeriod;
         return this;
@@ -234,6 +234,7 @@ public final class ClprConfigBuilder {
                 protocolVersion,
                 ledgerConfigurationFile,
                 upgradeLedgerConfigurationFile,
+                maxQueueDepthCeiling,
                 minLockedStake,
                 stakingAccount,
                 slashBasePenalty,
@@ -258,7 +259,6 @@ public final class ClprConfigBuilder {
                 verifierGasLimit,
                 nodeSubmitBundleMaxFee,
                 verifyProofsAtSender,
-                peerEndpointsFile,
                 manifestGracePeriod,
                 manifestGraceExtension,
                 manifestMaxGraceExtensions,

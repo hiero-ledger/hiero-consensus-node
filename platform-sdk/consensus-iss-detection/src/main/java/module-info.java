@@ -23,6 +23,7 @@ module org.hiero.consensus.iss.detection {
     requires com.swirlds.logging;
     requires com.swirlds.state.impl;
     requires org.hiero.base.concurrent;
+    requires org.hiero.consensus.adapter;
     requires org.hiero.consensus.hashgraph;
     requires org.hiero.consensus.pces;
     requires org.hiero.consensus.roster;
