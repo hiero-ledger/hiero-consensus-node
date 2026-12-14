@@ -55,6 +55,9 @@ class ClprGasAccountingTest {
     private static final long GAS_PRICE = 6;
     private static final long INITIAL_BALANCE = 20_000;
     private static final Instant NOW = Instant.ofEpochSecond(1_000);
+    private static final long MAX_GAS_PER_TRANSACTION = 15_000_000L;
+    private static final long MAX_GAS_PER_SEC = 8_000_000L;
+    private static final long VERIFIER_GAS_LIMIT = 100L;
     private HandleContext context;
     private StreamBuilder streamBuilder;
     private final AtomicLong recordedFee = new AtomicLong();
@@ -108,6 +111,23 @@ class ClprGasAccountingTest {
                 })
                 .when(context)
                 .refundHandlerCharge(any(AccountID.class), anyLong());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void transactionGasIsCappedAtEffectiveMaxGasPerTransaction(final boolean throttleByGas) {
+        given(context.configuration())
+                .willReturn(HederaTestConfigBuilder.create()
+                        .withValue("contracts.maxGasPerTransaction", MAX_GAS_PER_TRANSACTION)
+                        .withValue("contracts.maxGasPerSec", MAX_GAS_PER_SEC)
+                        .withValue("contracts.throttle.throttleByGas", throttleByGas)
+                        .withValue("clpr.verifierGasLimit", VERIFIER_GAS_LIMIT)
+                        .getOrCreateConfig());
+        final var subject = ClprGasAccounting.forContext(context);
+
+        // The unreported verifier allowance is reserved from the transaction gas first
+        assertThat(subject.availableApplicationGas(Long.MAX_VALUE))
+                .isEqualTo((throttleByGas ? MAX_GAS_PER_SEC : MAX_GAS_PER_TRANSACTION) - VERIFIER_GAS_LIMIT);
     }
 
     @Test

@@ -171,6 +171,43 @@ public class RosterWrapperFactory {
     }
 
     /**
+     * Create a RosterWrapper with one entry per node, in the order given, where every node has the same weight.
+     * <p>
+     * Each entry is created by {@link #createRandomRosterEntry(Random, NodeId, long)}, so it has a pre-generated
+     * certificate and a random gossip endpoint.
+     *
+     * @param random the source of randomness
+     * @param weight the weight of every node
+     * @param nodeIds the ids of the nodes, in roster order
+     * @return a {@link RosterWrapper} instance
+     */
+    @NonNull
+    public static RosterWrapper createEqualWeightRosterWrapper(
+            @NonNull final Random random, final long weight, @NonNull final NodeId... nodeIds) {
+        return createEqualWeightRosterWrapper(random, weight, List.of(nodeIds));
+    }
+
+    /**
+     * Create a RosterWrapper with one entry per node, in the order given, where every node has the same weight.
+     * <p>
+     * Each entry is created by {@link #createRandomRosterEntry(Random, NodeId, long)}, so it has a pre-generated
+     * certificate and a random gossip endpoint.
+     *
+     * @param random the source of randomness
+     * @param weight the weight of every node
+     * @param nodeIds the ids of the nodes, in roster order
+     * @return a {@link RosterWrapper} instance
+     */
+    @NonNull
+    public static RosterWrapper createEqualWeightRosterWrapper(
+            @NonNull final Random random, final long weight, @NonNull final List<NodeId> nodeIds) {
+        requireNonNull(random);
+        return createRosterWrapper(nodeIds.stream()
+                .map(nodeId -> createRandomRosterEntry(random, nodeId, weight))
+                .toList());
+    }
+
+    /**
      * returns a new roster with the same RosterEntries, minus the RosterEntry matching the given NodeId.
      *
      * @param roster the roster to remove the entry from
