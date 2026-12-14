@@ -17,12 +17,12 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.security.SecureRandom;
 import java.util.Map;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
-import org.hiero.consensus.ConsensusLayerInputs;
+import org.hiero.consensus.AdapterBuildingBlocks;
+import org.hiero.consensus.AdapterInputs;
 import org.hiero.consensus.io.RecycleBin;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.model.roster.ConsensusLayerRosterInputs;
+import org.hiero.consensus.main.model.ConsensusLayerRosterInputs;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.wiring.framework.model.WiringModel;
 
@@ -135,13 +135,13 @@ public class TestPlatformBuilder extends PlatformBuilder<TestPlatformBuilder> {
     }
 
     /**
-     * Provides the {@link ConsensusLayerBuildingBlocks} used to construct the consensus layer of the platform.
+     * Provides the {@link AdapterBuildingBlocks} used to construct the consensus layer of the platform.
      *
-     * @return a {@link ConsensusLayerBuildingBlocks} instance
+     * @return a {@link AdapterBuildingBlocks} instance
      * @throws IllegalStateException if this builder has not been used yet to build a platform
      */
     @NonNull
-    public ConsensusLayerBuildingBlocks buildingBlocks() {
+    public AdapterBuildingBlocks buildingBlocks() {
         throwIfNotUsed();
         return buildingBlocks;
     }
@@ -151,8 +151,8 @@ public class TestPlatformBuilder extends PlatformBuilder<TestPlatformBuilder> {
      */
     @Override
     @NonNull
-    protected ConsensusLayerInputs createConsensusLayerInputs() {
-        return new ConsensusLayerInputs(
+    protected AdapterInputs createConsensusLayerInputs() {
+        return new AdapterInputs(
                 configuration,
                 metrics,
                 time,

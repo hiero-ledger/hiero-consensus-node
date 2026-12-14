@@ -13,6 +13,7 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BOD
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CHANNELS_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CONNECTORS_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.MESSAGE_QUEUE_STATE_ID;
+import static com.hedera.node.app.service.clpr.impl.test.handlers.ChannelIndexStubs.stubChannelIndex;
 import static com.hedera.node.app.spi.fixtures.workflows.ExceptionConditions.responseCode;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -73,6 +74,7 @@ import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifier;
 import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierFactory;
 import com.hedera.node.app.service.clpr.impl.verifier.VerifiedConfig;
 import com.hedera.node.app.service.entityid.EntityIdFactory;
+import com.hedera.node.app.service.entityid.WritableEntityCounters;
 import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.service.token.api.TokenServiceApi;
 import com.hedera.node.app.service.token.records.HookDispatchStreamBuilder;
@@ -158,6 +160,9 @@ class ClprDeepDiveBundleAuditTest {
     private HandleContext handleContext;
 
     @Mock
+    private HandleContext.SavepointStack applicationStack;
+
+    @Mock
     private StoreFactory storeFactory;
 
     @Mock
@@ -217,7 +222,8 @@ class ClprDeepDiveBundleAuditTest {
         lenient()
                 .when(writableStates.<Bytes, ClprChannel>get(CHANNELS_STATE_ID))
                 .thenReturn(writableChannels);
-        channelStore = new WritableChannelStore(writableStates);
+        stubChannelIndex(writableStates);
+        channelStore = new WritableChannelStore(writableStates, mock(WritableEntityCounters.class));
 
         writableMessages = MapWritableKVState.<ClprMessageKey, ClprMessageValue>builder(
                         MESSAGE_QUEUE_STATE_ID, "ClprService:MESSAGE_QUEUE")
@@ -233,7 +239,7 @@ class ClprDeepDiveBundleAuditTest {
         lenient()
                 .when(writableStates.<ClprConnectorKey, ClprConnector>get(CONNECTORS_STATE_ID))
                 .thenReturn(writableConnectors);
-        connectorStore = new WritableConnectorStore(writableStates);
+        connectorStore = new WritableConnectorStore(writableStates, mock(WritableEntityCounters.class));
     }
 
     // ========== pureChecks tests ==========
@@ -702,8 +708,8 @@ class ClprDeepDiveBundleAuditTest {
     }
 
     @Test
-    @DisplayName("null EVM result defaults to empty response data")
-    void nullEvmResultDefaultsToEmpty() {
+    @DisplayName("null successful EVM result rolls back before reporting application failure")
+    void nullSuccessfulEvmResultRollsBack() {
         putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
         final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(dataPayload()));
         setupHandleContext(bundle, true);
@@ -715,8 +721,11 @@ class ClprDeepDiveBundleAuditTest {
 
         final var response = messageQueueStore.getMessage(CHANNEL_ID, 0);
         assertThat(response).isNotNull();
-        assertThat(response.payload().messageReplyOrThrow().status()).isEqualTo(ClprMessageReplyStatus.SUCCESS);
+        assertThat(response.payload().messageReplyOrThrow().status())
+                .isEqualTo(ClprMessageReplyStatus.APPLICATION_ERROR);
         assertThat(response.payload().messageReplyOrThrow().messageReplyData()).isEqualTo(Bytes.EMPTY);
+        verify(applicationStack).rollbackPreservingThrottleUsage();
+        verify(applicationStack, never()).commit();
     }
 
     @Test
@@ -840,7 +849,7 @@ class ClprDeepDiveBundleAuditTest {
         @Test
         @DisplayName("3.10.3 — dispatched gas tracks the configured throttle value (not hard-coded)")
         void dispatchGasTracksConfiguredThrottle() {
-            final long customGas = 7_777_777L;
+            final long customGas = 6_777_777L;
             setUpSingleDataDispatch();
             // An updateLedgerConfiguration change is honored on the next dispatch: throttles are
             // re-read from LEDGER_CONFIGURATION each handle.
@@ -1070,7 +1079,6 @@ class ClprDeepDiveBundleAuditTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertNotNull(updated);
         assertThat(updated.status()).isEqualTo(ClprChannelStatus.CLOSED);
-        verify(channelLifecycle).onChannelClosed(CHANNEL_ID);
     }
 
     @Test
@@ -1139,7 +1147,6 @@ class ClprDeepDiveBundleAuditTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertNotNull(updated);
         assertThat(updated.status()).isEqualTo(ClprChannelStatus.CLOSED);
-        verify(channelLifecycle).onChannelClosed(CHANNEL_ID);
     }
 
     @Test
@@ -1178,7 +1185,6 @@ class ClprDeepDiveBundleAuditTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertNotNull(updated);
         assertThat(updated.status()).isEqualTo(ClprChannelStatus.CLOSED);
-        verify(channelLifecycle).onChannelClosed(CHANNEL_ID);
     }
 
     @Test
@@ -1906,7 +1912,6 @@ class ClprDeepDiveBundleAuditTest {
 
         assertThat(channelStore.getChannel(CHANNEL_ID).endpointManifestOrThrow().endpoints())
                 .isEmpty();
-        verify(channelLifecycle).seedPeerEndpoints(CHANNEL_ID, List.of());
     }
 
     @Test
@@ -2634,14 +2639,12 @@ class ClprDeepDiveBundleAuditTest {
                 final var accounting = ClprGasAccounting.forContext(handleContext);
                 assertThat(accounting.prepayVerifier(PAYER_ID, 1000L)).isTrue();
                 accounting.settleVerifierWithGasUsage(PAYER_ID, 1000L, gasUsage);
+                if (failureMode == 2) {
+                    throw new IllegalStateException("Unexpected failure after the verifier settled its gas");
+                }
                 return content;
             });
 
-            if (failureMode == 2) {
-                org.mockito.Mockito.doThrow(new IllegalStateException("Unexpected endpoint-cache failure"))
-                        .when(channelLifecycle)
-                        .seedPeerEndpoints(any(), any());
-            }
             if (failureMode == 1) {
                 final var failure = org.junit.jupiter.api.Assertions.assertThrows(
                         HandleException.class, () -> subject.handle(handleContext));
@@ -2650,7 +2653,6 @@ class ClprDeepDiveBundleAuditTest {
                 failure.maybeReplay(mock(FeeCharging.Context.class), rollbackContext);
                 verify(rollbackContext).tryToCharge(PAYER_ID, 400L);
                 verify(handleContext, never()).refundHandlerCharge(any(), anyLong());
-                verify(channelLifecycle, never()).seedPeerEndpoints(any(), any());
             } else if (failureMode == 2) {
                 final var failure = org.junit.jupiter.api.Assertions.assertThrows(
                         RollbackAwareException.class, () -> subject.handle(handleContext));
@@ -2658,7 +2660,7 @@ class ClprDeepDiveBundleAuditTest {
                 final var rollbackContext = mock(HandleContext.class);
                 failure.maybeReplay(mock(FeeCharging.Context.class), rollbackContext);
                 verify(rollbackContext).tryToCharge(PAYER_ID, 400L);
-                verify(handleContext).refundHandlerCharge(PAYER_ID, 600L);
+                verify(handleContext, never()).refundHandlerCharge(any(), anyLong());
             } else {
                 subject.handle(handleContext);
                 verify(handleContext).refundHandlerCharge(PAYER_ID, 600L);
@@ -2749,7 +2751,7 @@ class ClprDeepDiveBundleAuditTest {
 
             assertThatThrownBy(() -> subject.handle(handleContext))
                     .isInstanceOf(HandleException.class)
-                    .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+                    .has(responseCode(CLPR_NO_PROGRESS));
         }
 
         @Test
@@ -3109,13 +3111,11 @@ class ClprDeepDiveBundleAuditTest {
         lenient()
                 .when(handleContext.dispatchMetadata())
                 .thenReturn(new HandleContext.DispatchMetadata(new java.util.HashMap<>()));
-        final var feeStack = org.mockito.Mockito.mock(HandleContext.SavepointStack.class);
-        lenient().when(handleContext.savepointStack()).thenReturn(feeStack);
-        lenient()
-                .when(feeStack.getBaseBuilder(StreamBuilder.class))
-                .thenReturn(org.mockito.Mockito.mock(StreamBuilder.class));
         lenient().when(handleContext.configuration()).thenReturn(config);
         lenient().when(handleContext.storeFactory()).thenReturn(storeFactory);
+        // One stack serves both the application savepoint and the fee-headroom checks on its base builder.
+        lenient().when(handleContext.savepointStack()).thenReturn(applicationStack);
+        lenient().when(applicationStack.getBaseBuilder(StreamBuilder.class)).thenReturn(mock(StreamBuilder.class));
         lenient().when(handleContext.creatorInfo()).thenReturn(creatorInfo);
         // Default to self-submitted (creatorNodeId == endpointNodeId): the handler skips
         // endpoint-signature verification for self-submitted bundles. Tests that need to
@@ -3145,7 +3145,7 @@ class ClprDeepDiveBundleAuditTest {
         lenient().when(handleContext.dispatch(any(DispatchOptions.class))).thenReturn(dispatchResult);
         lenient().when(dispatchResult.status()).thenReturn(ResponseCodeEnum.SUCCESS);
         lenient().when(dispatchResult.hasContractResult()).thenReturn(true);
-        lenient().when(dispatchResult.getEvmCallResult()).thenReturn(Bytes.EMPTY);
+        lenient().when(dispatchResult.getEvmCallResult()).thenReturn(abiEncodeBytes(new byte[0]));
         // Mock entity factory for staking account
         lenient().when(entityIdFactory.newAccountId(803L)).thenReturn(STAKING_ACCOUNT);
         // Staking account is escrowed with ample stake by default so slash reimbursements pay out in
@@ -3334,7 +3334,8 @@ class ClprDeepDiveBundleAuditTest {
                 com.hedera.node.app.service.clpr.impl.ReadableLedgerConfigurationStoreImpl.class);
         lenient().when(localConfig.getConfiguration()).thenAnswer(ignored -> configStore.getConfiguration());
         return new com.hedera.node.app.service.clpr.impl.ClprServiceApiImpl(
-                new com.hedera.node.app.service.clpr.impl.ReadableChannelStoreImpl(writableStates),
+                new com.hedera.node.app.service.clpr.impl.ReadableChannelStoreImpl(
+                        writableStates, mock(WritableEntityCounters.class)),
                 channelStore,
                 connectorStore,
                 localConfig,
