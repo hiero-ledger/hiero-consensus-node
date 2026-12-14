@@ -352,6 +352,47 @@ class ClprBundleValidatorTest {
     }
 
     @Test
+    void rejectsBundleOfAlreadyReceivedMessagesAsNoProgress() {
+        // The same bundle submitted again after the channel received its message.
+        final var replay = replayOfOneReceivedMessage();
+
+        assertRejected(RECEIVED_TWO, replay, CLPR_NO_PROGRESS);
+        assertPrevalidationRejected(RECEIVED_TWO, replay, CLPR_NO_PROGRESS);
+    }
+
+    @Test
+    void acceptsBundleOfAlreadyReceivedMessagesWithAckProgress() throws PreCheckException {
+        final var channel = RECEIVED_TWO.copyBuilder().nextMessageId(3).build();
+
+        final var validated = subject.validate(channel, withPeerAck(replayOfOneReceivedMessage(), 1), LEDGER_CONFIG);
+
+        assertThat(validated.newMessages()).isEmpty();
+        assertThat(validated.hasProgressOtherThanAck()).isFalse();
+    }
+
+    @Test
+    void acceptsBundleOfAlreadyReceivedMessagesWithManifestProgress() throws PreCheckException {
+        final var content = replayOfOneReceivedMessage()
+                .copyBuilder()
+                .newEndpointManifest(manifest(3))
+                .build();
+
+        final var validated = subject.validate(RECEIVED_TWO, content, LEDGER_CONFIG);
+
+        assertThat(validated.newMessages()).isEmpty();
+        assertThat(validated.hasProgressOtherThanAck()).isTrue();
+        assertThat(validated.shouldUpdateManifest()).isTrue();
+    }
+
+    /** A bundle whose only message is message 2, which {@link #RECEIVED_TWO} has already received. */
+    private static ClprBundleContent replayOfOneReceivedMessage() {
+        return bundle(RECEIVED_TWO, List.of())
+                .copyBuilder()
+                .messages(dataPayload(1))
+                .build();
+    }
+
+    @Test
     void acceptsEmptyInitialRunningHashAsZero() throws PreCheckException {
         final var channel =
                 CHANNEL.copyBuilder().receivedRunningHash(Bytes.EMPTY).build();

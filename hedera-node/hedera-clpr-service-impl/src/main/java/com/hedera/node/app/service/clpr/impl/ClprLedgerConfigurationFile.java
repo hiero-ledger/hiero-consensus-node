@@ -32,7 +32,8 @@ import org.apache.logging.log4j.Logger;
  * <p>At genesis the throttles come from {@link ClprConfig#ledgerConfigurationFile()} if present and valid,
  * otherwise from the bundled {@link #BUNDLED_RESOURCE}. At upgrade, a
  * {@link ClprConfig#upgradeLedgerConfigurationFile()} in the post-upgrade system files directory is applied
- * with a synthetic {@code ClprUpdateLedgerConfiguration}.
+ * with a synthetic {@code ClprUpdateLedgerConfiguration}; without one, the existing throttles are re-applied so
+ * {@code max_gas_per_message} is capped at the upgraded effective gas limit.
  */
 public final class ClprLedgerConfigurationFile {
     private static final Logger log = LogManager.getLogger(ClprLedgerConfigurationFile.class);
@@ -81,7 +82,10 @@ public final class ClprLedgerConfigurationFile {
      * Returns the throttles to seed at genesis: from {@link ClprConfig#ledgerConfigurationFile()} if it exists
      * and is valid, otherwise from {@link #BUNDLED_RESOURCE}. An invalid file is logged and ignored rather than
      * thrown, since seeding runs on the handle thread and an exception there would leave the CLPR singletons
-     * missing on this node. Gas, queue depth and delivery limits are capped before the first advertisement.
+     * missing on this node. Gas, queue depth and delivery limits are capped before the first advertisement;
+     * {@code max_gas_per_message} is capped at {@link ContractsConfig#effectiveMaxGasPerTransaction()}, or at
+     * {@link ContractsConfig#maxGasPerTransaction()} when that limit is not positive, and is left uncapped when
+     * neither is positive.
      *
      * @param configuration the active configuration
      * @return the throttles to seed
@@ -105,18 +109,20 @@ public final class ClprLedgerConfigurationFile {
         if (throttles == null) {
             throttles = bundledThrottles();
         }
-        return capped(throttles, configuration);
+        return capped(throttles, initialGasCap(configuration), configuration);
     }
 
     /**
-     * Returns the configuration to dispatch in a {@code ClprUpdateLedgerConfiguration} to apply the given
-     * throttles from an upgrade file, or empty if they match the existing throttles. Applying unchanged
-     * throttles would still set a new timestamp, which queues a config update on every channel.
-     * Gas is capped at {@code contracts.maxGasPerTransaction}. Growth ceilings apply to payload, sync, bundle count and queue depth
-     * before retaining the existing floor for each advertisement.
+     * Returns the configuration to dispatch in a {@code ClprUpdateLedgerConfiguration} at an upgrade, to apply
+     * the throttles from an upgrade file or to re-cap the existing ones. Empty if the result matches the existing
+     * throttles, since applying unchanged throttles would still set a new timestamp, which queues a config update
+     * on every channel. Also empty while {@link ContractsConfig#effectiveMaxGasPerTransaction()} is not positive,
+     * since the handler then rejects any positive {@code max_gas_per_message}.
+     * Gas is capped at {@link ContractsConfig#effectiveMaxGasPerTransaction()}. Growth ceilings apply to payload,
+     * sync, bundle count and queue depth before retaining the existing floor for each advertisement.
      *
      * @param existing the existing ledger configuration
-     * @param throttles the validated throttles from the upgrade file
+     * @param throttles the validated throttles from the upgrade file, or the existing throttles to re-cap them
      * @param configuration the active configuration
      * @return the configuration to dispatch, if the throttles changed
      */
@@ -127,10 +133,20 @@ public final class ClprLedgerConfigurationFile {
         requireNonNull(existing);
         requireNonNull(throttles);
         requireNonNull(configuration);
+        final long effectiveMaxGasPerTransaction =
+                configuration.getConfigData(ContractsConfig.class).effectiveMaxGasPerTransaction();
+        if (effectiveMaxGasPerTransaction <= 0) {
+            log.warn(
+                    "Effective max gas per transaction is {}, not updating the CLPR ledger configuration at upgrade",
+                    effectiveMaxGasPerTransaction);
+            return Optional.empty();
+        }
         final var current = existing.throttlesOrElse(ClprThrottles.DEFAULT);
-        final var bounded = capped(throttles, configuration);
+        final var bounded = capped(throttles, effectiveMaxGasPerTransaction, configuration);
         final var effective = preserveAdvertisedLimits(bounded, current);
-        if (!effective.equals(bounded)) {
+        // Re-capping the existing throttles retains limits above a lowered ceiling by design, so only warn
+        // when an upgrade file asked for something else
+        if (!throttles.equals(current) && !effective.equals(bounded)) {
             log.warn(
                     "Retaining previously advertised CLPR limits for upgrade file: requested={}, effective={}",
                     throttles,
@@ -156,14 +172,46 @@ public final class ClprLedgerConfigurationFile {
         }
     }
 
+    /**
+     * Returns the gas limit to cap the initial {@code max_gas_per_message} at. A gas throttle of zero gas/sec admits
+     * no contract call at all, so it is not a per-message budget; seeding falls back to
+     * {@code contracts.maxGasPerTransaction} instead. The seeded value may then exceed a gas limit corrected later,
+     * until the next upgrade re-caps it.
+     */
+    private static long initialGasCap(@NonNull final Configuration configuration) {
+        final ContractsConfig contractsConfig = configuration.getConfigData(ContractsConfig.class);
+        final long effectiveMaxGasPerTransaction = contractsConfig.effectiveMaxGasPerTransaction();
+        if (effectiveMaxGasPerTransaction > 0) {
+            return effectiveMaxGasPerTransaction;
+        }
+        final long maxGasPerTransaction = contractsConfig.maxGasPerTransaction();
+        // A non-positive fallback leaves the gas uncapped, which capped() logs
+        if (maxGasPerTransaction > 0) {
+            log.warn(
+                    "Effective max gas per transaction is {}, using contracts.maxGasPerTransaction {} as the CLPR"
+                            + " gas cap",
+                    effectiveMaxGasPerTransaction,
+                    maxGasPerTransaction);
+        }
+        return maxGasPerTransaction;
+    }
+
     private static ClprThrottles capped(
-            @NonNull final ClprThrottles throttles, @NonNull final Configuration configuration) {
-        final var maxGasPerTransaction =
-                configuration.getConfigData(ContractsConfig.class).maxGasPerTransaction();
-        return ClprThrottlesValidator.capDeliveryLimits(
-                        throttles, configuration.getConfigData(ClprConfig.class).maxQueueDepthCeiling())
+            @NonNull final ClprThrottles throttles, final long gasCap, @NonNull final Configuration configuration) {
+        final var deliveryCapped = ClprThrottlesValidator.capDeliveryLimits(
+                throttles, configuration.getConfigData(ClprConfig.class).maxQueueDepthCeiling());
+        if (gasCap <= 0) {
+            // Capping at a non-positive limit would store a max_gas_per_message the validator rejects, and that
+            // zero would outlive the corrected gas limit until the next ledger configuration update
+            log.warn(
+                    "CLPR gas cap is {}, leaving max_gas_per_message {} uncapped",
+                    gasCap,
+                    throttles.maxGasPerMessage());
+            return deliveryCapped;
+        }
+        return deliveryCapped
                 .copyBuilder()
-                .maxGasPerMessage(Math.min(throttles.maxGasPerMessage(), maxGasPerTransaction))
+                .maxGasPerMessage(Math.min(throttles.maxGasPerMessage(), gasCap))
                 .build();
     }
 }

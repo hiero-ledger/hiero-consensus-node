@@ -165,7 +165,7 @@ class InFlightEventWindowsTest {
         addEventWindow(NODE_0, NODE_1, 10, 105);
         final PeerEventWindow towardsNodeOne = addEventWindow(NODE_1, NODE_0, 10, 106);
 
-        inFlightEventWindows.clearIncoming(rank(NODE_0));
+        inFlightEventWindows.clearIncoming(indexOf(NODE_0));
 
         deliver(at(20), node0);
         assertThat(node0.receivedEventWindows).isEmpty();
@@ -212,7 +212,7 @@ class InFlightEventWindowsTest {
 
         final EventWindow eventWindow = new EventWindow(round, round, round, round);
         inFlightEventWindows.add(
-                rank(sender), rank(receiver), new EventWindowInTransit(eventWindow, sender, at(arrivalMillis)));
+                indexOf(sender), indexOf(receiver), new EventWindowInTransit(eventWindow, sender, at(arrivalMillis)));
         return new PeerEventWindow(sender, eventWindow);
     }
 
@@ -225,13 +225,13 @@ class InFlightEventWindowsTest {
     }
 
     /**
-     * Gets the rank of a node. The nodes of these tests have the ids {@code 0} to {@code n - 1}, so a node's rank,
-     * which is its position in node id order, is its id.
+     * Gets the roster index of a node. The nodes of these tests have the ids {@code 0} to {@code n - 1}, so a node's
+     * roster index, which is its position in node id order, is its id.
      *
      * @param nodeId the node
-     * @return the rank of the node
+     * @return the roster index of the node
      */
-    private static int rank(@NonNull final NodeId nodeId) {
+    private static int indexOf(@NonNull final NodeId nodeId) {
         return (int) nodeId.id();
     }
 
@@ -242,6 +242,6 @@ class InFlightEventWindowsTest {
      * @param receiver the receiver to deliver to
      */
     private void deliver(@NonNull final Instant now, @NonNull final RecordingReceiver receiver) {
-        inFlightEventWindows.deliverArrived(now, rank(receiver.getNodeId()), receiver);
+        inFlightEventWindows.deliverArrived(now, indexOf(receiver.getNodeId()), receiver);
     }
 }
