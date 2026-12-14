@@ -19,6 +19,8 @@ message InitRequest {
   bool gc_logging_enabled = 2;
   // JVM arguments to be passed when starting the consensus node process.
   repeated string jvm_args = 3;
+  // Whether the consensus node process should start with a JDWP agent, so that a debugger can attach.
+  bool debug_enabled = 4;
 }
 
 // Request to kill the application immediately.
