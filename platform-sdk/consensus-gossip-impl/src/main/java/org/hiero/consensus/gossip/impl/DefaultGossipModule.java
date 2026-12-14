@@ -23,7 +23,6 @@ import org.hiero.base.concurrent.manager.ThreadManager;
 import org.hiero.consensus.event.IntakeEventCounter;
 import org.hiero.consensus.gossip.GossipModule;
 import org.hiero.consensus.gossip.ReservedSignedStateResult;
-import org.hiero.consensus.gossip.impl.gossip.Gossip;
 import org.hiero.consensus.gossip.impl.gossip.GossipWiring;
 import org.hiero.consensus.gossip.impl.gossip.SyncGossipModular;
 import org.hiero.consensus.gossip.impl.network.protocol.Protocol;
@@ -54,6 +53,9 @@ public final class DefaultGossipModule implements GossipModule {
 
     @Nullable
     private WireTransformer<ConsensusRound, EventWindow> eventWindowExtractor;
+
+    @Nullable
+    private SyncGossipModular gossip;
 
     /**
      * {@inheritDoc}
@@ -99,7 +101,7 @@ public final class DefaultGossipModule implements GossipModule {
                 reservedSignedStateResultPromise,
                 fallenBehindMonitor,
                 stateLifecycleManager);
-        final Gossip gossip = new SyncGossipModular(
+        this.gossip = new SyncGossipModular(
                 configuration,
                 metrics,
                 time,
@@ -219,5 +221,15 @@ public final class DefaultGossipModule implements GossipModule {
     @Override
     public void flush() {
         requireNonNull(gossipWiring, "Not initialized").flush();
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public void destroy() {
+        if (gossip != null) {
+            gossip.destroy();
+        }
     }
 }
