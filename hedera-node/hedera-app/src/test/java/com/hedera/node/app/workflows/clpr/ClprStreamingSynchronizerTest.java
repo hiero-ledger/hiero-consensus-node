@@ -499,6 +499,63 @@ class ClprStreamingSynchronizerTest {
             verifyNoInteractions(bundleSubmitter);
         }
 
+        @ParameterizedTest
+        @EnumSource(ClprSyncCloseReason.class)
+        @DisplayName("given the peer closes the stream for a close reason it names, then the peer is not penalized")
+        void givenPeerNamesACloseReason_thenPeerIsNotPenalized(final ClprSyncCloseReason reason) throws Exception {
+            given(streamingCall.read())
+                    .willThrow(new ClprSyncException(
+                            "Streaming sync read failed", reason.status().asException(reason.trailers())));
+
+            synchronize(channel(6L, 0L, 0L));
+
+            verify(streamingCall).close();
+            thenNoOutcomeIsRecorded();
+            verifyNoInteractions(bundleSubmitter);
+        }
+
+        @Test
+        @DisplayName("given the peer's refusal surfaces on our first write, then the peer is not penalized")
+        void givenRefusalSurfacesOnWrite_thenPeerIsNotPenalized() throws Exception {
+            final var busy = ClprSyncCloseReason.BUSY;
+            willThrow(new ClprSyncException(
+                            "Streaming sync write failed", busy.status().asException(busy.trailers())))
+                    .given(streamingCall)
+                    .write(any());
+
+            synchronize(channel(6L, 0L, 0L));
+
+            thenNoOutcomeIsRecorded();
+        }
+
+        @ParameterizedTest
+        @EnumSource(
+                value = Status.Code.class,
+                names = {"RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED"})
+        @DisplayName("given the same status with no close reason, as from our own deadline, then the peer is penalized")
+        void givenStatusWithoutCloseReason_thenPeerIsPenalized(final Status.Code code) throws Exception {
+            given(streamingCall.read())
+                    .willThrow(new ClprSyncException(
+                            "Streaming sync read failed", code.toStatus().asException()));
+
+            synchronize(channel(6L, 0L, 0L));
+
+            thenFailureIsRecorded();
+        }
+
+        @Test
+        @DisplayName("given a close reason with a status it does not use, then the peer is penalized")
+        void givenCloseReasonWithMismatchedStatus_thenPeerIsPenalized() throws Exception {
+            given(streamingCall.read())
+                    .willThrow(new ClprSyncException(
+                            "Streaming sync read failed",
+                            Status.UNAVAILABLE.asException(ClprSyncCloseReason.BUSY.trailers())));
+
+            synchronize(channel(6L, 0L, 0L));
+
+            thenFailureIsRecorded();
+        }
+
         @Test
         @DisplayName("given the peer closes before replying, then the peer is penalized")
         void givenPeerClosesBeforeReplying_thenPeerIsPenalized() throws Exception {
@@ -538,18 +595,15 @@ class ClprStreamingSynchronizerTest {
         @Test
         @DisplayName("given a peer that never goes terminal, then the stream is cut off at the inbound message limit")
         void givenPeerNeverGoesTerminal_thenStreamIsCutAtInboundLimit() throws Exception {
-            final int maxBundlesPerCycle = 3;
-            subject = newSubject(maxBundlesPerCycle);
+            subject = newSubject(Integer.MAX_VALUE);
             givenBundleWithMessageCount(1);
             given(streamingCall.read()).willReturn(payload(request(0L), INBOUND_BUNDLE), payload(null, INBOUND_BUNDLE));
 
             synchronize(channel(1_000L, 0L, 0L));
 
-            // The peer may send its opening, one answer per bundle of ours, and a terminal message; it is cut off at
-            // the next message, which is never submitted.
-            verify(streamingCall, times(maxBundlesPerCycle + 3)).read();
-            verify(bundleSubmitter, times(maxBundlesPerCycle + 2)).submitBundle(any());
-            verify(streamingCall).halfClose();
+            verify(streamingCall, times(ClprStreamingSyncSession.MAX_INBOUND_MESSAGES + 1))
+                    .read();
+            verify(streamingCall, never()).halfClose();
             verify(streamingCall).close();
             thenFailureIsRecorded();
         }
@@ -564,8 +618,7 @@ class ClprStreamingSynchronizerTest {
             synchronize(channel(1L, 0L, 0L));
 
             verify(streamingCall).halfClose();
-            // The production limit: the opening, one answer per bundle exchange, a terminal message, then one more.
-            verify(streamingCall, times(ClprBundleProducer.MAX_BUNDLE_EXCHANGES + 3))
+            verify(streamingCall, times(ClprStreamingSyncSession.MAX_INBOUND_MESSAGES + 1))
                     .read();
             verify(streamingCall).close();
             thenFailureIsRecorded();

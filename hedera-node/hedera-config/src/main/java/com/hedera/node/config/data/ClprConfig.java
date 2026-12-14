@@ -5,7 +5,13 @@ import com.hedera.node.config.NetworkProperty;
 import com.hedera.node.config.NodeProperty;
 import com.swirlds.config.api.ConfigData;
 import com.swirlds.config.api.ConfigProperty;
+import com.swirlds.config.api.Configuration;
+import com.swirlds.config.api.validation.ConfigViolation;
+import com.swirlds.config.api.validation.annotation.ConstraintMethod;
 import com.swirlds.config.api.validation.annotation.Min;
+import com.swirlds.config.extensions.validators.DefaultConfigViolation;
+import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
 import java.util.Set;
 
@@ -80,31 +86,21 @@ public record ClprConfig(
         // due to local shunning or open circuit-breaker state.
         @ConfigProperty(defaultValue = "false") boolean syncPeerExclusionEnabled,
         // --- Inbound sync limits (node-local) ---
-        // Bound the work that callers of this node's sync RPC can start; the node's own outbound syncs are not
-        // charged. A source is the caller's IPv4 address or IPv6 /64; per-source limits skip loopback callers.
-        // A positive limit or budget only delays a caller, which retries on its next sync; a zero one refuses it every
-        // time. Zero inboundSyncMaxStreams turns inbound sync off, zero inboundSyncMaxStreamsPerSource refuses every
-        // caller but loopback, and a zero verification budget skips every bundle it applies to. Peers' bundles then
-        // arrive only on syncs this node starts, which it does only while it has something to send, so if every
-        // endpoint a peer can reach refuses it, that peer's messages wait until then. With a zero build budget, peers
-        // likewise get this node's bundles, and the acknowledgements they carry, only on syncs this node starts.
-        // syncTimeoutSeconds also caps how long an inbound stream may stay open.
+        // Local resource settings for callers of this node's sync RPC, described in clpr-hiero-endpoint-spec.md
+        // §3.3 and listed in §9.2; the throttles a ledger advertises to its peers are separate (§9.5). The node's
+        // own outbound syncs are not counted. A positive limit only delays a refused caller, which retries on its
+        // next sync. Zero inboundSyncMaxStreams turns inbound sync off: peers' bundles then arrive only on syncs
+        // this node starts, which it does only while it has something to send, so if every endpoint a peer can
+        // reach refuses it, that peer's messages wait until then. syncTimeoutSeconds also caps how long an inbound
+        // stream may stay open.
         @ConfigProperty(defaultValue = "32") @Min(0) int inboundSyncMaxStreams,
-        @ConfigProperty(defaultValue = "4") @Min(0) int inboundSyncMaxStreamsPerSource,
-        // Longest wait for the caller's next message, or for it to read this node's reply, before the stream is closed.
-        @ConfigProperty(defaultValue = "10s") Duration inboundSyncIdleTimeout,
-        // Local verifier calls per second for bundles received on inbound streams: node-wide, per channel, and per
-        // source. Each call may use up to verifierGasLimit gas.
-        @ConfigProperty(defaultValue = "4") @Min(0) int inboundVerificationsPerSecond,
-        @ConfigProperty(defaultValue = "2") @Min(0) int inboundVerificationsPerSecondPerChannel,
-        @ConfigProperty(defaultValue = "1") @Min(0) int inboundVerificationsPerSecondPerSource,
-        // Bundles built per second in reply to inbound streams: node-wide, per channel, and per source.
-        @ConfigProperty(defaultValue = "20") @Min(0) int inboundBundleBuildsPerSecond,
-        @ConfigProperty(defaultValue = "4") @Min(0) int inboundBundleBuildsPerSecondPerChannel,
-        @ConfigProperty(defaultValue = "4") @Min(0) int inboundBundleBuildsPerSecondPerSource,
-        // Longest a submitted bundle holds back further submissions for its channel that do not go beyond it; the hold
-        // ends once committed state shows the submission landed.
-        @ConfigProperty(defaultValue = "10s") Duration bundleSubmissionInFlightWindow,
+        // Longest wait for the caller's first message after its stream is admitted; must be positive.
+        @ConfigProperty(defaultValue = "2s") @ConstraintMethod("inboundSyncFirstFrameTimeoutIsPositive")
+        Duration inboundSyncFirstFrameTimeout,
+        // Longest wait for the caller's next message, or for it to read this node's reply, before the stream is closed;
+        // must be positive.
+        @ConfigProperty(defaultValue = "10s") @ConstraintMethod("inboundSyncIdleTimeoutIsPositive")
+        Duration inboundSyncIdleTimeout,
         // --- Queue monopolization protection (CLPR-3.5) ---
         @ConfigProperty(defaultValue = "50") @NetworkProperty
         int connectorQueueQuotaPct,
@@ -153,4 +149,23 @@ public record ClprConfig(
         Duration manifestSubmissionRetryDelay,
 
         @ConfigProperty(defaultValue = "10") @NetworkProperty
-        int manifestSubmissionDistinctTxnIds) {}
+        int manifestSubmissionDistinctTxnIds) {
+    /** A deadline of zero or less would close every inbound stream as soon as it was admitted. */
+    public @Nullable ConfigViolation inboundSyncFirstFrameTimeoutIsPositive(
+            @NonNull final Configuration configuration) {
+        return positive("clpr.inboundSyncFirstFrameTimeout", inboundSyncFirstFrameTimeout);
+    }
+
+    /** A deadline of zero or less would close every inbound stream as soon as it was admitted. */
+    public @Nullable ConfigViolation inboundSyncIdleTimeoutIsPositive(@NonNull final Configuration configuration) {
+        return positive("clpr.inboundSyncIdleTimeout", inboundSyncIdleTimeout);
+    }
+
+    private static @Nullable ConfigViolation positive(@NonNull final String name, @Nullable final Duration value) {
+        if (value == null || value.isZero() || value.isNegative()) {
+            // clpr.inboundSyncMaxStreams=0 is the way to turn inbound sync off
+            return new DefaultConfigViolation(name, String.valueOf(value), true, name + " must be positive");
+        }
+        return null;
+    }
+}

@@ -7,7 +7,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.hedera.node.app.grpc.impl.netty.NettyGrpcServerManager;
 import com.hedera.node.app.services.ServicesRegistryImpl;
 import com.hedera.node.app.spi.fixtures.util.LogCaptor;
-import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits;
 import com.hedera.node.app.workflows.clpr.ClprStreamingSyncSession;
 import com.hedera.node.app.workflows.clpr.ClprSyncWorkflow;
 import com.hedera.node.config.ConfigProvider;
@@ -37,12 +36,6 @@ final class NettyManagerTest extends GrpcTestBase {
 
                     @Override
                     public ClprStreamingSyncSession openStreamingSync() {
-                        throw new UnsupportedOperationException();
-                    }
-
-                    @Override
-                    public ClprStreamingSyncSession openStreamingSync(
-                            final String correlationId, final ClprInboundSyncLimits.Permit permit) {
                         throw new UnsupportedOperationException();
                     }
                 },

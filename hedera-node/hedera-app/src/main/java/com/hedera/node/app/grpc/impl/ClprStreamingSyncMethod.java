@@ -8,6 +8,7 @@ import com.google.common.util.concurrent.MoreExecutors;
 import com.hedera.hapi.node.state.clpr.ClprStreamingSyncPayload;
 import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits;
 import com.hedera.node.app.workflows.clpr.ClprStreamingSyncSession;
+import com.hedera.node.app.workflows.clpr.ClprSyncCloseReason;
 import com.hedera.node.app.workflows.clpr.ClprSyncWorkflow;
 import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.data.ClprConfig;
@@ -16,7 +17,6 @@ import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.base.time.Time;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
-import io.grpc.Grpc;
 import io.grpc.Metadata;
 import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;
@@ -46,8 +46,7 @@ import org.hiero.base.concurrent.throttle.RateLimitedLogger;
  *
  * <p><b>Admission.</b> {@link ClprInboundSyncLimits} admits a stream before any session is opened or any state is
  * read; a refused stream is closed with {@code RESOURCE_EXHAUSTED}. An admitted stream holds its slot until the call
- * has ended and none of its work is running or queued, and its session charges local verification and bundle builds to
- * the same permit. A frame not yet handled when the call ends is dropped unread.
+ * has ended and none of its work is running or queued. A frame not yet handled when the call ends is dropped unread.
  *
  * <p><b>Threads.</b> The gRPC server runs every handler on its Netty event loops, which also serve HAPI. Session work
  * (parsing, local verification, building a bundle) must never run there, so a gRPC callback below only copies a frame
@@ -58,10 +57,15 @@ import org.hiero.base.concurrent.throttle.RateLimitedLogger;
  * <p><b>Flow control.</b> The caller's next frame is requested only after the previous one is answered and the
  * transport can take more, so each stream holds at most one inbound frame and one unread reply.
  *
- * <p><b>Deadlines.</b> A stream is closed with {@code DEADLINE_EXCEEDED} once the caller has been idle for
- * {@code clpr.inboundSyncIdleTimeout}, neither sending its next frame nor reading this node's reply; or once it has been
- * open for {@code clpr.syncTimeoutSeconds}, the deadline this node's own sync client uses. The timer closes the call
- * itself, so a deadline holds even while every worker is busy.
+ * <p><b>Deadlines.</b> A stream is closed with {@code DEADLINE_EXCEEDED} if the caller sends no first frame within
+ * {@code clpr.inboundSyncFirstFrameTimeout} of admission; once it has been idle for {@code clpr.inboundSyncIdleTimeout},
+ * neither sending its next frame nor reading this node's reply; or once it has been open for
+ * {@code clpr.syncTimeoutSeconds}, the deadline this node's own sync client uses. A frame that arrives in time counts
+ * as arrived even while it waits for a worker. The timer closes the call itself, so a deadline holds even while every
+ * worker is busy.
+ *
+ * <p><b>Close reasons.</b> A refusal and a deadline close name their {@link ClprSyncCloseReason} in a trailer, so a
+ * Hiero sync client can tell them from a failing endpoint.
  *
  * <p>A single instance serves every stream; the per-stream state lives in the session and its {@link InboundStream}.
  */
@@ -97,7 +101,7 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
      * Creates the handler with its own worker pool and timer, whose threads are daemons that exit when idle.
      *
      * @param workflow opens a session per admitted stream
-     * @param limits admits streams and budgets their work
+     * @param limits admits streams
      * @param configProvider supplies the stream deadlines
      */
     public ClprStreamingSyncMethod(
@@ -125,23 +129,34 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
     public ServerCall.Listener<BufferedData> startCall(
             @NonNull final ServerCall<BufferedData, BufferedData> call, @NonNull final Metadata headers) {
         // Runs on a Netty event loop: no state read and no session before the stream is admitted.
-        final var permit = limits.tryAdmit(
-                ClprInboundSyncLimits.sourceOf(call.getAttributes().get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR)));
+        final var permit = limits.tryAdmit();
         if (permit == null) {
-            call.close(Status.RESOURCE_EXHAUSTED.withDescription("CLPR inbound sync is busy"), new Metadata());
+            final var busy = ClprSyncCloseReason.BUSY;
+            call.close(busy.status(), busy.trailers());
             return CLOSED_CALL;
         }
         final String correlationId = "clpr-sync[" + CALL_COUNTER.incrementAndGet() + "]";
         final ClprStreamingSyncSession session;
         try {
-            session = workflow.openStreamingSync(correlationId, permit);
+            session = workflow.openStreamingSync(correlationId);
         } catch (final RuntimeException e) {
+            // An expected refusal, such as UNAVAILABLE while CLPR is disabled, carries its own status; anything else
+            // is this node's fault and is logged here, since the caller learns only its status.
+            if (!(e instanceof StatusRuntimeException)) {
+                failureLog.error(CLPR, "{} could not open a CLPR streaming sync session", correlationId, e);
+            }
             permit.close();
             call.close(Status.fromThrowable(e), trailersOf(e));
             return CLOSED_CALL;
         }
         final var config = configProvider.getConfiguration().getConfigData(ClprConfig.class);
-        final var stream = new InboundStream(correlationId, call, session, permit, config.inboundSyncIdleTimeout());
+        final var stream = new InboundStream(
+                correlationId,
+                call,
+                session,
+                permit,
+                config.inboundSyncFirstFrameTimeout(),
+                config.inboundSyncIdleTimeout());
         stream.start(Duration.ofSeconds(config.syncTimeoutSeconds()));
         return stream;
     }
@@ -161,9 +176,10 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
     }
 
     /**
-     * The worker pool behind every stream's lane. Its queue needs no bound of its own: a sequential lane hands the pool
-     * at most one task at a time, and a stream holds its slot until its lane is empty, so admission bounds the lanes
-     * with work.
+     * The worker pool behind every stream's lane: {@link #WORKER_THREADS} threads shared by all admitted streams, so a
+     * slow frame on one stream holds one worker while other streams use the rest, and one stream's frames still run in
+     * order. Its queue needs no bound of its own: a sequential lane hands the pool at most one task at a time, and a
+     * stream holds its slot until its lane is empty, so admission bounds the lanes with work.
      */
     @NonNull
     private static Executor newWorkerPool() {
@@ -216,6 +232,7 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
         private final ServerCall<BufferedData, BufferedData> call;
         private final ClprStreamingSyncSession session;
         private final ClprInboundSyncLimits.Permit permit;
+        private final Duration firstFrameTimeout;
         private final Duration idleTimeout;
         private final Executor lane = MoreExecutors.newSequentialExecutor(workers);
 
@@ -236,12 +253,18 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
         @Nullable
         private ScheduledFuture<?> lifetimeTimer;
 
-        /** Closes the stream if the caller stays idle; {@code null} while a frame is being handled. */
+        /**
+         * Closes the stream if the caller stays idle: the first-frame deadline until the first frame arrives, then the
+         * idle deadline; {@code null} from a frame's arrival until it has been answered.
+         */
         @Nullable
         private ScheduledFuture<?> idleTimer;
 
         /** Identifies the current idle deadline, so a deadline that was replaced before it ran does nothing. */
         private long idleDeadline;
+
+        /** The reason the current idle deadline closes the stream with. */
+        private ClprSyncCloseReason idleReason = ClprSyncCloseReason.FIRST_FRAME_DEADLINE;
 
         private boolean headersSent;
 
@@ -259,18 +282,20 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
                 @NonNull final ServerCall<BufferedData, BufferedData> call,
                 @NonNull final ClprStreamingSyncSession session,
                 @NonNull final ClprInboundSyncLimits.Permit permit,
+                @NonNull final Duration firstFrameTimeout,
                 @NonNull final Duration idleTimeout) {
             this.tag = correlationId;
             this.call = call;
             this.session = session;
             this.permit = permit;
+            this.firstFrameTimeout = firstFrameTimeout;
             this.idleTimeout = idleTimeout;
         }
 
-        /** Starts both deadlines and asks for the caller's first frame. */
+        /** Starts the lifetime and first-frame deadlines and asks for the caller's first frame. */
         synchronized void start(@NonNull final Duration lifetime) {
             lifetimeTimer = timers.schedule(this::expireLifetime, lifetime.toNanos(), TimeUnit.NANOSECONDS);
-            idleTimer = scheduleIdleDeadline();
+            idleTimer = scheduleIdleDeadline(firstFrameTimeout, ClprSyncCloseReason.FIRST_FRAME_DEADLINE);
             call.request(1);
         }
 
@@ -294,6 +319,8 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
                 }
                 pendingFrame = bytes;
                 queuedTasks++;
+                // The frame arrived in time, even if it now waits for a worker.
+                cancelIdleDeadline();
             }
             enqueue(this::handleFrame);
         }
@@ -448,7 +475,7 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
 
         /** Waits for the caller: starts the idle deadline and asks for its next frame once the transport has room. */
         private void awaitCaller() {
-            idleTimer = scheduleIdleDeadline();
+            idleTimer = scheduleIdleDeadline(idleTimeout, ClprSyncCloseReason.IDLE_DEADLINE);
             if (call.isReady()) {
                 call.request(1);
             } else {
@@ -478,7 +505,7 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
 
         /** Timer: closes the stream at the end of its lifetime. */
         private synchronized void expireLifetime() {
-            expire("lifetime");
+            expire(ClprSyncCloseReason.LIFETIME_DEADLINE);
         }
 
         /** Timer: closes the stream if the caller is still idle at {@code deadline}. */
@@ -486,24 +513,22 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
             // The caller is not idle if a later deadline replaced this one, or if its frame arrived in time and is
             // waiting for a worker or being handled.
             if (deadline == idleDeadline && idleTimer != null && pendingFrame == null && !working) {
-                expire("idle");
+                expire(idleReason);
             }
         }
 
-        private void expire(@NonNull final String deadline) {
+        private void expire(@NonNull final ClprSyncCloseReason reason) {
             if (closed) {
                 return;
             }
             expiryLog.info(
                     CLPR,
-                    "{} closing an inbound CLPR sync stream at its {} deadline after {} read(s) and {} write(s)",
+                    "{} closing an inbound CLPR sync stream ({}) after {} read(s) and {} write(s)",
                     tag,
-                    deadline,
+                    reason.wireName(),
                     readsCount,
                     writesCount);
-            close(
-                    Status.DEADLINE_EXCEEDED.withDescription("CLPR sync stream reached its " + deadline + " deadline"),
-                    new Metadata());
+            close(reason.status(), reason.trailers());
         }
 
         private void close(@NonNull final Status status, @NonNull final Metadata trailers) {
@@ -542,9 +567,11 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
         }
 
         @NonNull
-        private ScheduledFuture<?> scheduleIdleDeadline() {
+        private ScheduledFuture<?> scheduleIdleDeadline(
+                @NonNull final Duration timeout, @NonNull final ClprSyncCloseReason reason) {
             final long deadline = ++idleDeadline;
-            return timers.schedule(() -> expireIdle(deadline), idleTimeout.toNanos(), TimeUnit.NANOSECONDS);
+            idleReason = reason;
+            return timers.schedule(() -> expireIdle(deadline), timeout.toNanos(), TimeUnit.NANOSECONDS);
         }
 
         private void cancelIdleDeadline() {

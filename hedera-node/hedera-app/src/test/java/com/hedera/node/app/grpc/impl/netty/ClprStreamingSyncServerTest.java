@@ -293,13 +293,6 @@ class ClprStreamingSyncServerTest {
             public ClprStreamingSyncSession openStreamingSync() {
                 return session;
             }
-
-            @NonNull
-            @Override
-            public ClprStreamingSyncSession openStreamingSync(
-                    @NonNull final String correlationId, @NonNull final ClprInboundSyncLimits.Permit permit) {
-                return session;
-            }
         };
     }
 
@@ -310,13 +303,6 @@ class ClprStreamingSyncServerTest {
             @NonNull
             @Override
             public ClprStreamingSyncSession openStreamingSync() {
-                throw rejection;
-            }
-
-            @NonNull
-            @Override
-            public ClprStreamingSyncSession openStreamingSync(
-                    @NonNull final String correlationId, @NonNull final ClprInboundSyncLimits.Permit permit) {
                 throw rejection;
             }
         };

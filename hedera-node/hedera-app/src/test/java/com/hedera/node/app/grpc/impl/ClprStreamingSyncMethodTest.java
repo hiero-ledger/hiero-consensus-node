@@ -4,6 +4,7 @@ package com.hedera.node.app.grpc.impl;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.inOrder;
@@ -14,18 +15,20 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.hedera.hapi.node.state.clpr.ClprStreamingSyncPayload;
+import com.hedera.node.app.spi.fixtures.util.LogCaptor;
 import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits;
 import com.hedera.node.app.workflows.clpr.ClprStreamingSyncSession;
+import com.hedera.node.app.workflows.clpr.ClprSyncCloseReason;
 import com.hedera.node.app.workflows.clpr.ClprSyncWorkflow;
 import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.VersionedConfigImpl;
 import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
-import io.grpc.Attributes;
 import io.grpc.Metadata;
 import io.grpc.ServerCall;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -38,6 +41,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.apache.logging.log4j.LogManager;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -54,8 +58,17 @@ class ClprStreamingSyncMethodTest {
     /** Work handed to the worker pool, run only when the test says so. */
     private final Deque<Runnable> workerTasks = new ArrayDeque<>();
 
-    /** Timer tasks in the order they were scheduled: the lifetime deadline first, then each idle deadline. */
+    /**
+     * Timer tasks in the order they were scheduled: the lifetime deadline first, then the first-frame deadline, then
+     * each idle deadline.
+     */
     private final List<Runnable> timerTasks = new ArrayList<>();
+
+    /** The delay each of {@link #timerTasks} was scheduled with. */
+    private final List<Duration> timerDelays = new ArrayList<>();
+
+    /** The future returned for each of {@link #timerTasks}. */
+    private final List<ScheduledFuture<?>> timerFutures = new ArrayList<>();
 
     private final ScheduledExecutorService timers = mock(ScheduledExecutorService.class);
     private final ClprSyncWorkflow workflow = mock(ClprSyncWorkflow.class);
@@ -72,11 +85,15 @@ class ClprStreamingSyncMethodTest {
         given(timers.schedule(any(Runnable.class), anyLong(), any(TimeUnit.class)))
                 .willAnswer(inv -> {
                     timerTasks.add(inv.getArgument(0));
-                    return mock(ScheduledFuture.class);
+                    final long delay = inv.getArgument(1);
+                    final TimeUnit unit = inv.getArgument(2);
+                    timerDelays.add(Duration.ofNanos(unit.toNanos(delay)));
+                    final ScheduledFuture<?> future = mock(ScheduledFuture.class);
+                    timerFutures.add(future);
+                    return future;
                 });
-        given(call.getAttributes()).willReturn(Attributes.EMPTY);
         given(call.isReady()).willReturn(true);
-        given(workflow.openStreamingSync(any(), any())).willReturn(session);
+        given(workflow.openStreamingSync(anyString())).willReturn(session);
         given(session.onMessage(any())).willReturn(reply());
         withConfig("clpr.inboundSyncMaxStreams", "1");
     }
@@ -111,31 +128,74 @@ class ClprStreamingSyncMethodTest {
     }
 
     @Test
-    @DisplayName("a caller that sends nothing is closed at the idle deadline, and its slot returned, without a worker")
-    void idleCallerIsClosed() {
+    @DisplayName(
+            "a caller that sends nothing is closed at the first-frame deadline, and its slot returned, without a worker")
+    void silentCallerIsClosedAtTheFirstFrameDeadline() {
         subject.startCall(call, new Metadata());
 
         fireIdleDeadline(0);
 
-        verify(call)
-                .close(
-                        argThat(status -> status.getCode() == Status.Code.DEADLINE_EXCEEDED
-                                && status.getDescription().contains("idle")),
-                        any());
-        assertThat(limits.tryAdmit(null)).isNotNull();
+        thenClosedFor(ClprSyncCloseReason.FIRST_FRAME_DEADLINE);
+        assertThat(limits.tryAdmit()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("a caller that goes quiet after its first frame is answered is closed at the idle deadline")
+    void idleCallerIsClosed() {
+        final var listener = subject.startCall(call, new Metadata());
+        listener.onMessage(frame());
+        runWorkers();
+
+        fireIdleDeadline(1);
+
+        thenClosedFor(ClprSyncCloseReason.IDLE_DEADLINE);
+        assertThat(limits.tryAdmit()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("the first deadline is clpr.inboundSyncFirstFrameTimeout; once a frame is answered it is the idle one")
+    void deadlinesUseTheirOwnTimeouts() {
+        withConfig(
+                "clpr.inboundSyncFirstFrameTimeout", "1500ms",
+                "clpr.inboundSyncIdleTimeout", "7s",
+                "clpr.syncTimeoutSeconds", "20");
+        final var listener = subject.startCall(call, new Metadata());
+        listener.onMessage(frame());
+        runWorkers();
+
+        assertThat(timerDelays).containsExactly(Duration.ofSeconds(20), Duration.ofMillis(1500), Duration.ofSeconds(7));
+    }
+
+    @Test
+    @DisplayName("a first frame that arrives in time does not count as late while it waits for a worker")
+    void firstFrameDeadlineStopsWhenTheFrameArrives() {
+        final var listener = subject.startCall(call, new Metadata());
+
+        // The first frame arrives in time, but every worker is busy. Its arrival cancels the first-frame deadline, and
+        // if the deadline fires anyway, before the frame is handled, the stream stays open.
+        listener.onMessage(frame());
+        verify(timerFutures.get(1)).cancel(false);
+        fireIdleDeadline(0);
+        verify(call, never()).close(any(), any());
+
+        runWorkers();
+        verify(call).sendMessage(any());
+        verify(call, never()).close(any(), any());
     }
 
     @Test
     @DisplayName("an idle deadline that fires while the caller's frame waits for a worker does not close the stream")
     void idleDeadlineSparesAFrameWaitingForAWorker() {
         final var listener = subject.startCall(call, new Metadata());
-
-        // The frame arrives in time, but every worker is busy; the deadline fires before the frame is handled.
         listener.onMessage(frame());
-        fireIdleDeadline(0);
         runWorkers();
 
-        verify(session).onMessage(FRAME);
+        // The next frame arrives in time, but every worker is busy; the deadline fires before the frame is handled.
+        listener.onMessage(frame());
+        fireIdleDeadline(1);
+        runWorkers();
+
+        verify(session, times(2)).onMessage(FRAME);
         verify(call, never()).close(any(), any());
     }
 
@@ -146,13 +206,14 @@ class ClprStreamingSyncMethodTest {
         listener.onMessage(frame());
         runWorkers();
 
-        // Handling the frame cancelled the first deadline and answering it started a second, but the first may already
-        // have been running.
+        // The frame's arrival cancelled the first-frame deadline and answering it started an idle one, but the first
+        // may
+        // already have been running.
         fireIdleDeadline(0);
         verify(call, never()).close(any(), any());
 
         fireIdleDeadline(1);
-        verify(call).close(argThat(status -> status.getCode() == Status.Code.DEADLINE_EXCEEDED), any());
+        thenClosedFor(ClprSyncCloseReason.IDLE_DEADLINE);
     }
 
     @Test
@@ -162,12 +223,8 @@ class ClprStreamingSyncMethodTest {
 
         fireLifetimeDeadline();
 
-        verify(call)
-                .close(
-                        argThat(status -> status.getCode() == Status.Code.DEADLINE_EXCEEDED
-                                && status.getDescription().contains("lifetime")),
-                        any());
-        assertThat(limits.tryAdmit(null)).isNotNull();
+        thenClosedFor(ClprSyncCloseReason.LIFETIME_DEADLINE);
+        assertThat(limits.tryAdmit()).isNotNull();
     }
 
     @Test
@@ -178,22 +235,22 @@ class ClprStreamingSyncMethodTest {
 
         fireLifetimeDeadline();
         verify(call).close(argThat(status -> status.getCode() == Status.Code.DEADLINE_EXCEEDED), any());
-        assertThat(limits.tryAdmit(null)).isNull();
+        assertThat(limits.tryAdmit()).isNull();
 
         runWorkers();
         verifyNoInteractions(session);
-        assertThat(limits.tryAdmit(null)).isNotNull();
+        assertThat(limits.tryAdmit()).isNotNull();
     }
 
     @Test
     @DisplayName("a cancelled stream with no work in hand returns its slot at once")
     void cancelReleasesTheSlotAtOnce() {
         final var listener = subject.startCall(call, new Metadata());
-        assertThat(limits.tryAdmit(null)).isNull();
+        assertThat(limits.tryAdmit()).isNull();
 
         listener.onCancel();
 
-        assertThat(limits.tryAdmit(null)).isNotNull();
+        assertThat(limits.tryAdmit()).isNotNull();
     }
 
     @Test
@@ -203,11 +260,11 @@ class ClprStreamingSyncMethodTest {
         listener.onMessage(frame());
 
         listener.onCancel();
-        assertThat(limits.tryAdmit(null)).isNull();
+        assertThat(limits.tryAdmit()).isNull();
 
         runWorkers();
         verifyNoInteractions(session);
-        assertThat(limits.tryAdmit(null)).isNotNull();
+        assertThat(limits.tryAdmit()).isNotNull();
     }
 
     @Test
@@ -218,7 +275,7 @@ class ClprStreamingSyncMethodTest {
         final var slotFreeWhileWorking = new AtomicBoolean(true);
         given(session.onMessage(any())).willAnswer(inv -> {
             listener.onCancel();
-            slotFreeWhileWorking.set(limits.tryAdmit(null) != null);
+            slotFreeWhileWorking.set(limits.tryAdmit() != null);
             return reply();
         });
         listener.onMessage(frame());
@@ -228,7 +285,7 @@ class ClprStreamingSyncMethodTest {
         assertThat(slotFreeWhileWorking).isFalse();
         verify(call, never()).sendMessage(any());
         verify(call, never()).close(any(), any());
-        assertThat(limits.tryAdmit(null)).isNotNull();
+        assertThat(limits.tryAdmit()).isNotNull();
     }
 
     @Test
@@ -242,7 +299,7 @@ class ClprStreamingSyncMethodTest {
         verify(call).close(argThat(status -> status.getCode() == Status.Code.INTERNAL), any());
         runWorkers();
         verifyNoInteractions(session);
-        assertThat(limits.tryAdmit(null)).isNotNull();
+        assertThat(limits.tryAdmit()).isNotNull();
     }
 
     @Test
@@ -254,7 +311,7 @@ class ClprStreamingSyncMethodTest {
 
         verify(call).close(argThat(status -> status.getCode() == Status.Code.OK), any());
         assertThat(workerTasks).isEmpty();
-        assertThat(limits.tryAdmit(null)).isNotNull();
+        assertThat(limits.tryAdmit()).isNotNull();
     }
 
     @Test
@@ -270,7 +327,7 @@ class ClprStreamingSyncMethodTest {
         final var order = inOrder(call);
         order.verify(call).sendMessage(any());
         order.verify(call).close(argThat(status -> status.getCode() == Status.Code.OK), any());
-        assertThat(limits.tryAdmit(null)).isNotNull();
+        assertThat(limits.tryAdmit()).isNotNull();
     }
 
     @Test
@@ -280,9 +337,58 @@ class ClprStreamingSyncMethodTest {
 
         subject.startCall(call, new Metadata());
 
-        verify(call).close(argThat(status -> status.getCode() == Status.Code.RESOURCE_EXHAUSTED), any());
+        thenClosedFor(ClprSyncCloseReason.BUSY);
         verifyNoInteractions(workflow);
         verify(call, never()).request(1);
+    }
+
+    @Test
+    @DisplayName(
+            "a refusal from the workflow goes back with its status and trailers, unlogged, and the slot is returned")
+    void expectedRefusalOpeningTheSessionIsPassedBack() {
+        final var trailers = new Metadata();
+        final var key = Metadata.Key.of("why", Metadata.ASCII_STRING_MARSHALLER);
+        trailers.put(key, "disabled");
+        given(workflow.openStreamingSync(anyString()))
+                .willThrow(new StatusRuntimeException(
+                        Status.UNAVAILABLE.withDescription("CLPR is not enabled"), trailers));
+        final var logs = new LogCaptor(LogManager.getLogger(ClprStreamingSyncMethod.class));
+        try {
+            subject.startCall(call, new Metadata());
+
+            verify(call)
+                    .close(
+                            argThat(status -> status.getCode() == Status.Code.UNAVAILABLE
+                                    && "CLPR is not enabled".equals(status.getDescription())),
+                            argThat(sent -> "disabled".equals(sent.get(key))));
+            assertThat(logs.errorLogs()).isEmpty();
+        } finally {
+            logs.stopCapture();
+        }
+        verify(call, never()).request(1);
+        assertThat(limits.tryAdmit()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("an unexpected failure opening the session is logged with the call id, and the slot is returned")
+    void unexpectedFailureOpeningTheSessionIsLogged() {
+        given(workflow.openStreamingSync(anyString())).willThrow(new IllegalStateException("no state yet"));
+        final var logs = new LogCaptor(LogManager.getLogger(ClprStreamingSyncMethod.class));
+        try {
+            subject.startCall(call, new Metadata());
+
+            verify(call).close(argThat(status -> status.getCode() == Status.Code.UNKNOWN), any());
+            assertThat(logs.errorLogs())
+                    .singleElement()
+                    .asString()
+                    .contains("clpr-sync[")
+                    .contains("could not open a CLPR streaming sync session")
+                    .contains("no state yet");
+        } finally {
+            logs.stopCapture();
+        }
+        verify(call, never()).request(1);
+        assertThat(limits.tryAdmit()).isNotNull();
     }
 
     @Test
@@ -314,9 +420,22 @@ class ClprStreamingSyncMethodTest {
         assertThat(timer.getPoolSize()).isZero();
     }
 
-    private void withConfig(final String key, final String value) {
-        final var config = new VersionedConfigImpl(
-                HederaTestConfigBuilder.create().withValue(key, value).getOrCreateConfig(), 1);
+    /** Closes the call with {@code reason}'s status and names it in the trailers. */
+    private void thenClosedFor(final ClprSyncCloseReason reason) {
+        verify(call)
+                .close(
+                        argThat(status -> status.getCode() == reason.status().getCode()
+                                && reason.status().getDescription().equals(status.getDescription())),
+                        argThat(trailers -> reason.wireName().equals(trailers.get(ClprSyncCloseReason.TRAILER))));
+    }
+
+    /** Rebuilds the subject with each property in {@code keysAndValues}, given as a key followed by its value. */
+    private void withConfig(final String... keysAndValues) {
+        var builder = HederaTestConfigBuilder.create().withValue("clpr.inboundSyncMaxStreams", "1");
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            builder = builder.withValue(keysAndValues[i], keysAndValues[i + 1]);
+        }
+        final var config = new VersionedConfigImpl(builder.getOrCreateConfig(), 1);
         final ConfigProvider configProvider = () -> config;
         limits = new ClprInboundSyncLimits(configProvider, new NoOpMetrics());
         final Executor workers = workerTasks::add;

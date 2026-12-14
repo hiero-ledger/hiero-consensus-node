@@ -5,6 +5,7 @@ import static com.hedera.node.app.service.clpr.ClprEndpointServiceDefinition.par
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
@@ -15,8 +16,10 @@ import com.hedera.hapi.node.state.clpr.ClprBundleRequest;
 import com.hedera.hapi.node.state.clpr.ClprStreamingSyncPayload;
 import com.hedera.node.app.grpc.impl.ClprStreamingSyncMethod;
 import com.hedera.node.app.service.clpr.ClprEndpointServiceDefinition;
+import com.hedera.node.app.workflows.clpr.ClprEndpointClient.ClprSyncException;
 import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits;
 import com.hedera.node.app.workflows.clpr.ClprStreamingSyncSession;
+import com.hedera.node.app.workflows.clpr.ClprSyncCloseReason;
 import com.hedera.node.app.workflows.clpr.ClprSyncWorkflow;
 import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.VersionedConfigImpl;
@@ -25,9 +28,15 @@ import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import io.grpc.CallOptions;
+import io.grpc.ForwardingServerCallListener;
 import io.grpc.ManagedChannel;
+import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.Server;
+import io.grpc.ServerCall;
+import io.grpc.ServerCallHandler;
+import io.grpc.ServerInterceptor;
+import io.grpc.ServerInterceptors;
 import io.grpc.ServerServiceDefinition;
 import io.grpc.Status;
 import io.grpc.StatusException;
@@ -43,6 +52,7 @@ import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -158,8 +168,7 @@ class ClprInboundSyncServerLimitsTest {
         final var second = openStream();
         assertThatThrownBy(() -> read(second))
                 .isInstanceOf(StatusException.class)
-                .satisfies(e -> assertThat(((StatusException) e).getStatus().getCode())
-                        .isEqualTo(Status.Code.RESOURCE_EXHAUSTED));
+                .satisfies(e -> thenClosedFor((StatusException) e, ClprSyncCloseReason.BUSY));
         assertThat(sessionsOpened).hasValue(1);
     }
 
@@ -204,37 +213,32 @@ class ClprInboundSyncServerLimitsTest {
 
         assertThatThrownBy(() -> read(stream))
                 .isInstanceOf(StatusException.class)
-                .satisfies(e -> {
-                    final var status = ((StatusException) e).getStatus();
-                    assertThat(status.getCode()).isEqualTo(Status.Code.DEADLINE_EXCEEDED);
-                    assertThat(status.getDescription()).contains("idle");
-                });
+                .satisfies(e -> thenClosedFor((StatusException) e, ClprSyncCloseReason.IDLE_DEADLINE));
     }
 
     @Test
     @Timeout(60)
     @DisplayName("a stream is closed once it has been open for clpr.syncTimeoutSeconds")
     void closesAStreamAtItsLifetime() throws Exception {
-        startServer(configWith("clpr.syncTimeoutSeconds", "1"), ClprInboundSyncServerLimitsTest::openSession);
+        startServer(
+                configWith("clpr.syncTimeoutSeconds", "1", "clpr.inboundSyncFirstFrameTimeout", "30s"),
+                ClprInboundSyncServerLimitsTest::openSession);
 
         final var stream = openStream();
         assertThatThrownBy(() -> read(stream))
                 .isInstanceOf(StatusException.class)
-                .satisfies(e -> {
-                    final var status = ((StatusException) e).getStatus();
-                    assertThat(status.getCode()).isEqualTo(Status.Code.DEADLINE_EXCEEDED);
-                    assertThat(status.getDescription()).contains("lifetime");
-                });
+                .satisfies(e -> thenClosedFor((StatusException) e, ClprSyncCloseReason.LIFETIME_DEADLINE));
     }
 
     @Test
     @Timeout(60)
-    @DisplayName("a quiet stream is closed at its idle deadline, and its slot returned, while every worker is busy")
-    void closesAnIdleStreamWhileTheWorkersAreBusy() throws Exception {
+    @DisplayName(
+            "a silent stream is closed at its first-frame deadline, and its slot returned, while every worker is busy")
+    void closesASilentStreamWhileTheWorkersAreBusy() throws Exception {
         final var entered = new CountDownLatch(BUSY_STREAMS);
         final var release = new CountDownLatch(1);
         startServer(
-                configWith("clpr.inboundSyncIdleTimeout", "300ms", "clpr.inboundSyncMaxStreams", "3"),
+                configWith("clpr.inboundSyncFirstFrameTimeout", "300ms", "clpr.inboundSyncMaxStreams", "3"),
                 () -> sessionsOpened.get() <= BUSY_STREAMS ? blockingSession(entered, release) : openSession());
         try {
             occupyEveryWorker(entered);
@@ -243,8 +247,7 @@ class ClprInboundSyncServerLimitsTest {
             final long start = System.nanoTime();
             assertThatThrownBy(() -> read(quiet))
                     .isInstanceOf(StatusException.class)
-                    .satisfies(e -> assertThat(((StatusException) e).getStatus().getDescription())
-                            .contains("idle deadline"));
+                    .satisfies(e -> thenClosedFor((StatusException) e, ClprSyncCloseReason.FIRST_FRAME_DEADLINE));
             assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)).isLessThan(5_000);
 
             // Its slot went back, so another stream is admitted although both workers are still busy.
@@ -262,23 +265,31 @@ class ClprInboundSyncServerLimitsTest {
         final var entered = new CountDownLatch(BUSY_STREAMS);
         final var release = new CountDownLatch(1);
         final var cancelledSession = openSession();
-        startServer(configWith("clpr.inboundSyncMaxStreams", "3"), () -> {
-            final int n = sessionsOpened.get();
-            if (n <= BUSY_STREAMS) {
-                return blockingSession(entered, release);
-            }
-            return n == BUSY_STREAMS + 1 ? cancelledSession : openSession();
-        });
+        final var probe = new ListenerProbe();
+        startServer(
+                configWith("clpr.inboundSyncMaxStreams", "3"),
+                () -> {
+                    final int n = sessionsOpened.get();
+                    if (n <= BUSY_STREAMS) {
+                        return blockingSession(entered, release);
+                    }
+                    return n == BUSY_STREAMS + 1 ? cancelledSession : openSession();
+                },
+                probe);
         try {
             occupyEveryWorker(entered);
+            await().atMost(Duration.ofSeconds(10)).until(() -> probe.messagesReturned.get() == BUSY_STREAMS);
 
-            // This stream's frame waits for a worker, and then its caller cancels.
+            // This stream's frame waits for a worker: the server has queued it once its listener's onMessage returns.
             final var cancelled = openStream();
             assertThat(cancelled.write(bytes(opening()))).isTrue();
-            cancelled.cancel("test", null);
-            // Give the server time to see the cancellation; a stream admitted after it would mean the slot went back.
-            Thread.sleep(500);
+            await().atMost(Duration.ofSeconds(10)).until(() -> probe.messagesReturned.get() == BUSY_STREAMS + 1);
 
+            // Then its caller cancels; the server has handled that once its listener's onCancel returns.
+            cancelled.cancel("test", null);
+            await().atMost(Duration.ofSeconds(10)).until(() -> probe.cancelsReturned.get() == 1);
+
+            // Both workers are still blocked, so the cancelled stream still holds its slot.
             final var next = openStream(5);
             assertThatThrownBy(() -> read(next))
                     .isInstanceOf(StatusException.class)
@@ -290,6 +301,83 @@ class ClprInboundSyncServerLimitsTest {
 
         assertAdmittedEventually();
         verify(cancelledSession, never()).onMessage(any());
+    }
+
+    @Test
+    @Timeout(60)
+    @DisplayName("a refusal reaches a client wrapped as the sync client wraps it, and is recognized as a close reason")
+    void refusalIsRecognizedThroughTheClientsWrapping() throws Exception {
+        startServer(configWith("clpr.inboundSyncMaxStreams", "0"), ClprInboundSyncServerLimitsTest::openSession);
+
+        final var refused = openStream();
+        refused.write(bytes(opening()));
+        final var failure = catchFailure(refused);
+
+        assertThat(ClprSyncCloseReason.of(new ClprSyncException("Streaming sync read failed", failure)))
+                .contains(ClprSyncCloseReason.BUSY);
+        assertThat(sessionsOpened).hasValue(0);
+    }
+
+    @Test
+    @Timeout(60)
+    @DisplayName("a deadline the client reaches on its own names no close reason, so it still counts against the peer")
+    void clientDeadlineNamesNoCloseReason() throws Exception {
+        startServer(
+                configWith("clpr.inboundSyncFirstFrameTimeout", "30s", "clpr.inboundSyncIdleTimeout", "30s"),
+                ClprInboundSyncServerLimitsTest::openSession);
+
+        final var stream = openStream(1);
+        final var failure = catchFailure(stream);
+
+        assertThat(failure.getStatus().getCode()).isEqualTo(Status.Code.DEADLINE_EXCEEDED);
+        assertThat(ClprSyncCloseReason.of(new ClprSyncException("Streaming sync read failed", failure)))
+                .isEmpty();
+    }
+
+    /** Reads {@code call} until it fails, and returns the failure. */
+    @NonNull
+    private static StatusException catchFailure(@NonNull final BlockingClientCall<byte[], byte[]> call) {
+        try {
+            read(call);
+        } catch (final StatusException e) {
+            return e;
+        } catch (final Exception e) {
+            throw new AssertionError("expected a StatusException", e);
+        }
+        throw new AssertionError("expected the call to fail");
+    }
+
+    /** Asserts that the server closed the call with {@code reason}'s status, naming it in the trailers. */
+    private static void thenClosedFor(@NonNull final StatusException e, @NonNull final ClprSyncCloseReason reason) {
+        assertThat(e.getStatus().getCode()).isEqualTo(reason.status().getCode());
+        assertThat(e.getStatus().getDescription()).isEqualTo(reason.status().getDescription());
+        assertThat(e.getTrailers()).isNotNull();
+        assertThat(e.getTrailers().get(ClprSyncCloseReason.TRAILER)).isEqualTo(reason.wireName());
+    }
+
+    /** Counts the sync handler's listener callbacks once they return, so a test can wait for the server's side. */
+    private static final class ListenerProbe implements ServerInterceptor {
+        private final AtomicInteger messagesReturned = new AtomicInteger();
+        private final AtomicInteger cancelsReturned = new AtomicInteger();
+
+        @Override
+        public <ReqT, RespT> ServerCall.Listener<ReqT> interceptCall(
+                final ServerCall<ReqT, RespT> call, final Metadata headers, final ServerCallHandler<ReqT, RespT> next) {
+            return new ForwardingServerCallListener.SimpleForwardingServerCallListener<>(
+                    next.startCall(call, headers)) {
+                @Override
+                public void onMessage(final ReqT message) {
+                    super.onMessage(message);
+                    messagesReturned.incrementAndGet();
+                }
+
+                @Override
+                public void onCancel() {
+                    super.onCancel();
+                    cancelsReturned.incrementAndGet();
+                }
+            };
+        }
     }
 
     /** Opens {@link #BUSY_STREAMS} streams whose sessions block, and waits until each holds a worker. */
@@ -328,6 +416,14 @@ class ClprInboundSyncServerLimitsTest {
 
     private void startServer(@NonNull final ConfigProvider configProvider, @NonNull final SessionFactory sessions)
             throws Exception {
+        startServer(configProvider, sessions, null);
+    }
+
+    private void startServer(
+            @NonNull final ConfigProvider configProvider,
+            @NonNull final SessionFactory sessions,
+            @Nullable final ServerInterceptor syncInterceptor)
+            throws Exception {
         final var workflow = new ClprSyncWorkflow() {
             @NonNull
             @Override
@@ -337,8 +433,7 @@ class ClprInboundSyncServerLimitsTest {
 
             @NonNull
             @Override
-            public ClprStreamingSyncSession openStreamingSync(
-                    @NonNull final String correlationId, @NonNull final ClprInboundSyncLimits.Permit permit) {
+            public ClprStreamingSyncSession openStreamingSync(@Nullable final String correlationId) {
                 sessionsOpened.incrementAndGet();
                 return sessions.create();
             }
@@ -351,10 +446,12 @@ class ClprInboundSyncServerLimitsTest {
                     observer.onCompleted();
                 }))
                 .build();
-        final var sync = NettyGrpcServerManager.addClprStreamingSync(
+        final var syncService = NettyGrpcServerManager.addClprStreamingSync(
                 ServerServiceDefinition.builder(ClprEndpointServiceDefinition.SERVICE_NAME)
                         .build(),
                 syncMethod);
+        final var sync =
+                syncInterceptor == null ? syncService : ServerInterceptors.intercept(syncService, syncInterceptor);
         boss = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
         worker = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
         server = NettyServerBuilder.forPort(0)

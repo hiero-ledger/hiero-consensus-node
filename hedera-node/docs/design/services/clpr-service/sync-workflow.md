@@ -66,16 +66,16 @@ channel setup and the Solidity fixture tests.
 
 ```
                     ┌─────────────────────┐      ┌──────────────────┐
-   peer →  gRPC →   │ ClprStreamingSync   │ ───► │ ClprInbound      │  admits the stream; its
-                    │ Method              │      │ SyncLimits       │  permit budgets builds
-                    └─────────┬───────────┘      └──────────────────┘  and verification
+   peer →  gRPC →   │ ClprStreamingSync   │ ───► │ ClprInbound      │  admits the stream
+                    │ Method              │      │ SyncLimits       │  (node-wide cap)
+                    └─────────┬───────────┘      └──────────────────┘
                               │ worker lane (off the event loop)
                     ┌─────────▼───────────┐
                     │ ClprStreamingSync   │
                     │ Session (per stream)│
                     └──┬──────────┬───────┘
    outbound (read     │           │   inbound bundle ingest
-   from latest        │           │   (on the stream's permit)
+   from latest        │           │
    immutable state)   │           ▼
                       │      ┌──────────────────┐
                       │      │ ClprBundle       │  → AppContext.Gossip.submit(
@@ -119,9 +119,17 @@ event loops that also serve HAPI:
   sequential lane over a two-thread pool shared by every inbound stream, and only session work needs a worker.
 - **Flow control.** The caller's next frame is requested only after the previous one is answered and the transport
   can take more, so a stream holds at most one inbound frame and one unread reply.
-- **Deadlines.** A stream is closed with `DEADLINE_EXCEEDED` when its caller neither sends its next frame nor reads
-  the reply for `clpr.inboundSyncIdleTimeout`, or once it has been open for `clpr.syncTimeoutSeconds`. The timer
-  closes the call itself, so a deadline holds even while every worker is busy.
+- **Deadlines.** A stream is closed with `DEADLINE_EXCEEDED` when its caller sends no first frame within
+  `clpr.inboundSyncFirstFrameTimeout`, when it neither sends its next frame nor reads the reply for
+  `clpr.inboundSyncIdleTimeout`, or once it has been open for `clpr.syncTimeoutSeconds`. A frame that arrives in time
+  stops its deadline even while it waits for a worker. The timer closes the call itself, so a deadline holds even
+  while every worker is busy.
+- **Close reasons.** A refusal and a deadline close name their `ClprSyncCloseReason` in the `clpr-sync-close-reason`
+  trailer. `ClprStreamingSynchronizer` retries such a sync on its channel's next tick without recording a failure
+  against the peer; a deadline the client reaches on its own still counts.
+- **Failures.** An unexpected exception while opening a session is logged, at most once a minute, with the call id;
+  an expected status such as `UNAVAILABLE` while CLPR is disabled goes back to the caller as is. Either way the
+  stream's slot is returned.
 
 There is no endpoint-discovery RPC: peers learn each other's endpoints from the on-ledger
 `ClprEndpointManifest` (see `getEndpointManifest`), not by gossiping with each other.
@@ -133,60 +141,25 @@ There is no endpoint-discovery RPC: peers learn each other's endpoints from the 
 `openStreamingSync`: rejects the stream with `UNAVAILABLE` when CLPR is disabled; otherwise returns a new
 `ClprStreamingSyncSession`. The session drives the server side of the two-phase exchange: it answers the peer's
 `ClprBundleRequest` with its own request and a bundle built from the latest **immutable** state, hands every bundle
-the peer sends to `ClprBundleSubmitter.submitInboundBundle(...)` with the stream's permit, and replies to each
-non-terminal message until either side has nothing left to send.
-
-A session accepts at most what the protocol allows: an opening bundle plus one per exchange
-(`MAX_BUNDLE_EXCHANGES + 1` bundles), and those plus a terminal message (`MAX_BUNDLE_EXCHANGES + 2` messages). The
-next message closes the session before it is parsed or its bundle submitted. A reply carries a bundle only if the
-permit's build budget allows one.
+the peer sends to `ClprBundleSubmitter.submitBundle(...)`, and replies to each non-terminal message until either
+side has nothing left to send.
 
 ### `ClprInboundSyncLimits`
 
-Node-local limits on the work callers of this node's `sync` RPC can start, created once by
-`NettyGrpcServerManager`. A source is the caller's IPv4 address or IPv6 /64. Per-source limits skip loopback callers,
-and assume no proxy sits in front of the node.
-
-- **Streams.** At most `clpr.inboundSyncMaxStreams` admitted streams, and `clpr.inboundSyncMaxStreamsPerSource` per
-  source. Zero `clpr.inboundSyncMaxStreams` turns inbound sync off, and zero `clpr.inboundSyncMaxStreamsPerSource`
-  refuses every caller but loopback. A refused peer's bundles then reach this node only on syncs this node starts,
-  and it starts one for a channel only while it has messages queued for the peer, is closing the channel, or has a
-  manifest version the peer has not seen. If every endpoint a peer can reach refuses it, messages from that peer wait
-  until one of those holds.
-- **Verification.** Each local verifier call for an inbound bundle is charged before it runs:
-  `clpr.inboundVerificationsPerSecond` node-wide, `...PerChannel` and `...PerSource`. A call is counted, not metered
-  by gas, because the EVM reports most of the gas limit as used whatever the call costs. An exhausted budget skips
-  the bundle with `BUSY`; the peer resends it on its next cycle. A zero budget skips every bundle it applies to (for
-  `...PerSource`, every caller's but loopback's), which has the same effect as refusing the stream.
-- **Bundle builds.** `clpr.inboundBundleBuildsPerSecond` node-wide, `...PerChannel` and `...PerSource`. An
-  exhausted budget sends the reply without a bundle. With a zero budget, peers get this node's bundles, and the
-  acknowledgements they carry, only on syncs this node starts.
-
-A charge applies to all three budgets or to none. The node's own outbound syncs are not charged. Decisions are
-reported as `clpr` metrics; refused streams are logged at most once a minute at WARN, and exhausted budgets at INFO.
+Node-local limit on the inbound sync streams a node serves at once, created once by `NettyGrpcServerManager` and
+shared by the plain and TLS ports. At most `clpr.inboundSyncMaxStreams` streams are admitted; the node's own outbound
+syncs are not counted. A refused peer retries on its next sync. Zero `clpr.inboundSyncMaxStreams` turns inbound sync
+off: a refused peer's bundles then reach this node only on syncs this node starts, and it starts one for a channel
+only while it has messages queued for the peer, is closing the channel, or has a manifest version the peer has not
+seen. If every endpoint a peer can reach refuses it, messages from that peer wait until one of those holds.
+Admissions and refusals are reported as `clpr` metrics (`inboundSyncStreamsOpen`, `inboundSyncStreamsRejected`);
+each refusal is logged at DEBUG and summarized at WARN at most once a minute.
 
 ### `ClprBundleSubmitter`
 
 `@Singleton`. Wraps a received `ClprSyncPayload` into a `ClprSubmitBundleTransactionBody`
 and submits via `AppContext.Gossip.submit(TransactionBody)` — the same path used by
 TSS and Hints submissions.
-
-The node pays for each submission, so a bundle is submitted only if `ClprBundlePrevalidator` accepts it and it moves
-its channel forward:
-
-- The same bytes get the same answer for a minute without being verified again, unless a later state could change it.
-- The bundle must be aligned with this node's view of its channel and advance it. A bundle ahead of that view, or one
-  that repeats the last applied bundle to an active channel, is skipped. An acknowledgement does not count when the
-  next message to acknowledge is a DATA message and the bundle carries no reply, since consensus acknowledges a DATA
-  message only with its reply. On a `PAUSED` channel, any bundle with messages advances it, since consensus resumes
-  the channel.
-- For `clpr.bundleSubmissionInFlightWindow` after a submission, a bundle for the same channel is submitted only if it
-  goes beyond what committed state and every submission still in flight carry together: a message delivered or
-  acknowledged past all of them, or a change to the channel's state while none of them makes one. The hold ends sooner
-  once committed state shows the submission landed: its messages and the acknowledgement consensus applies reached,
-  and every trust anchor, manifest or status change it carried applied. A submission whose gossip fails holds nothing
-  back.
-- Nothing is submitted while the platform is `FREEZING`; the status is checked before and after verification.
 
 Key Hiero choices:
 - **No `SignatureMap`.** The platform event-level signature is the endpoint's signature
@@ -224,7 +197,9 @@ apply circuit-breaker / retry policy (`clpr.retryInitialDelayMs`,
 set only when `clpr.syncPeerExclusionEnabled=true`; the default false setting keeps those
 signals observational. Failed syncs still defer the next attempt using capped exponential delay between
 `clpr.retryInitialDelayMs` and `clpr.retryMaxDelayMs`, independently of the exclusion flag. Successful syncs
-reset that delay, so an unavailable endpoint is retried periodically rather than on every scheduler tick.
+reset that delay, so an unavailable endpoint is retried periodically rather than on every scheduler tick. A
+peer's `NOT_FOUND`, or a close that names a `ClprSyncCloseReason` with its status, is not a failure: it leaves the
+breaker, the retry delay and the reputation unchanged, so the channel's next tick tries again.
 - Each bundle the peer streams back is handed to `ClprBundleSubmitter` to ingest the peer's
 outbound (i.e. our inbound) messages.
 
