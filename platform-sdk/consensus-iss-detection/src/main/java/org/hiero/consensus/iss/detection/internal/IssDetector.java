@@ -6,8 +6,8 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Collection;
 import java.util.List;
+import org.hiero.consensus.adapter.IssNotification;
 import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
-import org.hiero.consensus.model.notification.IssNotification;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.wiring.framework.component.InputWireLabel;
 

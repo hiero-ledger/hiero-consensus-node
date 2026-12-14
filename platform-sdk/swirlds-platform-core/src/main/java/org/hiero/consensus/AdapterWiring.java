@@ -12,6 +12,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Queue;
+import org.hiero.consensus.adapter.IssNotification;
 import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.event.stream.ConsensusEventStream;
 import org.hiero.consensus.gossip.GossipModule;
@@ -21,7 +22,6 @@ import org.hiero.consensus.main.model.RunningEventHashOverride;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.notification.IssNotification;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.pces.PcesModule;
 import org.hiero.consensus.state.StateModule;
@@ -138,7 +138,9 @@ public class AdapterWiring {
         // pre-handle gets pre-consensus events from the consensus engine
         // the consensus engine ensures that all pre-consensus events either reach consensus of become stale
         preconsensusEventOutputWire.solderTo(
-                buildingBlocks.transactionHandlingModule().preHandleEventInputWire());
+                "preHandleEvent",
+                "onPreHandle",
+                e -> buildingBlocks.executionLayerCallbacks().onPreHandle(e));
 
         final OutputWire<ConsensusRound> consensusRoundOutputWire = hashgraph.consensusRoundOutputWire();
 
@@ -149,7 +151,9 @@ public class AdapterWiring {
         consensusRoundOutputWire.solderTo(buildingBlocks.stateModule().roundInputWire(), INJECT);
 
         consensusRoundOutputWire.solderTo(
-                buildingBlocks.transactionHandlingModule().handleConsensusRoundInputWire());
+                "handleRound",
+                "consensusRound",
+                r -> buildingBlocks.executionLayerCallbacks().onRound(r));
 
         consensusRoundOutputWire
                 .buildTransformer("RoundsToCesEvents", "consensus rounds", ConsensusRound::getStreamedEvents)
@@ -252,7 +256,9 @@ public class AdapterWiring {
                 buildingBlocks.issDetectionModule().issNotificationOutputWire();
 
         issNotification.solderTo(
-                buildingBlocks.consensusLayer().getStatusMonitorModule().issNotificationInputWire());
+                "nodeStatusProxy",
+                "issNotification",
+                (n) -> buildingBlocks.nodeStatusProxy().issDetected(n));
         issNotification.solderTo(buildingBlocks.notifierWiring().getInputWire(AppNotifier::sendIssNotification));
     }
 

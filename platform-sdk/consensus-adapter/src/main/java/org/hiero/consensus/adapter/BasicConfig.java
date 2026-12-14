@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.consensus;
+package org.hiero.consensus.adapter;
 
 import com.swirlds.config.api.ConfigData;
 import com.swirlds.config.api.ConfigProperty;
@@ -15,8 +15,12 @@ import com.swirlds.config.api.ConfigProperty;
  * @param jvmPauseDetectorSleepMs      period of JVMPauseDetectorThread sleeping in the unit of milliseconds
  * @param jvmPauseReportMs             log an error when JVMPauseDetectorThread detect a pause greater than this many
  *                                     milliseconds all peers
+ * @param enableEventCutover       enable event cutover. This can apply to any event change that requires a certain
+ *                                 birth round and higher of events to be treated differently than older events (i.e.
+ *                                 hashing change, structural change, etc.)
  */
 @ConfigData
 public record BasicConfig(
         @ConfigProperty(defaultValue = "1000") int jvmPauseDetectorSleepMs,
-        @ConfigProperty(defaultValue = "1000") int jvmPauseReportMs) {}
+        @ConfigProperty(defaultValue = "1000") int jvmPauseReportMs,
+        @ConfigProperty(defaultValue = "false") boolean enableEventCutover) {}
