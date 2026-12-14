@@ -104,6 +104,7 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
     private static final Marker CLPR_MARKER = MarkerManager.getMarker("CLPR");
 
     private static final Bytes ZERO_HASH = Bytes.wrap(new byte[32]);
+    private static final int EVM_ADDRESS_BYTES = 20;
 
     private static final int ABI_WORD_BYTES = 32;
     private static final Bytes APPLICATION_RESPONSE_OFFSET = Bytes.wrap(ByteBuffer.allocate(ABI_WORD_BYTES)
@@ -665,6 +666,21 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                     receivedMessageId,
                                     minimumReplyBytes,
                                     replyPayloadLimit);
+                            outbound.enqueueReply(
+                                    receivedMessageId, ClprMessageReplyStatus.APPLICATION_ERROR, Bytes.EMPTY);
+                            continue;
+                        }
+
+                        // A target that is not a 20-byte address of an account with code is not an
+                        // application: it is not called, and the connector is not charged. This covers
+                        // system contract addresses, which have no code in state.
+                        if (!isApplication(dataMsg.targetApplication(), accountStore)) {
+                            log.debug(
+                                    "[ClprSubmitBundle] step10 DATA target is not an application conn={} "
+                                            + "receivedMsgId={} target={} -> APPLICATION_ERROR reply",
+                                    channelId,
+                                    receivedMessageId,
+                                    shortHex(dataMsg.targetApplication()));
                             outbound.enqueueReply(
                                     receivedMessageId, ClprMessageReplyStatus.APPLICATION_ERROR, Bytes.EMPTY);
                             continue;
@@ -1274,6 +1290,23 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             hash = ClprHashUtils.computeRunningHash(hash, message);
         }
         return hash;
+    }
+
+    /**
+     * Returns whether a DATA message's target can be called as an application: it must be a 20-byte address of a
+     * live contract, or of an account with EIP-7702 code delegation. Any other target, including a system contract
+     * address, has no code to run.
+     *
+     * @param target the message's target application address
+     * @param accountStore the account store
+     * @return true if the target has code to call
+     */
+    private boolean isApplication(@NonNull final Bytes target, @NonNull final ReadableAccountStore accountStore) {
+        if (target.length() != EVM_ADDRESS_BYTES) {
+            return false;
+        }
+        final var account = accountStore.getContractById(entityIdFactory.newContractIdWithEvmAddress(target));
+        return account != null && !account.deleted();
     }
 
     /**
