@@ -84,6 +84,7 @@ import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifier;
 import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierFactory;
 import com.hedera.node.app.service.clpr.impl.verifier.VerifiedConfig;
 import com.hedera.node.app.service.entityid.EntityIdFactory;
+import com.hedera.node.app.service.entityid.WritableEntityCounters;
 import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.service.token.api.TokenServiceApi;
 import com.hedera.node.app.service.token.records.HookDispatchStreamBuilder;
@@ -232,7 +233,7 @@ class ClprSubmitBundleHandlerTest {
                 .when(writableStates.<Bytes, ClprChannel>get(CHANNELS_STATE_ID))
                 .thenReturn(writableChannels);
         stubChannelIndex(writableStates);
-        channelStore = new WritableChannelStore(writableStates);
+        channelStore = new WritableChannelStore(writableStates, mock(WritableEntityCounters.class));
 
         writableMessages = MapWritableKVState.<ClprMessageKey, ClprMessageValue>builder(
                         MESSAGE_QUEUE_STATE_ID, "ClprService:MESSAGE_QUEUE")
@@ -248,7 +249,7 @@ class ClprSubmitBundleHandlerTest {
         lenient()
                 .when(writableStates.<ClprConnectorKey, ClprConnector>get(CONNECTORS_STATE_ID))
                 .thenReturn(writableConnectors);
-        connectorStore = new WritableConnectorStore(writableStates);
+        connectorStore = new WritableConnectorStore(writableStates, mock(WritableEntityCounters.class));
     }
 
     // ========== pureChecks tests ==========
@@ -3121,6 +3122,56 @@ class ClprSubmitBundleHandlerTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertThat(updated.endpointManifestVersion()).isEqualTo(3L);
         assertThat(updated.endpointManifestOrThrow()).isEqualTo(newManifest);
+    }
+
+    @Test
+    @DisplayName("manifest with outbound-only endpoints alongside dialable ones is stored as a whole")
+    void manifestWithOutboundOnlyEndpointsIsStored() {
+        putChannelWithManifestVersion(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH, 1L);
+        final var dialable = buildManifest(3L, "10.0.0.5").endpoints().getFirst();
+        final var newManifest = buildManifest(3L, "10.0.0.5")
+                .copyBuilder()
+                .endpoints(
+                        dialable.copyBuilder()
+                                .serviceEndpoint((ClprServiceEndpoint) null)
+                                .build(),
+                        dialable.copyBuilder()
+                                .serviceEndpoint(dialable.serviceEndpointOrThrow()
+                                        .copyBuilder()
+                                        .ipAddress(""))
+                                .build(),
+                        dialable)
+                .build();
+        final var bundleContent = buildBundleWithManifest(newManifest, List.of(dataPayload()));
+        setupHandleContextWithFlags(bundleTxn(bundleContent), true);
+
+        subject.handle(handleContext);
+
+        final var updated = channelStore.getChannel(CHANNEL_ID);
+        assertThat(updated.endpointManifestVersion()).isEqualTo(3L);
+        assertThat(updated.endpointManifestOrThrow()).isEqualTo(newManifest);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\u0000", "10.0.0.5\u0000", "peer\u0000.example.com"})
+    @DisplayName("malformed endpoint host is dropped from the manifest and the bundle's messages are processed")
+    void malformedEndpointHostIsDroppedAndBundleProcessed(final String host) {
+        putChannelWithManifestVersion(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH, 1L);
+        final var before = channelStore.getChannel(CHANNEL_ID);
+        final var dialable = buildManifest(3L, "10.0.0.6").endpoints().getFirst();
+        final var manifest = buildManifest(3L, host)
+                .copyBuilder()
+                .endpoints(buildManifest(3L, host).endpoints().getFirst(), dialable)
+                .build();
+        final var bundleContent = buildBundleWithManifest(manifest, List.of(dataPayload()));
+        setupHandleContextWithFlags(bundleTxn(bundleContent), true);
+
+        subject.handle(handleContext);
+
+        final var updated = channelStore.getChannel(CHANNEL_ID);
+        assertThat(updated.endpointManifestVersion()).isEqualTo(3L);
+        assertThat(updated.endpointManifestOrThrow().endpoints()).containsExactly(dialable);
+        assertThat(updated.receivedMessageId()).isEqualTo(before.receivedMessageId() + 1);
     }
 
     @Test

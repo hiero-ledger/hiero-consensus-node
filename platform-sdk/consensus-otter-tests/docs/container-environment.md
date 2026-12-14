@@ -478,11 +478,19 @@ docker inspect <container_name>
 
 ### 4. Attaching a Debugger
 
+The debug agents are disabled by default, because anyone who can reach a debug port can run code in the container.
+Enable them for a test with the `ContainerSpecs` annotation:
+
+```java
+@ContainerSpecs(debug = true)
+```
+
 To attach a debugger to a running container, first identify the node ID of the node you want to attach to. The debug
-port for the container running the consensus node is `6005` plus the node ID (`6005` for node 0, `6006` for node 1,
-etc.). These debug ports are automatically configured in the consensus node containers. Please note that you cannot
-attach the debugger until the node has been started. For repeatable tests, you can set the seed that determines the node
-IDs using the `OtterSpecs` annotation and setting the `randomNodeIds` field to `false`:
+port for the consensus node is `6005` plus the node ID (`6005` for node 0, `6006` for node 1, etc.), and the debug port
+for the container control process is `5005` plus the node ID. Like all ports of the containers, the debug ports are
+published only to the test machine, so attach to `localhost`. Please note that you cannot attach the debugger to the
+consensus node until the node has been started. For repeatable tests, you can set the seed that determines the node IDs
+using the `OtterSpecs` annotation and setting the `randomNodeIds` field to `false`:
 
 ```java
 @OtterSpecs(randomNodeIds = false)
