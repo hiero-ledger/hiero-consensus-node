@@ -165,17 +165,18 @@ public class ClprBundleValidator {
             validateStateUpdateOnlyBundle(content, shouldUpdateManifest);
             return new ValidatedBundle(content, List.of(), channel.receivedRunningHash(), true, shouldUpdateManifest);
         }
-        final boolean hasStateProgress = validateProgress(channel, content, metadata, shouldUpdateManifest);
-        validateSizeLimits(messages, ledgerConfig.throttlesOrThrow());
-
         // The sender may overlap messages already processed, but it must not skip any unseen
-        // messages or claim to have sent fewer than we have received.
+        // messages or claim to have sent fewer than we have received. These checks come before
+        // the progress check, so a malformed range is never mistaken for a resubmitted bundle.
         final long lastIdBeforeBundle = metadata.nextMessageId() - messages.size() - 1;
         validateTruePreCheck(
                 lastIdBeforeBundle >= 0 && lastIdBeforeBundle <= channel.receivedMessageId(),
                 CLPR_BUNDLE_VERIFICATION_FAILED);
         final long skipCount = channel.receivedMessageId() - lastIdBeforeBundle;
         validateTruePreCheck(skipCount <= messages.size(), CLPR_BUNDLE_VERIFICATION_FAILED);
+        final boolean hasStateProgress = validateProgress(channel, content, metadata, shouldUpdateManifest);
+        validateSizeLimits(messages, ledgerConfig.throttlesOrThrow());
+
         final var newMessages = skipCount > 0 ? messages.subList((int) skipCount, messages.size()) : messages;
 
         final var computedHash = validateRunningHash(channel, metadata, newMessages);
@@ -236,13 +237,13 @@ public class ClprBundleValidator {
             validateStateUpdateOnlyBundle(content, shouldUpdateManifest);
             return new ValidatedBundle(content, List.of(), channel.receivedRunningHash(), true, shouldUpdateManifest);
         }
-        final boolean hasStateProgress = validateProgress(channel, content, metadata, shouldUpdateManifest);
-        validateSizeLimits(messages, ledgerConfig.throttlesOrThrow());
-
+        // As in validate, a malformed range is rejected before the progress check.
         final long lastIdBeforeBundle = metadata.nextMessageId() - messages.size() - 1;
         validateTruePreCheck(lastIdBeforeBundle >= 0, CLPR_BUNDLE_VERIFICATION_FAILED);
         final long skipCount = channel.receivedMessageId() - lastIdBeforeBundle;
         validateTruePreCheck(skipCount <= messages.size(), CLPR_BUNDLE_VERIFICATION_FAILED);
+        final boolean hasStateProgress = validateProgress(channel, content, metadata, shouldUpdateManifest);
+        validateSizeLimits(messages, ledgerConfig.throttlesOrThrow());
         // The channel is read as one record, so its received id, running hash and peer configuration timestamp always
         // describe the same point. When the bundle continues from that point, the tail can be checked against it.
         final var continuesChannel = skipCount >= 0;
@@ -458,10 +459,12 @@ public class ClprBundleValidator {
         final boolean hasStateProgress = hasTrustAnchorAdvancement
                 || isStateTransitionProgress(metadata.status(), channel.status())
                 || shouldUpdateManifest;
+        // Messages count only if the last one is past the received point. A bundle whose messages were all
+        // received already, such as a resubmitted bundle, makes no progress through them.
+        final boolean hasNewMessages =
+                !content.messages().isEmpty() && metadata.nextMessageId() - 1 > channel.receivedMessageId();
         validateTruePreCheck(
-                !content.messages().isEmpty()
-                        || hasStateProgress
-                        || metadata.receivedMessageId() > channel.ackedMessageId(),
+                hasNewMessages || hasStateProgress || metadata.receivedMessageId() > channel.ackedMessageId(),
                 CLPR_NO_PROGRESS);
         return hasStateProgress;
     }
@@ -788,7 +791,7 @@ public class ClprBundleValidator {
             boolean hasStateProgress,
             boolean shouldUpdateManifest) {
         public boolean hasProgressOtherThanAck() {
-            return !content.messages().isEmpty() || hasStateProgress;
+            return !newMessages.isEmpty() || hasStateProgress;
         }
     }
 }
