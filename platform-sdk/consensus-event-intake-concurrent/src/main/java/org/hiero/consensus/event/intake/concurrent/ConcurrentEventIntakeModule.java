@@ -231,6 +231,6 @@ public class ConcurrentEventIntakeModule implements EventIntakeModule {
      */
     @Override
     public void destroy() {
-        throw new UnsupportedOperationException("Shutdown mechanism not implemented yet");
+        // Nothing to destroy
     }
 }

@@ -20,8 +20,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import org.hiero.base.crypto.Hash;
+import org.hiero.consensus.benchmark.tools.histogram.LatencyHistogramRecorder;
 import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
-import org.hiero.consensus.benchmark.tools.histogram.LatencyRecorder;
 import org.hiero.consensus.event.DefaultIntakeEventCounter;
 import org.hiero.consensus.event.IntakeEventCounter;
 import org.hiero.consensus.event.NoOpIntakeEventCounter;
@@ -71,9 +71,9 @@ import org.openjdk.jmh.annotations.Warmup;
  *
  * <p>{@link FalconRecorder} records two full nodes of a simulated network once per trial, the node and its peer: a
  * network of {@link #numNodes} nodes with the ping times of mainnet and transactions of the shape of mainnet's. Each
- * invocation replays the node's recording into a new synchronizer, untimed ({@link LatencyRecorder#pause()}): every
- * event its orphan buffer released and every new event window, in order. During the replay, the node syncs with the
- * peer, as {@code RpcPeerHandler} does on the node that starts the sync:
+ * invocation replays the node's recording into a new synchronizer, untimed (outside the measurements of a
+ * {@link LatencyHistogramRecorder}): every event its orphan buffer released and every new event window, in order.
+ * During the replay, the node syncs with the peer, as {@code RpcPeerHandler} does on the node that starts the sync:
  * <ol>
  *   <li>The node reserves its event window and takes its tips.</li>
  *   <li>When the sync data reaches the peer, the peer sends its own tips and event window, and answers which of the
@@ -102,8 +102,8 @@ import org.openjdk.jmh.annotations.Warmup;
  * contention is not measured.
  *
  * <p>{@link LatencyProfiler} reports the mean, the percentiles, and the allocation per decision. JMH's primary score is
- * the time of a whole pass, the untimed replay included. Each invocation's setup ends with {@code System.gc()}; a pass
- * during which a garbage collection runs is discarded and replaced by the next invocation.
+ * the time of a whole invocation, the untimed replay included. Each invocation's setup ends with {@code System.gc()};
+ * an invocation during whose measured part a garbage collection runs is discarded and replaced by the next invocation.
  *
  * <p>Run with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}.
  *
@@ -228,7 +228,7 @@ public class SyncDecisionBenchmark {
     private long checksum;
 
     /** The latency recorder of the invocation. */
-    private LatencyRecorder recorder;
+    private LatencyHistogramRecorder recorder;
 
     /**
      * Records the node and its peer, and prepares the actions of the replay. This method is called once per trial.
@@ -445,8 +445,7 @@ public class SyncDecisionBenchmark {
     @BenchmarkMode(Mode.AverageTime)
     @OutputTimeUnit(TimeUnit.MILLISECONDS)
     public void createSendList() {
-        recorder.startMeasurement();
-        recorder.pause();
+        recorder.prepareToMeasure();
         for (final Action action : actions) {
             switch (action.kind()) {
                 case ADD_EVENT -> synchronizer.addEvent(requireNonNull(action.event()));
@@ -455,8 +454,7 @@ public class SyncDecisionBenchmark {
                 case DECIDE -> decide(requireNonNull(action.scheduledSync()));
             }
         }
-        recorder.resume();
-        recorder.stopMeasurement();
+        recorder.finalizeMeasurement();
     }
 
     /** Starts a sync, as {@code RpcPeerHandler#sendSyncData} does, and keeps the node's tips that the peer will have. */
@@ -483,11 +481,10 @@ public class SyncDecisionBenchmark {
         }
         time.set(scheduledSync.decisionTime());
 
-        recorder.resume();
+        recorder.startMeasurement();
         final List<PlatformEvent> sendList =
                 synchronizer.sendList(selfId, knownSet, reservation.getEventWindow(), scheduledSync.peerWindow());
-        recorder.lap();
-        recorder.pause();
+        recorder.stopMeasurement();
 
         reservation.close();
         reservation = null;
