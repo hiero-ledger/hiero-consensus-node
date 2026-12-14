@@ -101,7 +101,7 @@ import org.openjdk.jmh.annotations.Warmup;
  * <h2>Calibration</h2>
  * <ul>
  *   <li>Date / commit: 2026-12-11, 785780a218</li>
- *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms3g -Xmx3g -XX:+AlwaysPreTouch</li>
+ *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms2g -Xmx2g -XX:+AlwaysPreTouch</li>
  *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
  *   <li>Steady state after: 5 s / 5 s</li>
  *   <li>Noise (latency.mean, CV): 0.45% / 0.42% per 5 s iteration, 2.19% / 1.86% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
@@ -114,7 +114,7 @@ import org.openjdk.jmh.annotations.Warmup;
 @State(Scope.Thread)
 @Fork(
         value = 5,
-        jvmArgsAppend = {"-Xms3g", "-Xmx3g", "-XX:+AlwaysPreTouch"})
+        jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
 @Warmup(iterations = 1, time = 10)
 @Measurement(iterations = 2, time = 5)
 public class OrphanBufferBenchmark {
