@@ -26,6 +26,7 @@ import com.hedera.hapi.block.stream.output.CreateContractOutput;
 import com.hedera.hapi.block.stream.output.CreateScheduleOutput;
 import com.hedera.hapi.block.stream.output.EthereumOutput;
 import com.hedera.hapi.block.stream.output.SignScheduleOutput;
+import com.hedera.hapi.block.stream.output.TokenAirdropOutput;
 import com.hedera.hapi.block.stream.output.TransactionOutput;
 import com.hedera.hapi.block.stream.output.TransactionResult;
 import com.hedera.hapi.block.stream.output.UtilPrngOutput;
@@ -35,7 +36,6 @@ import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.FileID;
 import com.hedera.hapi.node.base.HederaFunctionality;
-import com.hedera.hapi.node.base.NftID;
 import com.hedera.hapi.node.base.PendingAirdropId;
 import com.hedera.hapi.node.base.PendingAirdropValue;
 import com.hedera.hapi.node.base.ScheduleID;
@@ -58,7 +58,6 @@ import com.hedera.hapi.node.transaction.PendingAirdropRecord;
 import com.hedera.hapi.node.transaction.SignedTransaction;
 import com.hedera.hapi.node.transaction.TransactionReceipt;
 import com.hedera.hapi.node.transaction.TransactionRecord;
-import com.hedera.node.app.blocks.impl.contexts.AirdropOpContext;
 import com.hedera.node.app.blocks.impl.contexts.BaseOpContext;
 import com.hedera.node.app.blocks.impl.contexts.ContractOpContext;
 import com.hedera.node.app.blocks.impl.contexts.CryptoOpContext;
@@ -120,8 +119,7 @@ class BlockItemsTranslatorTest {
             AccountID.newBuilder().accountNum(98L).build()));
     private static final List<PendingAirdropRecord> PENDING_AIRDROP_RECORDS = List.of(new PendingAirdropRecord(
             PendingAirdropId.newBuilder()
-                    .nonFungibleToken(
-                            new NftID(TokenID.newBuilder().tokenNum(123).build(), 1L))
+                    .fungibleTokenType(TokenID.newBuilder().tokenNum(123).build())
                     .build(),
             new PendingAirdropValue(666L)));
     private static final List<TokenTransferList> TOKEN_TRANSFER_LISTS = List.of(new TokenTransferList(
@@ -705,10 +703,12 @@ class BlockItemsTranslatorTest {
     }
 
     @Test
-    void tokenAirdropUsesPendingFromContext() {
-        final var context = new AirdropOpContext(
-                MEMO, RATES, TXN_ID, SignedTransaction.DEFAULT, TOKEN_AIRDROP, PENDING_AIRDROP_RECORDS, null);
-        final var actualRecord = BLOCK_ITEMS_TRANSLATOR.translateRecord(context, TRANSACTION_RESULT, null, 1L);
+    void tokenAirdropUsesPendingFromOutput() {
+        final var context = new BaseOpContext(MEMO, RATES, TXN_ID, SignedTransaction.DEFAULT, TOKEN_AIRDROP, null);
+        final var output = TransactionOutput.newBuilder()
+                .tokenAirdrop(new TokenAirdropOutput(PENDING_AIRDROP_RECORDS))
+                .build();
+        final var actualRecord = BLOCK_ITEMS_TRANSLATOR.translateRecord(context, TRANSACTION_RESULT, null, 1L, output);
         assertEquals(
                 EXPECTED_BASE_RECORD
                         .copyBuilder()
