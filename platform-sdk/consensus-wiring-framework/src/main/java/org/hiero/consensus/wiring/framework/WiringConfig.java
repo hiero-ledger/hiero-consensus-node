@@ -8,7 +8,22 @@ import java.time.Duration;
 /**
  * Configuration for the wiring framework.
  *
- * @param healthMonitorEnabled           whether the health monitor is enabled
+ * @param healthMonitorEnabled           whether the health monitor is enabled. When it is off, the health monitor's
+ *                                       scheduler is a no-op: no health report is ever sent on
+ *                                       {@code WiringModel.getHealthMonitorWire()} and
+ *                                       {@code WiringModel.getUnhealthyDuration()} stays zero. Everything that reacts
+ *                                       to health then always sees a healthy system: the event creator's
+ *                                       {@code PlatformHealthRule}
+ *                                       ({@code event.creation.maximumPermissibleUnhealthyDuration}), gossip permit
+ *                                       revocation ({@code sync.unhealthyGracePeriod},
+ *                                       {@code sync.permitsRevokedPerSecond}), ignoring broadcast events and asking
+ *                                       peers to skip sending events in a sync ({@code skip_sending_events}), the
+ *                                       execution layer's {@code reportUnhealthyDuration} (the transaction pool's
+ *                                       unhealthy gate, {@code maximumPermissibleUnhealthyDuration}) and the PCES
+ *                                       replayer's wait for a healthy system
+ *                                       ({@code event.preconsensus.replayHealthThreshold}). Turn it off only when the
+ *                                       application applies its own back-pressure (admission control); the queues of
+ *                                       the platform are then bounded only by their schedulers' capacities.
  * @param hardBackpressureEnabled        whether hard backpressure is enabled
  * @param defaultPoolMultiplier          used when calculating the size of the default platform fork join pool. Maximum
  *                                       parallelism in this pool is calculated as max(1, (defaultPoolMultiplier *
