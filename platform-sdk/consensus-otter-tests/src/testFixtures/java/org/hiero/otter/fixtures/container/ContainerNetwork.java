@@ -26,6 +26,7 @@ import org.hiero.otter.fixtures.TimeManager;
 import org.hiero.otter.fixtures.TransactionGenerator;
 import org.hiero.otter.fixtures.container.network.NetworkBehavior;
 import org.hiero.otter.fixtures.internal.AbstractNetwork;
+import org.hiero.otter.fixtures.internal.NodeIdAssignment;
 import org.hiero.otter.fixtures.internal.RegularTimeManager;
 import org.hiero.otter.fixtures.internal.network.ConnectionKey;
 import org.hiero.otter.fixtures.internal.result.ConsensusRoundPool;
@@ -62,7 +63,7 @@ public class ContainerNetwork extends AbstractNetwork {
      * @param timeManager          the time manager to use
      * @param transactionGenerator the transaction generator to use
      * @param rootOutputDirectory  the root output directory for the network
-     * @param useRandomNodeIds     {@code true} if the node IDs should be selected randomly; {@code false} otherwise
+     * @param nodeIdAssignment     how node IDs are assigned to the nodes that are created
      * @param proxyEnabled         {@code true} if the toxiproxy should be enabled; {@code false} otherwise
      * @param gcLoggingEnabled     {@code true} if GC logging should be enabled for all node processes; {@code false} otherwise
      * @param debugEnabled         {@code true} if a debugger should be able to attach to the processes in the containers;
@@ -73,12 +74,12 @@ public class ContainerNetwork extends AbstractNetwork {
             @NonNull final RegularTimeManager timeManager,
             @NonNull final ContainerTransactionGenerator transactionGenerator,
             @NonNull final Path rootOutputDirectory,
-            final boolean useRandomNodeIds,
+            @NonNull final NodeIdAssignment nodeIdAssignment,
             final boolean proxyEnabled,
             final boolean gcLoggingEnabled,
             final boolean debugEnabled,
             @NonNull final List<String> jvmArgs) {
-        super(new Random(), useRandomNodeIds);
+        super(new Random(), nodeIdAssignment);
         this.timeManager = requireNonNull(timeManager);
         this.transactionGenerator = requireNonNull(transactionGenerator);
         this.rootOutputDirectory = requireNonNull(rootOutputDirectory);

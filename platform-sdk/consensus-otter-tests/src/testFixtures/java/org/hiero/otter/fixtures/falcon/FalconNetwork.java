@@ -29,8 +29,10 @@ import org.hiero.otter.fixtures.Node;
 import org.hiero.otter.fixtures.TransactionGenerator;
 import org.hiero.otter.fixtures.internal.AbstractMiniNode;
 import org.hiero.otter.fixtures.internal.AbstractTimeManager.TimeTickReceiver;
+import org.hiero.otter.fixtures.internal.NodeIdAssignment;
 import org.hiero.otter.fixtures.internal.simulator.SimulatedNetwork;
 import org.hiero.otter.fixtures.internal.simulator.SimulatorTimeManager;
+import org.hiero.otter.fixtures.network.simulation.Echoes;
 import org.hiero.otter.fixtures.network.transactions.OtterTransaction;
 
 /**
@@ -69,7 +71,7 @@ public class FalconNetwork extends SimulatedNetwork implements TimeTickReceiver 
             @NonNull final SimulatorTimeManager timeManager,
             @NonNull final TransactionGenerator transactionGenerator) {
         // Falcon nodes receive no forwarded copies of their own events
-        super(random, timeManager, transactionGenerator, false, false);
+        super(random, timeManager, transactionGenerator, NodeIdAssignment.SEQUENTIAL, Echoes.NOT_SEND);
     }
 
     /**
