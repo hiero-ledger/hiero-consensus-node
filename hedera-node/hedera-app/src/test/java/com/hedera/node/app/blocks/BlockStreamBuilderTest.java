@@ -7,12 +7,15 @@ import static com.hedera.hapi.node.base.HederaFunctionality.CONSENSUS_SUBMIT_MES
 import static com.hedera.hapi.node.base.HederaFunctionality.CONTRACT_CALL;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONTRACT_CREATE;
 import static com.hedera.hapi.node.base.HederaFunctionality.CRYPTO_CREATE;
+import static com.hedera.hapi.node.base.HederaFunctionality.TOKEN_AIRDROP;
 import static com.hedera.hapi.node.base.HederaFunctionality.UTIL_PRNG;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.REVERTED_SUCCESS;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
 import static com.hedera.hapi.util.HapiUtils.asTimestamp;
 import static com.hedera.node.app.blocks.BlockItemsTranslator.BLOCK_ITEMS_TRANSLATOR;
 import static com.hedera.node.app.service.token.HookDispatchUtils.HTS_HOOKS_CONTRACT_NUM;
+import static com.hedera.node.app.spi.workflows.HandleContext.TransactionCategory.BATCH_INNER;
+import static com.hedera.node.app.spi.workflows.HandleContext.TransactionCategory.PRECEDING;
 import static com.hedera.node.app.spi.workflows.HandleContext.TransactionCategory.USER;
 import static com.hedera.node.app.spi.workflows.record.StreamBuilder.ReversingBehavior.REVERSIBLE;
 import static com.hedera.node.app.spi.workflows.record.StreamBuilder.SignedTxCustomizer.NOOP_SIGNED_TX_CUSTOMIZER;
@@ -36,11 +39,15 @@ import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.HederaFunctionality;
 import com.hedera.hapi.node.base.HookId;
+import com.hedera.hapi.node.base.NftID;
+import com.hedera.hapi.node.base.PendingAirdropId;
+import com.hedera.hapi.node.base.PendingAirdropValue;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.base.ScheduleID;
 import com.hedera.hapi.node.base.SignatureMap;
 import com.hedera.hapi.node.base.SignaturePair;
 import com.hedera.hapi.node.base.TokenAssociation;
+import com.hedera.hapi.node.base.TokenID;
 import com.hedera.hapi.node.base.TokenTransferList;
 import com.hedera.hapi.node.base.TransactionID;
 import com.hedera.hapi.node.base.TransferList;
@@ -52,12 +59,14 @@ import com.hedera.hapi.node.state.hooks.EvmHookSlotKey;
 import com.hedera.hapi.node.token.CryptoTransferTransactionBody;
 import com.hedera.hapi.node.transaction.AssessedCustomFee;
 import com.hedera.hapi.node.transaction.ExchangeRateSet;
+import com.hedera.hapi.node.transaction.PendingAirdropRecord;
 import com.hedera.hapi.node.transaction.SignedTransaction;
 import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.hapi.node.transaction.TransactionRecord;
 import com.hedera.hapi.streams.ContractAction;
 import com.hedera.hapi.streams.ContractActionType;
 import com.hedera.node.app.blocks.impl.BlockStreamBuilder;
+import com.hedera.node.app.workflows.handle.record.RecordStreamBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.time.Instant;
 import java.util.HashMap;
@@ -641,6 +650,59 @@ public class BlockStreamBuilderTest {
     }
 
     @Test
+    void airdropOutputOrdersFungibleAndNftEntriesByPendingId() {
+        final var sender = AccountID.newBuilder().accountNum(1001).build();
+        final var receiver = AccountID.newBuilder().accountNum(1002).build();
+        final var token = TokenID.newBuilder().tokenNum(1003).build();
+        final var fungibleId = PendingAirdropId.newBuilder()
+                .senderId(sender)
+                .receiverId(receiver)
+                .fungibleTokenType(token)
+                .build();
+        final var fungible = new PendingAirdropRecord(fungibleId, new PendingAirdropValue(7L));
+        final var nft = new PendingAirdropRecord(
+                fungibleId.copyBuilder().nonFungibleToken(new NftID(token, 1L)).build(), null);
+        final var result = createBaseBuilder()
+                .functionality(TOKEN_AIRDROP)
+                .status(SUCCESS)
+                .addPendingAirdrop(nft)
+                .addPendingAirdrop(fungible)
+                .build(false, null);
+        final var airdrop =
+                result.blockItems().get(2).transactionOutputOrThrow().tokenAirdropOrThrow();
+        final var record = new RecordStreamBuilder(REVERSIBLE, NOOP_SIGNED_TX_CUSTOMIZER, USER)
+                .signedTx(signedTx)
+                .transactionID(TransactionID.DEFAULT)
+                .status(SUCCESS)
+                .addPendingAirdrop(nft)
+                .addPendingAirdrop(fungible)
+                .build()
+                .transactionRecord();
+
+        assertThat(record.newPendingAirdrops()).containsExactly(fungible, nft);
+        assertThat(airdrop.newPendingAirdrops()).isEqualTo(record.newPendingAirdrops());
+    }
+
+    @Test
+    void settledAirdropEmitsAnEmptyListAndRolledBackAirdropEmitsNoOutput() {
+        final var builder = createEmptyBuilder()
+                .functionality(TOKEN_AIRDROP)
+                .status(SUCCESS)
+                .consensusTimestamp(CONSENSUS_TIME)
+                .transactionID(TransactionID.DEFAULT);
+        final var items = builder.build(false, null).blockItems();
+        assertThat(items.get(2).transactionOutputOrThrow().tokenAirdropOrThrow().newPendingAirdrops())
+                .isEmpty();
+
+        builder.addPendingAirdrop(PendingAirdropRecord.DEFAULT);
+        builder.nullOutSideEffectFields();
+        final var reverted = builder.status(REVERTED_SUCCESS).build(false, null);
+        assertThat(reverted.blockItems()).noneMatch(BlockItem::hasTransactionOutput);
+        assertThat(reverted.toRecord(BLOCK_ITEMS_TRANSLATOR).newPendingAirdrops())
+                .isEmpty();
+    }
+
+    @Test
     void testTransactionBodyReturnsDeserializedBody() {
         final var builder = createBaseBuilder().functionality(HederaFunctionality.CRYPTO_TRANSFER);
 
@@ -814,5 +876,57 @@ public class BlockStreamBuilderTest {
         final Map<AccountID, AccountID> visited = new HashMap<>();
         builder.forEachDeletedAccountBeneficiary(visited::put);
         assertThat(visited).hasSize(2).containsEntry(deletedA, beneficiaryA).containsEntry(deletedB, beneficiaryB);
+    }
+
+    @Test
+    void nullOutSideEffectFieldsClearsAccountCreationFields() {
+        final var builder = new BlockStreamBuilder(REVERSIBLE, NOOP_SIGNED_TX_CUSTOMIZER, PRECEDING)
+                .signedTx(signedTx)
+                .serializedSignedTx(signedTxBytes)
+                .functionality(CRYPTO_CREATE)
+                .status(SUCCESS)
+                .accountID(AccountID.newBuilder().accountNum(1234L).build())
+                .evmAddress(Bytes.wrap(new byte[20]))
+                .transferList(TransferList.newBuilder()
+                        .accountAmounts(AccountAmount.newBuilder()
+                                .accountID(
+                                        AccountID.newBuilder().accountNum(98L).build())
+                                .amount(100L)
+                                .build())
+                        .build())
+                .transactionFee(100L);
+
+        builder.nullOutSideEffectFields();
+
+        final var blockItems = builder.build(false, null).blockItems();
+        assertThat(blockItems).noneMatch(BlockItem::hasTransactionOutput);
+        final var result = blockItems.stream()
+                .filter(BlockItem::hasTransactionResult)
+                .findFirst()
+                .orElseThrow()
+                .transactionResultOrThrow();
+        assertThat(result.transferListOrElse(TransferList.DEFAULT).accountAmounts())
+                .isEmpty();
+        assertThat(result.transactionFeeCharged()).isZero();
+    }
+
+    @Test
+    void nullOutSideEffectFieldsKeepsFeeOfNonPrecedingBuilder() {
+        // The fee of a rolled back atomic batch inner transaction is still charged, so its result must keep it
+        final var builder = new BlockStreamBuilder(REVERSIBLE, NOOP_SIGNED_TX_CUSTOMIZER, BATCH_INNER)
+                .signedTx(signedTx)
+                .serializedSignedTx(signedTxBytes)
+                .functionality(HederaFunctionality.CRYPTO_TRANSFER)
+                .status(SUCCESS)
+                .transactionFee(100L);
+
+        builder.nullOutSideEffectFields();
+
+        final var result = builder.build(false, null).blockItems().stream()
+                .filter(BlockItem::hasTransactionResult)
+                .findFirst()
+                .orElseThrow()
+                .transactionResultOrThrow();
+        assertThat(result.transactionFeeCharged()).isEqualTo(100L);
     }
 }

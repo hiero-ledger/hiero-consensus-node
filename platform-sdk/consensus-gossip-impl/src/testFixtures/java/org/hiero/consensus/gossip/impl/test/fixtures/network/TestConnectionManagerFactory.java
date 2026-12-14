@@ -10,8 +10,8 @@ import org.hiero.consensus.gossip.impl.network.ConnectionTracker;
 import org.hiero.consensus.gossip.impl.network.PeerInfo;
 import org.hiero.consensus.gossip.impl.network.topology.ConnectionManagerFactory;
 import org.hiero.consensus.gossip.impl.test.fixtures.sync.FakeConnection;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
 
 public class TestConnectionManagerFactory implements ConnectionManagerFactory {
 
@@ -45,6 +45,11 @@ public class TestConnectionManagerFactory implements ConnectionManagerFactory {
             }
 
             @Override
+            public void disconnect() {
+                // Nothing to disconnect
+            }
+
+            @Override
             public boolean isOutbound() {
                 return false;
             }
@@ -74,6 +79,11 @@ public class TestConnectionManagerFactory implements ConnectionManagerFactory {
             @Override
             public void newConnection(Connection connection) throws InterruptedException {
                 throw new UnsupportedOperationException("Does not accept connections");
+            }
+
+            @Override
+            public void disconnect() {
+                // Nothing to disconnect
             }
 
             @Override

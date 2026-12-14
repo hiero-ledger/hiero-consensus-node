@@ -16,9 +16,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.model.quiescence.QuiescenceCommand;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.otter.fixtures.InstrumentedNode;
 import org.hiero.otter.fixtures.MiniNode;
 import org.hiero.otter.fixtures.Network;
@@ -62,7 +62,8 @@ public class TurtleNetwork extends SimulatedNetwork implements TimeTickReceiver 
             @NonNull final Path rootOutputDirectory,
             @NonNull final TurtleTransactionGenerator transactionGenerator,
             final boolean useRandomNodeIds) {
-        super(random, timeManager, transactionGenerator, useRandomNodeIds);
+        // Turtle nodes receive forwarded copies of their own events, so that tests exercise the safety net of OBSERVING
+        super(random, timeManager, transactionGenerator, useRandomNodeIds, true);
         this.turtleTransactionGenerator = requireNonNull(transactionGenerator);
         this.logging = requireNonNull(logging);
         this.rootOutputDirectory = requireNonNull(rootOutputDirectory);

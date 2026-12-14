@@ -11,10 +11,10 @@ import java.util.function.Consumer;
 import org.hiero.consensus.event.IntakeEventCounter;
 import org.hiero.consensus.gossip.impl.gossip.Gossip;
 import org.hiero.consensus.gossip.impl.gossip.sync.protocol.SyncStatusChecker;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.gossip.SyncProgress;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.monitoring.FallenBehindMonitor;
 import org.hiero.consensus.monitoring.FallenBehindStatus;
@@ -234,7 +234,7 @@ public class SimulatedGossip implements Gossip, EventReceiver {
      * Resets this node's gossip point so that it will receive all necessary events after a restart.
      */
     public void onRestart() {
-        gossipNetwork.resetCursor(selfId);
+        gossipNetwork.nodeRestarted(selfId);
         // The restarted event creator has no lag recorded; stale peer windows must not be replayed against it.
         lastPeerWindows.clear();
     }

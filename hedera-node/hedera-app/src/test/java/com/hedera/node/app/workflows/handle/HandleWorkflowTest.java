@@ -73,6 +73,7 @@ import com.hedera.hapi.node.base.HederaFunctionality;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.base.SemanticVersion;
 import com.hedera.hapi.node.base.Timestamp;
+import com.hedera.hapi.node.base.Transaction;
 import com.hedera.hapi.node.base.TransactionID;
 import com.hedera.hapi.node.base.TransferList;
 import com.hedera.hapi.node.state.addressbook.Node;
@@ -80,6 +81,7 @@ import com.hedera.hapi.node.state.blockrecords.BlockInfo;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifestConstruction;
 import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
+import com.hedera.hapi.node.state.clpr.ClprThrottles;
 import com.hedera.hapi.node.state.common.EntityNumber;
 import com.hedera.hapi.node.state.entity.EntityCounts;
 import com.hedera.hapi.node.state.file.File;
@@ -102,6 +104,7 @@ import com.hedera.hapi.node.state.token.NetworkStakingRewards;
 import com.hedera.hapi.node.transaction.ExchangeRateSet;
 import com.hedera.hapi.node.transaction.SignedTransaction;
 import com.hedera.hapi.node.transaction.TransactionBody;
+import com.hedera.hapi.node.transaction.TransactionRecord;
 import com.hedera.hapi.platform.event.EventCore;
 import com.hedera.hapi.platform.event.EventDescriptor;
 import com.hedera.hapi.platform.state.PlatformState;
@@ -156,6 +159,7 @@ import com.hedera.node.app.spi.migrate.StartupNetworks;
 import com.hedera.node.app.spi.records.SelfNodeAccountIdManager;
 import com.hedera.node.app.spi.workflows.record.StreamBuilder;
 import com.hedera.node.app.state.HederaRecordCache;
+import com.hedera.node.app.state.SingleTransactionRecord;
 import com.hedera.node.app.state.recordcache.BlockRecordSource;
 import com.hedera.node.app.state.recordcache.LegacyListRecordSource;
 import com.hedera.node.app.throttle.CongestionMetrics;
@@ -206,14 +210,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 import javax.inject.Provider;
 import org.apache.logging.log4j.LogManager;
 import org.hiero.base.crypto.Hash;
 import org.hiero.base.crypto.test.fixtures.CryptoRandomUtils;
-import org.hiero.consensus.model.event.ConsensusEvent;
-import org.hiero.consensus.model.event.EventDescriptorWrapper;
-import org.hiero.consensus.model.hashgraph.Round;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.ConsensusEvent;
+import org.hiero.consensus.main.model.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.model.transaction.TransactionWrapper;
 import org.hiero.consensus.platformstate.V0540PlatformStateSchema;
@@ -333,6 +338,9 @@ class HandleWorkflowTest {
 
     @Mock
     private BlockBufferService blockBufferService;
+
+    @Mock
+    private DiskSpaceGate diskSpaceGate;
 
     @Mock
     private ReadableSingletonState<Object> platformStateReadableSingletonState;
@@ -888,6 +896,7 @@ class HandleWorkflowTest {
                 new java.util.concurrent.atomic.AtomicBoolean(),
                 nodeRewardManager,
                 blockBufferService,
+                diskSpaceGate,
                 Map.of(),
                 quiescenceController,
                 nodeFeeManager,
@@ -935,6 +944,28 @@ class HandleWorkflowTest {
         subject.handleRound(state, round, _ -> {});
 
         verify(blockBufferService).ensureNewBlocksPermitted();
+    }
+
+    @Test
+    void startRoundWaitsForFreeDiskSpaceBeforeAnyRoundWork() {
+        final NodeId creatorId = NodeId.of(0);
+        given(event.getHash()).willReturn(CryptoRandomUtils.randomHash());
+        given(event.getCreatorId()).willReturn(creatorId);
+        given(event.getEventCore()).willReturn(EventCore.DEFAULT);
+        given(event.getAllParents()).willReturn(List.<EventDescriptorWrapper>of());
+        given(blockStreamManager.lastIntervalProcessTime()).willReturn(NOW);
+        given(networkInfo.nodeInfo(creatorId.id())).willReturn(mock(NodeInfo.class));
+        given(event.getTransactions()).willReturn(emptyList());
+        given(round.getConsensusEvents()).willAnswer(invocationOnMock -> List.of(event));
+        givenSubjectWith(BOTH, BlockStreamWriterMode.FILE_AND_GRPC, emptyList());
+
+        subject.handleRound(state, round, txn -> {});
+
+        final var order = inOrder(blockBufferService, diskSpaceGate, cacheWarmer, blockStreamManager);
+        order.verify(blockBufferService).ensureNewBlocksPermitted();
+        order.verify(diskSpaceGate).awaitFreeSpace();
+        order.verify(cacheWarmer).warm(state, round);
+        order.verify(blockStreamManager).startRound(round, state);
     }
 
     @Test
@@ -1238,10 +1269,7 @@ class HandleWorkflowTest {
                 .willReturn(construction);
 
         final var method = HandleWorkflow.class.getDeclaredMethod(
-                "initializeMissingClprSingletons",
-                com.swirlds.state.State.class,
-                Instant.class,
-                ClprMaintenanceReason.class);
+                "setUpClprSingletons", com.swirlds.state.State.class, Instant.class, ClprMaintenanceReason.class);
         method.setAccessible(true);
         method.invoke(subject, state, NOW, UPGRADE_INITIALIZATION);
 
@@ -1274,10 +1302,7 @@ class HandleWorkflowTest {
         given(state.getWritableStates(ClprService.NAME)).willReturn(clprStates);
         givenSubjectWith(mode, BlockStreamWriterMode.FILE, emptyList(), Map.of("contracts.chainId", "299"));
         final var method = HandleWorkflow.class.getDeclaredMethod(
-                "initializeMissingClprSingletons",
-                com.swirlds.state.State.class,
-                Instant.class,
-                ClprMaintenanceReason.class);
+                "setUpClprSingletons", com.swirlds.state.State.class, Instant.class, ClprMaintenanceReason.class);
         method.setAccessible(true);
         boundaryStateChangeListener.singletonUpdateChange(LEDGER_ID_STATE_ID, new ProtoBytes(Bytes.wrap("ledger-id")));
         final var pendingChange = boundaryStateChangeListener.allStateChanges().getFirst();
@@ -1308,6 +1333,68 @@ class HandleWorkflowTest {
         method.invoke(subject, state, NOW, UPGRADE_INITIALIZATION);
         assertTrue(boundaryStateChangeListener.allStateChanges().isEmpty());
         verify(blockStreamManager, times(1)).writeSavepointItems(any(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "hiero:localnet, 295, eip155:295",
+        "hiero:localnet, 297, eip155:297",
+        "hiero:mainnet, 295, eip155:295",
+        "'', 297, eip155:297",
+        "eip1550:123, 297, eip155:297",
+        "eip155:297, 297, eip155:297",
+        "eip155:456, 297, eip155:456"
+    })
+    void upgradeMigratesChainIdsOutsideTheEip155Namespace(
+            final String storedId, final String evmId, final String expectedId) throws Exception {
+        final var existing = ClprLedgerConfiguration.newBuilder()
+                .chainId(storedId)
+                .protocolVersion(1)
+                .timestamp(new Timestamp(1234, 5))
+                .serviceAddress(Bytes.wrap("service"))
+                .initialTrustAnchor(Bytes.wrap("anchor"))
+                .initialTrustAnchorId(Bytes.wrap("anchor-id"))
+                .throttles(ClprThrottles.newBuilder().maxQueueDepth(64).build())
+                .build();
+        final var ledger = clprSingleton(LEDGER_CONFIGURATION_STATE_ID, "LEDGER_CONFIGURATION", existing);
+        given(state.getWritableStates(ClprService.NAME))
+                .willReturn(MapWritableStates.builder()
+                        .state(ledger)
+                        .state(clprSingleton(
+                                ENDPOINT_MANIFEST_STATE_ID, "ENDPOINT_MANIFEST", ClprEndpointManifest.DEFAULT))
+                        .state(clprSingleton(
+                                ENDPOINT_MANIFEST_CONSTRUCTION_STATE_ID,
+                                "ENDPOINT_MANIFEST_CONSTRUCTION",
+                                ClprEndpointManifestConstruction.DEFAULT))
+                        .build());
+        givenSubjectWith(
+                BLOCKS,
+                BlockStreamWriterMode.FILE,
+                emptyList(),
+                Map.of("contracts.chainId", evmId, "clpr.enabled", "false"));
+        final var setup = HandleWorkflow.class.getDeclaredMethod(
+                "setUpClprSingletons", com.swirlds.state.State.class, Instant.class, ClprMaintenanceReason.class);
+        setup.setAccessible(true);
+        setup.invoke(subject, state, NOW, GENESIS_INITIALIZATION);
+        assertEquals(existing, ledger.get());
+        verify(blockStreamManager, never()).writeSavepointItems(any(), any());
+
+        setup.invoke(subject, state, NOW, UPGRADE_INITIALIZATION);
+        setup.invoke(subject, state, NOW, UPGRADE_INITIALIZATION);
+
+        final var expected = existing.copyBuilder().chainId(expectedId).build();
+        assertEquals(expected, ledger.get());
+        if (storedId.equals(expectedId)) {
+            verify(blockStreamManager, never()).writeSavepointItems(any(), any());
+        } else {
+            final ArgumentCaptor<List<BlockItem>> items = ArgumentCaptor.captor();
+            verify(blockStreamManager).writeSavepointItems(items.capture(), eq(NOW.minusNanos(100)));
+            assertEquals(UPGRADE_INITIALIZATION, reasonOf(items.getValue()));
+            final var changes = items.getValue().getLast().stateChangesOrThrow().stateChanges();
+            assertEquals(1, changes.size());
+            assertEquals(LEDGER_CONFIGURATION_STATE_ID, changes.getFirst().stateId());
+            assertEquals(expected, changes.getFirst().singletonUpdateOrThrow().clprLedgerConfigurationValueOrThrow());
+        }
     }
 
     @ParameterizedTest
@@ -1570,10 +1657,7 @@ class HandleWorkflowTest {
                 .willReturn(mock(WritableSingletonState.class));
 
         final var method = HandleWorkflow.class.getDeclaredMethod(
-                "initializeMissingClprSingletons",
-                com.swirlds.state.State.class,
-                Instant.class,
-                ClprMaintenanceReason.class);
+                "setUpClprSingletons", com.swirlds.state.State.class, Instant.class, ClprMaintenanceReason.class);
         method.setAccessible(true);
         method.invoke(subject, state, NOW, UPGRADE_INITIALIZATION);
 
@@ -2276,6 +2360,47 @@ class HandleWorkflowTest {
         verify(dispatchProcessor).processDispatch(same(laterDispatch));
         verify(blockRecordManager, times(2)).endUserTransaction(any(), same(state));
         verify(schedIter, times(2)).remove();
+    }
+
+    @Test
+    void recordStreamEndsUserTransactionWithItsLegacyRecords() {
+        final var txn = new TransactionWrapper(Bytes.EMPTY);
+        txn.setConsensusTimestamp(NOW);
+        final var creatorId = NodeId.of(0);
+        given(event.getCreatorId()).willReturn(creatorId);
+        given(event.getEventCore())
+                .willReturn(EventCore.newBuilder().birthRound(1L).build());
+        given(event.getTransactions()).willAnswer(ignore -> List.of(txn));
+        given(networkInfo.nodeInfo(creatorId.id())).willReturn(mock(NodeInfo.class));
+        given(round.getConsensusEvents()).willAnswer(ignore -> List.of(event));
+        given(blockRecordManager.consTimeOfLastHandledTxn()).willReturn(NOW);
+        given(blockRecordManager.lastIntervalProcessTime()).willReturn(NOW);
+        given(blockRecordManager.lastUsedConsensusTime()).willReturn(NOW);
+        final var entityIdStates =
+                mock(WritableStates.class, withSettings().extraInterfaces(CommittableWritableStates.class));
+        given(state.getWritableStates(EntityIdService.NAME)).willReturn(entityIdStates);
+        given(state.getWritableStates(ScheduleService.NAME)).willReturn(mock(WritableStates.class));
+        given(scheduleService.executableTxns(any(), any(), any())).willReturn(mock(ExecutableTxnIterator.class));
+        final var parentTxn = mock(ParentTxn.class, RETURNS_DEEP_STUBS);
+        given(parentTxn.functionality()).willReturn(HederaFunctionality.CRYPTO_TRANSFER);
+        given(parentTxn.consensusNow()).willReturn(NOW);
+        given(parentTxnFactory.createTopLevelTxn(eq(state), any(), eq(txn), eq(NOW), any()))
+                .willReturn(parentTxn);
+        given(parentTxnFactory.createDispatch(eq(parentTxn), any())).willReturn(mock(Dispatch.class));
+        final var record = new SingleTransactionRecord(
+                Transaction.DEFAULT,
+                TransactionRecord.DEFAULT,
+                List.of(),
+                new SingleTransactionRecord.TransactionOutputs(null));
+        given(parentTxn.stack().buildHandleOutput(any(), any(), any()))
+                .willReturn(new HandleOutput(null, new LegacyListRecordSource(List.of(record), List.of()), NOW));
+        givenSubjectWith(RECORDS, BlockStreamWriterMode.FILE, emptyList());
+
+        subject.handleRound(state, round, txns -> {});
+
+        final ArgumentCaptor<Stream<SingleTransactionRecord>> streamed = ArgumentCaptor.forClass(Stream.class);
+        verify(blockRecordManager).endUserTransaction(streamed.capture(), same(state));
+        assertEquals(List.of(record), streamed.getValue().toList());
     }
 
     @ParameterizedTest

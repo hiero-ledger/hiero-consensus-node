@@ -9,20 +9,13 @@ import static com.hedera.node.app.service.clpr.impl.verifier.canton.CantonFixtur
 import static com.hedera.node.app.service.clpr.impl.verifier.canton.CantonFixtures.versioned;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
-import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.state.clpr.ClprEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
 import com.hedera.node.app.hapi.utils.MiscCryptoUtils;
-import com.hedera.node.app.service.clpr.ReadableLedgerConfigurationStore;
 import com.hedera.node.app.service.clpr.impl.verifier.VerifiedConfig;
 import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonFixtures.Pb;
-import com.hedera.node.app.spi.store.StoreFactory;
-import com.hedera.node.app.spi.workflows.HandleContext;
-import com.hedera.node.app.spi.workflows.HandleException;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
@@ -62,6 +55,7 @@ class CantonProofVerifierConfigTest {
     private static final byte[] SERVICE_ADDRESS = CantonBytes.concat(PACKAGE_ID, OPERATOR);
     private static final String APP = "app::1220" + "cd".repeat(32);
     private static final String OTHER = "other::1220" + "ef".repeat(32);
+    private static final String ENDPOINTS = "endpoints::1220" + "ee".repeat(32);
     private static final byte[] CHANNEL_ID = repeat((byte) 0x11, 32);
     private static final byte[] SUBMITTER = sha("submitter-metadata");
     private static final byte[] PARTICIPANT = sha("participant-metadata");
@@ -112,6 +106,7 @@ class CantonProofVerifierConfigTest {
             assertThat(a.upgradeTime()).isZero();
             assertThat(a.lsuSerial()).isZero();
             assertThat(a.app()).isEqualTo(APP);
+            assertThat(a.endpoints()).isEqualTo(ENDPOINTS);
             assertThat(c.initialTrustAnchorId().toByteArray()).isEqualTo(uint64(VERDICT.requestId()));
         }
 
@@ -132,7 +127,7 @@ class CantonProofVerifierConfigTest {
     @Nested
     class ConfigProofView {
         @Test
-        void rootActionMustBeOpenChannel() {
+        void rootActionMustBeCreateChannel() {
             assertRejects("WrongAction", new Cfg().choice("SendMessage"));
             assertRejects("WrongAction", new Cfg().entity("Channel"));
             // UpdateEndpointManifest is only accepted in a manifest proof, never as the config.
@@ -165,6 +160,18 @@ class CantonProofVerifierConfigTest {
             final String operator = new String(OPERATOR, StandardCharsets.UTF_8);
             // The operator signs it too, so only the operator check can reject it.
             assertRejects("WrongContract", new Cfg().contractApp(operator).signatory(operator));
+        }
+
+        @Test
+        void endpointPartyMustBePresentAndDistinctFromTheAppAndTheOperator() {
+            assertRejects("WrongContract", new Cfg().contractEndpoints(""));
+            assertRejects("WrongContract", new Cfg().contractEndpoints(APP));
+            assertRejects("WrongContract", new Cfg().contractEndpoints(new String(OPERATOR, StandardCharsets.UTF_8)));
+        }
+
+        @Test
+        void channelConfigWithoutAnEndpointPartyFieldIsWrongContract() {
+            assertRejects("WrongContract", new Cfg().contractFieldCount(7));
         }
 
         @Test
@@ -314,7 +321,7 @@ class CantonProofVerifierConfigTest {
         }
 
         @Test
-        void manifestProofMayAlsoComeFromOpenChannel() {
+        void manifestProofMayAlsoComeFromCreateChannel() {
             final var tx = new Cfg().contractManifestHash(MANIFEST_HASH);
             assertThat(verify(new Cfg(), tx.manifestProof(MANIFEST_BYTES))
                             .manifest()
@@ -329,7 +336,7 @@ class CantonProofVerifierConfigTest {
                     "WrongAction",
                     cfg,
                     new Cfg().choice("SendMessage").entity("Channel").contractManifestHash(MANIFEST_HASH));
-            // OpenChannel on the Channel template is neither accepted choice of its entity.
+            // CreateChannel on the Channel template is neither accepted choice of its entity.
             assertRejectsManifest(
                     "WrongAction", cfg, new Cfg().entity("Channel").contractManifestHash(MANIFEST_HASH));
         }
@@ -387,6 +394,15 @@ class CantonProofVerifierConfigTest {
         }
 
         @Test
+        void manifestProofMustReachTheSameEndpointParty() {
+            // A ChannelConfig of this channel and app, but naming another CLPR endpoint party.
+            assertRejectsManifest(
+                    "WrongContract",
+                    new Cfg(),
+                    new Cfg().contractEndpoints(OTHER).contractManifestHash(MANIFEST_HASH));
+        }
+
+        @Test
         void manifestProofMustHaveFourItems() {
             final var cfg = new Cfg();
             assertThatThrownBy(() -> CantonProofVerifier.verifyConfig(
@@ -404,33 +420,6 @@ class CantonProofVerifierConfigTest {
         }
     }
 
-    @Nested
-    class ClprVerifierSurface {
-        @Test
-        void clprVerifierReadsTheLocalChainIdFromTheLedgerConfiguration() {
-            final var cfg = new Cfg();
-            final var context = contextWithChain(LOCAL_CHAIN);
-            final VerifiedConfig v = new CantonProofVerifier()
-                    .verifyConfig(Bytes.wrap(cfg.proof()), Bytes.wrap(CHANNEL_ID), Bytes.EMPTY, context);
-            assertThat(v.config().chainId()).isEqualTo(PEER_CHAIN);
-            assertThat(v.manifest().version()).isZero();
-        }
-
-        @Test
-        void clprVerifierMapsAnyFailureToConfigFailed() {
-            final var cfg = new Cfg();
-            // Another local chain id than the one the ChannelConfig names.
-            assertConfigFailed(Bytes.wrap(cfg.proof()), Bytes.wrap(CHANNEL_ID), contextWithChain("eip155:1"));
-            // Not even RLP.
-            assertConfigFailed(
-                    Bytes.wrap(new byte[] {(byte) 0xff, 1}), Bytes.wrap(CHANNEL_ID), contextWithChain(LOCAL_CHAIN));
-            // No ledger configuration to read.
-            assertConfigFailed(Bytes.wrap(cfg.proof()), Bytes.wrap(CHANNEL_ID), mock(HandleContext.class));
-            // A channel id that is not 32 bytes.
-            assertConfigFailed(Bytes.wrap(cfg.proof()), Bytes.wrap(new byte[31]), contextWithChain(LOCAL_CHAIN));
-        }
-    }
-
     /**
      * Builds a config proof, or (with {@link #manifestProof}) a manifest proof, whose transaction creates a
      * {@code ChannelConfig}; the root of the tree is signed by {@link #MEDIATOR}. Every knob defaults to the valid
@@ -438,7 +427,7 @@ class CantonProofVerifierConfigTest {
      */
     private static final class Cfg {
         private int vpdVersion = 31;
-        private String choice = "OpenChannel";
+        private String choice = "CreateChannel";
         private String entity = "ClprApp";
         private String informee = APP;
         private long appWeight = 1;
@@ -468,6 +457,8 @@ class CantonProofVerifierConfigTest {
         private long[] contractThrottles = THROTTLES;
         private String contractManifestHash = "";
         private String contractApp = APP;
+        private String contractEndpoints = ENDPOINTS;
+        private int contractFieldCount = 8;
         private String signatory = APP;
 
         Cfg() {
@@ -597,6 +588,16 @@ class CantonProofVerifierConfigTest {
             return this;
         }
 
+        Cfg contractEndpoints(final String e) {
+            contractEndpoints = e;
+            return this;
+        }
+
+        Cfg contractFieldCount(final int n) {
+            contractFieldCount = n;
+            return this;
+        }
+
         Cfg signatory(final String s) {
             signatory = s;
             return this;
@@ -639,7 +640,10 @@ class CantonProofVerifierConfigTest {
             return pb.build();
         }
 
-        /** The {@code ChannelConfig [operator, channelId, peerChainId, configTimeNanos, throttles, manifestHash, app]}. */
+        /**
+         * The {@code ChannelConfig [operator, channelId, peerChainId, configTimeNanos, throttles, manifestHash, app,
+         * endpoints]}.
+         */
         private byte[] channelConfig() {
             final Pb throttles = new Pb();
             for (final long t : contractThrottles) {
@@ -653,10 +657,11 @@ class CantonProofVerifierConfigTest {
                 Pb.lenField(13, throttles.build()),
                 text(contractManifestHash),
                 Pb.lenField(7, utf8(contractApp)),
+                Pb.lenField(7, utf8(contractEndpoints)),
             };
             final Pb record = new Pb();
-            for (final byte[] v : values) {
-                record.field(1, Pb.lenField(1, v));
+            for (int i = 0; i < contractFieldCount; ++i) {
+                record.field(1, Pb.lenField(1, values[i]));
             }
             final byte[] templateId = CantonProto.encodeIdentifier(
                     utf8(HEX.formatHex(PACKAGE_ID)), utf8("Clpr"), utf8("Service"), utf8("ChannelConfig"));
@@ -823,25 +828,6 @@ class CantonProofVerifierConfigTest {
             out.write(0); // previous keys
             return out.toByteArray();
         }
-    }
-
-    private static HandleContext contextWithChain(final String chainId) {
-        final var store = mock(ReadableLedgerConfigurationStore.class);
-        when(store.getConfiguration())
-                .thenReturn(
-                        ClprLedgerConfiguration.newBuilder().chainId(chainId).build());
-        final var storeFactory = mock(StoreFactory.class);
-        when(storeFactory.readableStore(ReadableLedgerConfigurationStore.class)).thenReturn(store);
-        final var context = mock(HandleContext.class);
-        when(context.storeFactory()).thenReturn(storeFactory);
-        return context;
-    }
-
-    private static void assertConfigFailed(final Bytes proof, final Bytes channelId, final HandleContext context) {
-        assertThatThrownBy(() -> new CantonProofVerifier().verifyConfig(proof, channelId, Bytes.EMPTY, context))
-                .isInstanceOf(HandleException.class)
-                .satisfies(e -> assertThat(((HandleException) e).getStatus())
-                        .isEqualTo(ResponseCodeEnum.CLPR_VERIFIER_CONFIG_FAILED));
     }
 
     private static VerifiedConfig verify(final Cfg c) {

@@ -28,6 +28,14 @@ public @interface ContainerSpecs {
     boolean gcLogging() default false;
 
     /**
+     * Whether a debugger can attach to the processes in the containers of this test. If enabled, the container
+     * control process and the consensus node process start with a JDWP agent, and the debug ports {@code 5005} and
+     * {@code 6005} plus the node ID are published to the test machine. Disabled by default, because anyone who can
+     * reach a debug port can run code in the container.
+     */
+    boolean debug() default false;
+
+    /**
      * Additional JVM arguments to pass to all consensus node processes in this test (e.g. {@code "-Xmx16g"}).
      * Arguments are applied in the order they are specified.
      */
