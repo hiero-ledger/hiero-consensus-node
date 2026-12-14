@@ -5,7 +5,7 @@ import com.hedera.hapi.platform.event.StateSignatureTransaction;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Queue;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.state.signed.StateWithHashComplexity;
 
 /**

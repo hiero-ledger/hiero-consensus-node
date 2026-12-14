@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# Looks up the Slack user whose profile email matches EMAIL and sets SLACK_USER_ID
+# to a mention of them, or to a "no match" message.
+#
+# Source this script rather than running it with `bash`: a child process cannot
+# set SLACK_USER_ID in the caller, and cannot read an EMAIL the caller did not export.
 set -eo pipefail
 
 echo "Running script to find commit author in Slack with email '${EMAIL}'."

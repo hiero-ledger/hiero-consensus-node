@@ -120,6 +120,7 @@ open module com.hedera.node.test.clients {
     requires org.hiero.base.utility;
     requires org.hiero.consensus.event.stream;
     requires org.hiero.consensus.metrics;
+    requires org.hiero.consensus.main.model;
     requires org.hiero.consensus.model;
     requires org.hiero.consensus.pces.impl.test.fixtures;
     requires org.hiero.consensus.platformstate;
@@ -167,4 +168,5 @@ open module com.hedera.node.test.clients {
     requires static com.hedera.pbj.runtime;
     requires static com.github.spotbugs.annotations;
     requires static org.junit.platform.engine;
+    requires org.hiero.consensus.adapter;
 }

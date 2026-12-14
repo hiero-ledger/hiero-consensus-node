@@ -170,10 +170,12 @@ Account key changes (e.g., rotating the node account's Ed25519 key) do NOT affec
 
 ## 2.4 gRPC Message Size
 
-The gRPC server and client MUST configure max message sizes to accommodate `max_sync_bytes` from the
-ledger's configuration. The max inbound message size MUST be set to `max_sync_bytes`. This value
-bounds the serialized `ClprSyncPayload` protobuf message, which IS the gRPC message — no additional padding
-is required.
+Both directions of the Hiero gRPC stream accept serialized `ClprStreamingSyncPayload` frames
+up to 4 MiB. The ledger's advertised `max_sync_bytes` bounds delivery within that transport
+capacity. Hiero senders reserve 114 bytes from the peer's wire limit for framing. They also reserve
+2 KiB from the smaller of 128 KiB and the local consensus calldata limit for verifier arguments.
+The default proof limit is 126 KiB. Larger backlogs drain over successive exchanges.
+Peers with a legacy advertisement above 4 MiB must keep each frame within transport capacity.
 
 ---
 
@@ -589,7 +591,7 @@ Peer endpoints come from the peer ledger's **endpoint manifest**. There is no en
 its endpoints, each with a service endpoint and TLS CA certificate. The peer's manifest is proven and cached on the
 Channel record (`Channel.endpoint_manifest` / `endpoint_manifest_version`):
 
-- at `completeChannel`, from the proven manifest returned by `verifyConfig`, retaining the declared-order
+- at `createChannel`, from the proven manifest returned by `verifyConfig`, retaining the declared-order
   prefix that fits both this ledger's `max_peer_endpoints` and the 16,384-byte serialized manifest ceiling;
 - mid-life, when a `submitBundle` verifier response carries a `new_endpoint_manifest` whose version strictly
   advances the stored one, applying the same count and byte bounds.
@@ -1006,7 +1008,7 @@ close-notification bundle carrying CLOSED status and the final acknowledgement p
 [the canonical endpoint close-notification obligation](https://github.com/LFDT-CLPR/clpr-spec/blob/945082d69e65dd0fd9e9bdf8d59cb8121579f6fd/clpr-service-spec.md#34-endpoint-close-notification-obligation).
 The endpoint retries until the peer accepts the bundle or rejects it because its Channel is already CLOSED.
 The peer can then complete its DRAINED → CLOSED transition using the final acknowledgement. If delivery is
-permanently unavailable, the peer's admin may use the DRAINED → CLOSED recovery path (`ClprCloseChannel` on the
+permanently unavailable, the peer's admin may use the DRAINED → CLOSED recovery path (`ClprDeleteChannel` on the
 DRAINED Channel). That path does not check acknowledgements, so Response Messages without a proven
 acknowledgement may be left undelivered.
 
