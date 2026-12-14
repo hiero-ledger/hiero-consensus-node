@@ -1532,23 +1532,17 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
      */
     public void createSnapshot(@NonNull final Path outputDirectory) throws IOException {
         checkDataSourceCanBeCopied();
-        // A reconnect learner waits for snapshots in progress, see snapshotInProgressDuration()
-        pipeline.snapshotStarted();
+        if (pipeline.pausePipelineAndExecute("snapshot", () -> snapshotDataSourceIfUpToDate(outputDirectory))) {
+            return;
+        }
+        // The data source copy is only used to create the snapshot below, so it doesn't need compaction
+        final VirtualDataSource dataSourceCopy = createDataSourceCopy(false);
         try {
-            if (pipeline.pausePipelineAndExecute("snapshot", () -> snapshotDataSourceIfUpToDate(outputDirectory))) {
-                return;
-            }
-            // The data source copy is only used to create the snapshot below, so it doesn't need compaction
-            final VirtualDataSource dataSourceCopy = createDataSourceCopy(false);
-            try {
-                // Snapshot the copy to the target dir
-                dataSourceBuilder.snapshot(outputDirectory, dataSourceCopy);
-            } finally {
-                // And delete the data source copy directory
-                dataSourceCopy.close();
-            }
+            // Snapshot the copy to the target dir
+            dataSourceBuilder.snapshot(outputDirectory, dataSourceCopy);
         } finally {
-            pipeline.snapshotFinished();
+            // And delete the data source copy directory
+            dataSourceCopy.close();
         }
     }
 
@@ -1580,20 +1574,6 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
                 getLabel(),
                 System.currentTimeMillis() - start);
         return true;
-    }
-
-    /**
-     * Returns how long snapshots of this map or any other copy of it, written by {@link #createSnapshot(Path)},
-     * have been in progress without a break. Writing a snapshot takes up to a minute for large maps. A reconnect
-     * learner makes a data source copy, which holds a full copy of the data source's in-memory indexes. If the
-     * snapshot is written from another such copy, both need memory at once. If the snapshot is written from the
-     * data source directly, the learner's copy waits for the snapshot to be written, while the teacher waits too.
-     *
-     * @return the time since some snapshot has been in progress, or null if none is in progress
-     */
-    @Nullable
-    public Duration snapshotInProgressDuration() {
-        return pipeline.snapshotsInProgressDuration();
     }
 
     /**

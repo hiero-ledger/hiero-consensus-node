@@ -6,8 +6,12 @@ import static org.hiero.base.file.FileUtils.rethrowIO;
 import static org.hiero.base.utility.test.fixtures.RandomUtils.nextInt;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.setCreationSoftwareVersionTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -26,8 +30,12 @@ import com.swirlds.state.merkle.VirtualMapState;
 import com.swirlds.state.merkle.VirtualMapStateLifecycleManager;
 import com.swirlds.virtualmap.VirtualMap;
 import com.swirlds.virtualmap.datasource.VirtualDataSource;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.hiero.base.Reservable;
 import org.hiero.base.constructable.ConstructableRegistryException;
 import org.hiero.base.file.FileSystemManager;
@@ -172,6 +180,45 @@ class StateLifecycleManagerTests {
         manager.prepareForFreeze();
 
         verify(dataSource).stopAndDisableBackgroundCompaction(false);
+    }
+
+    @Test
+    @DisplayName("Snapshots written - completes once no snapshot is in progress, also if it fails")
+    void snapshotsWrittenCompletesWhenSnapshotFinishes() throws Exception {
+        assertTrue(stateLifecycleManager.snapshotsWritten().isDone(), "No snapshot is in progress yet");
+
+        final CountDownLatch snapshotStarted = new CountDownLatch(1);
+        final CountDownLatch finishSnapshot = new CountDownLatch(1);
+        final VirtualMap root = mock(VirtualMap.class);
+        doAnswer(invocation -> {
+                    snapshotStarted.countDown();
+                    finishSnapshot.await();
+                    throw new IOException("Test: snapshot failed");
+                })
+                .when(root)
+                .createSnapshot(any());
+        final VirtualMapState state = mock(VirtualMapState.class);
+        when(state.getRoot()).thenReturn(root);
+
+        final Thread writer = new Thread(() -> {
+            try {
+                stateLifecycleManager.createSnapshot(state, Path.of("snapshotsWritten"));
+            } catch (final Exception e) {
+                // The snapshot fails on purpose
+            }
+        });
+        writer.start();
+        try {
+            assertTrue(snapshotStarted.await(5, TimeUnit.SECONDS), "The snapshot should have started");
+            final Future<Void> snapshotsWritten = stateLifecycleManager.snapshotsWritten();
+            assertFalse(snapshotsWritten.isDone(), "A snapshot is in progress");
+            finishSnapshot.countDown();
+            snapshotsWritten.get(5, TimeUnit.SECONDS);
+        } finally {
+            finishSnapshot.countDown();
+            writer.join(TimeUnit.SECONDS.toMillis(5));
+        }
+        assertTrue(stateLifecycleManager.snapshotsWritten().isDone(), "No snapshot is in progress anymore");
     }
 
     private static SignedState newSignedState() {

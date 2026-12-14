@@ -25,6 +25,10 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -64,9 +68,9 @@ public class ReconnectController implements Runnable {
     private static final Logger logger = LogManager.getLogger(ReconnectController.class);
 
     /**
-     * How often a reconnect that waits for a state snapshot checks whether the snapshot is written.
+     * How often a reconnect that waits for state snapshots checks whether the controller is stopped.
      */
-    private static final Duration SNAPSHOT_WAIT_POLL_INTERVAL = Duration.ofMillis(100);
+    private static final Duration SNAPSHOT_WAIT_CHECK_INTERVAL = Duration.ofSeconds(1);
 
     /**
      * Writing a state's snapshot takes under a minute even for the largest states. A reconnect that has waited
@@ -159,11 +163,11 @@ public class ReconnectController implements Runnable {
                 reconnectCoordinator.clear();
                 logger.info(RECONNECT.getMarker(), "Queues have been cleared");
 
-                final VirtualMapState currentState = stateLifecycleManager.getMutableState();
+                final State currentState = stateLifecycleManager.getMutableState();
                 currentState.getHash(); // hash the state
                 int failedReconnectsInARow = 0;
                 do {
-                    if (!waitForStateSnapshot(currentState)) {
+                    if (!waitForStateSnapshots()) {
                         break; // the controller is stopped
                     }
                     final AttemptReconnectResult result = attemptReconnect(currentState);
@@ -200,55 +204,50 @@ public class ReconnectController implements Runnable {
     }
 
     /**
-     * Waits until no snapshot of the current state's map is being written, before a reconnect attempt lets
-     * peers provide a state. A snapshot may hold a copy of the map's data source's in-memory indexes until it's
-     * written, and the learner makes another copy. For large states, each copy takes tens of GiB, so both at once
-     * may not fit in memory. If the snapshot is written without a copy, the learner's copy waits for it, while
-     * the teacher waits too. This happens when the node falls behind again right after a reconnect, while the
-     * reconnect state is being written.
+     * Waits until no state snapshot is being written, before a reconnect attempt lets peers provide a state. A
+     * snapshot may hold a copy of the state's in-memory indexes until it's written, and the learner makes another
+     * copy. For large states, each copy takes tens of GiB, so both at once may not fit in memory. If the snapshot
+     * is written without a copy, the learner's copy waits for it, while the teacher waits too. This happens when
+     * the node falls behind again right after a reconnect, while the reconnect state is being written.
      *
      * <p>No peer starts a reconnect meanwhile, as peers can only provide a state while this controller waits for
-     * one. The wait lasts for as long as the snapshot is in progress, since after any time limit the memory for
+     * one. The wait lasts for as long as a snapshot is in progress, since after any time limit the memory for
      * both copies may be needed again. If the write is stuck, the node can't write states either way, so a wait
      * longer than {@link #SNAPSHOT_WAIT_WARNING_THRESHOLD} is logged as a warning to make it visible.
      *
-     * <p>A snapshot of a state from before the last reconnect isn't seen here: a reconnect replaces the map
-     * with a new one.
-     *
-     * @param currentState the current mutable state
      * @return true if no snapshot is in progress anymore, false if the controller was stopped meanwhile
      * @throws InterruptedException if the thread is interrupted while waiting
      */
-    private boolean waitForStateSnapshot(@NonNull final VirtualMapState currentState) throws InterruptedException {
-        final VirtualMap map = currentState.getRoot();
-        Duration snapshotInProgress = map.snapshotInProgressDuration();
-        if (snapshotInProgress == null) {
+    private boolean waitForStateSnapshots() throws InterruptedException {
+        final Future<Void> snapshotsWritten = stateLifecycleManager.snapshotsWritten();
+        if (snapshotsWritten.isDone()) {
             return true;
         }
-        logger.info(
-                RECONNECT.getMarker(),
-                "Delaying the reconnect until a state is written to disk, which started {} seconds ago",
-                snapshotInProgress.toSeconds());
+        logger.info(RECONNECT.getMarker(), "Delaying the reconnect until a state is written to disk");
         final Instant waitStart = time.now();
-        while (snapshotInProgress != null) {
-            if (!run.get()) {
-                return false;
+        while (run.get()) {
+            try {
+                snapshotsWritten.get(SNAPSHOT_WAIT_CHECK_INTERVAL.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (final TimeoutException e) {
+                final Duration waited = Duration.between(waitStart, time.now());
+                if (waited.compareTo(SNAPSHOT_WAIT_WARNING_THRESHOLD) >= 0) {
+                    snapshotWaitWarningLogger.warn(
+                            RECONNECT.getMarker(),
+                            "The reconnect has been waiting for a state to be written to disk for {} seconds. The "
+                                    + "write may be stuck",
+                            waited.toSeconds());
+                }
+                continue;
+            } catch (final ExecutionException e) {
+                // Not expected: the future completes normally, also if a snapshot fails
             }
-            if (snapshotInProgress.compareTo(SNAPSHOT_WAIT_WARNING_THRESHOLD) >= 0) {
-                snapshotWaitWarningLogger.warn(
-                        RECONNECT.getMarker(),
-                        "The reconnect is still waiting for a state to be written to disk, which started {} "
-                                + "seconds ago. The write may be stuck",
-                        snapshotInProgress.toSeconds());
-            }
-            Thread.sleep(SNAPSHOT_WAIT_POLL_INTERVAL.toMillis());
-            snapshotInProgress = map.snapshotInProgressDuration();
+            logger.info(
+                    RECONNECT.getMarker(),
+                    "A state was written to disk, resuming the reconnect after waiting {} ms",
+                    Duration.between(waitStart, time.now()).toMillis());
+            return true;
         }
-        logger.info(
-                RECONNECT.getMarker(),
-                "The state was written to disk, resuming the reconnect after waiting {} ms",
-                Duration.between(waitStart, time.now()).toMillis());
-        return true;
+        return false;
     }
 
     /** One reconnect attempt; returns true on success. */

@@ -40,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -454,13 +455,10 @@ class ReconnectControllerTest {
     @DisplayName("A reconnect waits for a state snapshot in progress before peers may provide a state")
     @SuppressWarnings("unchecked")
     void reconnectWaitsForStateSnapshot() {
-        final AtomicReference<Duration> snapshotInProgress = new AtomicReference<>(Duration.ofSeconds(1));
-        final VirtualMap root = mock(VirtualMap.class);
-        when(root.snapshotInProgressDuration()).thenAnswer(inv -> snapshotInProgress.get());
-        final VirtualMapState state = mock(VirtualMapState.class);
-        when(state.getRoot()).thenReturn(root);
+        final CompletableFuture<Void> snapshotsWritten = new CompletableFuture<>();
         final StateLifecycleManager<VirtualMapState, VirtualMap> lifecycleManager = mock(StateLifecycleManager.class);
-        when(lifecycleManager.getMutableState()).thenReturn(state);
+        when(lifecycleManager.getMutableState()).thenReturn(mock(VirtualMapState.class));
+        when(lifecycleManager.snapshotsWritten()).thenReturn(snapshotsWritten);
         final ReconnectController controller = new ReconnectController(
                 configuration,
                 Time.getCurrent(),
@@ -476,12 +474,12 @@ class ReconnectControllerTest {
                 signedStateValidator);
 
         final var scenario = new ReconnectScenario(controller).start().reportFallenBehind(nodeIds[1], nodeIds[2]);
-        // The controller checks the snapshot more than once, so it's waiting for it
-        verify(root, timeout(LONG_TIMEOUT.toMillis()).atLeast(2)).snapshotInProgressDuration();
+        // The controller got the future, which isn't completed, so it's waiting for it
+        verify(lifecycleManager, timeout(LONG_TIMEOUT.toMillis())).snapshotsWritten();
         assertFalse(stateProvider.isWaitingForResource(), "The controller must not wait for a state yet");
         assertFalse(stateProvider.acquireProvidePermit(), "No peer may provide a state while a snapshot is written");
 
-        snapshotInProgress.set(null);
+        snapshotsWritten.complete(null);
         scenario.waitForReconnectToRequestState().stop(LONG_TIMEOUT, "Controller did not finished when expected");
     }
 

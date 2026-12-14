@@ -12,8 +12,6 @@ import com.swirlds.virtualmap.config.VirtualMapConfig;
 import com.swirlds.virtualmap.internal.VirtualMapStatistics;
 import com.swirlds.virtualmap.internal.VirtualRoot;
 import edu.umd.cs.findbugs.annotations.NonNull;
-import edu.umd.cs.findbugs.annotations.Nullable;
-import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CountDownLatch;
@@ -99,22 +97,6 @@ public class VirtualPipeline {
     private final VirtualMapStatistics statistics;
 
     /**
-     * Guards {@link #snapshotsInProgress} and {@link #snapshotsInProgressSinceNanos}.
-     */
-    private final Object snapshotsLock = new Object();
-
-    /**
-     * The number of synchronous snapshots of copies in this pipeline that aren't finished yet.
-     */
-    private int snapshotsInProgress;
-
-    /**
-     * The time, as returned by {@link System#nanoTime()}, since some snapshot has been in progress without a
-     * break. Only valid while {@link #snapshotsInProgress} is positive.
-     */
-    private long snapshotsInProgressSinceNanos;
-
-    /**
      * Create a new pipeline for a family of fast copies on a virtual root.
      */
     public VirtualPipeline(@NonNull final VirtualMapConfig config, @NonNull final String label) {
@@ -139,46 +121,6 @@ public class VirtualPipeline {
      */
     public void registerMetrics(final Metrics metrics) {
         statistics.registerMetrics(metrics);
-    }
-
-    /**
-     * Registers a snapshot of a copy in this pipeline that is being written. Each call must be followed by
-     * {@link #snapshotFinished()} once the snapshot is written, also if writing it fails.
-     */
-    public void snapshotStarted() {
-        synchronized (snapshotsLock) {
-            if (snapshotsInProgress == 0) {
-                snapshotsInProgressSinceNanos = System.nanoTime();
-            }
-            snapshotsInProgress++;
-        }
-    }
-
-    /**
-     * Unregisters a snapshot registered with {@link #snapshotStarted()}, once it's written or failed.
-     */
-    public void snapshotFinished() {
-        synchronized (snapshotsLock) {
-            if (snapshotsInProgress == 0) {
-                throw new IllegalStateException("No snapshot is in progress");
-            }
-            snapshotsInProgress--;
-        }
-    }
-
-    /**
-     * Returns how long snapshots of copies in this pipeline have been in progress without a break.
-     *
-     * @return the time since some snapshot has been in progress, or null if none is in progress
-     */
-    @Nullable
-    public Duration snapshotsInProgressDuration() {
-        synchronized (snapshotsLock) {
-            if (snapshotsInProgress == 0) {
-                return null;
-            }
-            return Duration.ofNanos(System.nanoTime() - snapshotsInProgressSinceNanos);
-        }
     }
 
     /**

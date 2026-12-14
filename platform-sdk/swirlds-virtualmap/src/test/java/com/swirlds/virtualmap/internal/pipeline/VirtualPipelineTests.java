@@ -10,7 +10,6 @@ import static org.hiero.base.utility.test.fixtures.assertions.AssertionUtils.ass
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -303,34 +302,6 @@ class VirtualPipelineTests {
                 copy.release();
             }
             assertValidity(copies);
-        }
-    }
-
-    @Test
-    @Tag(TestComponentTags.VMAP)
-    @DisplayName("Snapshots are in progress until the last one is finished")
-    void snapshotsInProgressUntilLastFinished() throws InterruptedException {
-        final VirtualPipeline pipeline = new VirtualPipeline(DEFAULT_VIRTUAL_MAP_CONFIG, "snapshots");
-        try {
-            assertNull(pipeline.snapshotsInProgressDuration(), "no snapshot is in progress");
-            pipeline.snapshotStarted();
-            assertNotNull(pipeline.snapshotsInProgressDuration(), "a snapshot is in progress");
-            MILLISECONDS.sleep(20);
-            pipeline.snapshotStarted();
-            pipeline.snapshotFinished();
-            // The time is counted from when the first snapshot started, as snapshots were in progress without a break
-            final Duration stillInProgress = pipeline.snapshotsInProgressDuration();
-            assertNotNull(stillInProgress, "a snapshot is still in progress");
-            assertTrue(stillInProgress.compareTo(Duration.ofMillis(20)) >= 0, "the duration must not be reset");
-            pipeline.snapshotFinished();
-            assertNull(pipeline.snapshotsInProgressDuration(), "all snapshots are finished");
-            assertThrows(
-                    IllegalStateException.class,
-                    pipeline::snapshotFinished,
-                    "finishing more snapshots than started must fail");
-        } finally {
-            pipeline.shutdown(false);
-            assertTrue(pipeline.awaitTermination(2, TimeUnit.SECONDS), "thread should stop");
         }
     }
 

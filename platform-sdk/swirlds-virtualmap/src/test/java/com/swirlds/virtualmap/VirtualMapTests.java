@@ -48,7 +48,6 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -87,7 +86,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.ThrowingConsumer;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 @SuppressWarnings({"DataFlowIssue", "unchecked"})
@@ -1293,45 +1291,6 @@ class VirtualMapTests extends VirtualTestBase {
     @DisplayName("Snapshot is not created when the flush is interrupted")
     void snapshotIsNotCreatedWhenFlushIsInterrupted() {
         assertDataSourceCopyIsClosedWhenFlushIsInterrupted(map -> map.createSnapshot(testDirectory));
-    }
-
-    @ParameterizedTest(name = "oldest copy's cache is empty: {0}, snapshot fails: {1}")
-    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
-    @DisplayName("A snapshot in progress is seen by all copies of the map until it's finished")
-    void snapshotInProgressIsSeenUntilFinished(final boolean emptyCache, final boolean snapshotFails)
-            throws Exception {
-        final AtomicReference<Duration> inProgressDuringSnapshot = new AtomicReference<>();
-        final AtomicReference<VirtualMap> mutableCopy = new AtomicReference<>();
-        final VirtualDataSourceBuilder builder = new InMemoryBuilder() {
-            @NonNull
-            @Override
-            public Path snapshot(@Nullable final Path destinationDir, @NonNull final VirtualDataSource snapshotMe) {
-                // A reconnect checks the current mutable copy, not the one being snapshotted
-                inProgressDuringSnapshot.set(mutableCopy.get().snapshotInProgressDuration());
-                if (snapshotFails) {
-                    throw new UncheckedIOException(new IOException("Test: snapshot failed"));
-                }
-                return super.snapshot(destinationDir, snapshotMe);
-            }
-        };
-        final List<VirtualMap> copies = createOldestAndMutableCopies(builder, emptyCache);
-        final VirtualMap oldest = copies.get(0);
-        mutableCopy.set(copies.get(1));
-        try {
-            assertNull(mutableCopy.get().snapshotInProgressDuration(), "No snapshot is in progress yet");
-            if (snapshotFails) {
-                assertThrows(UncheckedIOException.class, () -> oldest.createSnapshot(testDirectory));
-            } else {
-                oldest.createSnapshot(testDirectory);
-            }
-            assertNotNull(inProgressDuringSnapshot.get(), "The snapshot must be seen while it's written");
-            assertNull(oldest.snapshotInProgressDuration(), "The snapshot must be unregistered when it's finished");
-            assertNull(
-                    mutableCopy.get().snapshotInProgressDuration(),
-                    "The snapshot must be unregistered when it's finished");
-        } finally {
-            copies.forEach(VirtualMap::release);
-        }
     }
 
     @ParameterizedTest(name = "oldest copy's cache is empty: {0}")
