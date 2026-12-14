@@ -1,20 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.swirlds.state.merkle;
 
-import static java.lang.StrictMath.toIntExact;
-
 import com.hedera.pbj.runtime.Codec;
 import com.hedera.pbj.runtime.ParseException;
+import com.hedera.pbj.runtime.ProtoArrayWriterTools;
 import com.hedera.pbj.runtime.ProtoConstants;
 import com.hedera.pbj.runtime.ProtoParserTools;
+import com.hedera.pbj.runtime.ProtoWriterTools;
 import com.hedera.pbj.runtime.io.ReadableSequentialData;
-import com.hedera.pbj.runtime.io.WritableSequentialData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
-import com.hedera.pbj.runtime.io.stream.WritableStreamingData;
 import edu.umd.cs.findbugs.annotations.NonNull;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.util.Objects;
 
 /**
@@ -49,37 +44,27 @@ public class StateKeyUtils {
     // Singleton key: OneOf field number is FIELD_NUM_SINGLETON (1), field value is varint,
     // the value is singleton state ID
     public static Bytes singletonKey(final int stateId) {
-        try (final ByteArrayOutputStream bout = new ByteArrayOutputStream()) {
-            final WritableSequentialData out = new WritableStreamingData(bout);
-            // Write tag: field number == FIELD_NUM_SINGLETON (1), wire type == VARINT
-            out.writeVarInt(
-                    (FIELD_NUM_SINGLETON << ProtoParserTools.TAG_FIELD_OFFSET)
-                            | ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal(),
-                    false);
-            // Write varint value, singleton state ID
-            out.writeVarInt(stateId, false);
-            return Bytes.wrap(bout.toByteArray());
-        } catch (final IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        final int tag = (FIELD_NUM_SINGLETON << ProtoParserTools.TAG_FIELD_OFFSET)
+                | ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal();
+        final int sizeOfTag = ProtoWriterTools.sizeOfVarInt32(tag);
+        final int sizeOfStateId = ProtoWriterTools.sizeOfVarInt32(stateId);
+        final byte[] keyBytes = new byte[sizeOfTag + sizeOfStateId];
+        ProtoArrayWriterTools.writeUnsignedVarInt(keyBytes, 0, tag);
+        ProtoArrayWriterTools.writeUnsignedVarInt(keyBytes, sizeOfTag, stateId);
+        return Bytes.wrap(keyBytes);
     }
 
     // Queue key: OneOf field number is queue state ID, field value is varint, the value
     // is a long index in the queue
     public static Bytes queueKey(final int stateId, final long index) {
-        try (final ByteArrayOutputStream bout = new ByteArrayOutputStream()) {
-            final WritableSequentialData out = new WritableStreamingData(bout);
-            // Write tag: field number == state ID, wire type == VARINT
-            out.writeVarInt(
-                    (stateId << ProtoParserTools.TAG_FIELD_OFFSET)
-                            | ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal(),
-                    false);
-            // Write index, varlong
-            out.writeVarLong(index, false);
-            return Bytes.wrap(bout.toByteArray());
-        } catch (final IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        final int tag =
+                (stateId << ProtoParserTools.TAG_FIELD_OFFSET) | ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal();
+        final int sizeOfTag = ProtoWriterTools.sizeOfVarInt32(tag);
+        final int sizeOfIndex = ProtoWriterTools.sizeOfVarInt64(index);
+        final byte[] keyBytes = new byte[sizeOfTag + sizeOfIndex];
+        ProtoArrayWriterTools.writeUnsignedVarInt(keyBytes, 0, tag);
+        ProtoArrayWriterTools.writeUnsignedVarInt(keyBytes, sizeOfTag, index);
+        return Bytes.wrap(keyBytes);
     }
 
     // Queue state key: same as a singleton with the corresponding state ID
@@ -89,38 +74,38 @@ public class StateKeyUtils {
 
     // K/V key: OneOf field number is K/V state ID, field value is the key
     public static <K> Bytes kvKey(final int stateId, final K key, final Codec<K> keyCodec) {
-        try (final ByteArrayOutputStream bout = new ByteArrayOutputStream()) {
-            final WritableSequentialData out = new WritableStreamingData(bout);
-            // Write tag: field number == state ID, wire type == DELIMITED
-            out.writeVarInt(
-                    (stateId << ProtoParserTools.TAG_FIELD_OFFSET) | ProtoConstants.WIRE_TYPE_DELIMITED.ordinal(),
-                    false);
-            // Write length, varint
-            out.writeVarInt(keyCodec.measureRecord(key), false);
-            // Write key
-            keyCodec.write(key, out);
-            return Bytes.wrap(bout.toByteArray());
-        } catch (final IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        final int tag = (stateId << ProtoParserTools.TAG_FIELD_OFFSET) | ProtoConstants.WIRE_TYPE_DELIMITED.ordinal();
+        final int sizeOfTag = ProtoWriterTools.sizeOfVarInt32(tag);
+        final int keyLen = keyCodec.measureRecord(key);
+        final int sizeOfSize = ProtoWriterTools.sizeOfVarInt32(keyLen);
+        final byte[] keyBytes = new byte[sizeOfTag + sizeOfSize + keyLen];
+        int offset = 0;
+        // Write the tag, varint: field number == state ID, wire type == DELIMITED
+        offset += ProtoArrayWriterTools.writeUnsignedVarInt(keyBytes, offset, tag);
+        // Write the length, varint
+        offset += ProtoArrayWriterTools.writeUnsignedVarInt(keyBytes, offset, keyLen);
+        // Write key bytes using the provided codec
+        offset += keyCodec.write(key, keyBytes, offset);
+        assert offset == sizeOfTag + sizeOfSize + keyLen;
+        return Bytes.wrap(keyBytes);
     }
 
     // K/V key: OneOf field number is K/V state ID, field value is the key
     public static Bytes kvKey(final int stateId, final Bytes key) {
-        try (final ByteArrayOutputStream bout = new ByteArrayOutputStream()) {
-            final WritableSequentialData out = new WritableStreamingData(bout);
-            // Write tag: field number == state ID, wire type == DELIMITED
-            out.writeVarInt(
-                    (stateId << ProtoParserTools.TAG_FIELD_OFFSET) | ProtoConstants.WIRE_TYPE_DELIMITED.ordinal(),
-                    false);
-            // Write length, varint
-            out.writeVarInt(toIntExact(key.length()), false);
-            // Write key
-            out.writeBytes(key);
-            return Bytes.wrap(bout.toByteArray());
-        } catch (final IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        final int tag = (stateId << ProtoParserTools.TAG_FIELD_OFFSET) | ProtoConstants.WIRE_TYPE_DELIMITED.ordinal();
+        final int sizeOfTag = ProtoWriterTools.sizeOfVarInt32(tag);
+        final int keyLen = Math.toIntExact(key.length());
+        final int sizeOfSize = ProtoWriterTools.sizeOfVarInt32(keyLen);
+        final byte[] keyBytes = new byte[sizeOfTag + sizeOfSize + keyLen];
+        int offset = 0;
+        // Write the tag, varint: field number == state ID, wire type == DELIMITED
+        offset += ProtoArrayWriterTools.writeUnsignedVarInt(keyBytes, offset, tag);
+        // Write the length, varint
+        offset += ProtoArrayWriterTools.writeUnsignedVarInt(keyBytes, offset, keyLen);
+        // Write the key
+        offset += key.writeTo(keyBytes, offset);
+        assert offset == sizeOfTag + sizeOfSize + keyLen;
+        return Bytes.wrap(keyBytes, 0, offset);
     }
 
     /**
