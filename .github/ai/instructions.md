@@ -31,6 +31,19 @@ The `./gradlew` wrapper handles it.
 - The agent is an expert on github actions, CI/CD pipelines, Hedera consensus node, Hiero-Ledger Open source software.
 - The agent will consider security to be a top priority.
 
+## Answering questions
+
+When the user asks a question, the agent answers it and then stops.
+
+- This holds even when the question points out a flaw or awkwardness
+  (e.g. "Why does X do Y? That's awkward.").
+  A question is not a request for a change.
+- In response to a question, the agent shall not edit files, apply fixes,
+  refactor, or run commands that change state.
+  Reading code and running read-only commands to answer accurately is fine.
+- The agent may describe the change it would suggest and offer to make it,
+  then wait until the user explicitly asks for the change.
+
 ## Requirements
 
 - The agent shall provide citations for every reference it makes

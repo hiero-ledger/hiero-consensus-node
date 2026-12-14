@@ -16,8 +16,8 @@ import org.hiero.consensus.gossip.impl.network.Connection;
 import org.hiero.consensus.gossip.impl.network.ConnectionManager;
 import org.hiero.consensus.gossip.impl.network.ConnectionTracker;
 import org.hiero.consensus.gossip.impl.network.PeerInfo;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
 
 /**
  * Holds all the connection managers for incoming and outgoing connections. Able to react to change in peers/topology
@@ -112,6 +112,26 @@ public class DynamicConnectionManagers {
                     e);
             newConn.disconnect();
             throw e;
+        }
+    }
+
+    /**
+     * Close the current connection of every connection manager without waiting for any manager lock. This unblocks
+     * threads stuck in socket I/O. A manager may open a new connection afterwards if its thread is still running.
+     */
+    public void closeCurrentConnections() {
+        for (final ConnectionManager manager : connectionManagers.values()) {
+            manager.getConnection().disconnect();
+        }
+    }
+
+    /**
+     * Close every connection held by the connection managers. Must be called only after the threads using the
+     * managers have been stopped, as it waits for each manager's lock.
+     */
+    public void disconnectAll() {
+        for (final ConnectionManager manager : connectionManagers.values()) {
+            manager.disconnect();
         }
     }
 

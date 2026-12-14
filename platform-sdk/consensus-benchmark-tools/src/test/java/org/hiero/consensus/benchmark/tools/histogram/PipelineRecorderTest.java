@@ -4,99 +4,113 @@ package org.hiero.consensus.benchmark.tools.histogram;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
 
 /**
- * Checks which passes of a {@link PipelineRecorder} count and which are discarded, that it counts the allocation of
- * every thread, and that it refuses calls out of order.
+ * Checks which measurements of a {@link PipelineRecorder} are kept and which are discarded, that it counts the
+ * allocation of every thread, and that it refuses calls out of order.
  */
 class PipelineRecorderTest {
 
-    /** Much more than the passes allocate otherwise, small enough not to trigger a garbage collection. */
+    /** Much more than the measurements allocate otherwise, small enough not to trigger a garbage collection. */
     private static final int ALLOCATION = 1 << 20;
 
-    /** Keeps the allocation in a pass from being optimized away. */
-    @SuppressWarnings("unused")
-    private static byte[] sink;
-
     @Test
-    void passesThatEndCount() {
+    void keptMeasurementsCount() {
         final PipelineRecorder recorder = new PipelineRecorder();
-        pass(recorder, 1_000, 3_000);
-        pass(recorder, 5_000);
-        recorder.endIteration();
+        measure(recorder, 1_000, 3_000);
+        recorder.processUnsaturatedMeasurement();
+        measure(recorder, 5_000);
+        recorder.processUnsaturatedMeasurement();
 
         assertThat(recorder.histogram().totalCount()).isEqualTo(3);
         assertThat(recorder.histogram().mean()).isEqualTo(3_000);
-        assertThat(recorder.gcDiscardedPasses()).isZero();
-        assertThat(recorder.saturationDiscardedPasses()).isZero();
+        assertThat(recorder.gcDiscardedInvocations()).isZero();
+        assertThat(recorder.saturationDiscardedInvocations()).isZero();
     }
 
     @Test
-    void aSaturatedPassIsDroppedAndCounted() {
+    void aSaturatedMeasurementIsDroppedAndCounted() {
         final PipelineRecorder recorder = new PipelineRecorder();
-        pass(recorder, 1_000);
-        pass(recorder, 9_000);
-        recorder.discardSaturatedPass();
-        pass(recorder, 3_000);
-        recorder.endIteration();
+        measure(recorder, 9_000);
+        recorder.discardSaturatedMeasurement();
+        measure(recorder, 3_000);
+        recorder.processUnsaturatedMeasurement();
 
-        assertThat(recorder.histogram().totalCount()).isEqualTo(2);
+        assertThat(recorder.histogram().totalCount()).isEqualTo(1);
         assertThat(recorder.histogram().max()).isEqualTo(3_000);
-        assertThat(recorder.saturationDiscardedPasses()).isEqualTo(1);
+        assertThat(recorder.saturationDiscardedInvocations()).isEqualTo(1);
     }
 
     @Test
-    void aSaturatedPassWithAGarbageCollectionCountsInBoth() {
+    void aMeasurementWithAGarbageCollectionIsDroppedAndCounted() {
         final PipelineRecorder recorder = new PipelineRecorder();
-        recorder.startPass();
+        recorder.startMeasurement();
         recorder.record(1_000);
         System.gc();
-        recorder.endPass();
-        recorder.discardSaturatedPass();
-        recorder.endIteration();
+        recorder.stopMeasurement();
+        recorder.processUnsaturatedMeasurement();
 
         assertThat(recorder.histogram().totalCount()).isZero();
-        assertThat(recorder.gcDiscardedPasses()).isEqualTo(1);
-        assertThat(recorder.saturationDiscardedPasses()).isEqualTo(1);
+        assertThat(recorder.gcDiscardedInvocations()).isEqualTo(1);
+        assertThat(recorder.saturationDiscardedInvocations()).isZero();
     }
 
     @Test
-    void allocationOnAnotherThreadIsCounted() throws InterruptedException {
-        System.gc();
+    void aSaturatedMeasurementWithAGarbageCollectionCountsInBoth() {
         final PipelineRecorder recorder = new PipelineRecorder();
-        recorder.startPass();
-        final Thread pipelineThread = new Thread(() -> sink = new byte[ALLOCATION]);
-        pipelineThread.start();
-        pipelineThread.join();
+        recorder.startMeasurement();
         recorder.record(1_000);
-        recorder.endPass();
-        recorder.endIteration();
+        System.gc();
+        recorder.stopMeasurement();
+        recorder.discardSaturatedMeasurement();
 
-        assertThat(recorder.gcDiscardedPasses()).isZero();
-        assertThat(recorder.allocatedBytes()).isGreaterThanOrEqualTo(ALLOCATION);
+        assertThat(recorder.histogram().totalCount()).isZero();
+        assertThat(recorder.gcDiscardedInvocations()).isEqualTo(1);
+        assertThat(recorder.saturationDiscardedInvocations()).isEqualTo(1);
     }
 
     @Test
-    void theAllocationOfADiscardedPassIsNotCounted() {
+    void allocationOnAnotherThreadIsCounted() throws Exception {
+        final ExecutorService pipelineThread = Executors.newSingleThreadExecutor();
+        try {
+            System.gc();
+            final PipelineRecorder recorder = new PipelineRecorder();
+            recorder.startMeasurement();
+            // A PipelineRecorder tracks allocations on all threads
+            pipelineThread.submit(() -> SmallArrays.allocate(ALLOCATION)).get();
+            recorder.record(1_000);
+            recorder.stopMeasurement();
+            recorder.processUnsaturatedMeasurement();
+
+            assertThat(recorder.gcDiscardedInvocations()).isZero();
+            assertThat(recorder.allocatedBytes()).isGreaterThanOrEqualTo(ALLOCATION);
+        } finally {
+            pipelineThread.shutdown();
+        }
+    }
+
+    @Test
+    void theAllocationOfADiscardedMeasurementIsNotCounted() {
         System.gc();
         final PipelineRecorder recorder = new PipelineRecorder();
-        recorder.startPass();
-        sink = new byte[ALLOCATION];
-        recorder.endPass();
-        recorder.discardSaturatedPass();
-        recorder.endIteration();
+        recorder.startMeasurement();
+        SmallArrays.allocate(ALLOCATION);
+        recorder.stopMeasurement();
+        recorder.discardSaturatedMeasurement();
 
-        assertThat(recorder.gcDiscardedPasses()).isZero();
+        assertThat(recorder.gcDiscardedInvocations()).isZero();
         assertThat(recorder.allocatedBytes()).isZero();
     }
 
     @Test
-    void aPassStillRunningAtTheEndOfTheIterationDoesNotCount() {
+    void aMeasurementThatIsNotKeptDoesNotCount() {
         final PipelineRecorder recorder = new PipelineRecorder();
-        recorder.startPass();
+        recorder.startMeasurement();
         recorder.record(1_000);
-        recorder.endIteration();
+        recorder.stopMeasurement();
 
         assertThat(recorder.histogram().totalCount()).isZero();
     }
@@ -104,26 +118,30 @@ class PipelineRecorderTest {
     @Test
     void callsOutOfOrderThrow() {
         final PipelineRecorder recorder = new PipelineRecorder();
-        assertThatThrownBy(() -> recorder.record(1_000)).hasMessageContaining("No pass is running");
-        assertThatThrownBy(recorder::endPass).hasMessageContaining("No pass is running");
-        assertThatThrownBy(recorder::discardSaturatedPass).hasMessageContaining("No pass to discard");
+        assertThatThrownBy(() -> recorder.record(1_000)).hasMessageContaining("No measurement is running");
+        assertThatThrownBy(recorder::stopMeasurement).hasMessageContaining("No measurement is running");
+        assertThatThrownBy(recorder::processUnsaturatedMeasurement).hasMessageContaining("No stopped measurement");
+        assertThatThrownBy(recorder::discardSaturatedMeasurement).hasMessageContaining("No stopped measurement");
 
-        recorder.startPass();
-        assertThatThrownBy(recorder::startPass).hasMessageContaining("A pass is running");
-        assertThatThrownBy(recorder::discardSaturatedPass).hasMessageContaining("No pass to discard");
+        recorder.startMeasurement();
+        assertThatThrownBy(recorder::startMeasurement).hasMessageContaining("A measurement is running");
+        assertThatThrownBy(recorder::processUnsaturatedMeasurement).hasMessageContaining("No stopped measurement");
 
-        recorder.endPass();
-        assertThatThrownBy(() -> recorder.record(1_000)).hasMessageContaining("No pass is running");
-        recorder.discardSaturatedPass();
-        assertThatThrownBy(recorder::discardSaturatedPass).hasMessageContaining("No pass to discard");
+        recorder.stopMeasurement();
+        assertThatThrownBy(() -> recorder.record(1_000)).hasMessageContaining("No measurement is running");
+        assertThatThrownBy(recorder::startMeasurement).hasMessageContaining("neither kept nor discarded");
+
+        recorder.processUnsaturatedMeasurement();
+        assertThatThrownBy(recorder::processUnsaturatedMeasurement).hasMessageContaining("No stopped measurement");
+        assertThatThrownBy(recorder::discardSaturatedMeasurement).hasMessageContaining("No stopped measurement");
     }
 
-    /** Runs a pass that records the given latencies. */
-    private static void pass(final PipelineRecorder recorder, final long... latencies) {
-        recorder.startPass();
+    /** Starts and stops a measurement that records the given latencies. */
+    private static void measure(final PipelineRecorder recorder, final long... latencies) {
+        recorder.startMeasurement();
         for (final long latency : latencies) {
             recorder.record(latency);
         }
-        recorder.endPass();
+        recorder.stopMeasurement();
     }
 }

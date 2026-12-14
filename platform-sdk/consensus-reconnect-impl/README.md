@@ -42,7 +42,7 @@ in the final architecture.
 
 `org.hiero.consensus.iss.detection` and `org.hiero.consensus.transaction.handling` are permitted
 under rule 7, but neither is named anywhere in this module's sources: both are required because
-`DefaultReconnectModule` receives `ConsensusLayerBuildingBlocks`, whose record components are typed
+`DefaultReconnectModule` receives `AdapterBuildingBlocks`, whose record components are typed
 `IssDetectionModule` and `TransactionHandlingModule`. A consequence of the
 `com.swirlds.platform.core` dependency above, and it resolves with the same move to the execution
 layer.

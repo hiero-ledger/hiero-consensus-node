@@ -99,7 +99,7 @@ import org.hiero.base.crypto.Mnemonics;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.consensus.PathsConfig;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.NodeId;
 import org.junit.jupiter.api.Assertions;
 
 /**
@@ -779,6 +779,10 @@ public class StateChangesValidator implements BlockStreamValidator {
                 entityChanges.getOrDefault(stateNameOf(StateIdentifier.STATE_ID_TOKENS.protoOrdinal()), Set.of());
         final var expectedNumTopics =
                 entityChanges.getOrDefault(stateNameOf(StateIdentifier.STATE_ID_TOPICS.protoOrdinal()), Set.of());
+        final var expectedNumClprChannels = entityChanges.getOrDefault(
+                stateNameOf(StateIdentifier.STATE_ID_CLPR_CHANNELS.protoOrdinal()), Set.of());
+        final var expectedNumClprConnectors = entityChanges.getOrDefault(
+                stateNameOf(StateIdentifier.STATE_ID_CLPR_CONNECTORS.protoOrdinal()), Set.of());
 
         assertEquals(expectedNumAirdrops.size(), actualCounts.numAirdrops(), "Airdrop counts mismatch");
         assertEquals(expectedNumTokens.size(), actualCounts.numTokens(), "Token counts mismatch");
@@ -802,6 +806,9 @@ public class StateChangesValidator implements BlockStreamValidator {
         assertEquals(expectedNumNodes.size(), actualCounts.numNodes(), "Node counts mismatch");
         assertEquals(expectedNumSchedules.size(), actualCounts.numSchedules(), "Schedule counts mismatch");
         assertEquals(expectedNumTopics.size(), actualCounts.numTopics(), "Topic counts mismatch");
+        assertEquals(expectedNumClprChannels.size(), actualCounts.numClprChannels(), "CLPR channel counts mismatch");
+        assertEquals(
+                expectedNumClprConnectors.size(), actualCounts.numClprConnectors(), "CLPR connector counts mismatch");
     }
 
     private void hashSubTrees(

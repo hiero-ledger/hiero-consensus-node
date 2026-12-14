@@ -17,10 +17,10 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.IntReference;
 import org.hiero.base.utility.ArrayUtils;
 import org.hiero.consensus.hashgraph.impl.EventImpl;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.EventConstants;
 import org.hiero.consensus.model.event.NonDeterministicGeneration;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
-import org.hiero.consensus.model.node.NodeId;
 
 /**
  * A round whose witnesses are currently having their fame voted on in elections. This class tracks the witnesses and
@@ -29,7 +29,7 @@ import org.hiero.consensus.model.node.NodeId;
 public class RoundElections {
     private static final Logger logger = LogManager.getLogger(RoundElections.class);
     /** the round number of witnesses we are voting on */
-    private long round = ConsensusConstants.ROUND_FIRST;
+    private long round = ConsensusLayerConstants.ROUND_FIRST;
     /** number of known witnesses in this round with unknown fame */
     private final IntReference numUnknownFame = new IntReference(0);
     /**
@@ -55,7 +55,7 @@ public class RoundElections {
      * @param round the round to set to
      */
     public void setRound(final long round) {
-        if (this.round != ConsensusConstants.ROUND_FIRST) {
+        if (this.round != ConsensusLayerConstants.ROUND_FIRST) {
             throw new IllegalStateException(
                     "We should not set the election round on an instance that has not been reset");
         }
@@ -198,6 +198,6 @@ public class RoundElections {
     /** Reset this instance to its initial state */
     public void reset() {
         startNextElection();
-        round = ConsensusConstants.ROUND_FIRST;
+        round = ConsensusLayerConstants.ROUND_FIRST;
     }
 }

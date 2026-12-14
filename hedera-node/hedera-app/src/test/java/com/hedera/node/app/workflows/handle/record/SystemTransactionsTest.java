@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doReturn;
@@ -47,6 +48,7 @@ import com.hedera.hapi.node.base.FileID;
 import com.hedera.hapi.node.base.HederaFunctionality;
 import com.hedera.hapi.node.base.Key;
 import com.hedera.hapi.node.base.Timestamp;
+import com.hedera.hapi.node.base.Transaction;
 import com.hedera.hapi.node.base.TransactionID;
 import com.hedera.hapi.node.base.TransferList;
 import com.hedera.hapi.node.state.addressbook.Node;
@@ -63,6 +65,7 @@ import com.hedera.hapi.node.state.token.Account;
 import com.hedera.hapi.node.transaction.ExchangeRateSet;
 import com.hedera.hapi.node.transaction.SignedTransaction;
 import com.hedera.hapi.node.transaction.TransactionBody;
+import com.hedera.hapi.node.transaction.TransactionRecord;
 import com.hedera.hapi.platform.state.NodeId;
 import com.hedera.hapi.services.auxiliary.blockrecords.MigrationRootHashVoteTransactionBody;
 import com.hedera.node.app.blocks.BlockStreamManager;
@@ -92,7 +95,9 @@ import com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata;
 import com.hedera.node.app.spi.workflows.SystemContext;
 import com.hedera.node.app.spi.workflows.record.StreamBuilder;
 import com.hedera.node.app.state.HederaRecordCache;
+import com.hedera.node.app.state.SingleTransactionRecord;
 import com.hedera.node.app.state.recordcache.BlockRecordSource;
+import com.hedera.node.app.state.recordcache.LegacyListRecordSource;
 import com.hedera.node.app.workflows.TransactionInfo;
 import com.hedera.node.app.workflows.handle.Dispatch;
 import com.hedera.node.app.workflows.handle.DispatchProcessor;
@@ -128,6 +133,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -442,6 +448,78 @@ class SystemTransactionsTest {
         assertDoesNotThrow(() -> context.dispatchAdmin(body -> body.memo("internal admin transaction")));
 
         verify(dispatchProcessor).resyncAfterAbandonedTransaction(state);
+    }
+
+    @Test
+    void recordStreamDispatchEndsUserTransactionWithLegacyRecords() {
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("blockStream.streamMode", "RECORDS")
+                .withValue("accounts.systemAdmin", 50)
+                .getOrCreateConfig();
+        given(configProvider.getConfiguration()).willReturn(new VersionedConfigImpl(config, 1));
+        subject = new SystemTransactions(
+                parentTxnFactory,
+                fileService,
+                networkInfo,
+                configProvider,
+                dispatchProcessor,
+                appContext,
+                servicesRegistry,
+                blockRecordManager,
+                blockStreamManager,
+                exchangeRateManager,
+                recordCache,
+                startupNetworks,
+                stakePeriodChanges,
+                selfNodeAccountIdManager,
+                wrappedRecordBlockHashMigration,
+                migrationRootHashSubmissions);
+        given(entityIdFactory.newAccountId(50))
+                .willReturn(AccountID.newBuilder().accountNum(50).build());
+        final var parentTxn = mock(ParentTxn.class);
+        final var stack = mock(SavepointStackImpl.class);
+        final var builder = mock(StreamBuilder.class);
+        final var dispatch = mock(Dispatch.class);
+        final var txnInfo = mock(TransactionInfo.class);
+        final var writableStates = mock(WritableStates.class);
+        final WritableSingletonState<EntityNumber> entityNumber = mock(WritableSingletonState.class);
+        final var record = new SingleTransactionRecord(
+                Transaction.DEFAULT,
+                TransactionRecord.DEFAULT,
+                List.of(),
+                new SingleTransactionRecord.TransactionOutputs(null));
+        final var output = new HandleOutput(null, new LegacyListRecordSource(List.of(record), List.of()), NOW);
+        given(parentTxnFactory.createSystemTxn(any(), any(), any(), any(), any(), any()))
+                .willReturn(parentTxn);
+        given(parentTxn.baseBuilder()).willReturn(builder);
+        given(parentTxn.stack()).willReturn(stack);
+        given(parentTxn.consensusNow()).willReturn(NOW);
+        given(parentTxn.txnInfo()).willReturn(txnInfo);
+        given(txnInfo.transactionID()).willReturn(TransactionID.DEFAULT);
+        given(exchangeRateManager.exchangeRates()).willReturn(ExchangeRateSet.DEFAULT);
+        given(parentTxnFactory.createDispatch(eq(parentTxn), eq(builder), any(), eq(NODE), any()))
+                .willReturn(dispatch);
+        given(dispatch.stack()).willReturn(stack);
+        given(dispatch.streamBuilder()).willReturn(builder);
+        given(builder.status()).willReturn(SUCCESS);
+        given(stack.getWritableStates(EntityIdService.NAME)).willReturn(writableStates);
+        given(writableStates.<EntityNumber>getSingleton(ENTITY_ID_STATE_ID)).willReturn(entityNumber);
+        given(entityNumber.get()).willReturn(new EntityNumber(1000));
+        given(stack.buildHandleOutput(NOW, ExchangeRateSet.DEFAULT, null)).willReturn(output);
+        final var context = subject.newSystemContext(
+                NOW,
+                state,
+                _ -> {},
+                SystemTransactions.UseReservedConsensusTimes.NO,
+                SystemTransactions.TriggerStakePeriodSideEffects.NO);
+
+        context.dispatchAdmin(body -> body.memo("internal admin transaction"));
+
+        verify(blockRecordManager).startUserTransaction(NOW, state);
+        final ArgumentCaptor<Stream<SingleTransactionRecord>> streamed = ArgumentCaptor.forClass(Stream.class);
+        verify(blockRecordManager).endUserTransaction(streamed.capture(), same(state));
+        assertEquals(List.of(record), streamed.getValue().toList());
+        verify(blockStreamManager, never()).writeSavepointItems(any(), any());
     }
 
     @Test
@@ -1013,10 +1091,15 @@ class SystemTransactionsTest {
     @SuppressWarnings("unchecked")
     void postUpgradeAppliesChangedClprLedgerConfigurationFile(@TempDir final Path upgradeDir) throws IOException {
         given(givenAccountsState().get(CLPR_STAKING_ACCOUNT_ID)).willReturn(Account.DEFAULT);
-        writeClprLedgerConfigurationFile(upgradeDir, 500);
+        writeClprLedgerConfigurationFile(upgradeDir, 1_000);
 
-        final var systemContext =
-                doPostUpgradeSetupWithMockContext(true, CLPR_LEDGER_CONFIGURATION, upgradeDir.toString());
+        final var systemContext = doPostUpgradeSetupWithMockContext(
+                true,
+                CLPR_LEDGER_CONFIGURATION
+                        .copyBuilder()
+                        .throttles(CLPR_THROTTLES.copyBuilder().maxMessagesPerBundle(500))
+                        .build(),
+                upgradeDir.toString());
 
         final ArgumentCaptor<Consumer<TransactionBody.Builder>> spec = ArgumentCaptor.forClass(Consumer.class);
         verify(systemContext).dispatchAdmin(spec.capture());
@@ -1025,13 +1108,7 @@ class SystemTransactionsTest {
         final var update =
                 builder.build().clprUpdateLedgerConfigurationOrThrow().configurationOrThrow();
         assertEquals(
-                ClprLedgerConfiguration.newBuilder()
-                        .throttles(CLPR_THROTTLES
-                                .copyBuilder()
-                                .maxMessagesPerBundle(500)
-                                .build())
-                        .build(),
-                update);
+                ClprLedgerConfiguration.newBuilder().throttles(CLPR_THROTTLES).build(), update);
     }
 
     @Test

@@ -46,4 +46,52 @@ class ClprVerifierFactoryTest {
                 .isInstanceOf(HandleException.class)
                 .has(responseCode(CLPR_INVALID_VERIFIER_CONTRACT));
     }
+
+    @Test
+    @DisplayName("getVerifier resolves a precompile built-in (0x16f Besu) to an EvmClprVerifier")
+    void precompileBuiltInResolvesToEvmVerifier() {
+        final var cid = ContractID.newBuilder().contractNum(0x16fL).build();
+        assertThat(subject.getVerifier(cid)).isInstanceOf(EvmClprVerifier.class);
+    }
+
+    @Test
+    @DisplayName("getVerifier falls through to EvmClprVerifier for a custom (non-built-in) contract num")
+    void customContractFallsThroughToEvm() {
+        final var cid = ContractID.newBuilder().contractNum(0x999L).build();
+        assertThat(subject.getVerifier(cid)).isInstanceOf(EvmClprVerifier.class);
+    }
+
+    @Test
+    @DisplayName("getVerifier throws CLPR_INVALID_VERIFIER_CONTRACT for an empty ContractID")
+    void emptyIdThrowsInvalidVerifierContract() {
+        final var cid = ContractID.newBuilder().build();
+        assertThatThrownBy(() -> subject.getVerifier(cid))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_INVALID_VERIFIER_CONTRACT));
+    }
+
+    @Test
+    @DisplayName("Canton (0x173) built-in resolves to an EvmClprVerifier via contract num, like every other built-in")
+    void cantonResolvesToEvmVerifierByNum() {
+        final var cid = ContractID.newBuilder().contractNum(0x173L).build();
+        assertThat(subject.getVerifier(cid)).isInstanceOf(EvmClprVerifier.class);
+    }
+
+    @Test
+    @DisplayName("Canton (0x173) built-in resolves to an EvmClprVerifier via evm address, like every other built-in")
+    void cantonResolvesToEvmVerifierByEvmAddress() {
+        final var addr =
+                Bytes.wrap(new byte[] {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, (byte) 0x73});
+        final var cid = ContractID.newBuilder().evmAddress(addr).build();
+        assertThat(subject.getVerifier(cid)).isInstanceOf(EvmClprVerifier.class);
+    }
+
+    @Test
+    @DisplayName("every built-in verifier address resolves to an EvmClprVerifier: there is no native verifier")
+    void everyBuiltInResolvesToEvmVerifier() {
+        for (final long num : new long[] {0x16eL, 0x16fL, 0x171L, 0x173L}) {
+            final var cid = ContractID.newBuilder().contractNum(num).build();
+            assertThat(subject.getVerifier(cid)).as("contract %x", num).isInstanceOf(EvmClprVerifier.class);
+        }
+    }
 }
