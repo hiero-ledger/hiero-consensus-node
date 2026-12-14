@@ -100,7 +100,9 @@ import org.openjdk.jmh.annotations.Warmup;
  * between the parameter sets. Each invocation's setup ends with {@code System.gc()}; an invocation during whose
  * measured part a garbage collection runs is discarded and replaced by the next invocation. The recording of 28 nodes
  * keeps less than 0.75 GB live, and 0.2 GB once it ends: with a 2 GB heap, no garbage collection besides
- * {@code System.gc()} was a full one, and no invocation was discarded.
+ * {@code System.gc()} was a full one, and no invocation was discarded. The heap is 3 GB all the same: with 2 GB, the
+ * forks of {@link #setEventWindow()} with 10 nodes differed about three times as much on the benchmark machine, for a
+ * reason not yet known.
  *
  * <p>The two benchmark methods differ in how many calls they time per second, so each has its own {@code @Fork},
  * {@code @Warmup}, and {@code @Measurement}, and its calibration block in its Javadoc. On the benchmark machine, each
@@ -111,7 +113,7 @@ import org.openjdk.jmh.annotations.Warmup;
  * <p>Run with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}.
  */
 @State(Scope.Thread)
-@Fork(jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
+@Fork(jvmArgsAppend = {"-Xms3g", "-Xmx3g", "-XX:+AlwaysPreTouch"})
 public class ConsensusLinkerBenchmark {
 
     /** The seed of the recording. The same seed gives the same recording. */
