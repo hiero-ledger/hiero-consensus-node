@@ -6,8 +6,8 @@ import com.swirlds.config.api.Configuration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import org.hiero.consensus.benchmark.tools.histogram.LappingLatencyHistogramRecorder;
 import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
-import org.hiero.consensus.benchmark.tools.histogram.LatencyRecorder;
 import org.hiero.consensus.hashgraph.impl.EventImpl;
 import org.hiero.consensus.hashgraph.impl.consensus.Consensus;
 import org.hiero.consensus.hashgraph.impl.consensus.ConsensusImpl;
@@ -53,10 +53,10 @@ import org.openjdk.jmh.infra.Blackhole;
  * of the decided rounds then fails, and the expected rounds change in the same pull request.
  *
  * <p>One invocation adds all recorded events. The primary score is the mean time per event. A
- * {@link LatencyRecorder} also times every call, with one timestamp per call ({@link LatencyRecorder#lap()}), so each
- * latency also contains the round counting and the blackhole of the previous call. {@link LatencyProfiler} reports the
- * percentiles and the allocation per call. The allocation is measured around the calls only, because
- * {@code -prof gc} also counts the copying and linking in the setup.
+ * {@link LappingLatencyHistogramRecorder} also times every call, with one timestamp per call
+ * ({@link LappingLatencyHistogramRecorder#lap()}), so each latency also contains the round counting and the blackhole
+ * of the previous call. {@link LatencyProfiler} reports the percentiles and the allocation per call. The allocation is
+ * measured around the calls only, because {@code -prof gc} also counts the copying and linking in the setup.
  *
  * <p>In latency benchmarks we usually ignore the mean and look at the percentiles. Here the mean matters as much. The
  * benchmark exists to give an overall impression of how fast the consensus algorithm is: the time to add all events,
@@ -65,12 +65,12 @@ import org.openjdk.jmh.infra.Blackhole;
  * expensive, so the median reflects only the cheap calls.
  *
  * <p>Each invocation's setup ends with {@code System.gc()}, so usually no garbage collection falls into the measured
- * calls. A pass during which one does is discarded and replaced by the next invocation, so the latency results and
- * {@code latency.mean} exclude garbage collection. JMH's primary score, measured by JMH itself, still includes
- * discarded passes. The heap is sized for the recording of 28 nodes, which keeps less than 3 GB live: in a local heap
- * sweep, it did not finish within four minutes at 2 GB, and it needed 63 full collections at 3 GB, 2 at 4 GB, and 1 at
- * the configured 6 GB. No collection fell into the measured calls. The calibration on the benchmark machine discarded
- * no pass.
+ * part. An invocation during whose measured part one does is discarded and replaced by the next invocation, so the
+ * latency results and {@code latency.mean} exclude garbage collection. JMH's primary score, measured by JMH itself,
+ * still includes discarded invocations. The heap is sized for the recording of 28 nodes, which keeps less than 3 GB
+ * live: in a local heap sweep, it did not finish within four minutes at 2 GB, and it needed 63 full collections at 3
+ * GB, 2 at 4 GB, and 1 at the configured 6 GB. No collection fell into the measured calls. The calibration on the
+ * benchmark machine discarded no invocation.
  *
  * <p>Run with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}.
  *
@@ -127,7 +127,7 @@ public class ConsensusImplBenchmark {
     private int decidedRounds;
 
     /** The latency recorder for the benchmark. */
-    private LatencyRecorder recorder;
+    private LappingLatencyHistogramRecorder recorder;
 
     /**
      * Records the events for the benchmark. This method is called once per trial.
@@ -172,7 +172,7 @@ public class ConsensusImplBenchmark {
 
         consensus = new ConsensusImpl(configuration, time, new NoOpConsensusMetrics(), roster, 0L);
         decidedRounds = 0;
-        recorder = LatencyProfiler.recorder();
+        recorder = LatencyProfiler.lappingRecorder();
 
         // Collect the garbage of the setup and of the previous invocation now, so that it is not collected during the
         // measured calls.
@@ -218,7 +218,8 @@ public class ConsensusImplBenchmark {
     @OutputTimeUnit(TimeUnit.MICROSECONDS)
     @OperationsPerInvocation(NUMBER_OF_EVENTS)
     public void calculateConsensus(final Blackhole bh) {
-        recorder.startMeasurement();
+        recorder.prepareToMeasure();
+        recorder.startLaps();
         for (final EventImpl event : linkedEvents) {
             final List<ConsensusRound> rounds = consensus.addEvent(event);
             // One timestamp per call: each latency also contains the bookkeeping of the previous call.
@@ -226,6 +227,7 @@ public class ConsensusImplBenchmark {
             decidedRounds += rounds.size();
             bh.consume(rounds);
         }
-        recorder.stopMeasurement();
+        recorder.stopLaps();
+        recorder.finalizeMeasurement();
     }
 }

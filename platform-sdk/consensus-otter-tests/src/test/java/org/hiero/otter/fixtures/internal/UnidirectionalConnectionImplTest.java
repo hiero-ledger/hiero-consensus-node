@@ -224,7 +224,7 @@ class UnidirectionalConnectionImplTest {
     private static class TestableNetwork extends AbstractNetwork {
 
         TestableNetwork() {
-            super(new Random(42), false);
+            super(new Random(42), NodeIdAssignment.SEQUENTIAL);
         }
 
         @Override
