@@ -216,10 +216,7 @@ public class ProcessUtils {
         commandLine.add("-Xlog:gc*:file=" + gcLogPath + ":time,uptime,level,tags");
         // Only activate JDWP if not in CI
         if (System.getenv("CI") == null) {
-            final int debugPort = FIRST_AGENT_PORT + (metadata.grpcPort() % 10000);
-            commandLine.add("-agentlib:jdwp=transport=dt_socket,server=y,suspend="
-                    + (metadata.nodeId() == NODE_ID_TO_SUSPEND ? "y" : "n") + ",address=*:"
-                    + debugPort);
+            commandLine.add(jdwpAgentArg(metadata.nodeId(), metadata.grpcPort()));
         }
         commandLine.addAll(List.of(
                 "--module-path",
@@ -237,6 +234,19 @@ public class ProcessUtils {
                 "-local",
                 Long.toString(metadata.nodeId())));
         return commandLine;
+    }
+
+    /**
+     * Returns the JVM argument that starts the debug agent for a node.
+     *
+     * @param nodeId the id of the node
+     * @param grpcPort the gRPC port of the node, used to derive a distinct debug port
+     * @return the JDWP agent argument
+     */
+    static String jdwpAgentArg(final long nodeId, final int grpcPort) {
+        final int debugPort = FIRST_AGENT_PORT + (grpcPort % 10000);
+        return "-agentlib:jdwp=transport=dt_socket,server=y,suspend=" + (nodeId == NODE_ID_TO_SUSPEND ? "y" : "n")
+                + ",address=127.0.0.1:" + debugPort;
     }
 
     /**
