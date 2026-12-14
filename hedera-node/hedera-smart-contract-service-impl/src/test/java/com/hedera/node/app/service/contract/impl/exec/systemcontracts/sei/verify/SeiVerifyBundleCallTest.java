@@ -221,6 +221,58 @@ class SeiVerifyBundleCallTest extends CallTestBase {
     }
 
     @Test
+    void keepsProvenQueueMetadataOfABundleWithoutMessagesThatProvesALastMessageSlot() {
+        // An ACK-only bundle may prove the running-hash slot of a message before the last queued one; with no
+        // messages there is nothing to scope, so the proven Channel values are returned.
+        final var verified = verifiedBundle()
+                .blockHash(BLOCK_HASH)
+                .content(content(metadata(), Bytes.EMPTY, Bytes.EMPTY))
+                .metadata(proven(30L, LAST_HASH))
+                .build();
+
+        try (final var verifier = mockStatic(SeiCometBftProofVerifier.class)) {
+            verifier.when(() -> SeiCometBftProofVerifier.verifyBundle(BUNDLE_PAYLOAD, TRUST_ANCHOR, CHANNEL_CONTEXT))
+                    .thenReturn(verified);
+
+            final var result = subject().execute(frame);
+
+            assertThat(result.responseCode()).isEqualTo(SUCCESS);
+            final Tuple metaTuple =
+                    decodedTuple(result.fullResult().output().toArray()).get(0);
+            assertThat(((BigInteger) metaTuple.get(0)).longValueExact()).isEqualTo(42L);
+            assertThat((byte[]) metaTuple.get(1)).isEqualTo(SENT_HASH);
+        }
+    }
+
+    @Test
+    void scopesQueueMetadataOfAPartialBundleThatAlsoRotatesTheTrustAnchor() {
+        final byte[] newAnchor = {9, 9, 9};
+        final byte[] newAnchorId = {8, 8, 8};
+        final long lastMessageId = 30L;
+        final var verified = verifiedBundle()
+                .blockHash(BLOCK_HASH)
+                .content(twoMessageContent())
+                .metadata(proven(lastMessageId, LAST_HASH))
+                .trustAnchor(newAnchor, newAnchorId)
+                .build();
+
+        try (final var verifier = mockStatic(SeiCometBftProofVerifier.class)) {
+            verifier.when(() -> SeiCometBftProofVerifier.verifyBundle(BUNDLE_PAYLOAD, TRUST_ANCHOR, CHANNEL_CONTEXT))
+                    .thenReturn(verified);
+
+            final var result = subject().execute(frame);
+
+            assertThat(result.responseCode()).isEqualTo(SUCCESS);
+            final var out = decodedTuple(result.fullResult().output().toArray());
+            final Tuple metaTuple = out.get(0);
+            assertThat(((BigInteger) metaTuple.get(0)).longValueExact()).isEqualTo(lastMessageId + 1);
+            assertThat((byte[]) metaTuple.get(1)).isEqualTo(LAST_HASH);
+            assertThat((byte[]) out.get(2)).isEqualTo(newAnchor);
+            assertThat((byte[]) out.get(3)).isEqualTo(newAnchorId);
+        }
+    }
+
+    @Test
     void injectsVerifiedRotationWhenContentOmitsIt() {
         final byte[] newAnchor = {9, 9, 9};
         final byte[] newAnchorId = {8, 8, 8};
