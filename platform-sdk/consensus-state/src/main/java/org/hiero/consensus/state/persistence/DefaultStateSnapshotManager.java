@@ -2,12 +2,17 @@
 package org.hiero.consensus.state.persistence;
 
 import static com.swirlds.logging.legacy.LogMarker.EXCEPTION;
+import static com.swirlds.logging.legacy.LogMarker.SIGNED_STATE;
 import static com.swirlds.logging.legacy.LogMarker.STATE_TO_DISK;
 import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
 import static java.util.Objects.requireNonNull;
 import static org.hiero.base.file.FileUtils.deleteDirectory;
+import static org.hiero.consensus.state.SignedStateFileUtils.CONSENSUS_SNAPSHOT_FILE_NAME;
+import static org.hiero.consensus.state.SignedStateFileUtils.getConsensusSnapshot;
 import static org.hiero.consensus.state.snapshot.StateToDiskReason.UNKNOWN;
 
+import com.hedera.hapi.platform.state.ConsensusSnapshot;
+import com.hedera.pbj.runtime.ParseException;
 import com.swirlds.base.time.Time;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.logging.legacy.payload.InsufficientSignaturesPayload;
@@ -20,6 +25,7 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -28,14 +34,12 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.base.utility.Threshold;
 import org.hiero.consensus.main.model.NodeId;
-import org.hiero.consensus.model.event.EventConstants;
-import org.hiero.consensus.model.state.StateSavingResult;
 import org.hiero.consensus.roster.RosterUtils;
 import org.hiero.consensus.state.SignedStateFileWriter;
 import org.hiero.consensus.state.config.StateConfig;
 import org.hiero.consensus.state.saved.SavedStateInfo;
-import org.hiero.consensus.state.saved.SavedStateMetadata;
 import org.hiero.consensus.state.saved.StateDumpRequest;
+import org.hiero.consensus.state.saved.StateSavingResult;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.SignedState;
 import org.hiero.consensus.state.snapshot.StateToDiskReason;
@@ -136,17 +140,18 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
                 return null;
             }
             checkSignatures(signedState);
-            final boolean success = saveStateTask(reservedSignedState, getSignedStateDir(signedState.getRound()));
+            // Read the round and timestamp before writing: an async snapshot releases the reservation, and the
+            // state's data source may be closed by the time the write returns
+            final long round = signedState.getRound();
+            final Instant consensusTimestamp = signedState.getConsensusTimestamp();
+            final boolean success = saveStateTask(reservedSignedState, round, getSignedStateDir(round));
             if (!success) {
                 return null;
             }
             signedState.stateSavedToDisk();
-            final long minBirthRound = deleteOldStates();
+            final ConsensusSnapshot oldestConsensusSnapshot = deleteOldStates();
             stateSavingResult = new StateSavingResult(
-                    signedState.getRound(),
-                    signedState.isFreezeState(),
-                    signedState.getConsensusTimestamp(),
-                    minBirthRound);
+                    round, signedState.isFreezeState(), consensusTimestamp, oldestConsensusSnapshot);
         } finally {
             if (!reservedSignedState.isClosed()) {
                 reservedSignedState.close();
@@ -175,11 +180,13 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
         // saving process (see SignedStateFileWriter#writeSignedStateFilesToDirectory);
         // additionally, this try-finally ensures cleanup if an error occurs before reaching that point.
         try {
+            final long round = signedState.getRound();
             saveStateTask(
                     reservedSignedState,
+                    round,
                     fileSystemManager
                             .resolve(getReason(signedState).getDescription())
-                            .resolve(String.format("node%d_round%d", selfId.id(), signedState.getRound())));
+                            .resolve(String.format("node%d_round%d", selfId.id(), round)));
         } finally {
             if (!reservedSignedState.isClosed()) {
                 reservedSignedState.close();
@@ -202,23 +209,23 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
      * For synchronous snapshots, the reservation is released after the snapshot is written.
      * For asynchronous snapshots (periodic snapshots with async enabled), the reservation is
      * released early to unblock the virtual pipeline flush, and the method blocks until the
-     * flush-triggered snapshot completes or times out.
+     * flush-triggered snapshot completes or times out. Callers must not read the state after this method
+     * returns, which is why the round is passed in rather than read from the state.
      *
      * @param reservedSignedState the reserved state to write
+     * @param round               the round of the state, read before the reservation may be released
      * @param directory           the target directory for the state files
      * @return {@code true} if the state was written successfully, {@code false} otherwise
      */
     private boolean saveStateTask(
-            @NonNull final ReservedSignedState reservedSignedState, @NonNull final Path directory) {
-        final SignedState signedState = reservedSignedState.get();
-
+            @NonNull final ReservedSignedState reservedSignedState, final long round, @NonNull final Path directory) {
         try {
             SignedStateFileWriter.writeSignedStateToDisk(
                     configuration,
                     fileSystemManager,
                     selfId,
                     directory,
-                    getReason(signedState),
+                    getReason(reservedSignedState.get()),
                     reservedSignedState,
                     stateLifecycleManager);
             return true;
@@ -226,7 +233,7 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
             logger.error(
                     EXCEPTION.getMarker(),
                     "Unable to write signed state to disk for round {} to {}.",
-                    signedState.getRound(),
+                    round,
                     directory,
                     e);
             return false;
@@ -304,9 +311,10 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
     /**
      * Purge old states on the disk.
      *
-     * @return the minimum birth non-ancient of the oldest state that was not deleted
+     * @return the consensus snapshot of the oldest state still on disk.
      */
-    private long deleteOldStates() {
+    @Nullable
+    private ConsensusSnapshot deleteOldStates() {
         final List<SavedStateInfo> savedStates = signedStateFilePath.getSavedStateFiles();
 
         // States are returned newest to oldest. So delete from the end of the list to delete the oldest states.
@@ -317,10 +325,20 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
         }
 
         if (index < 0) {
-            return EventConstants.BIRTH_ROUND_UNDEFINED;
+            return null;
         }
-        final SavedStateMetadata oldestStateMetadata = savedStates.get(index).metadata();
-        return oldestStateMetadata.minimumBirthRoundNonAncient();
+        final SavedStateInfo oldestStateMetadata = savedStates.get(index);
+        try {
+            return getConsensusSnapshot(oldestStateMetadata.stateDirectory());
+        } catch (final IOException | ParseException e) {
+            logger.warn(
+                    SIGNED_STATE.getMarker(),
+                    "Unable to read {} file from round {} on disk - PCES for this round will be maintained "
+                            + "until the next oldest state on disk has a readable consensus snapshot file.",
+                    CONSENSUS_SNAPSHOT_FILE_NAME,
+                    savedStates.get(index).metadata().round());
+            return null;
+        }
     }
 
     /**

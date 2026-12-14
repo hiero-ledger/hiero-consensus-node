@@ -12,6 +12,7 @@ import org.hiero.consensus.hashgraph.impl.consensus.CandidateWitness;
 import org.hiero.consensus.hashgraph.impl.consensus.DeGen;
 import org.hiero.consensus.hashgraph.impl.consensus.LocalConsensusGeneration;
 import org.hiero.consensus.hashgraph.impl.metrics.Sequencer;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.LinkedEvent;
@@ -24,7 +25,7 @@ import org.hiero.consensus.model.hashgraph.ConsensusConstants;
  */
 public class EventImpl extends LinkedEvent<EventImpl> implements Clearable {
     /** the round number in which this event reached a consensus order */
-    private long roundReceived = ConsensusConstants.ROUND_UNDEFINED;
+    private long roundReceived = ConsensusLayerConstants.ROUND_UNDEFINED;
     /** is this a witness? (is round > selfParent's round, or there is no self parent?) */
     private boolean isWitness;
     /** has this witness decided as famous? */
@@ -65,7 +66,7 @@ public class EventImpl extends LinkedEvent<EventImpl> implements Clearable {
     /**
      * the created round of this event (max of parents', plus either 0 or 1. 1 if no parents. 0 if neg infinity)
      */
-    private long roundCreated = ConsensusConstants.ROUND_UNDEFINED;
+    private long roundCreated = ConsensusLayerConstants.ROUND_UNDEFINED;
     /**
      * an array that holds votes for witness elections. the index for each vote matches the index of the witness in the
      * current election
@@ -107,7 +108,7 @@ public class EventImpl extends LinkedEvent<EventImpl> implements Clearable {
 
     /**
      * @return the round number in which this event reached a consensus order, or
-     * {@link ConsensusConstants#ROUND_UNDEFINED} if this event has not reached consensus
+     * {@link ConsensusLayerConstants#ROUND_UNDEFINED} if this event has not reached consensus
      */
     public long getRoundReceived() {
         return roundReceived;

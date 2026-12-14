@@ -29,6 +29,7 @@ import java.util.Set;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.main.model.ConsensusEvent;
 import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.model.event.EventOrigin;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.model.hashgraph.EventWindow;
@@ -37,6 +38,8 @@ import org.hiero.consensus.model.test.fixtures.event.TestingEventBuilder;
 import org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 @DisplayName("Uptime Tests")
 class UptimeTests {
@@ -49,6 +52,18 @@ class UptimeTests {
             final int count,
             @NonNull Set<NodeId> noEvents,
             @NonNull Set<NodeId> noJudges) {
+        return generateEvents(random, time, roundDuration, roster, count, noEvents, noJudges, EventOrigin.GOSSIP);
+    }
+
+    private static List<PlatformEvent> generateEvents(
+            @NonNull final Random random,
+            @NonNull final FakeTime time,
+            @NonNull final Duration roundDuration,
+            @NonNull final RosterWrapper roster,
+            final int count,
+            @NonNull final Set<NodeId> noEvents,
+            @NonNull final Set<NodeId> noJudges,
+            @NonNull final EventOrigin origin) {
 
         final List<PlatformEvent> events = new ArrayList<>(count);
         final Set<NodeId> firstEventCreated = new HashSet<>();
@@ -62,6 +77,7 @@ class UptimeTests {
             final PlatformEvent platformEvent = new TestingEventBuilder(random)
                     .setCreatorId(nodeId)
                     .setConsensusTimestamp(time.now())
+                    .setOrigin(origin)
                     .build();
 
             if (!noJudges.contains(nodeId) && firstEventCreated.add(nodeId)) {
@@ -323,10 +339,11 @@ class UptimeTests {
         final UptimeTracker uptimeTracker = new UptimeTracker(configuration, new NoOpMetrics(), time, selfId);
         final UptimeData uptimeData = uptimeTracker.uptimeData;
 
-        // First, simulate a round starting at genesis
+        // First, simulate a round starting at genesis. Only self events that were created in the current runtime count
+        // towards the degraded status.
         final int eventCount = 100;
-        final List<PlatformEvent> firstRoundEvents =
-                generateEvents(random, time, Duration.ofSeconds(1), roster, eventCount, Set.of(), Set.of());
+        final List<PlatformEvent> firstRoundEvents = generateEvents(
+                random, time, Duration.ofSeconds(1), roster, eventCount, Set.of(), Set.of(), EventOrigin.RUNTIME);
 
         roster.rosterEntries().forEach(entry -> {
             final NodeId nodeId = entry.nodeId();
@@ -353,12 +370,140 @@ class UptimeTests {
 
         // Once one of the node's events reaches consensus again, it should no longer be degraded
 
-        final List<PlatformEvent> thirdRoundEvents =
-                generateEvents(random, time, Duration.ofSeconds(1), roster, eventCount, Set.of(), Set.of());
+        final List<PlatformEvent> thirdRoundEvents = generateEvents(
+                random, time, Duration.ofSeconds(1), roster, eventCount, Set.of(), Set.of(), EventOrigin.RUNTIME);
 
         final ConsensusRound roundThree = mockRound(thirdRoundEvents, roster, 3);
         uptimeTracker.trackRound(roundThree);
 
         assertFalse(uptimeTracker.isSelfDegraded());
+    }
+
+    @Test
+    @DisplayName("trackRound returns false when the round has no self event")
+    void noSelfEventInRound() {
+        final Random random = getRandomPrintSeed();
+        final FakeTime time = new FakeTime();
+        final Configuration configuration = new TestConfigBuilder().getOrCreateConfig();
+        final RosterWrapper roster = RosterWrapperFactory.randomRoster(random, 4);
+        final NodeId selfId = roster.nodeIdAtIndex(0);
+        final UptimeTracker tracker = new UptimeTracker(configuration, new NoOpMetrics(), time, selfId);
+
+        final List<PlatformEvent> events =
+                generateEvents(random, time, Duration.ofSeconds(1), roster, 20, Set.of(selfId), Set.of());
+
+        assertFalse(tracker.trackRound(mockRound(events, roster, 1)));
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = EventOrigin.class,
+            names = {"STORAGE", "GOSSIP"})
+    @DisplayName("trackRound ignores self events that were not created in the current runtime")
+    void selfEventNotCreatedInCurrentRuntimeIsIgnored(@NonNull final EventOrigin origin) {
+        final Random random = getRandomPrintSeed();
+        final FakeTime time = new FakeTime();
+        final Configuration configuration = new TestConfigBuilder().getOrCreateConfig();
+        final RosterWrapper roster = RosterWrapperFactory.randomRoster(random, 4);
+        final NodeId selfId = roster.nodeIdAtIndex(0);
+        final UptimeTracker tracker = new UptimeTracker(configuration, new NoOpMetrics(), time, selfId);
+        final UptimeData uptimeData = tracker.uptimeData;
+
+        // Events of the other nodes, received via gossip, plus one explicitly added self event, so the round is
+        // guaranteed to contain a self event (no reliance on random).
+        final List<PlatformEvent> events = new ArrayList<>(generateEvents(
+                random, time, Duration.ofSeconds(1), roster, 20, Set.of(selfId), Set.of(), EventOrigin.GOSSIP));
+        events.add(new TestingEventBuilder(random)
+                .setCreatorId(selfId)
+                .setConsensusTimestamp(time.now())
+                .setOrigin(origin)
+                .build());
+
+        assertFalse(tracker.trackRound(mockRound(events, roster, 1)));
+
+        // the self event is ignored
+        assertNull(uptimeData.getLastEventTime(selfId));
+        assertEquals(NO_ROUND, uptimeData.getLastEventRound(selfId));
+        assertTrue(tracker.isSelfDegraded());
+
+        // the gossiped events of the other nodes are tracked
+        final NodeId otherId = events.getFirst().getCreatorId();
+        assertEquals(1, uptimeData.getLastEventRound(otherId));
+    }
+
+    @Test
+    @DisplayName("trackRound ignores the events of all nodes that were replayed from local storage")
+    void replayedEventsAreIgnored() {
+        final Random random = getRandomPrintSeed();
+        final FakeTime time = new FakeTime();
+        final Configuration configuration = new TestConfigBuilder().getOrCreateConfig();
+        final RosterWrapper roster = RosterWrapperFactory.randomRoster(random, 4);
+        final NodeId selfId = roster.nodeIdAtIndex(0);
+        final NodeId otherId = roster.nodeIdAtIndex(1);
+        final UptimeTracker tracker = new UptimeTracker(configuration, new NoOpMetrics(), time, selfId);
+        final UptimeData uptimeData = tracker.uptimeData;
+
+        // A round that reached consensus with replayed events only
+        final List<PlatformEvent> replayedEvents = generateEvents(
+                random, time, Duration.ofSeconds(1), roster, 20, Set.of(), Set.of(), EventOrigin.STORAGE);
+
+        assertFalse(tracker.trackRound(mockRound(replayedEvents, roster, 1)));
+
+        roster.nodeIds().forEach(nodeId -> {
+            assertNull(uptimeData.getLastEventTime(nodeId));
+            assertEquals(NO_ROUND, uptimeData.getLastEventRound(nodeId));
+        });
+
+        // A node is tracked once one of its events that was received via gossip reaches consensus. A replayed event
+        // of the same node later in the round does not replace it.
+        final PlatformEvent gossipedEvent = new TestingEventBuilder(random)
+                .setCreatorId(otherId)
+                .setConsensusTimestamp(time.now())
+                .setOrigin(EventOrigin.GOSSIP)
+                .build();
+        time.tick(Duration.ofMillis(10));
+        final PlatformEvent replayedEvent = new TestingEventBuilder(random)
+                .setCreatorId(otherId)
+                .setConsensusTimestamp(time.now())
+                .setOrigin(EventOrigin.STORAGE)
+                .build();
+
+        assertFalse(tracker.trackRound(mockRound(List.of(gossipedEvent, replayedEvent), roster, 2)));
+
+        assertEquals(gossipedEvent.getConsensusTimestamp(), uptimeData.getLastEventTime(otherId));
+        assertEquals(2, uptimeData.getLastEventRound(otherId));
+        roster.nodeIds().stream().filter(nodeId -> !nodeId.equals(otherId)).forEach(nodeId -> {
+            assertNull(uptimeData.getLastEventTime(nodeId));
+            assertEquals(NO_ROUND, uptimeData.getLastEventRound(nodeId));
+        });
+    }
+
+    @Test
+    @DisplayName("trackRound returns true when a self event created in the current runtime reaches consensus")
+    void selfEventCreatedInCurrentRuntimeIsTracked() {
+        final Random random = getRandomPrintSeed();
+        final FakeTime time = new FakeTime();
+        final Configuration configuration = new TestConfigBuilder().getOrCreateConfig();
+        final RosterWrapper roster = RosterWrapperFactory.randomRoster(random, 4);
+        final NodeId selfId = roster.nodeIdAtIndex(0);
+        final UptimeTracker tracker = new UptimeTracker(configuration, new NoOpMetrics(), time, selfId);
+        final UptimeData uptimeData = tracker.uptimeData;
+
+        // A round of replayed events, which may include self events, followed by one self event that was created in
+        // the current runtime
+        final List<PlatformEvent> events = new ArrayList<>(generateEvents(
+                random, time, Duration.ofSeconds(1), roster, 10, Set.of(), Set.of(), EventOrigin.STORAGE));
+        final PlatformEvent runtimeSelfEvent = new TestingEventBuilder(random)
+                .setCreatorId(selfId)
+                .setConsensusTimestamp(time.now())
+                .setOrigin(EventOrigin.RUNTIME)
+                .build();
+        events.add(runtimeSelfEvent);
+
+        assertTrue(tracker.trackRound(mockRound(events, roster, 1)));
+
+        assertEquals(runtimeSelfEvent.getConsensusTimestamp(), uptimeData.getLastEventTime(selfId));
+        assertEquals(1, uptimeData.getLastEventRound(selfId));
+        assertFalse(tracker.isSelfDegraded());
     }
 }

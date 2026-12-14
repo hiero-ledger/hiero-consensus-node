@@ -14,6 +14,7 @@ module org.hiero.base.concurrent {
     exports org.hiero.base.concurrent.locks;
     exports org.hiero.base.concurrent.manager;
     exports org.hiero.base.concurrent.pool;
+    exports org.hiero.base.concurrent.sequence;
     exports org.hiero.base.concurrent.throttle;
     exports org.hiero.base.concurrent;
     exports org.hiero.base.concurrent.jctools.queues to

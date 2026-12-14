@@ -6,8 +6,11 @@ module org.hiero.consensus.main {
     requires transitive com.swirlds.base;
     requires transitive com.swirlds.config.api;
     requires transitive com.swirlds.metrics.api;
-    requires transitive org.hiero.base.utility;
     requires transitive org.hiero.consensus.main.model;
-    requires transitive org.hiero.consensus.utility;
+    requires transitive org.hiero.consensus.status.monitor;
+    requires transitive org.hiero.consensus.wiring.framework;
+    requires com.swirlds.logging;
+    requires org.hiero.base.concurrent;
     requires com.github.spotbugs.annotations;
+    requires org.apache.logging.log4j;
 }

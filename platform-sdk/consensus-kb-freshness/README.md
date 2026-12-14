@@ -46,7 +46,7 @@ Some drift can't be detected mechanically. Prose might say "the intake stage dis
 than the latest immutable round" — the class and method still exist, so the engine sees nothing
 wrong, but the *behavior described* may no longer match the code. Deciding that requires reading and
 understanding both the prose and the code. That is the **semantic pass**: a reasoning step performed
-by the `kb-freshness` skill in Claude Code (see [The semantic pass](#the-semantic-pass-tier-3)). The
+by the `hcn-consensus-kb-freshness` skill in Claude Code (see [The semantic pass](#the-semantic-pass-tier-3)). The
 engine hands it a **worklist** — the topics whose anchored source changed since they were last
 reviewed — so the expensive reading is spent only where the code actually moved.
 
@@ -151,10 +151,9 @@ asserts — the doc claims a deletion that never happened or was reverted.
 
 ### 1. Via the skill (recommended — adds the semantic pass)
 
-Start Claude Code **inside this module** (`platform-sdk/consensus-kb-freshness/`) so the skill is
-discovered, then invoke the `kb-freshness` skill. It runs the deterministic engine, reads the
-semantic worklist, checks each changed topic's prose against the current source, and presents a
-combined report with a clearly separated **Advisory (semantic)** section.
+Start Claude Code anywhere in the repository and invoke the `hcn-consensus-kb-freshness` skill. It
+runs the deterministic engine, reads the semantic worklist, checks each changed topic's prose against
+the current source, and presents a combined report with a clearly separated **Advisory (semantic)** section.
 
 ### 2. The deterministic core, standalone (no model)
 

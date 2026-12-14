@@ -27,6 +27,12 @@ public class AsyncNotificationEngine extends AbstractNotificationEngine {
     private final ThreadManager threadManager;
 
     /**
+     * Stops the dispatchers if the JVM exits without {@link #shutdown()} being called. Deregistered by
+     * {@link #shutdown()}; otherwise the JVM would keep this engine and all its listeners reachable forever.
+     */
+    private final Thread shutdownHook;
+
+    /**
      * Default Constructor.
      * @param threadManager
      * 		responsible for managing thread lifecycles
@@ -34,7 +40,8 @@ public class AsyncNotificationEngine extends AbstractNotificationEngine {
     public AsyncNotificationEngine(final ThreadManager threadManager) {
         this.threadManager = threadManager;
         this.listenerRegistry = new ConcurrentHashMap<>();
-        Runtime.getRuntime().addShutdownHook(new Thread(this::shutdown));
+        this.shutdownHook = new Thread(this::shutdown);
+        Runtime.getRuntime().addShutdownHook(shutdownHook);
     }
 
     /**
@@ -48,6 +55,13 @@ public class AsyncNotificationEngine extends AbstractNotificationEngine {
      */
     @Override
     public void shutdown() {
+        if (Thread.currentThread() != shutdownHook) {
+            try {
+                Runtime.getRuntime().removeShutdownHook(shutdownHook);
+            } catch (final IllegalStateException ignored) {
+                // the JVM is shutting down
+            }
+        }
         for (Dispatcher<?> dispatcher : listenerRegistry.values()) {
             if (dispatcher.isRunning()) {
                 dispatcher.stop();
