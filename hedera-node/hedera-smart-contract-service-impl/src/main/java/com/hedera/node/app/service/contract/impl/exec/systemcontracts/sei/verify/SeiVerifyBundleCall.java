@@ -222,7 +222,7 @@ public class SeiVerifyBundleCall extends AbstractCall {
         if (firstMessageId > proven.ackedMessageId()) {
             return true;
         }
-        log.warn(
+        log.info(
                 "verifyBundle (Sei): bundle of {} messages starts at message {}, at or before the peer's acked message"
                         + " {}",
                 messageCount,

@@ -319,8 +319,7 @@ public class ClprEthSyncCommitteeVerifierSuite {
      * <ol>
      *   <li>Messages #1 and #2: the proof carries the running-hash slot of message #2, not of the last queued message,
      *       so the verifier scopes the metadata to message #2 and the channel receives both.</li>
-     *   <li>Message #3: it starts above the peer's acked id + 1 (the peer has not seen our receipt of #1 and #2) and runs
-     *       to the end of the queue, so the backlog drains.</li>
+     *   <li>Message #3: it runs to the end of the queue, so the backlog drains. Both proofs carry an acked id of 0.</li>
      * </ol>
      */
     @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
@@ -354,6 +353,63 @@ public class ClprEthSyncCommitteeVerifierSuite {
                     clprSubmitBundle()
                             .channelId(crypto.channelId())
                             .bundlePayload(queue.bundleForMessageRange(3))
+                            .endpointNodeId(0L)
+                            .payingWith(GENESIS),
+                    withOpContext((spec, opLog) -> {
+                        final var conn = readChannelFromState(spec, crypto);
+                        assertEquals(3L, conn.receivedMessageId(), "receivedMessageId should advance to 3");
+                        assertEquals(
+                                Bytes.wrap(queue.runningHashAfter(3)),
+                                conn.receivedRunningHash(),
+                                "receivedRunningHash should be the running hash after message #3");
+                    })));
+        }));
+    }
+
+    /**
+     * A peer that has seen our receipt of messages #1 and #2 proves an acked id of 2, so a bundle resending #2 is
+     * rejected.
+     * <ol>
+     *   <li>Messages #1 and #2 are delivered.</li>
+     *   <li>Messages #2 and #3, with an acked id of 2, are rejected. Only the acked check rejects this bundle: the
+     *       CLPR service would otherwise skip #2, already received, and deliver #3.</li>
+     *   <li>Message #3, with an acked id of 2, is delivered.</li>
+     * </ol>
+     */
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
+    @DisplayName("Eth verifier: a bundle resending a message the peer has seen acknowledged is rejected")
+    final Stream<DynamicTest> rejectsBundleResendingAcknowledgedMessage() {
+        return hapiTest(sourcingContextual(networkSpec -> {
+            final var localChain = "eip155:" + networkSpec.startupProperties().getLong("contracts.chainId");
+            final var crypto = new ClprChannelCrypto(
+                    localChain,
+                    asSolidityAddress(ETH_VERIFIER),
+                    SyncCommitteeProofs.CHAIN_ID,
+                    SyncCommitteeProofs.serviceAddress());
+            final var queue = new PeerMessageQueue(
+                    crypto.channelId(), List.of(firstMessage(crypto), secondMessage(crypto), thirdMessage(crypto)));
+            final long ackedMessageId = 2L;
+
+            return blockingOrder(flattened(
+                    setupChannelWithEthereumVerifier(crypto, SyncCommitteeProofs.configPayload()),
+                    clprSubmitBundle()
+                            .channelId(crypto.channelId())
+                            .bundlePayload(queue.bundleForMessageRange(1, 2))
+                            .endpointNodeId(0L)
+                            .payingWith(GENESIS),
+                    clprSubmitBundle()
+                            .channelId(crypto.channelId())
+                            .bundlePayload(queue.bundleForMessageRange(2, 3, ackedMessageId))
+                            .endpointNodeId(0L)
+                            .payingWith(GENESIS)
+                            .hasKnownStatus(CLPR_BUNDLE_VERIFICATION_FAILED),
+                    withOpContext((spec, opLog) -> assertEquals(
+                            2L,
+                            readChannelFromState(spec, crypto).receivedMessageId(),
+                            "the rejected bundle should not deliver message #3")),
+                    clprSubmitBundle()
+                            .channelId(crypto.channelId())
+                            .bundlePayload(queue.bundleForMessageRange(3, 3, ackedMessageId))
                             .endpointNodeId(0L)
                             .payingWith(GENESIS),
                     withOpContext((spec, opLog) -> {

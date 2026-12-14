@@ -45,7 +45,19 @@ public final class PeerMessageQueue {
     }
 
     /**
-     * A valid bundle carrying messages {@code firstMessageId} to {@code lastMessageId}, inclusive.
+     * A valid bundle carrying messages {@code firstMessageId} to {@code lastMessageId}, inclusive, from a peer that has
+     * not seen any of its messages acknowledged.
+     *
+     * @see #bundleForMessageRange(long, long, long)
+     */
+    public byte[] bundleForMessageRange(final long firstMessageId, final long lastMessageId) {
+        return bundleForMessageRange(firstMessageId, lastMessageId, 0L);
+    }
+
+    /**
+     * A bundle carrying messages {@code firstMessageId} to {@code lastMessageId}, inclusive, from a peer that has seen
+     * its messages up to {@code ackedMessageId} acknowledged. The proof is valid; the verify-bundle call rejects the
+     * bundle when {@code firstMessageId <= ackedMessageId}.
      *
      * <p>Its metadata describes the whole queue, as the relay reports it: {@code nextMessageId} is the id after the
      * last queued message and {@code sentRunningHash} the running hash after it, with nothing received from us. Its
@@ -55,7 +67,8 @@ public final class PeerMessageQueue {
      * @throws IllegalArgumentException unless {@code 1 <= firstMessageId <= lastMessageId <= } the number of queued
      *     messages
      */
-    public byte[] bundleForMessageRange(final long firstMessageId, final long lastMessageId) {
+    public byte[] bundleForMessageRange(
+            final long firstMessageId, final long lastMessageId, final long ackedMessageId) {
         if (firstMessageId < 1 || firstMessageId > lastMessageId || lastMessageId > messages.size()) {
             throw new IllegalArgumentException("message range [" + firstMessageId + ", " + lastMessageId
                     + "] is not within the queued messages [1, " + messages.size() + "]");
@@ -73,7 +86,7 @@ public final class PeerMessageQueue {
                 .addAllMessages(messages.subList((int) firstMessageId - 1, (int) lastMessageId))
                 .build();
         return SyncCommitteeProofs.bundlePayloadEndingAt(
-                channelId, content, lastMessageId, runningHashAfter(lastMessageId));
+                channelId, content, ackedMessageId, lastMessageId, runningHashAfter(lastMessageId));
     }
 
     /**

@@ -43,6 +43,15 @@ class PeerMessageQueueTest {
         assertThat(verified.queueMetadata().lastMessageRunningHash()).isEqualTo(queue.runningHashAfter(lastMessageId));
         assertThat(verified.queueMetadata().nextMessageId()).isEqualTo(MESSAGES.size() + 1L);
         assertThat(verified.queueMetadata().sentRunningHash()).isEqualTo(queue.runningHashAfter(MESSAGES.size()));
+        assertThat(verified.queueMetadata().ackedMessageId()).isZero();
+    }
+
+    @Test
+    @DisplayName("given an acked message id, then the verifier decodes it from the bundle's proof")
+    void givenAckedMessageId_thenVerifierDecodesItFromTheProof() {
+        final VerifiedBundle verified = verify(queue.bundleForMessageRange(3, 3, 2));
+
+        assertThat(verified.queueMetadata().ackedMessageId()).isEqualTo(2L);
     }
 
     @Test
