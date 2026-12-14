@@ -342,9 +342,9 @@ public class VirtualMapStateImpl implements VirtualMapState {
         MerkleStates(@NonNull final Map<Integer, StateMetadata<?, ?>> stateMetadata) {
             this.stateMetadata = requireNonNull(stateMetadata);
             this.stateIds = Collections.unmodifiableSet(stateMetadata.keySet());
-            this.kvInstances = new HashMap<>();
-            this.singletonInstances = new HashMap<>();
-            this.queueInstances = new HashMap<>();
+            this.kvInstances = new ConcurrentHashMap<>();
+            this.singletonInstances = new ConcurrentHashMap<>();
+            this.queueInstances = new ConcurrentHashMap<>();
         }
 
         @NonNull
@@ -357,12 +357,10 @@ public class VirtualMapStateImpl implements VirtualMapState {
 
             final var md = stateMetadata.get(stateId);
             if (md == null || !md.stateDefinition().keyValue()) {
-                throw new IllegalArgumentException("Unknown k/v state ID '" + stateId + ";");
+                throw new IllegalArgumentException("Unknown k/v state ID '" + stateId + "'");
             }
 
-            final var ret = createReadableKVState(md);
-            kvInstances.put(stateId, ret);
-            return ret;
+            return (ReadableKVState<K, V>) kvInstances.computeIfAbsent(stateId, _ -> createReadableKVState(md));
         }
 
         @NonNull
@@ -378,9 +376,8 @@ public class VirtualMapStateImpl implements VirtualMapState {
                 throw new IllegalArgumentException("Unknown singleton state ID '" + stateId + "'");
             }
 
-            final var ret = createReadableSingletonState(md);
-            singletonInstances.put(stateId, ret);
-            return ret;
+            return (ReadableSingletonState<V>)
+                    singletonInstances.computeIfAbsent(stateId, _ -> createReadableSingletonState(md));
         }
 
         @NonNull
@@ -396,9 +393,7 @@ public class VirtualMapStateImpl implements VirtualMapState {
                 throw new IllegalArgumentException("Unknown queue state ID '" + stateId + "'");
             }
 
-            final var ret = createReadableQueueState(md);
-            queueInstances.put(stateId, ret);
-            return ret;
+            return (ReadableQueueState<E>) queueInstances.computeIfAbsent(stateId, _ -> createReadableQueueState(md));
         }
 
         @Override
