@@ -8,6 +8,8 @@ import com.hedera.hapi.node.state.clpr.ClprChannelSequence;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
 import com.hedera.hapi.node.state.primitives.ProtoBytes;
 import com.hedera.hapi.node.state.primitives.ProtoLong;
+import com.hedera.node.app.hapi.utils.EntityType;
+import com.hedera.node.app.service.entityid.WritableEntityCounters;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.state.spi.WritableKVState;
 import com.swirlds.state.spi.WritableSingletonState;
@@ -23,13 +25,19 @@ import edu.umd.cs.findbugs.annotations.NonNull;
  */
 public class WritableChannelStore extends ReadableChannelStoreImpl {
 
+    /** The entity counters, which hold the number of channels. */
+    private final WritableEntityCounters entityCounters;
+
     /**
      * Create a new {@link WritableChannelStore} instance.
      *
      * @param states the state to use
+     * @param entityCounters the entity counters
      */
-    public WritableChannelStore(@NonNull final WritableStates states) {
-        super(states);
+    public WritableChannelStore(
+            @NonNull final WritableStates states, @NonNull final WritableEntityCounters entityCounters) {
+        super(states, entityCounters);
+        this.entityCounters = entityCounters;
     }
 
     @Override
@@ -75,7 +83,18 @@ public class WritableChannelStore extends ReadableChannelStoreImpl {
     }
 
     /**
-     * Removes a channel from state.
+     * Persists a new {@link ClprChannel} into state and increments the entity count for
+     * {@link EntityType#CLPR_CHANNEL}.
+     *
+     * @param channel the new channel to persist
+     */
+    public void putAndIncrementCount(@NonNull final ClprChannel channel) {
+        put(channel);
+        entityCounters.incrementEntityTypeCount(EntityType.CLPR_CHANNEL);
+    }
+
+    /**
+     * Removes a channel from state, decrementing the channel count if it exists.
      *
      * @param channelId the channel identifier to remove
      */
@@ -86,7 +105,10 @@ public class WritableChannelStore extends ReadableChannelStoreImpl {
         if (indexNum != null) {
             removeIndexEntries(key, indexNum);
         }
-        channelState().remove(key);
+        if (channelState().get(key) != null) {
+            entityCounters.decrementEntityTypeCounter(EntityType.CLPR_CHANNEL);
+            channelState().remove(key);
+        }
     }
 
     /**
