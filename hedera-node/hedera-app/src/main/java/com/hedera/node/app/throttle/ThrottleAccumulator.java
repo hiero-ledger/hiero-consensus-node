@@ -17,11 +17,14 @@ import static com.hedera.node.app.hapi.utils.CommonPbjConverters.fromPbj;
 import static com.hedera.node.app.hapi.utils.ethereum.EthTxData.populateEthTxData;
 import static com.hedera.node.app.hapi.utils.sysfiles.domain.throttling.ScaleFactor.ONE_TO_ONE;
 import static com.hedera.node.app.hapi.utils.throttles.LeakyBucketThrottle.DEFAULT_BURST_SECONDS;
+import static com.hedera.node.app.service.contract.impl.utils.ValidationUtils.getMaxGasLimit;
 import static com.hedera.node.app.service.schedule.impl.handlers.HandlerUtility.childAsOrdinary;
 import static com.hedera.node.app.service.token.AliasUtils.isAlias;
 import static com.hedera.node.app.service.token.AliasUtils.isEntityNumAlias;
 import static com.hedera.node.app.service.token.AliasUtils.isOfEvmAddressSize;
 import static com.hedera.node.app.service.token.AliasUtils.isSerializedProtoKey;
+import static com.hedera.node.app.service.token.impl.handlers.CryptoTransferHandler.getHookInfo;
+import static com.hedera.node.app.service.token.impl.handlers.CryptoTransferHandler.reservableGasLimit;
 import static com.hedera.node.app.throttle.ThrottleAccumulator.ThrottleType.FRONTEND_THROTTLE;
 import static com.hedera.node.app.throttle.ThrottleAccumulator.ThrottleType.NOOP_THROTTLE;
 import static java.util.Collections.emptyList;
@@ -606,7 +609,7 @@ public class ThrottleAccumulator {
         final boolean throttleByGasFlag =
                 configuration.getConfigData(ContractsConfig.class).throttleThrottleByGas();
         final boolean shouldThrottleByGas = throttleByGasFlag || gasThrottleAlwaysEnabled;
-        if (shouldThrottleByGas && isGasExhausted(txnInfo, now, throttleUsages)) {
+        if (shouldThrottleByGas && isGasExhausted(txnInfo, now, configuration, throttleUsages)) {
             lastTxnWasGasThrottled = true;
             return true;
         }
@@ -874,6 +877,7 @@ public class ThrottleAccumulator {
     private boolean isGasExhausted(
             @NonNull final TransactionInfo txnInfo,
             @NonNull final Instant now,
+            @NonNull final Configuration configuration,
             @Nullable final List<ThrottleUsage> throttleUsages) {
         if (isGasThrottled(txnInfo.functionality())) {
             final long amount = getGasLimitForContractTx(txnInfo.txBody(), txnInfo.functionality());
@@ -882,10 +886,22 @@ public class ThrottleAccumulator {
                 throttleUsages.add(new BucketThrottleUsage(gasThrottle, amount));
             }
             return answer;
-        } else {
-            gasThrottle.leakUntil(now);
-            return false;
+        } else if (txnInfo.functionality() == CRYPTO_TRANSFER) {
+            final long maxGasLimit = getMaxGasLimit(configuration.getConfigData(ContractsConfig.class));
+            final long amount = getHookInfo(
+                            txnInfo.txBody().cryptoTransferOrElse(CryptoTransferTransactionBody.DEFAULT),
+                            gas -> reservableGasLimit(gas, maxGasLimit))
+                    .totalGasLimitOfHooks();
+            if (amount > 0) {
+                final boolean answer = !gasThrottle.allow(now, amount);
+                if (!answer && throttleUsages != null) {
+                    throttleUsages.add(new BucketThrottleUsage(gasThrottle, amount));
+                }
+                return answer;
+            }
         }
+        gasThrottle.leakUntil(now);
+        return false;
     }
 
     private boolean shouldThrottleMint(

@@ -1334,12 +1334,11 @@ public class Hip1195EnabledTest {
                         .signedBy(DEFAULT_PAYER)
                         .payingWith(PAYER)
                         .via("belowCapTransfer"),
-                // Transfer with gas limit above the cap (500,000 > 100,000)
-                // numHookInvocations = 1, cap = 1 * 100,000 = 100,000
-                // effectiveGas = min(100,000, 500,000) = 100,000
+                // Transfer with two hooks of 49,000 gas each, which together fit the 100,000 gas/s throttle
+                // numHookInvocations = 2, effectiveGas = 2 * 49,000 = 98,000
                 cryptoTransfer(movingHbar(1).between("ownerAboveCap", "ownerBelowCap"))
-                        .withPreHookFor("ownerAboveCap", 2L, 99_000L, "")
-                        .withPreHookFor("ownerBelowCap", 1L, 99_000L, "")
+                        .withPreHookFor("ownerAboveCap", 2L, 49_000L, "")
+                        .withPreHookFor("ownerBelowCap", 1L, 49_000L, "")
                         .signedBy(DEFAULT_PAYER)
                         .payingWith(PAYER)
                         .via("aboveCapTransfer"),
@@ -1353,7 +1352,7 @@ public class Hip1195EnabledTest {
 
                     // The above-cap transfer should cost more than below-cap because:
                     // - belowCap: effectiveGas = 50,000
-                    // - aboveCap: effectiveGas = min(1 * 100,000, 500,000) = 100,000
+                    // - aboveCap: effectiveGas = 2 * 49,000 = 98,000
                     // So aboveCap should cost roughly 2x the gas portion
                     assertTrue(
                             aboveCapFee > belowCapFee,

@@ -11,6 +11,8 @@ import static com.hedera.hapi.node.base.HederaFunctionality.HOOK_DISPATCH;
 import static com.hedera.hapi.node.base.HederaFunctionality.TOKEN_ASSOCIATE_TO_ACCOUNT;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
 import static com.hedera.node.app.hapi.utils.ethereum.EthTxData.populateEthTxData;
+import static com.hedera.node.app.service.contract.impl.utils.ValidationUtils.getMaxGasLimit;
+import static com.hedera.node.app.service.token.impl.handlers.CryptoTransferHandler.reservableGasLimit;
 import static com.hedera.node.app.spi.workflows.HandleContext.ConsensusThrottling.ON;
 import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.CLPR_GAS_RESERVATION;
 import static com.hedera.node.app.spi.workflows.HandleContext.TransactionCategory.NODE;
@@ -146,7 +148,16 @@ public class DispatchUsageManager {
             if (contractsConfig.throttleThrottleByGas()) {
                 final var txnInfo = dispatch.txnInfo();
                 final var gasLimitForContractTx = getGasLimitForContractTx(txnInfo.txBody(), txnInfo.functionality());
-                final var excessAmount = gasLimitForContractTx - gasUsed;
+                final long excessAmount;
+                if (txnInfo.functionality() == HOOK_DISPATCH) {
+                    final var reservedGas = reservableGasLimit(gasLimitForContractTx, getMaxGasLimit(contractsConfig));
+                    excessAmount = Math.max(0L, reservedGas - gasUsed);
+                    if (excessAmount == 0L) {
+                        return;
+                    }
+                } else {
+                    excessAmount = gasLimitForContractTx - gasUsed;
+                }
                 // A verifier child spends its parent's reservation, including for otherwise exempt node payers.
                 // Use the reserving transaction when applying the payer exemption during the refund.
                 final var reservation = dispatch.handleContext()

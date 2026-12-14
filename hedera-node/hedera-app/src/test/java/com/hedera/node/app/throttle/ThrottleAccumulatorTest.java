@@ -50,6 +50,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hedera.hapi.node.base.AccountAmount;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
+import com.hedera.hapi.node.base.EvmHookCall;
+import com.hedera.hapi.node.base.HookCall;
 import com.hedera.hapi.node.base.Key;
 import com.hedera.hapi.node.base.ScheduleID;
 import com.hedera.hapi.node.base.SignatureMap;
@@ -144,6 +146,12 @@ public class ThrottleAccumulatorTest {
             AccountID.newBuilder().accountNum(1234L).build();
     private static final AccountID RECEIVER_ID =
             AccountID.newBuilder().accountNum(1256L).build();
+    private static final AccountID HOOK_OWNER_ID =
+            AccountID.newBuilder().accountNum(5678L).build();
+    private static final AccountID EXEMPT_PAYER_ID =
+            AccountID.newBuilder().accountNum(2L).build();
+    private static final long HOOK_GAS_CAPACITY = 100_000L;
+    private static final long MAX_HOOK_GAS_LIMIT = 50_000L;
     private static final TokenID TOKEN_ID = TokenID.newBuilder().tokenNum(3333L).build();
     private static final Key A_PRIMITIVE_KEY = Key.newBuilder()
             .ed25519(Bytes.wrap("01234567890123456789012345678901"))
@@ -1452,6 +1460,133 @@ public class ThrottleAccumulatorTest {
 
         // then
         assertTrue(ans);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void hookTransferClaimsReservableGas(ThrottleAccumulator.ThrottleType throttleType)
+            throws IOException, ParseException {
+        givenHookGasThrottle(throttleType, true);
+        given(state.getReadableStates(any())).willReturn(readableStates);
+        final List<ThrottleUsage> usages = new ArrayList<>();
+
+        final var throttled = subject.checkAndEnforceThrottle(
+                hookTransfer(PAYER_ID, 40_000L, 20_000L), TIME_INSTANT, state, usages, false);
+
+        assertFalse(throttled);
+        final long expectedGas = 40_000L + 2 * 20_000L;
+        assertEquals(expectedGas, subject.gasLimitThrottle().used());
+        assertThat(usages).contains(new BucketThrottleUsage(subject.gasLimitThrottle(), expectedGas));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void hookTransferOverGasCapacityIsThrottled(ThrottleAccumulator.ThrottleType throttleType)
+            throws IOException, ParseException {
+        givenHookGasThrottle(throttleType, true);
+        final List<ThrottleUsage> usages = new ArrayList<>();
+
+        final var throttled = subject.checkAndEnforceThrottle(
+                hookTransfer(PAYER_ID, MAX_HOOK_GAS_LIMIT, HOOK_GAS_CAPACITY / 4 + 1),
+                TIME_INSTANT,
+                state,
+                usages,
+                false);
+
+        assertTrue(throttled);
+        assertTrue(subject.wasLastTxnGasThrottled());
+        assertEquals(0, subject.gasLimitThrottle().used());
+        assertThat(usages).isEmpty();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void overCapHookReservesNoGas(ThrottleAccumulator.ThrottleType throttleType) throws IOException, ParseException {
+        givenHookGasThrottle(throttleType, true);
+        given(state.getReadableStates(any())).willReturn(readableStates);
+        final List<ThrottleUsage> usages = new ArrayList<>();
+
+        final var throttled = subject.checkAndEnforceThrottle(
+                hookTransfer(PAYER_ID, MAX_HOOK_GAS_LIMIT + 1, 20_000L), TIME_INSTANT, state, usages, false);
+
+        assertFalse(throttled);
+        assertEquals(2 * 20_000L, subject.gasLimitThrottle().used());
+        assertThat(usages).contains(new BucketThrottleUsage(subject.gasLimitThrottle(), 2 * 20_000L));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void hookTransferClaimsNoGasWhenGasThrottlingIsOff(ThrottleAccumulator.ThrottleType throttleType)
+            throws IOException, ParseException {
+        givenHookGasThrottle(throttleType, false);
+        given(state.getReadableStates(any())).willReturn(readableStates);
+        final List<ThrottleUsage> usages = new ArrayList<>();
+
+        final var throttled = subject.checkAndEnforceThrottle(
+                hookTransfer(PAYER_ID, 40_000L, 20_000L), TIME_INSTANT, state, usages, false);
+
+        assertFalse(throttled);
+        assertEquals(0, subject.gasLimitThrottle().used());
+        assertThat(usages).noneMatch(BucketThrottleUsage.class::isInstance);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void hookTransferClaimsNoGasForThrottleExemptPayer(ThrottleAccumulator.ThrottleType throttleType)
+            throws IOException, ParseException {
+        givenHookGasThrottle(throttleType, true);
+        final List<ThrottleUsage> usages = new ArrayList<>();
+
+        final var throttled = subject.checkAndEnforceThrottle(
+                hookTransfer(EXEMPT_PAYER_ID, 40_000L, 20_000L), TIME_INSTANT, state, usages, false);
+
+        assertFalse(throttled);
+        assertEquals(0, subject.gasLimitThrottle().used());
+        assertThat(usages).isEmpty();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void transferWithoutHooksClaimsNoGas(ThrottleAccumulator.ThrottleType throttleType)
+            throws IOException, ParseException {
+        givenHookGasThrottle(throttleType, true);
+        given(state.getReadableStates(any())).willReturn(readableStates);
+        final List<ThrottleUsage> usages = new ArrayList<>();
+        final var transfer = transferOf(
+                PAYER_ID,
+                AccountAmount.newBuilder().accountID(HOOK_OWNER_ID).amount(-1L).build(),
+                AccountAmount.newBuilder().accountID(RECEIVER_ID).amount(+1L).build());
+
+        final var throttled = subject.checkAndEnforceThrottle(transfer, TIME_INSTANT, state, usages, false);
+
+        assertFalse(throttled);
+        assertEquals(0, subject.gasLimitThrottle().used());
+        assertThat(usages).noneMatch(BucketThrottleUsage.class::isInstance);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void defaultTransferBodyClaimsNoGas(ThrottleAccumulator.ThrottleType throttleType)
+            throws IOException, ParseException {
+        givenHookGasThrottle(throttleType, true);
+        given(state.getReadableStates(any())).willReturn(readableStates);
+        final List<ThrottleUsage> usages = new ArrayList<>();
+        final var feePaymentTransfer = new TransactionInfo(
+                SignedTransaction.DEFAULT,
+                TransactionBody.DEFAULT,
+                TransactionID.DEFAULT,
+                AccountID.DEFAULT,
+                SignatureMap.DEFAULT,
+                Bytes.EMPTY,
+                CRYPTO_TRANSFER,
+                null);
+
+        final boolean throttled = assertDoesNotThrow(
+                () -> subject.checkAndEnforceThrottle(feePaymentTransfer, TIME_INSTANT, state, usages, false));
+
+        assertFalse(throttled);
+        assertEquals(0, subject.gasLimitThrottle().used());
+        assertThat(usages).noneMatch(BucketThrottleUsage.class::isInstance);
     }
 
     @ParameterizedTest
@@ -3122,6 +3257,56 @@ public class ThrottleAccumulatorTest {
                 Bytes.EMPTY,
                 SCHEDULE_SIGN,
                 null);
+    }
+
+    private void givenHookGasThrottle(@NonNull final ThrottleType throttleType, final boolean throttleByGas)
+            throws IOException, ParseException {
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("contracts.throttle.throttleByGas", throttleByGas)
+                .withValue("contracts.maxGasPerSec", HOOK_GAS_CAPACITY)
+                .withValue("contracts.maxGasPerSecBackend", HOOK_GAS_CAPACITY)
+                .withValue("contracts.maxGasPerTransaction", MAX_HOOK_GAS_LIMIT)
+                .getOrCreateConfig();
+        subject = new ThrottleAccumulator(() -> config, () -> CAPACITY_SPLIT, throttleType);
+        subject.applyGasConfig();
+        subject.rebuildFor(getThrottleDefs("bootstrap/throttles.json"));
+    }
+
+    private static TransactionInfo hookTransfer(
+            @NonNull final AccountID payerId, final long preHookGasLimit, final long prePostHookGasLimit) {
+        return transferOf(
+                payerId,
+                AccountAmount.newBuilder()
+                        .accountID(HOOK_OWNER_ID)
+                        .amount(-1L)
+                        .preTxAllowanceHook(hookCallWithGas(preHookGasLimit))
+                        .build(),
+                AccountAmount.newBuilder()
+                        .accountID(RECEIVER_ID)
+                        .amount(+1L)
+                        .prePostTxAllowanceHook(hookCallWithGas(prePostHookGasLimit))
+                        .build());
+    }
+
+    private static TransactionInfo transferOf(
+            @NonNull final AccountID payerId, @NonNull final AccountAmount... adjustments) {
+        final var body = TransactionBody.newBuilder()
+                .transactionID(TransactionID.newBuilder().accountID(payerId).build())
+                .cryptoTransfer(CryptoTransferTransactionBody.newBuilder()
+                        .transfers(TransferList.newBuilder()
+                                .accountAmounts(adjustments)
+                                .build())
+                        .build())
+                .build();
+        return new TransactionInfo(
+                SignedTransaction.DEFAULT, body, SignatureMap.DEFAULT, Bytes.EMPTY, CRYPTO_TRANSFER, null);
+    }
+
+    private static HookCall hookCallWithGas(final long gasLimit) {
+        return HookCall.newBuilder()
+                .hookId(1L)
+                .evmHookCall(EvmHookCall.newBuilder().gasLimit(gasLimit).build())
+                .build();
     }
 
     private ThrottleDefinitions getThrottleDefs(String testResource) throws IOException, ParseException {
