@@ -52,8 +52,8 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.hiero.consensus.model.event.Event;
-import org.hiero.consensus.model.transaction.Transaction;
+import org.hiero.consensus.main.model.Event;
+import org.hiero.consensus.main.model.Transaction;
 
 /**
  * Implementation of {@link PreHandleWorkflow}
@@ -261,6 +261,8 @@ public class PreHandleWorkflowImpl implements PreHandleWorkflow {
                 // this check is not guaranteed, it should be checked again in handle phase. If the payer account is
                 // deleted, we skip the signature verification.
                 throw new PreCheckException(PAYER_ACCOUNT_DELETED);
+            } else if (payerAccount.smartContract()) {
+                throw new PreCheckException(PAYER_ACCOUNT_NOT_FOUND);
             }
 
             // 3. Check size limit based on payer and run pure checks
