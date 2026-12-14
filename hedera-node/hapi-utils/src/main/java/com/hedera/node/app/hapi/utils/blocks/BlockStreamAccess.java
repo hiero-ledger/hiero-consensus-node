@@ -23,13 +23,14 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -83,6 +84,54 @@ public enum BlockStreamAccess {
     }
 
     /**
+     * Reads one copy of each block from directories that together hold a network's block history, such as the
+     * block stream directories of its current nodes and of the nodes they replaced; a node that joined after
+     * genesis only writes the blocks from when it joined. Returns the blocks in ascending block number order.
+     *
+     * <p>Every node writes the same blocks, so any readable copy will do; a copy ending in a block proof is
+     * preferred. Marker files are ignored. Blocks after the last one with a readable copy are taken to be still
+     * being written, and are left out.
+     *
+     * @param dirs the directories to read, most preferred first; directories that do not exist are skipped
+     * @return one copy of each block, with contiguous block numbers from the lowest one found
+     * @throws IllegalStateException if a block before the last readable one has no readable copy, since replaying
+     *     a history with a gap could silently give wrong values
+     * @throws UncheckedIOException if a directory cannot be listed
+     */
+    public List<Block> readBlockHistory(@NonNull final List<Path> dirs) {
+        final var copiesByNumber = new TreeMap<Long, List<Path>>();
+        for (final var dir : dirs) {
+            if (!Files.isDirectory(dir)) {
+                continue;
+            }
+            try {
+                for (final var path : orderedBlocksFrom(dir, false)) {
+                    copiesByNumber
+                            .computeIfAbsent(extractBlockNumber(path), n -> new ArrayList<>())
+                            .add(path);
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+        final List<Block> blocks = new ArrayList<>();
+        long next = copiesByNumber.isEmpty() ? 0 : copiesByNumber.firstKey();
+        for (final var entry : copiesByNumber.entrySet()) {
+            final var block = readableCopyOf(entry.getValue());
+            if (block.isEmpty()) {
+                // Fine at the end of the history; a gap is detected when a later block is readable
+                continue;
+            }
+            if (entry.getKey() != next) {
+                throw new IllegalStateException("No readable copy of block " + next + " in " + dirs);
+            }
+            blocks.add(block.get());
+            next++;
+        }
+        return blocks;
+    }
+
+    /**
      * Reads all files matching the block file pattern from the given path and returns them in
      * ascending order of block number.
      *
@@ -129,8 +178,8 @@ public enum BlockStreamAccess {
     }
 
     /**
-     * Given a list of blocks, computes the last singleton value for a certain state by applying the given
-     * function to the {@link SingletonUpdateChange} block items.
+     * Replays singleton updates in stream order and extracts the final full value. A partial update requires
+     * an earlier full update in the supplied blocks; use the overload with an initial value for a stream suffix.
      *
      * @param <V> the value type
      * @param blocks the list of blocks
@@ -143,25 +192,60 @@ public enum BlockStreamAccess {
             @NonNull final List<Block> blocks,
             @NonNull final Function<SingletonUpdateChange, V> extractFn,
             final int stateId) {
-        final AtomicReference<V> lastValue = new AtomicReference<>();
-        stateChangesForState(blocks, stateId)
-                .filter(StateChange::hasSingletonUpdate)
-                .map(StateChange::singletonUpdateOrThrow)
-                .forEach(update -> lastValue.set(extractFn.apply(update)));
-        return lastValue.get();
+        return computeSingletonValueFromUpdates(blocks, extractFn, stateId, null);
+    }
+
+    /**
+     * Replays updates using the full singleton value immediately before the supplied blocks as a baseline.
+     * State removal discards the baseline. With no updates or removals, extracts the initial value, if present.
+     *
+     * @param blocks blocks in stream order
+     * @param extractFn extracts a value from the reconstructed full singleton update
+     * @param stateId the singleton's state identifier
+     * @param initialValue a full prior update, or null when replay starts without a baseline
+     * @param <V> the extracted value type
+     * @return the extracted final value, or null if no singleton value remains
+     */
+    @Nullable
+    public static <V> V computeSingletonValueFromUpdates(
+            @NonNull final List<Block> blocks,
+            @NonNull final Function<SingletonUpdateChange, V> extractFn,
+            final int stateId,
+            @Nullable final SingletonUpdateChange initialValue) {
+        var current = initialValue;
+        if (current != null) {
+            // A baseline must be full, including for an empty input sequence.
+            BlockStreamUtils.singletonPutFor(current);
+        }
+        final var changes = stateChangesForState(blocks, stateId).iterator();
+        while (changes.hasNext()) {
+            final var change = changes.next();
+            if (change.hasStateRemove()) {
+                current = null;
+            } else if (change.hasSingletonUpdate()) {
+                current = StateChangeReconstructor.reconstructSingletonUpdate(
+                        stateId,
+                        current == null ? null : BlockStreamUtils.singletonPutFor(current),
+                        change.singletonUpdateOrThrow());
+            }
+        }
+        return current == null ? null : extractFn.apply(current);
     }
 
     /**
      * Given a list of blocks, computes a map of key-value pairs that reflects the state changes for a certain
      * key type and value type by applying the given functions to the {@link StateChanges} block items.
+     * Partial updates are replayed in stream order, so {@code updateFn} always receives a full value. A partial
+     * update requires an earlier full update for its key in the supplied blocks.
      *
      * @param <K> the key type
      * @param <V> the value type
      * @param blocks the list of blocks
      * @param deleteFn the function to apply to a {@link MapDeleteChange} to get the key to remove
-     * @param updateFn the function to apply to a {@link MapUpdateChange} to get the key-value pair to update
+     * @param updateFn the function to apply to a full {@link MapUpdateChange} to get the key-value pair to update
      * @param stateId the ID of the state
      * @return the map of key-value pairs
+     * @throws IllegalArgumentException if a partial update has no earlier full value for its key
      */
     public static <K, V> Map<K, V> computeMapFromUpdates(
             @NonNull final List<Block> blocks,
@@ -169,21 +253,15 @@ public enum BlockStreamAccess {
             @NonNull final Function<MapUpdateChange, Map.Entry<K, V>> updateFn,
             final int stateId) {
         final Map<K, V> upToDate = new HashMap<>();
-        blocks.forEach(block -> block.items().stream()
-                .filter(BlockItem::hasStateChanges)
-                .flatMap(item -> item.stateChangesOrThrow().stateChanges().stream())
-                .filter(change -> change.stateId() == stateId)
-                .forEach(change -> {
-                    if (change.hasMapDelete()) {
-                        final var removedKey =
-                                deleteFn.apply(change.mapDeleteOrThrow().keyOrThrow());
-                        upToDate.remove(removedKey);
-                    } else if (change.hasMapUpdate()) {
-                        final var mapUpdate = change.mapUpdateOrThrow();
-                        final var entry = updateFn.apply(mapUpdate);
-                        upToDate.put(entry.getKey(), entry.getValue());
-                    }
-                }));
+        final var reconstructor = new StateChangeReconstructor();
+        stateChangesForState(blocks, stateId).map(reconstructor::reconstruct).forEach(change -> {
+            if (change.hasMapDelete()) {
+                upToDate.remove(deleteFn.apply(change.mapDeleteOrThrow().keyOrThrow()));
+            } else if (change.hasMapUpdate()) {
+                final var entry = updateFn.apply(change.mapUpdateOrThrow());
+                upToDate.put(entry.getKey(), entry.getValue());
+            }
+        });
         return upToDate;
     }
 
@@ -227,11 +305,29 @@ public enum BlockStreamAccess {
         }
     }
 
+    private static Optional<Block> readableCopyOf(@NonNull final List<Path> copies) {
+        Block readable = null;
+        for (final var path : copies) {
+            final var block = tryBlockFrom(path);
+            if (block.isPresent()) {
+                final var items = block.get().items();
+                if (!items.isEmpty() && items.getLast().hasBlockProof()) {
+                    return block;
+                }
+                if (readable == null) {
+                    readable = block.get();
+                }
+            }
+        }
+        return Optional.ofNullable(readable);
+    }
+
     private static Stream<StateChange> stateChangesForState(@NonNull final List<Block> blocks, final int stateId) {
-        return blocks.stream().flatMap(block -> block.items().stream()
-                .filter(BlockItem::hasStateChanges)
-                .flatMap(item -> item.stateChangesOrThrow().stateChanges().stream())
-                .filter(change -> change.stateId() == stateId));
+        return blocks.stream()
+                .flatMap(block -> block.items().stream()
+                        .filter(BlockItem::hasStateChanges)
+                        .flatMap(item -> item.stateChangesOrThrow().stateChanges().stream())
+                        .filter(change -> change.stateId() == stateId));
     }
 
     private static List<Path> orderedBlocksFrom(@NonNull final Path path, boolean checkForMarkerFiles)

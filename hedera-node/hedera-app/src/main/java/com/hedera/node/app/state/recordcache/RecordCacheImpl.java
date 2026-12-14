@@ -408,23 +408,28 @@ public class RecordCacheImpl implements HederaRecordCache {
         if (streamMode != RECORDS) {
             immediateStateChangeListener.resetQueueStateChanges();
         }
-        final var states = state.getWritableStates(NAME);
-        final var queue = states.<TransactionReceiptEntries>getQueue(TRANSACTION_RECEIPTS_STATE_ID);
-        if (purgeExpired) {
-            purgeExpiredReceiptEntries(queue, consensusNow);
-        }
-        if (!transactionReceipts.isEmpty()) {
-            queue.add(new TransactionReceiptEntries(new ArrayList<>(transactionReceipts), asTimestamp(consensusNow)));
-        }
-        if (states instanceof CommittableWritableStates committable) {
-            committable.commit();
-        }
-        if (streamMode != RECORDS) {
-            final var changes = immediateStateChangeListener.getQueueStateChanges();
-            if (!changes.isEmpty()) {
-                blockStreamManager.writeItem((now -> BlockItem.newBuilder()
-                        .stateChanges(new StateChanges(now, new ArrayList<>(changes)))
-                        .build()));
+        try {
+            final var states = state.getWritableStates(NAME);
+            final var queue = states.<TransactionReceiptEntries>getQueue(TRANSACTION_RECEIPTS_STATE_ID);
+            if (purgeExpired) {
+                purgeExpiredReceiptEntries(queue, consensusNow);
+            }
+            if (!transactionReceipts.isEmpty()) {
+                queue.add(
+                        new TransactionReceiptEntries(new ArrayList<>(transactionReceipts), asTimestamp(consensusNow)));
+            }
+            if (states instanceof CommittableWritableStates committable) {
+                committable.commit();
+            }
+        } finally {
+            // Even if the commit fails partway, what it already wrote to state cannot be undone; so stream it
+            if (streamMode != RECORDS) {
+                final var changes = immediateStateChangeListener.getQueueStateChanges();
+                if (!changes.isEmpty()) {
+                    blockStreamManager.writeItem((now -> BlockItem.newBuilder()
+                            .stateChanges(new StateChanges(now, new ArrayList<>(changes)))
+                            .build()));
+                }
             }
         }
     }

@@ -39,9 +39,11 @@ import com.hedera.node.config.data.NodesConfig;
 import com.hedera.node.config.data.SchedulingConfig;
 import com.hedera.node.config.data.TokensConfig;
 import com.hedera.node.config.data.TopicsConfig;
+import com.hedera.pbj.runtime.CopyBuilderTracked;
 import com.hedera.pbj.runtime.OneOf;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.state.StateChangeListener;
+import com.swirlds.state.spi.CopyBuilderTracking;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
@@ -54,10 +56,9 @@ import java.util.function.Supplier;
 /**
  * A state change listener that accumulates state changes that are only reported at a block boundary; either
  * because all that affects the root hash is the latest value in state, or it is simply more efficient to report
- * them in bulk. In the current system, these are the singleton and queue updates.
+ * them in bulk. In the current system, these are the singleton updates, which are always emitted in full.
  */
 public class BoundaryStateChangeListener implements StateChangeListener {
-
     private static final Set<StateType> TARGET_DATA_TYPES = EnumSet.of(SINGLETON);
 
     /**
@@ -108,7 +109,7 @@ public class BoundaryStateChangeListener implements StateChangeListener {
     }
 
     /**
-     * Resets the state of the listener.
+     * Resets the listener during initialization. Live publication uses {@link #stateChangesEmitted(List)}.
      */
     public void reset() {
         singletonUpdates.clear();
@@ -116,14 +117,22 @@ public class BoundaryStateChangeListener implements StateChangeListener {
 
     /**
      * Returns all the state changes that have been accumulated, preserving insertion order.
+     * Singletons are always emitted as full updates.
+     *
      * @return the state changes
      */
     public List<StateChange> allStateChanges() {
-        final var allStateChanges = new LinkedList<StateChange>();
-        for (final var entry : singletonUpdates.entrySet()) {
-            allStateChanges.add(entry.getValue());
+        return new LinkedList<>(singletonUpdates.values());
+    }
+
+    /** Clears published singleton updates; immediate map and queue changes are ignored. */
+    public void stateChangesEmitted(@NonNull final List<StateChange> changes) {
+        requireNonNull(changes);
+        for (final var change : changes) {
+            if (change.hasSingletonUpdate()) {
+                singletonUpdates.remove(change.stateId());
+            }
         }
-        return allStateChanges;
     }
 
     @Override
@@ -137,10 +146,12 @@ public class BoundaryStateChangeListener implements StateChangeListener {
         if (ImmediateStateChangeListener.isImmediateSingleton(stateId)) {
             return;
         }
-        final var stateChange = StateChange.newBuilder()
+        final var wireUpdate = new SingletonUpdateChange(
+                false, List.of(), singletonUpdateChangeValueFor(CopyBuilderTracked.untracked(value)));
+        final var stateChange = CopyBuilderTracking.untracked(StateChange.newBuilder()
                 .stateId(stateId)
-                .singletonUpdate(new SingletonUpdateChange(false, List.of(), singletonUpdateChangeValueFor(value)))
-                .build();
+                .singletonUpdate(wireUpdate)
+                .build());
         singletonUpdates.put(stateId, stateChange);
         if (stateId == ENTITY_COUNTS_STATE_ID) {
             updateEntityCountsMetrics((EntityCounts) value);

@@ -13,12 +13,20 @@ import static com.hedera.node.app.state.HederaRecordCache.DuplicateCheckResult.N
 import static com.hedera.node.app.state.HederaRecordCache.DuplicateCheckResult.OTHER_NODE;
 import static com.hedera.node.app.state.HederaRecordCache.DuplicateCheckResult.SAME_NODE;
 import static com.hedera.node.app.state.recordcache.schemas.V0490RecordCacheSchema.TRANSACTION_RECEIPTS_STATE_ID;
+import static com.hedera.node.config.types.StreamMode.BLOCKS;
 import static com.hedera.node.config.types.StreamMode.RECORDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.withSettings;
 
+import com.hedera.hapi.block.stream.BlockItem;
+import com.hedera.hapi.block.stream.output.QueuePopChange;
+import com.hedera.hapi.block.stream.output.StateChange;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.base.Timestamp;
@@ -43,7 +51,10 @@ import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.VersionedConfiguration;
 import com.hedera.node.config.data.HederaConfig;
 import com.hedera.node.config.data.LedgerConfig;
+import com.swirlds.state.State;
+import com.swirlds.state.spi.CommittableWritableStates;
 import com.swirlds.state.spi.WritableQueueState;
+import com.swirlds.state.spi.WritableStates;
 import com.swirlds.state.test.fixtures.ListWritableQueueState;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
@@ -55,6 +66,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Function;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -65,6 +77,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -940,6 +953,39 @@ final class RecordCacheImplTest extends AppTestBase {
             assertThat(receiptQueue()).hasSize(1);
             assertThat(Objects.requireNonNull(cache.getHistory(txnId)).records())
                     .hasSize(1);
+        }
+
+        @Test
+        @DisplayName("Queue changes a failed commit already wrote are still streamed")
+        @SuppressWarnings("unchecked")
+        void queueChangesAFailedCommitAlreadyWroteAreStillStreamed() {
+            final var cache = new RecordCacheImpl(dedupeCache, wsa, props, networkInfo);
+            final var state = mock(State.class);
+            final var states =
+                    mock(WritableStates.class, withSettings().extraInterfaces(CommittableWritableStates.class));
+            given(state.getWritableStates(RecordCacheService.NAME)).willReturn(states);
+            given(states.<TransactionReceiptEntries>getQueue(TRANSACTION_RECEIPTS_STATE_ID))
+                    .willReturn(mock(WritableQueueState.class));
+            final var failure = new IllegalStateException("commit failed partway");
+            willThrow(failure).given((CommittableWritableStates) states).commit();
+            // The commit wrote (and the listener captured) this change before failing
+            final var written = StateChange.newBuilder()
+                    .stateId(TRANSACTION_RECEIPTS_STATE_ID)
+                    .queuePop(QueuePopChange.DEFAULT)
+                    .build();
+            given(immediateStateChangeListener.getQueueStateChanges()).willReturn(List.of(written));
+
+            assertThatThrownBy(() -> cache.commitReceipts(
+                            state, FIRST_ROUND_TIME, immediateStateChangeListener, blockStreamManager, BLOCKS))
+                    .isSameAs(failure);
+
+            final ArgumentCaptor<Function<Timestamp, BlockItem>> item = ArgumentCaptor.forClass(Function.class);
+            verify(blockStreamManager).writeItem(item.capture());
+            assertThat(item.getValue()
+                            .apply(asTimestamp(FIRST_ROUND_TIME))
+                            .stateChangesOrThrow()
+                            .stateChanges())
+                    .containsExactly(written);
         }
 
         @Test
