@@ -267,7 +267,7 @@ class EthereumVerifyBundleCallTest extends CallTestBase {
     void givenBundleWithoutMessages_thenIgnoresLastMessageSlot() {
         final var content = content(metadataWithNextMessageId(NEXT_MESSAGE_ID), Bytes.EMPTY, Bytes.EMPTY);
 
-        try (final var ignored = mockVerifier(verifiedWithLastMessage(content, NEXT_MESSAGE_ID, LAST_HASH))) {
+        try (final var ignored = mockVerifier(verifiedWithLastMessage(content, NEXT_MESSAGE_ID - 10, LAST_HASH))) {
             final Tuple metaTuple = decodedTuple(
                             subject().execute(frame).fullResult().output().toArray())
                     .get(0);
