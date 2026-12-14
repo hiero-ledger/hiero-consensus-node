@@ -35,6 +35,7 @@ import com.swirlds.state.spi.CommittableWritableStates;
 import com.swirlds.state.spi.ReadableKVState;
 import com.swirlds.state.spi.ReadableQueueState;
 import com.swirlds.state.spi.ReadableSingletonState;
+import com.swirlds.state.spi.ReadableStates;
 import com.swirlds.state.spi.WritableKVState;
 import com.swirlds.state.spi.WritableQueueState;
 import com.swirlds.state.spi.WritableSingletonState;
@@ -45,8 +46,14 @@ import com.swirlds.virtualmap.VirtualMap;
 import com.swirlds.virtualmap.datasource.VirtualLeafBytes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.hiero.base.crypto.Cryptography;
 import org.hiero.base.crypto.Hash;
 import org.hiero.base.crypto.Mnemonics;
@@ -562,6 +569,65 @@ public class VirtualMapStateImplTest extends MerkleTestBase {
             assertThat(fruitStates.get(C_KEY)).isSameAs(CHERRY);
             countryState.put(ESTONIA);
             assertThat(countryState.get()).isEqualTo(ESTONIA);
+        }
+    }
+
+    @Nested
+    @DisplayName("Concurrent Access Tests")
+    final class ConcurrentAccessTest {
+        private static final int THREADS = 8;
+        private static final int ROUNDS = 200;
+
+        @BeforeEach
+        void setUp() {
+            setupFruitVirtualMap();
+            setupSingletonCountry();
+            setupSteamQueue();
+
+            final var virtualMap = virtualMapState.getRoot();
+            addKvState(virtualMap, fruitMetadata, A_KEY, APPLE);
+            addSingletonState(virtualMap, countryMetadata, GHANA);
+            virtualMapState.initializeState(fruitMetadata);
+            virtualMapState.initializeState(countryMetadata);
+            virtualMapState.initializeState(steamMetadata);
+        }
+
+        @Test
+        @DisplayName("Threads sharing a ReadableStates all get the same state instances")
+        void concurrentReadersShareStateInstances() throws Exception {
+            final ExecutorService executor = Executors.newFixedThreadPool(THREADS);
+            try {
+                for (int round = 0; round < ROUNDS; round++) {
+                    // initializeState replaces the cached ReadableStates, so every round starts with empty
+                    // per-state instance maps that all threads then fill at the same time
+                    virtualMapState.initializeState(fruitMetadata);
+                    final ReadableStates states = virtualMapState.getReadableStates(FIRST_SERVICE);
+                    final CyclicBarrier barrier = new CyclicBarrier(THREADS);
+                    final List<Future<Object[]>> futures = new ArrayList<>();
+                    for (int t = 0; t < THREADS; t++) {
+                        futures.add(executor.submit(() -> {
+                            barrier.await();
+                            return new Object[] {
+                                states.get(FRUIT_STATE_ID),
+                                states.getSingleton(COUNTRY_STATE_ID),
+                                states.getQueue(STEAM_STATE_ID)
+                            };
+                        }));
+                    }
+                    final Object[] first = futures.getFirst().get(10, TimeUnit.SECONDS);
+                    for (final Future<Object[]> future : futures) {
+                        final Object[] result = future.get(10, TimeUnit.SECONDS);
+                        for (int i = 0; i < first.length; i++) {
+                            assertSame(first[i], result[i], "round " + round + ": two state instances created");
+                        }
+                    }
+                    assertSame(first[0], states.get(FRUIT_STATE_ID));
+                    assertSame(first[1], states.getSingleton(COUNTRY_STATE_ID));
+                    assertSame(first[2], states.getQueue(STEAM_STATE_ID));
+                }
+            } finally {
+                executor.shutdownNow();
+            }
         }
     }
 
