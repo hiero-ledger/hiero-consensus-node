@@ -25,6 +25,7 @@ module org.hiero.consensus.event.creator.impl {
     requires com.swirlds.logging;
     requires org.hiero.base.concurrent;
     requires org.hiero.base.utility;
+    requires org.hiero.consensus.tracing;
     requires org.hiero.consensus.utility;
     requires org.apache.logging.log4j;
     requires static transitive com.github.spotbugs.annotations;

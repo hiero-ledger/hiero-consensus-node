@@ -20,6 +20,9 @@ import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.metrics.FunctionGauge;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
+import org.hiero.consensus.tracing.Point;
+import org.hiero.consensus.tracing.TraceIds;
+import org.hiero.consensus.tracing.Tracer;
 
 /**
  * Takes as input an unordered stream of {@link PlatformEvent}s and emits a stream of {@link PlatformEvent}s in
@@ -107,6 +110,17 @@ public class DefaultOrphanBuffer implements OrphanBuffer {
             // Ancient events can be safely ignored.
             intakeEventCounter.eventExitedIntakePipeline(event.getSenderId());
             return List.of();
+        }
+
+        if (Tracer.ENABLED) {
+            Tracer.event(
+                    TraceIds.eventTraceId(
+                            event.getCreatorId().id(),
+                            event.getBirthRound(),
+                            event.getTimeCreated().getEpochSecond(),
+                            event.getTimeCreated().getNano()),
+                    0L,
+                    Point.EVENT_ORPHAN_START);
         }
 
         currentOrphanCount++;
@@ -226,6 +240,16 @@ public class DefaultOrphanBuffer implements OrphanBuffer {
             unorphanedEvents.add(nonOrphan);
             eventsWithParents.put(nonOrphanDescriptor, nonOrphan);
             assignNGen(nonOrphan, eventsWithParents);
+            if (Tracer.ENABLED) {
+                Tracer.event(
+                        TraceIds.eventTraceId(
+                                nonOrphan.getCreatorId().id(),
+                                nonOrphan.getBirthRound(),
+                                nonOrphan.getTimeCreated().getEpochSecond(),
+                                nonOrphan.getTimeCreated().getNano()),
+                        0L,
+                        Point.EVENT_ORPHAN_RELEASED);
+            }
             nonOrphan.setSequenceNumber(eventSequenceNumber.getAndIncrement());
 
             // since this event is no longer an orphan, we need to recheck all of its children to see if any might

@@ -27,6 +27,8 @@ testModuleInfo {
     requires("org.mockito")
 }
 
+tasks.test { systemProperty("hiero.tracing", "BINARY") }
+
 jmhModuleInfo {
     requires("com.swirlds.config.extensions.test.fixtures")
     requires("org.hiero.consensus.benchmark.tools")

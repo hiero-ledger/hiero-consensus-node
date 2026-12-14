@@ -24,3 +24,5 @@ testModuleInfo {
 
     opensTo("org.hiero.junit.extensions")
 }
+
+tasks.test { systemProperty("hiero.tracing", "BINARY") }

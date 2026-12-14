@@ -21,6 +21,9 @@ import org.hiero.consensus.metrics.RunningAverageMetric;
 import org.hiero.consensus.metrics.extensions.CountPerSecond;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
+import org.hiero.consensus.tracing.Point;
+import org.hiero.consensus.tracing.TraceIds;
+import org.hiero.consensus.tracing.Tracer;
 
 /**
  * A standard implementation of an {@link EventDeduplicator}.
@@ -100,6 +103,17 @@ public class StandardEventDeduplicator implements EventDeduplicator {
             return null;
         }
 
+        if (Tracer.ENABLED) {
+            Tracer.event(
+                    TraceIds.eventTraceId(
+                            event.getCreatorId().id(),
+                            event.getBirthRound(),
+                            event.getTimeCreated().getEpochSecond(),
+                            event.getTimeCreated().getNano()),
+                    0L,
+                    Point.EVENT_DEDUP_START);
+        }
+
         final Set<Bytes> signatures = observedEvents.computeIfAbsent(event.getDescriptor(), NEW_HASH_SET);
         if (signatures.add(event.getSignature())) {
             if (signatures.size() != 1) {
@@ -109,6 +123,17 @@ public class StandardEventDeduplicator implements EventDeduplicator {
 
             // move toward 0%
             avgDuplicatePercent.update(0);
+
+            if (Tracer.ENABLED) {
+                Tracer.event(
+                        TraceIds.eventTraceId(
+                                event.getCreatorId().id(),
+                                event.getBirthRound(),
+                                event.getTimeCreated().getEpochSecond(),
+                                event.getTimeCreated().getNano()),
+                        0L,
+                        Point.EVENT_DEDUPED);
+            }
 
             return event;
         } else {

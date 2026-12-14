@@ -39,6 +39,9 @@ import org.hiero.consensus.model.roster.RosterEntryWrapper;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.monitoring.FallenBehindMonitor;
+import org.hiero.consensus.tracing.Point;
+import org.hiero.consensus.tracing.TraceIds;
+import org.hiero.consensus.tracing.Tracer;
 import org.hiero.consensus.wiring.framework.model.WiringModel;
 import org.hiero.consensus.wiring.framework.wires.input.BindableInputWire;
 import org.hiero.consensus.wiring.framework.wires.input.NoInput;
@@ -217,6 +220,16 @@ public class SyncGossipModular implements Gossip {
 
         clearInput.bindConsumer(ignored -> rpcProtocol.clear());
         eventInput.bindConsumer(event -> {
+            if (Tracer.ENABLED) {
+                Tracer.event(
+                        TraceIds.eventTraceId(
+                                event.getCreatorId().id(),
+                                event.getBirthRound(),
+                                event.getTimeCreated().getEpochSecond(),
+                                event.getTimeCreated().getNano()),
+                        0L,
+                        Point.EVENT_GOSSIP_SENT);
+            }
             rpcProtocol.addEvent(event);
             synchronizer.addEvent(event);
         });

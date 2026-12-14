@@ -7,6 +7,9 @@ import java.util.Objects;
 import org.hiero.consensus.event.IntakeEventCounter;
 import org.hiero.consensus.event.validation.EventFieldValidator;
 import org.hiero.consensus.model.event.PlatformEvent;
+import org.hiero.consensus.tracing.Point;
+import org.hiero.consensus.tracing.TraceIds;
+import org.hiero.consensus.tracing.Tracer;
 
 /**
  * A default implementation of the {@link InternalEventValidator} interface that delegates field
@@ -37,7 +40,27 @@ public class DefaultInternalEventValidator implements InternalEventValidator {
     @Override
     @Nullable
     public PlatformEvent validateEvent(@NonNull final PlatformEvent event) {
+        if (Tracer.ENABLED && event.getCreatorId() != null && event.getTimeCreated() != null) {
+            Tracer.event(
+                    TraceIds.eventTraceId(
+                            event.getCreatorId().id(),
+                            event.getBirthRound(),
+                            event.getTimeCreated().getEpochSecond(),
+                            event.getTimeCreated().getNano()),
+                    0L,
+                    Point.EVENT_VALIDATE_START);
+        }
         if (eventFieldValidator.isValid(event)) {
+            if (Tracer.ENABLED) {
+                Tracer.event(
+                        TraceIds.eventTraceId(
+                                event.getCreatorId().id(),
+                                event.getBirthRound(),
+                                event.getTimeCreated().getEpochSecond(),
+                                event.getTimeCreated().getNano()),
+                        0L,
+                        Point.EVENT_VALIDATED);
+            }
             return event;
         } else {
             intakeEventCounter.eventExitedIntakePipeline(event.getSenderId());

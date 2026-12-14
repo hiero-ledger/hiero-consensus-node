@@ -39,6 +39,9 @@ import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.event.UnsignedEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.roster.RosterWrapper;
+import org.hiero.consensus.tracing.Point;
+import org.hiero.consensus.tracing.TraceIds;
+import org.hiero.consensus.tracing.Tracer;
 
 /**
  * Responsible for creating new events using the tipset algorithm.
@@ -508,16 +511,38 @@ public class TipsetEventCreator implements EventCreator {
         }
         final List<EventDescriptorWrapper> allParentDescriptors =
                 ListUtils.mapToCopy(allParents, PlatformEvent::getDescriptor);
+
+        // Captured once and reused below (both for the trace ID and the event itself) rather than
+        // calling calculateNewEventCreationTime() twice -- the two calls could otherwise observe
+        // different wall-clock instants and disagree, and TraceIds.eventTraceId() needs the exact
+        // same creation time the constructed event ends up with for the ID to be reproducible.
+        final Instant newEventCreationTime = calculateNewEventCreationTime(lastSelfEvent, allParents, transactions);
+        final long newEventId = Tracer.ENABLED
+                ? TraceIds.eventTraceId(
+                        selfId.id(),
+                        eventWindow.newEventBirthRound(),
+                        newEventCreationTime.getEpochSecond(),
+                        newEventCreationTime.getNano())
+                : 0L;
+        if (Tracer.ENABLED) {
+            for (final TimestampedTransaction tx : transactions) {
+                Tracer.transaction(tx.traceId(), newEventId, Point.CN_ASSIGNED_TO_EVENT);
+            }
+        }
+
         final UnsignedEvent event = new UnsignedEvent(
                 selfId,
                 allParentDescriptors,
                 eventWindow.newEventBirthRound(),
-                calculateNewEventCreationTime(lastSelfEvent, allParents, transactions),
+                newEventCreationTime,
                 ListUtils.mapToCopy(transactions, TimestampedTransaction::transaction),
                 random.nextLong(0, roster.size() + 1),
                 timeTransactionsTaken,
                 transactionReceivedTimes);
         eventHasher.hashUnsignedEvent(event);
+        if (Tracer.ENABLED) {
+            Tracer.event(newEventId, 0L, Point.EVENT_HASHED);
+        }
 
         return event;
     }

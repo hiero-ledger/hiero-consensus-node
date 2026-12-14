@@ -25,6 +25,9 @@ import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.roster.RosterEntryWrapper;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.model.roster.RosterWrapperHistory;
+import org.hiero.consensus.tracing.Point;
+import org.hiero.consensus.tracing.TraceIds;
+import org.hiero.consensus.tracing.Tracer;
 
 /**
  * Default implementation for verifying event signatures
@@ -171,7 +174,28 @@ public class DefaultEventSignatureValidator implements EventSignatureValidator {
             return event;
         }
 
+        if (Tracer.ENABLED) {
+            Tracer.event(
+                    TraceIds.eventTraceId(
+                            event.getCreatorId().id(),
+                            event.getBirthRound(),
+                            event.getTimeCreated().getEpochSecond(),
+                            event.getTimeCreated().getNano()),
+                    0L,
+                    Point.EVENT_SIG_VERIFY_START);
+        }
+
         if (isSignatureValid(event)) {
+            if (Tracer.ENABLED) {
+                Tracer.event(
+                        TraceIds.eventTraceId(
+                                event.getCreatorId().id(),
+                                event.getBirthRound(),
+                                event.getTimeCreated().getEpochSecond(),
+                                event.getTimeCreated().getNano()),
+                        0L,
+                        Point.EVENT_SIG_VERIFIED);
+            }
             return event;
         } else {
             intakeEventCounter.eventExitedIntakePipeline(event.getSenderId());

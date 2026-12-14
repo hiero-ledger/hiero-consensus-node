@@ -38,6 +38,9 @@ import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.monitoring.FallenBehindMonitor;
 import org.hiero.consensus.monitoring.FallenBehindStatus;
+import org.hiero.consensus.tracing.Point;
+import org.hiero.consensus.tracing.TraceIds;
+import org.hiero.consensus.tracing.Tracer;
 
 /**
  * Conversation logic for an RPC exchange between two nodes. At this moment mostly concerned with performing a sync,
@@ -383,6 +386,9 @@ public class RpcPeerHandler implements GossipRpcReceiverHandler {
      */
     @Override
     public void receiveEvents(@NonNull final List<GossipEvent> gossipEvents) {
+        // Guarded so the volatile trace-clock read is elided on the gossip receive path when
+        // tracing is off (Tracer.ENABLED is static-final, so the JIT folds this to 0L).
+        final long arrivalEpochNanos = Tracer.ENABLED ? Tracer.currentEpochNanos() : 0L;
         recordSyncProgress();
         final SyncData mySyncData = state.mySyncData;
         if (mySyncData != null && mySyncData.dontReceiveEvents()) {
@@ -394,7 +400,7 @@ public class RpcPeerHandler implements GossipRpcReceiverHandler {
         // this is one of two important parts of the code to keep outside critical section - receiving events
 
         incomingEventsCounter += gossipEvents.size();
-        gossipEvents.forEach(this::handleIncomingSyncEvent);
+        gossipEvents.forEach(e -> handleIncomingSyncEvent(e, arrivalEpochNanos));
         this.syncMetrics.eventsReceived(lastReceiveEventFinished, gossipEvents.size());
     }
 
@@ -433,6 +439,8 @@ public class RpcPeerHandler implements GossipRpcReceiverHandler {
      */
     @Override
     public void receiveBroadcastEvent(@NonNull final GossipEvent gossipEvent) {
+        // Guarded so the volatile trace-clock read is elided when tracing is off (see receiveEvents).
+        final long arrivalEpochNanos = Tracer.ENABLED ? Tracer.currentEpochNanos() : 0L;
         // we don't use handleIncomingSyncEvent, as we don't want to block sync till this event is resolved
         // so no marking it in intakeEventCounter
 
@@ -460,6 +468,17 @@ public class RpcPeerHandler implements GossipRpcReceiverHandler {
         // with random events, no need to make extra checks here
         this.syncMetrics.broadcastEventReceived();
         final PlatformEvent platformEvent = new PlatformEvent(gossipEvent, EventOrigin.GOSSIP);
+        if (Tracer.ENABLED) {
+            Tracer.eventAt(
+                    TraceIds.eventTraceId(
+                            platformEvent.getCreatorId().id(),
+                            platformEvent.getBirthRound(),
+                            platformEvent.getTimeCreated().getEpochSecond(),
+                            platformEvent.getTimeCreated().getNano()),
+                    0L,
+                    Point.EVENT_GOSSIP_RECEIVED_BROADCAST,
+                    arrivalEpochNanos);
+        }
         eventHandler.accept(platformEvent);
     }
 
@@ -626,9 +645,10 @@ public class RpcPeerHandler implements GossipRpcReceiverHandler {
     /**
      * Propagate single event down the intake pipeline
      *
-     * @param gossipEvent event received from the remote peer
+     * @param gossipEvent        event received from the remote peer
+     * @param arrivalEpochNanos  batch arrival timestamp captured at the top of {@link #receiveEvents}
      */
-    private void handleIncomingSyncEvent(@NonNull final GossipEvent gossipEvent) {
+    private void handleIncomingSyncEvent(@NonNull final GossipEvent gossipEvent, final long arrivalEpochNanos) {
         final EventWindow selfEventWindow = sharedShadowgraphSynchronizer.getEventWindow();
         if (isFarFutureEvent(gossipEvent, selfEventWindow.getPendingConsensusRound())) {
             syncMetrics.receivedSyncFarFutureEvent();
@@ -636,6 +656,17 @@ public class RpcPeerHandler implements GossipRpcReceiverHandler {
         }
         final PlatformEvent platformEvent = new PlatformEvent(gossipEvent, EventOrigin.GOSSIP);
         platformEvent.setSenderId(peerId);
+        if (Tracer.ENABLED) {
+            Tracer.eventAt(
+                    TraceIds.eventTraceId(
+                            platformEvent.getCreatorId().id(),
+                            platformEvent.getBirthRound(),
+                            platformEvent.getTimeCreated().getEpochSecond(),
+                            platformEvent.getTimeCreated().getNano()),
+                    0L,
+                    Point.EVENT_GOSSIP_RECEIVED_SYNC,
+                    arrivalEpochNanos);
+        }
         this.intakeEventCounter.eventEnteredIntakePipeline(peerId);
         eventHandler.accept(platformEvent);
     }

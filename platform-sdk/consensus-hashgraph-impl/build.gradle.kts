@@ -27,6 +27,8 @@ testModuleInfo {
     requiresStatic("com.github.spotbugs.annotations")
 }
 
+tasks.test { systemProperty("hiero.tracing", "BINARY") }
+
 jmhModuleInfo {
     requires("org.hiero.consensus.benchmark.tools")
     requires("org.hiero.consensus.metrics")
