@@ -18,4 +18,5 @@ public sealed interface PlatformStatusAction
                 SelfEventReachedConsensusAction,
                 StartedReplayingEventsAction,
                 StateWrittenToDiskAction,
-                TimeElapsedAction {}
+                TimeElapsedAction,
+                FreezeCompleteAction {}

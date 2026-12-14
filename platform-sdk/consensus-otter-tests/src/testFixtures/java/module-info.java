@@ -96,6 +96,7 @@ module org.hiero.otter.fixtures {
     requires org.hiero.consensus.hashgraph.impl;
     requires org.hiero.consensus.hashgraph;
     requires org.hiero.consensus.iss.detection;
+    requires org.hiero.consensus.main;
     requires org.hiero.consensus.metrics;
     requires org.hiero.consensus.pces.impl;
     requires org.hiero.consensus.pces;

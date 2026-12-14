@@ -27,7 +27,8 @@ import org.hiero.consensus.gossip.config.SyncConfig;
 final class ArrivalTimes {
 
     /**
-     * How many standard deviations the jitter is truncated at, either way.
+     * How many standard deviations the jitter is truncated at, either way. The earliest possible arrival time relies on
+     * the same bound, so a copy is only ever skipped if it could not have arrived first.
      */
     private static final double JITTER_SIGMAS = 3.0;
 
@@ -146,6 +147,36 @@ final class ArrivalTimes {
      */
     void commit(final int sender, final int receiver, @NonNull final MessageRoute kind, final long arrival) {
         clamp.commit(sender, receiver, kind, arrival);
+    }
+
+    /**
+     * Gets the earliest time something put onto a connection now can arrive, whatever jitter is drawn. No draw is made.
+     *
+     * @param sender   the rank of the node at the sending end of the connection
+     * @param receiver the rank of the node at the receiving end of the connection
+     * @param kind     the route over which the message is sent
+     * @param now      the current time
+     * @return the earliest time of arrival in nanoseconds
+     */
+    long earliestPossibleArrival(
+            final int sender, final int receiver, @NonNull final MessageRoute kind, final long now) {
+        final double sigma = links.jitterSigma(sender, receiver);
+        return expectedArrival(sender, receiver, kind, now) - (long) (JITTER_SIGMAS * sigma);
+    }
+
+    /**
+     * Gets the time something put onto a connection now arrives at the other end on average, without jitter. No draw is
+     * made.
+     *
+     * @param sender   the rank of the node at the sending end of the connection
+     * @param receiver the rank of the node at the receiving end of the connection
+     * @param kind     the route over which the message is sent
+     * @param now      the current time
+     * @return the average time of arrival in nanoseconds
+     */
+    long expectedArrival(final int sender, final int receiver, @NonNull final MessageRoute kind, final long now) {
+        final long arrivalTime = now + links.latency(sender, receiver);
+        return kind == MessageRoute.SYNC ? arrivalTime + syncDelay(sender, receiver, now) : arrivalTime;
     }
 
     /**

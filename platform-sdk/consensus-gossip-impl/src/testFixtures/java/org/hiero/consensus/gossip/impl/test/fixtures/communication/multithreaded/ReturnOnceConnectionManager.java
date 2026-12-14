@@ -38,6 +38,14 @@ public class ReturnOnceConnectionManager implements ConnectionManager {
      * {@inheritDoc}
      */
     @Override
+    public void disconnect() {
+        // Nothing to disconnect
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
     public boolean isOutbound() {
         return connection.isOutbound();
     }

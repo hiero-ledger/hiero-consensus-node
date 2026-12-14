@@ -7,6 +7,7 @@ import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -32,8 +33,9 @@ import org.hiero.otter.fixtures.util.CursoredLog.Cursor;
  * <p>This is not an implementation of the production gossip protocol: no syncs are run and no messages are exchanged
  * between peers. Instead, it reproduces when production gossip would deliver each event. A node's own events are
  * broadcast while the link is in broadcast mode, and everything else arrives with the delay of a sync, see
- * {@link ArrivalTimes}. Every node that submits an event sends a copy of it to every other node that can use it, see
- * {@link EventRouter}.
+ * {@link ArrivalTimes}. The creator's own copy of an event is always sent, and a forwarded copy only if it arrives
+ * before every copy already in flight, so receivers see each event at the same time as if every copy were sent, without
+ * most of the duplicates, see {@link EventRouter}.
  *
  * <p>This class drives the simulation tick by tick and holds its parts together:
  * <ul>
@@ -154,9 +156,7 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
     private final LinkStates.LinkListener linkListener = new LinkStates.LinkListener() {
         @Override
         public void linksChanged(@NonNull final List<Link> cameUp, @NonNull final List<Link> wentDown) {
-            // Nothing needs to be done for a link that has gone down: what is in flight on it is held until the link is
-            // back up, as whether a link is up is decided at delivery
-            onLinksCameUp(cameUp);
+            onLinksChanged(cameUp, wentDown);
         }
 
         @Override
@@ -166,7 +166,8 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
     };
 
     /**
-     * Constructor using the default production broadcast and sync settings.
+     * Constructor using the default production broadcast and sync settings, in which a node receives copies of its own
+     * events, see {@link #SimulatedNetworkConnectivity(Random, Instant, RosterWrapper, Collection, boolean)}.
      *
      * @param random         the random number generator to use for simulating network delays
      * @param start          the instant the simulation starts at
@@ -179,11 +180,34 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
             @NonNull final Instant start,
             @NonNull final RosterWrapper roster,
             @NonNull final Collection<? extends EventReceiver> eventReceivers) {
+        this(random, start, roster, eventReceivers, true);
+    }
+
+    /**
+     * Constructor using the default production broadcast and sync settings.
+     *
+     * @param random         the random number generator to use for simulating network delays
+     * @param start          the instant the simulation starts at
+     * @param roster         the roster of the network
+     * @param eventReceivers the event receiver of every node in the roster, in any order
+     * @param echoes         whether a node receives copies of its own events that other nodes forward. With echoes, a
+     *                       node is sent a forwarded copy of its own event like it is sent any other, which is subject
+     *                       to the rule that only a copy that arrives before every other copy in flight to the node is
+     *                       sent. Without them it is sent none.
+     * @throws IllegalArgumentException if the event receivers do not belong to exactly the nodes of the roster
+     */
+    public SimulatedNetworkConnectivity(
+            @NonNull final Random random,
+            @NonNull final Instant start,
+            @NonNull final RosterWrapper roster,
+            @NonNull final Collection<? extends EventReceiver> eventReceivers,
+            final boolean echoes) {
         this(
                 random,
                 start,
                 roster,
                 eventReceivers,
+                echoes,
                 new TestConfigBuilder()
                         .withConfigDataType(BroadcastConfig.class)
                         .getOrCreateConfig()
@@ -207,6 +231,7 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
      * @param start           the instant the simulation starts at
      * @param roster          the roster of the network
      * @param eventReceivers  the event receiver of every node in the roster, in any order
+     * @param echoes          whether a node receives copies of its own events that other nodes forward
      * @param broadcastConfig the production broadcast settings the delivery delays are derived from
      * @param syncConfig      the production sync settings the delivery delays are derived from
      * @throws IllegalArgumentException if the event receivers do not belong to exactly the nodes of the roster
@@ -216,6 +241,7 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
             @NonNull final Instant start,
             @NonNull final RosterWrapper roster,
             @NonNull final Collection<? extends EventReceiver> eventReceivers,
+            final boolean echoes,
             @NonNull final BroadcastConfig broadcastConfig,
             @NonNull final SyncConfig syncConfig) {
         this.random = requireNonNull(random);
@@ -256,7 +282,8 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
         inFlightEvents = new InFlightEvents(nodeCount, this::isConnected, eventWindows::latest, start);
         inFlightEventWindows = new InFlightEventWindows(nodeCount, this::isConnected, start);
         inFlightInDeliveryOrder = List.of(inFlightEventWindows, inFlightEvents);
-        router = new EventRouter(start, roster, links, arrivalTimes, inFlightEvents, eventWindows);
+        router = new EventRouter(
+                start, roster, links, arrivalTimes, inFlightEvents, trackedEvents, eventWindows, echoes);
     }
 
     /**
@@ -264,9 +291,10 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
      *
      * <p>A link is a pair of nodes, and is up only if both directions are connected. A link that has come up is not
      * usable until a reconnect delay has passed, and its two ends are each sent the other's latest event window again,
-     * as they would be when a real connection is established. What is in flight on a link that has gone down stays in
-     * flight, and is delivered once the link is back up. See {@link LinkStates#update(Map, long, LinkStates.LinkListener)}
-     * for how the state of links that have gone down is treated, and why the first connection data has no delay.
+     * as they would be when a real connection is established. The events in flight on a link that has gone down are
+     * sent again by another node that has them, see {@link EventRouter#rerouteFromLinkDown(int, int, long)}. See
+     * {@link LinkStates#update(Map, long, LinkStates.LinkListener)} for how the state
+     * of links that have gone down is treated, and why the first connection data has no delay.
      *
      * @param newConnections the connection data
      * @throws IllegalArgumentException if the data does not contain the connection from every node to every other node,
@@ -277,15 +305,41 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
     }
 
     /**
-     * Called when new connection data has brought links up, once the state of every link is settled. For each link that
-     * has come up, each end is sent the other's latest event window, as when a real connection is established.
+     * Called when new connection data has brought links up or down, once the state of every link is settled. Deals
+     * with them in three steps, each over all the links it concerns:
+     * <ol>
+     *     <li>For each link that has come up, each end is sent the other's latest event window, as when a real
+     *     connection is established, and the copies held on the link are recorded as first arrivals, see
+     *     {@link EventRouter#recordHeldCopiesOnLink(int, int)}.</li>
+     *     <li>For each link that has gone down, what was in flight on it is sent again by another route, see
+     *     {@link EventRouter#rerouteFromLinkDown(int, int, long)}.</li>
+     *     <li>Every node at either end of a link that has come up is sent the events it lacks, once, however many of
+     *     its links came up, see {@link EventRouter#catchUp(BitSet, long)}.</li>
+     * </ol>
+     * Each step must see what the steps before it put in flight: catching up must see the copies held on every link
+     * that came up, and the copies that rerouting sent, or it would send those events again.
+     * Rerouting picks the holder that can deliver soonest, so it must see the links that came up, with their held
+     * copies.
      *
-     * @param cameUp the links that have come up, in rank order
+     * @param cameUp   the links that have come up, in rank order
+     * @param wentDown the links that have gone down, in rank order
      */
-    private void onLinksCameUp(@NonNull final List<Link> cameUp) {
+    private void onLinksChanged(@NonNull final List<Link> cameUp, @NonNull final List<Link> wentDown) {
         for (final Link link : cameUp) {
             resendEventWindow(link.lowerRank(), link.higherRank());
             resendEventWindow(link.higherRank(), link.lowerRank());
+            router.recordHeldCopiesOnLink(link.lowerRank(), link.higherRank());
+        }
+        for (final Link link : wentDown) {
+            router.rerouteFromLinkDown(link.lowerRank(), link.higherRank(), currentTime);
+        }
+        final BitSet regained = new BitSet();
+        for (final Link link : cameUp) {
+            regained.set(link.lowerRank());
+            regained.set(link.higherRank());
+        }
+        if (!regained.isEmpty()) {
+            router.catchUp(regained, currentTime);
         }
     }
 
@@ -294,7 +348,8 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
      * starting its reconnect delay and sending each of its ends the other's latest event window.
      *
      * <p>The link was up all along, so the peer lacks nothing because of it. The restarted node is sent every event
-     * again on the next tick, see {@link #resendToRestartedNodes(long)}.
+     * again on the next tick, see {@link #resendToRestartedNodes(long)}, and what it had in flight to the peer is dealt
+     * with by {@link #nodeRestarted(NodeId)}.
      *
      * @param restarted the links of the restarted node that are up, in rank order of the peer
      */
@@ -342,8 +397,9 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
      * submission is scheduled once, see {@link EventRouter#scheduleSubmission(TrackedEvent, int, long)}.
      *
      * <p>The order submissions are scheduled in decides which jitter value each of them draws from {@link #random} and
-     * when it arrives. Scheduling as submissions arrived would let the thread scheduler decide that and break
-     * determinism, so the submissions are held and scheduled here instead.
+     * when it arrives, and which copies of an event are sent at all. Scheduling as submissions arrived would let the
+     * thread scheduler decide all of that and break determinism, so the submissions are held and scheduled here
+     * instead.
      *
      * @param now the current time, in nanoseconds since the start
      */
@@ -414,7 +470,7 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
     public void tick(@NonNull final Instant now) {
         currentTime = SimulationTime.nanosSince(start, now);
         // Events expired for every node are forgotten before this tick's submissions are scheduled, so that none of
-        // them is sent again to a node that restarts. A submission of such an event is still
+        // them is sent again to a node that restarts or whose link comes up. A submission of such an event is still
         // routed, see EventDeduplicator#recordSubmission.
         applyOldestEventWindow();
         // Events are delivered before new ones are scheduled, so that an event always spends at least one tick in
@@ -515,7 +571,9 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
      * {@link EventRouter#resendToRestartedNode(TrackedEvent, int, long)}.
      *
      * <p>Everything in flight towards the node is discarded here. Each of the node's links that is up has to establish
-     * its connection again, see {@link #onLinksRestarted(List)}.
+     * its connection again, see {@link #onLinksRestarted(List)}. What the node has in flight to its peers is then held
+     * until that is done, so the copies its peers were counting on are sent again by another route, see
+     * {@link EventRouter#rerouteFromRestartedNode(int, int, long)}.
      *
      * @param nodeId the id of the node that has restarted
      */
@@ -527,6 +585,13 @@ public class SimulatedNetworkConnectivity implements GossipNetwork {
             inFlight.clearIncoming(node);
         }
         links.restartLinksOf(node, linkListener);
+        // Only once every link of the node has its new reconnect delay, so that rerouting compares the delivery times
+        // after the restart
+        for (int peer = 0; peer < roster.size(); peer++) {
+            if (peer != node && links.isLinkUp(node, peer)) {
+                router.rerouteFromRestartedNode(node, peer, currentTime);
+            }
+        }
     }
 
     /**
