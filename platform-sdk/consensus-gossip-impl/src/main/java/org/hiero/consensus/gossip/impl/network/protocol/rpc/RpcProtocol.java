@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.hiero.base.concurrent.framework.Stoppable;
 import org.hiero.base.concurrent.pool.CachedPoolParallelExecutor;
 import org.hiero.base.concurrent.throttle.StackTraceDeduplicator;
 import org.hiero.consensus.event.IntakeEventCounter;
@@ -35,8 +36,8 @@ import org.hiero.consensus.gossip.impl.network.NetworkMetrics;
 import org.hiero.consensus.gossip.impl.network.NetworkUtils;
 import org.hiero.consensus.gossip.impl.network.protocol.PeerProtocol;
 import org.hiero.consensus.gossip.impl.network.protocol.Protocol;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.monitoring.FallenBehindMonitor;
 
@@ -46,6 +47,11 @@ import org.hiero.consensus.monitoring.FallenBehindMonitor;
 public class RpcProtocol implements Protocol, GossipController {
 
     private static final Logger logger = LogManager.getLogger(RpcProtocol.class);
+
+    /**
+     * Maximum time to wait for the sync executor threads to terminate when destroyed.
+     */
+    private static final long DESTROY_TIMEOUT_MS = 10_000;
 
     private final CachedPoolParallelExecutor executor;
     private final AtomicReference<PlatformStatus> platformStatus = new AtomicReference<>(PlatformStatus.STARTING_UP);
@@ -81,6 +87,11 @@ public class RpcProtocol implements Protocol, GossipController {
     private final StackTraceDeduplicator socketExceptionDeduplicator;
 
     private volatile boolean started;
+
+    /**
+     * True once {@link #destroy()} has been called.
+     */
+    private boolean destroyed;
 
     /**
      * List of all started sync exchanges with remote peers
@@ -238,6 +249,25 @@ public class RpcProtocol implements Protocol, GossipController {
         permitProvider.waitForAllPermitsToBeReleased();
         synchronizer.stop();
         this.executor.stop();
+    }
+
+    /**
+     * Stop gossiping for good, when gossip is destroyed. Must be called after all peer threads have been stopped and
+     * their connections closed. Unlike {@link #stop()}, this method does not wait for all sync permits to be released,
+     * as a peer thread interrupted during protocol negotiation may never release its permit.
+     */
+    public void destroy() {
+        gossipHalted.set(true);
+        if (!started || destroyed) {
+            return;
+        }
+        destroyed = true;
+        executor.stop(Stoppable.StopBehavior.INTERRUPTABLE);
+        try {
+            executor.join(DESTROY_TIMEOUT_MS);
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**

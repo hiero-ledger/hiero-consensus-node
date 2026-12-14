@@ -15,10 +15,10 @@ import java.time.Instant;
 import java.util.function.Consumer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.hiero.consensus.model.event.ConsensusEvent;
-import org.hiero.consensus.model.hashgraph.Round;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.main.model.ConsensusEvent;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.platformstate.WritablePlatformStateStore;
 import org.hiero.sloth.fixtures.app.SlothService;
 import org.hiero.sloth.fixtures.app.state.BenchmarkServiceStateSpecification;
@@ -76,8 +76,8 @@ public class PlatformStateService implements SlothService {
             @NonNull final SlothTransaction transaction,
             @NonNull final Instant transactionTimestamp,
             @NonNull final Consumer<ScopedSystemTransaction<StateSignatureTransaction>> callback) {
-        switch (transaction.getDataCase()) {
-            case EMPTYTRANSACTION, DATA_NOT_SET -> {
+        switch (transaction.data().kind()) {
+            case EMPTY_TRANSACTION, UNSET -> {
                 // No action needed for empty transactions
             }
         }

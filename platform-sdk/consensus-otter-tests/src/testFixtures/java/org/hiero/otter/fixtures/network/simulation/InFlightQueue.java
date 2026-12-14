@@ -7,6 +7,9 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Iterator;
+import java.util.List;
+import java.util.NoSuchElementException;
 
 /**
  * What is in flight on one directed connection, handed out in order of arrival time whatever order it was added in.
@@ -21,21 +24,19 @@ import java.util.Arrays;
  * <p>Internal counters are using nanoseconds since start of the simulation as a single long, so this class does not
  * support simulated time spanning more than 200 years.
  *
+ * <p>Iterating over the queue hands out what is in it in no particular order, and leaves it in the queue. The queue
+ * must not be changed while it is iterated over.
+ *
  * <p>This class is not safe to use from more than one thread.
  *
  * @param <T> what is held in flight
  */
-final class InFlightQueue<T extends InTransit> {
+final class InFlightQueue<T extends InTransit> implements Iterable<T> {
 
     private static final int INITIAL_CAPACITY = 8;
 
-    private static final long NANOS_PER_SECOND = 1_000_000_000L;
-
-    /** The instant arrival times are measured from, as seconds since the epoch. */
-    private final long startSeconds;
-
-    /** The instant arrival times are measured from, as the nanoseconds within its second. */
-    private final int startNanos;
+    /** The instant arrival times are measured from. */
+    private final Instant start;
 
     /** The arrival time of each item, as nanoseconds since the start. */
     private long[] arrivals = new long[INITIAL_CAPACITY];
@@ -65,26 +66,7 @@ final class InFlightQueue<T extends InTransit> {
      *              all be given the same one
      */
     InFlightQueue(@NonNull final Instant start) {
-        requireNonNull(start);
-        this.startSeconds = start.getEpochSecond();
-        this.startNanos = start.getNano();
-    }
-
-    /**
-     * Converts an instant to the nanoseconds since the start of the queues it is compared with. The result overflows
-     * for an instant more than about 292 years from the start.
-     *
-     * @param start the instant arrival times are measured from
-     * @param time  the instant to convert
-     * @return the nanoseconds from {@code start} to {@code time}
-     */
-    static long nanosSince(@NonNull final Instant start, @NonNull final Instant time) {
-        return nanosSince(start.getEpochSecond(), start.getNano(), time);
-    }
-
-    private static long nanosSince(final long startSeconds, final int startNanos, @NonNull final Instant time) {
-        final long seconds = time.getEpochSecond() - startSeconds;
-        return seconds * NANOS_PER_SECOND + (time.getNano() - startNanos);
+        this.start = requireNonNull(start);
     }
 
     /**
@@ -99,7 +81,7 @@ final class InFlightQueue<T extends InTransit> {
             sequences = Arrays.copyOf(sequences, capacity);
             items = Arrays.copyOf(items, capacity);
         }
-        final long itemArrival = nanosSince(startSeconds, startNanos, item.arrivalTime());
+        final long itemArrival = SimulationTime.nanosSince(start, item.arrivalTime());
         final long itemSequence = nextSequence++;
 
         int hole = size++;
@@ -170,6 +152,47 @@ final class InFlightQueue<T extends InTransit> {
     }
 
     /**
+     * Removes everything from the queue and hands it out, in no particular order.
+     *
+     * @return what was in the queue
+     */
+    @NonNull
+    @SuppressWarnings("unchecked")
+    List<T> drain() {
+        // a copy of the used slots, because clear() empties the array itself
+        final List<T> drained = (List<T>) (List<?>) Arrays.asList(Arrays.copyOf(items, size));
+        clear();
+        return drained;
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Hands out what is in the queue in no particular order, and leaves it in the queue.
+     */
+    @Override
+    @NonNull
+    public Iterator<T> iterator() {
+        return new Iterator<>() {
+            private int next = 0;
+
+            @Override
+            public boolean hasNext() {
+                return next < size;
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public T next() {
+                if (next >= size) {
+                    throw new NoSuchElementException();
+                }
+                return (T) items[next++];
+            }
+        };
+    }
+
+    /**
      * Discards everything in the queue.
      */
     void clear() {
@@ -183,7 +206,8 @@ final class InFlightQueue<T extends InTransit> {
      * its arrival time is not after the current time, given as nanoseconds since the start so that a caller asking
      * about many queues converts the current time only once.
      *
-     * @param now the current time, as returned by {@link #nanosSince(Instant, Instant)} for this queue's start
+     * @param now the current time, as returned by {@link SimulationTime#nanosSince(Instant, Instant)} for this queue's
+     *     start
      * @return {@code true} if there is an item whose arrival time is not after the current time
      */
     boolean hasArrived(final long now) {

@@ -10,8 +10,8 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Random;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.NodeId;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -188,7 +188,7 @@ class ConnectionHeapTest {
             for (int i = 0; i < 10; i++) {
                 final Instant arrival = START.plusMillis(random.nextInt(50));
                 connection.add(item(rank, arrival));
-                expectedArrivals.add(InFlightQueue.nanosSince(START, arrival));
+                expectedArrivals.add(SimulationTime.nanosSince(START, arrival));
             }
             heap.add(connection, rank);
         }

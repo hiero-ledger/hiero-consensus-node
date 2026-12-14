@@ -14,9 +14,9 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.structures.SequentialRingBuffer;
 import org.hiero.consensus.hashgraph.config.ConsensusConfig;
 import org.hiero.consensus.hashgraph.impl.EventImpl;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.model.event.EventConstants;
 import org.hiero.consensus.model.event.NonDeterministicGeneration;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.round.RoundCalculationUtils;
 
@@ -34,7 +34,7 @@ public class ConsensusRounds {
     /** the global roster (has to be replaced for dynamic address book) */
     private final RosterWrapper roster;
     /** The maximum round created of all the known witnesses */
-    private long maxRoundCreated = ConsensusConstants.ROUND_UNDEFINED;
+    private long maxRoundCreated = ConsensusLayerConstants.ROUND_UNDEFINED;
     /** The round we are currently voting on */
     private final RoundElections roundElections = new RoundElections();
     /** the current threshold below which all events are ancient */
@@ -51,14 +51,14 @@ public class ConsensusRounds {
         this.config = requireNonNull(config);
         this.roster = requireNonNull(roster);
         this.minimumJudgeStorage =
-                new SequentialRingBuffer<>(ConsensusConstants.ROUND_FIRST, config.roundsExpired() * 2);
+                new SequentialRingBuffer<>(ConsensusLayerConstants.ROUND_FIRST, config.roundsExpired() * 2);
         reset();
     }
 
     /** Reset this instance to its initial state, equivalent to creating a new instance */
     public void reset() {
-        minimumJudgeStorage.reset(ConsensusConstants.ROUND_FIRST);
-        maxRoundCreated = ConsensusConstants.ROUND_UNDEFINED;
+        minimumJudgeStorage.reset(ConsensusLayerConstants.ROUND_FIRST);
+        maxRoundCreated = ConsensusLayerConstants.ROUND_UNDEFINED;
         roundElections.reset();
         updateAncientThreshold();
         consensusRelevantNGen = NonDeterministicGeneration.GENERATION_UNDEFINED;
@@ -131,7 +131,7 @@ public class ConsensusRounds {
      * @return true if we have decided fame for at least one round, this is false only at genesis
      */
     private boolean isAnyRoundDecided() {
-        return roundElections.getRound() > ConsensusConstants.ROUND_FIRST;
+        return roundElections.getRound() > ConsensusLayerConstants.ROUND_FIRST;
     }
 
     /**
@@ -227,7 +227,7 @@ public class ConsensusRounds {
     }
 
     /**
-     * @return the max round created, or {@link ConsensusConstants#ROUND_UNDEFINED} if none.
+     * @return the max round created, or {@link ConsensusLayerConstants#ROUND_UNDEFINED} if none.
      */
     public long getMaxRound() {
         return maxRoundCreated;
@@ -261,7 +261,7 @@ public class ConsensusRounds {
     /**
      * Returns the threshold of all the judges that are not in ancient rounds. This is either a generation value or a
      * birth round value, depending on the ancient mode configured. If no judges are ancient, returns
-     * {@link EventConstants#FIRST_GENERATION} or {@link ConsensusConstants#ROUND_FIRST} depending on the ancient mode.
+     * {@link EventConstants#FIRST_GENERATION} or {@link ConsensusLayerConstants#ROUND_FIRST} depending on the ancient mode.
      *
      * @return the threshold
      */

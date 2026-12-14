@@ -41,9 +41,9 @@ import java.util.Map;
 import java.util.Set;
 import org.hiero.base.crypto.KeyGeneratingException;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
-import org.hiero.consensus.ConsensusLayerInputs;
-import org.hiero.consensus.ConsensusLayerWiring;
+import org.hiero.consensus.AdapterBuildingBlocks;
+import org.hiero.consensus.AdapterInputs;
+import org.hiero.consensus.AdapterWiring;
 import org.hiero.consensus.PathsConfig;
 import org.hiero.consensus.event.creator.EventCreatorModule;
 import org.hiero.consensus.event.intake.EventIntakeModule;
@@ -55,9 +55,9 @@ import org.hiero.consensus.fakes.noop.NoOpRecycleBin;
 import org.hiero.consensus.gossip.GossipModule;
 import org.hiero.consensus.hashgraph.HashgraphModule;
 import org.hiero.consensus.iss.detection.IssDetectionModule;
+import org.hiero.consensus.main.model.ConsensusLayerRosterInputs;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.model.roster.ConsensusLayerRosterInputs;
 import org.hiero.consensus.model.roster.RosterWrapperHistory;
 import org.hiero.consensus.pces.PcesModule;
 import org.hiero.consensus.pcli.utility.NoOpExecutionLayer;
@@ -160,7 +160,7 @@ public final class DiagramCommand extends AbstractCommand {
         final WiringModel model =
                 WiringModelBuilder.create(new NoOpMetrics(), Time.getCurrent()).build();
 
-        final ConsensusLayerInputs inputs = new ConsensusLayerInputs(
+        final AdapterInputs inputs = new AdapterInputs(
                 configuration,
                 new NoOpMetrics(),
                 Time.getCurrent(),
@@ -214,7 +214,7 @@ public final class DiagramCommand extends AbstractCommand {
         final ComponentWiring<AppNotifier, Void> notifierWiring =
                 new ComponentWiring<>(model, AppNotifier.class, DIRECT_THREADSAFE_CONFIGURATION);
 
-        final ConsensusLayerBuildingBlocks buildingBlocks = new ConsensusLayerBuildingBlocks(
+        final AdapterBuildingBlocks buildingBlocks = new AdapterBuildingBlocks(
                 model,
                 configuration,
                 RosterWrapperHistory.of(rosterInputs),
@@ -230,7 +230,7 @@ public final class DiagramCommand extends AbstractCommand {
                 runningEventHashOverrideWiring,
                 initialEventWindowDispatcher,
                 notifierWiring,
-                statusMonitorModule,
+                null,
                 NotificationEngine.buildEngine(getStaticThreadManager()),
                 null,
                 null,
@@ -238,7 +238,7 @@ public final class DiagramCommand extends AbstractCommand {
                 null,
                 null);
 
-        ConsensusLayerWiring.wire(inputs, buildingBlocks);
+        AdapterWiring.wire(inputs, buildingBlocks);
 
         final String diagramString =
                 model.generateWiringDiagram(parseGroups(), parseSubstitutions(), parseManualLinks(), !lessMystery);

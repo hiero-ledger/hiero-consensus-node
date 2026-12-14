@@ -2,18 +2,24 @@
 package com.hedera.node.app.service.contract.impl.test.handlers;
 
 import static com.hedera.hapi.node.base.ResponseCodeEnum.EMPTY_EVM_HOOK_STORAGE_UPDATE;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_HOOK_ID;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.TOO_MANY_EVM_HOOK_STORAGE_UPDATES;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import com.hedera.hapi.node.base.AccountID;
+import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.HederaFunctionality;
 import com.hedera.hapi.node.base.HookEntityId;
 import com.hedera.hapi.node.base.HookId;
+import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.hooks.EvmHookMappingEntries;
 import com.hedera.hapi.node.hooks.EvmHookMappingEntry;
 import com.hedera.hapi.node.hooks.EvmHookStorageSlot;
@@ -31,6 +37,7 @@ import com.hedera.node.app.spi.workflows.HandleException;
 import com.hedera.node.app.spi.workflows.PreCheckException;
 import com.hedera.node.app.spi.workflows.PureChecksContext;
 import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
+import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.util.Collections;
 import java.util.List;
 import org.assertj.core.api.Assertions;
@@ -49,6 +56,12 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @ExtendWith(MockitoExtension.class)
 public class HookStoreHandlerTest {
     private static final long TINYCENTS_PER_UPDATE = 50_000_000L;
+    private static final ContractID EVM_ADDRESS_OWNER = ContractID.newBuilder()
+            .evmAddress(Bytes.fromHex("abcdefabcdefabcdefabcdefabcdefabcdefabcd"))
+            .build();
+    private static final List<EvmHookStorageUpdate> ONE_SLOT_UPDATE = List.of(EvmHookStorageUpdate.newBuilder()
+            .storageSlot(EvmHookStorageSlot.DEFAULT)
+            .build());
 
     @Mock
     private FeeContext feeContext;
@@ -156,6 +169,47 @@ public class HookStoreHandlerTest {
         return EvmHookStorageUpdate.newBuilder()
                 .mappingEntries(EvmHookMappingEntries.newBuilder()
                         .entries(Collections.nCopies(numEntries, EvmHookMappingEntry.DEFAULT))
+                        .build())
+                .build();
+    }
+
+    @Test
+    void contractOwnerWithoutANumberFailsPureChecks() {
+        assertEquals(INVALID_HOOK_ID, pureChecksFailureFor(EVM_ADDRESS_OWNER, ONE_SLOT_UPDATE));
+        assertEquals(INVALID_HOOK_ID, pureChecksFailureFor(ContractID.DEFAULT, ONE_SLOT_UPDATE));
+    }
+
+    @Test
+    void numericContractOwnerPassesPureChecks() {
+        given(pureChecksContext.body())
+                .willReturn(hookStoreOwnedBy(
+                        ContractID.newBuilder().contractNum(1001L).build(), ONE_SLOT_UPDATE));
+
+        assertDoesNotThrow(() -> new HookStoreHandler().pureChecks(pureChecksContext));
+    }
+
+    @Test
+    void contractOwnerWithoutANumberKeepsAnEarlierFailureStatus() {
+        assertEquals(EMPTY_EVM_HOOK_STORAGE_UPDATE, pureChecksFailureFor(EVM_ADDRESS_OWNER, List.of()));
+    }
+
+    private ResponseCodeEnum pureChecksFailureFor(
+            final ContractID owner, final List<EvmHookStorageUpdate> storageUpdates) {
+        given(pureChecksContext.body()).willReturn(hookStoreOwnedBy(owner, storageUpdates));
+        return assertThrows(PreCheckException.class, () -> new HookStoreHandler().pureChecks(pureChecksContext))
+                .responseCode();
+    }
+
+    private static TransactionBody hookStoreOwnedBy(
+            final ContractID owner, final List<EvmHookStorageUpdate> storageUpdates) {
+        final var hookId = HookId.newBuilder()
+                .entityId(HookEntityId.newBuilder().contractId(owner).build())
+                .hookId(1L)
+                .build();
+        return TransactionBody.newBuilder()
+                .hookStore(HookStoreTransactionBody.newBuilder()
+                        .hookId(hookId)
+                        .storageUpdates(storageUpdates)
                         .build())
                 .build();
     }

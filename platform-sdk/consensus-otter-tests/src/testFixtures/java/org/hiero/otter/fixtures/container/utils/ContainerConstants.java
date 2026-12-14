@@ -2,7 +2,7 @@
 package org.hiero.otter.fixtures.container.utils;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.NodeId;
 
 /**
  * Constants and utility methods used by the container setup code and the container code itself.
@@ -53,32 +53,32 @@ public class ContainerConstants {
 
     /**
      * The port to open to allow connections to the
-     * {@link org.hiero.otter.fixtures.container.proto.ContainerControlServiceGrpc}
+     * {@link org.hiero.otter.fixtures.container.proto.ContainerControlServiceInterface}
      */
     public static final int CONTAINER_CONTROL_PORT = 8080;
 
     /**
      * The port to open to allow connections to the
-     * {@link org.hiero.otter.fixtures.container.proto.NodeCommunicationServiceGrpc}
+     * {@link org.hiero.otter.fixtures.container.proto.NodeCommunicationServiceInterface}
      */
     public static final int NODE_COMMUNICATION_PORT = 8081;
 
     /**
      * The base debug port used to debug the
-     * {@link org.hiero.otter.fixtures.container.proto.ContainerControlServiceGrpc}. The specific debug port for each
+     * {@link org.hiero.otter.fixtures.container.proto.ContainerControlServiceInterface}. The specific debug port for each
      * node is this value plus the node id.
      */
     private static final int CONTAINER_CONTROL_BASE_DEBUG_PORT = 5005;
 
     /**
      * The base debug port used to debug the
-     * {@link org.hiero.otter.fixtures.container.proto.NodeCommunicationServiceGrpc}. The specific debug port for each
+     * {@link org.hiero.otter.fixtures.container.proto.NodeCommunicationServiceInterface}. The specific debug port for each
      * node is this value plus the node id.
      */
     private static final int NODE_COMMUNICATION_BASE_DEBUG_PORT = 6005;
 
     /**
-     * Returns the debug port for the {@link org.hiero.otter.fixtures.container.proto.ContainerControlServiceGrpc} based
+     * Returns the debug port for the {@link org.hiero.otter.fixtures.container.proto.ContainerControlServiceInterface} based
      * on the node id.
      *
      * @param nodeId the id of the node to get the debug port for
@@ -89,7 +89,7 @@ public class ContainerConstants {
     }
 
     /**
-     * Returns the debug port for the {@link org.hiero.otter.fixtures.container.proto.NodeCommunicationServiceGrpc}
+     * Returns the debug port for the {@link org.hiero.otter.fixtures.container.proto.NodeCommunicationServiceInterface}
      * based on the node id.
      *
      * @param nodeId the id of the node to get the debug port for
@@ -100,15 +100,14 @@ public class ContainerConstants {
     }
 
     /**
-     * Returns the Java tool options to enable debugging and attaching to the container.
+     * Returns the JVM argument that starts a JDWP agent, so that a debugger can attach to the process. The agent
+     * listens on all interfaces of the container; the port is published to the test machine only.
      *
-     * @param debugPort the debug port to expose
-     * @return the Java tool options string
+     * @param debugPort the port the agent listens on
+     * @return the JVM argument
      */
     @NonNull
-    public static String getJavaToolOptions(final int debugPort) {
-        return String.format(
-                "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:%s -Djdk.attach.allowAttachSelf=true -XX:+StartAttachListener",
-                debugPort);
+    public static String getJdwpAgentArgument(final int debugPort) {
+        return "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:" + debugPort;
     }
 }
