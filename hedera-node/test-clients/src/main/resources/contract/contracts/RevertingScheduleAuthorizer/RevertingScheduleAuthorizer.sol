@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity >=0.4.9 <0.9.0;
 
-import "./HederaScheduleService.sol";
-import "./HederaResponseCodes.sol";
+import "../HRC755Contract/HederaScheduleService.sol";
+import "../HRC755Contract/HederaResponseCodes.sol";
 pragma experimental ABIEncoderV2;
 
 /// Authorizes a schedule through the schedule system contract, and then always reverts.
