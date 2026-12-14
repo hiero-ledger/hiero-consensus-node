@@ -8,6 +8,7 @@ import static com.hedera.services.bdd.spec.transactions.TxnVerbs.cryptoCreate;
 import static com.hedera.services.bdd.spec.utilops.EmbeddedVerbs.simulatePostUpgradeTransaction;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.doWithStartupConfig;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.doingContextual;
+import static com.hedera.services.bdd.spec.utilops.UtilVerbs.overridingTwo;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.selectedItems;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.streamMustIncludePassFrom;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.waitUntilNextBlock;
@@ -35,7 +36,8 @@ import org.junit.jupiter.api.Tag;
 /**
  * Verifies that a changed CLPR ledger configuration file in the post-upgrade system files directory is
  * applied at the upgrade boundary with a synthetic {@code ClprUpdateLedgerConfiguration}, visible in the
- * record stream, the same way {@code throttles.json} is applied with a synthetic {@code FileUpdate}.
+ * record stream, the same way {@code throttles.json} is applied with a synthetic {@code FileUpdate}; and that
+ * without such a file, the stored throttles are re-capped at the upgraded effective gas limit.
  */
 @Tag(CLPR)
 // Genesis tests build their own network, so they must run before any shared network exists
@@ -48,6 +50,9 @@ public class ClprLedgerConfigurationUpgradeTest {
             .setMaxQueueDepth(20_000)
             .setMaxSyncBytes(4_194_304L)
             .build();
+
+    private static final long BUNDLED_MAX_GAS_PER_MESSAGE = 15_000_000L;
+    private static final long LOWERED_MAX_GAS_PER_SEC = 8_000_000L;
 
     private static final String UPGRADE_FILE_JSON = """
             {
@@ -90,6 +95,26 @@ public class ClprLedgerConfigurationUpgradeTest {
                 clprGetLedgerConfiguration().maxMessagesPerBundle(1_000).maxQueueDepth(20_000),
                 // Trigger block closure to ensure block is closed
                 doingContextual(TxnUtils::triggerAndCloseAtLeastOneFileIfNotInterrupted));
+    }
+
+    @GenesisHapiTest
+    final Stream<DynamicTest> storedMaxGasPerMessageIsCappedAtLoweredEffectiveGasLimitWithoutUpgradeFile() {
+        return hapiTest(
+                // This is the genesis transaction, which seeds the bundled 15M max_gas_per_message
+                cryptoCreate("genesisAccount"),
+                clprGetLedgerConfiguration().maxGasPerMessage(BUNDLED_MAX_GAS_PER_MESSAGE),
+                // The gas throttle now limits a contract call to 8M gas
+                overridingTwo(
+                        "contracts.throttle.throttleByGas",
+                        "true",
+                        "contracts.maxGasPerSec",
+                        Long.toString(LOWERED_MAX_GAS_PER_SEC)),
+                waitUntilNextBlock().withBackgroundTraffic(true),
+                // Simulate an upgrade boundary without a CLPR ledger configuration upgrade file
+                simulatePostUpgradeTransaction(),
+                // The post-upgrade setup runs when the next transaction is handled
+                cryptoCreate("postUpgradeAccount"),
+                clprGetLedgerConfiguration().maxGasPerMessage(LOWERED_MAX_GAS_PER_SEC));
     }
 
     private static boolean isClprLedgerConfigurationUpdate(
