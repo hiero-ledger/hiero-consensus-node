@@ -3,7 +3,6 @@ package com.swirlds.virtualmap.internal.reconnect;
 
 import static com.hedera.pbj.runtime.ProtoParserTools.readBool;
 import static com.hedera.pbj.runtime.ProtoParserTools.readBytes;
-import static com.hedera.pbj.runtime.ProtoParserTools.readInt64;
 import static com.hedera.pbj.runtime.ProtoParserTools.readUint64;
 import static com.hedera.pbj.runtime.ProtoWriterTools.sizeOfDelimited;
 import static com.hedera.pbj.runtime.ProtoWriterTools.sizeOfLong;
@@ -32,7 +31,7 @@ import java.io.UncheckedIOException;
  * <p>The teacher sends one response for every {@link PullVirtualTreeRequest} received from the
  * learner. Every response includes a path and tells if the node is clean (node hash on the teacher starts
  * with the hash prefix sent by the learner), or not. If the path is the root path, the response also
- * includes first and last leaf paths, which are -1 for an empty tree, so they are signed. If the path
+ * includes first and last leaf paths, which are -1 for an empty tree, sent as the largest uint64. If the path
  * corresponds to a dirty leaf node, a {@link VirtualLeafBytes} for the node is included.
  *
  * <p>Most nodes are clean, so a clean node is the default and takes no field. A dirty leaf is told by its
@@ -45,8 +44,8 @@ import java.io.UncheckedIOException;
  * message PullVirtualTreeResponse {
  *     uint64 path = 1;
  *     bool isDirtyInternal = 2;
- *     optional int64 firstLeafPath = 3;
- *     optional int64 lastLeafPath = 4;
+ *     optional uint64 firstLeafPath = 3;
+ *     optional uint64 lastLeafPath = 4;
  *     optional bytes keyBytes = 5;
  *     optional bytes valueBytes = 6;
  * }
@@ -59,9 +58,9 @@ public record PullVirtualTreeResponse(
     static final FieldDefinition FIELD_PULLRESPONSE_IS_DIRTY_INTERNAL =
             new FieldDefinition("isDirtyInternal", FieldType.BOOL, false, false, false, 2);
     static final FieldDefinition FIELD_PULLRESPONSE_FIRST_LEAF_PATH =
-            new FieldDefinition("firstLeafPath", FieldType.INT64, false, false, false, 3);
+            new FieldDefinition("firstLeafPath", FieldType.UINT64, false, false, false, 3);
     static final FieldDefinition FIELD_PULLRESPONSE_LAST_LEAF_PATH =
-            new FieldDefinition("lastLeafPath", FieldType.INT64, false, false, false, 4);
+            new FieldDefinition("lastLeafPath", FieldType.UINT64, false, false, false, 4);
     static final FieldDefinition FIELD_PULLRESPONSE_KEY_BYTES =
             new FieldDefinition("keyBytes", FieldType.BYTES, false, 5);
     static final FieldDefinition FIELD_PULLRESPONSE_VALUE_BYTES =
@@ -192,12 +191,12 @@ public record PullVirtualTreeResponse(
                 if (wireType != ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal()) {
                     throw new IllegalArgumentException("Wrong wire type for firstLeafPath field: " + field);
                 }
-                firstLeafPath = readInt64(in);
+                firstLeafPath = readUint64(in);
             } else if (tag == FIELD_PULLRESPONSE_LAST_LEAF_PATH.number()) {
                 if (wireType != ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal()) {
                     throw new IllegalArgumentException("Wrong wire type for lastLeafPath field: " + field);
                 }
-                lastLeafPath = readInt64(in);
+                lastLeafPath = readUint64(in);
             } else if (tag == FIELD_PULLRESPONSE_KEY_BYTES.number()) {
                 if (wireType != ProtoConstants.WIRE_TYPE_DELIMITED.ordinal()) {
                     throw new IllegalArgumentException("Wrong wire type for keyBytes field: " + field);
