@@ -2065,6 +2065,41 @@ class ClprSubmitBundleHandlerTest {
         verify(handleContext).refundHandlerCharge(PAYER_ID, 1600L);
     }
 
+    @Test
+    void sharesGasOnlyAcrossMessagesHandledInThisBundle() {
+        putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
+        setupHandleContext(
+                buildBundle(
+                        ClprChannelStatus.ACTIVE,
+                        0,
+                        0,
+                        ZERO_HASH,
+                        List.of(dataPayload(), dataPayload(), dataPayload())),
+                true);
+        putConnector();
+        pricedGasContext();
+        // The third message is past max_messages_per_bundle, so it does not take a share of the gas
+        given(configStore.getConfiguration())
+                .willReturn(createLedgerConfig()
+                        .copyBuilder()
+                        .throttles(createLedgerConfig()
+                                .throttlesOrThrow()
+                                .copyBuilder()
+                                .maxGasPerMessage(1000)
+                                .maxMessagesPerBundle(2))
+                        .build());
+
+        subject.handle(handleContext);
+
+        final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(handleContext, times(2)).dispatch(captor.capture());
+        assertThat(captor.getAllValues().stream()
+                        .mapToLong(o -> o.body().contractCallOrThrow().gas())
+                        .toArray())
+                .containsExactly(450, 450);
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isEqualTo(2);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void fundedConnectorCannotFinanceAnUnderfundedParentsGasEscrow(final boolean response) {
@@ -4378,26 +4413,101 @@ class ClprSubmitBundleHandlerTest {
     // ========== Section 7 / bundle-level limit tests ==========
 
     /**
-     * Spec 3.10.1: bundle exceeding max_messages_per_bundle is rejected.
-     * Channel state must not advance on rejection.
+     * Spec 3.10.1: a bundle with more new messages than max_messages_per_bundle is not rejected. A peer that has not
+     * yet received a lowered limit can send one, so the first max_messages_per_bundle new messages are handled and the
+     * rest are left for a later bundle.
      */
     @Test
-    @DisplayName("3.10.1 — bundle exceeding max_messages_per_bundle is rejected with CLPR_BUNDLE_VERIFICATION_FAILED")
+    @DisplayName("3.10.1 — bundle exceeding max_messages_per_bundle handles that many messages and leaves the rest")
     void spec3_10_1_maxMessagesPerBundleExceeded() {
         // Config allows max 2 messages; bundle has 3.
-        putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        putConnector();
         final var messages = List.of(dataPayload(), dataPayload(), dataPayload());
-        final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, messages);
-        setupHandleContext(bundle, true, 2, 65536, 1_048_576L);
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, messages), true, 2, 65536, 1_048_576L);
 
-        assertThatThrownBy(() -> subject.handle(handleContext))
-                .isInstanceOf(HandleException.class)
-                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+        subject.handle(handleContext);
 
-        // Channel state must not advance
-        final var conn = channelStore.getChannel(CHANNEL_ID);
-        assertThat(conn.receivedMessageId()).isEqualTo(0L);
-        assertThat(conn.status()).isEqualTo(ClprChannelStatus.ACTIVE);
+        final var afterPrefix = channelStore.getChannel(CHANNEL_ID);
+        assertThat(afterPrefix.receivedMessageId()).isEqualTo(2L);
+        assertThat(afterPrefix.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, messages.subList(0, 2)));
+        assertThat(afterPrefix.status()).isEqualTo(ClprChannelStatus.ACTIVE);
+        verify(handleContext, times(2)).dispatch(any(DispatchOptions.class));
+
+        // The peer's next bundle proves the same messages; only the third is new, and it is delivered
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, messages), true, 2, 65536, 1_048_576L);
+        subject.handle(handleContext);
+
+        final var afterRetry = channelStore.getChannel(CHANNEL_ID);
+        assertThat(afterRetry.receivedMessageId()).isEqualTo(3L);
+        assertThat(afterRetry.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, messages));
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 3).payloadOrThrow()).isEqualTo(replyPayload(3));
+        verify(handleContext, times(3)).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void replyPastMaxMessagesPerBundleKeepsItsDataSlotUnacknowledged() {
+        putChannel(ClprChannelStatus.ACTIVE, 3, 0, ZERO_HASH);
+        putOutboundSlot(1, replyPayload(9));
+        putOutboundDataMessage(2);
+        putConnector();
+        // The peer received both slots and replies to DATA 2 after a DATA of its own, but we allow one message
+        final var messages = List.of(dataPayload(), replyPayload(2));
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, messages), true, 1, 65536, 1_048_576L);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.receivedMessageId()).isEqualTo(1);
+        // The one-way slot before the unanswered DATA is acknowledged and deleted; the DATA slot is not
+        assertThat(channel.ackedMessageId()).isEqualTo(1);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNull();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNotNull();
+        verify(handleContext).dispatch(any(DispatchOptions.class));
+
+        // The next bundle delivers the reply and acknowledges the DATA slot
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, messages), true, 1, 65536, 1_048_576L);
+        subject.handle(handleContext);
+
+        final var afterRetry = channelStore.getChannel(CHANNEL_ID);
+        assertThat(afterRetry.receivedMessageId()).isEqualTo(2);
+        assertThat(afterRetry.ackedMessageId()).isEqualTo(2);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNull();
+        verify(handleContext, times(2)).dispatch(any(DispatchOptions.class));
+    }
+
+    /**
+     * After an upgrade lowers max_messages_per_bundle, a peer that still has the old limit sends an oversize bundle.
+     * Handling it must enqueue our config update with the lower limit, because that update is what makes the peer
+     * shrink its later bundles and ends the backlog.
+     */
+    @Test
+    void oversizeBundleOnStaleChannelEnqueuesConfigUpdateWithLowerLimit() {
+        putChannelWithConfigTimestamp(ClprChannelStatus.ACTIVE, 1, 0, 0, ZERO_HASH, ZERO_TIMESTAMP);
+        putConnector();
+        final var messages = List.of(dataPayload(), dataPayload(), dataPayload());
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, messages), true, 2, 65536, 1_048_576L);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.receivedMessageId()).isEqualTo(2L);
+        assertThat(channel.lastConfigTimestamp()).isEqualTo(CONFIG_TIMESTAMP);
+        final var configUpdate = messageQueueStore.getMessage(CHANNEL_ID, 1);
+        assertThat(configUpdate).isNotNull();
+        final var configuration = configUpdate
+                .payloadOrThrow()
+                .controlOrThrow()
+                .configUpdateOrThrow()
+                .configurationOrThrow();
+        assertThat(configuration.timestamp()).isEqualTo(CONFIG_TIMESTAMP);
+        assertThat(configuration.throttlesOrThrow().maxMessagesPerBundle()).isEqualTo(2);
+        verify(handleContext, times(2)).dispatch(any(DispatchOptions.class));
     }
 
     /**

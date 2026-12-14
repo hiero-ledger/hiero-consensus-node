@@ -214,6 +214,23 @@ class ParentTxnTest {
     }
 
     @Test
+    void submitBundleFollowingRecordsUseThePlatformsTransactionSpacing() {
+        // The platform spaces transactions 1000 nanos apart, however far apart the property says
+        final var wider = HederaTestConfigBuilder.create()
+                .withValue("consensus.handle.maxClprSubmitBundleFollowingRecords", 950)
+                .withValue("scheduling.consTimeSeparationNanos", 2000)
+                .getOrCreateConfig();
+        assertThat(ParentTxnFactory.clprSubmitBundleFollowingRecords(wider)).isEqualTo(895);
+
+        // A narrower property spacing still lowers the ceiling: 900 - 100 - 3 - 2
+        final var narrower = HederaTestConfigBuilder.create()
+                .withValue("consensus.handle.maxClprSubmitBundleFollowingRecords", 950)
+                .withValue("scheduling.consTimeSeparationNanos", 900)
+                .getOrCreateConfig();
+        assertThat(ParentTxnFactory.clprSubmitBundleFollowingRecords(narrower)).isEqualTo(795);
+    }
+
+    @Test
     void submitBundleGetsAtLeastTheDefaultFollowingRecords() {
         final var config = HederaTestConfigBuilder.create()
                 .withValue("consensus.handle.maxClprSubmitBundleFollowingRecords", 10)

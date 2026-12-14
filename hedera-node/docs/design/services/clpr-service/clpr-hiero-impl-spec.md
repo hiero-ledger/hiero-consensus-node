@@ -498,8 +498,12 @@ cross-platform spec section 4.2:
 2. **Call verifier contract** via `verifyBundle(proof_bytes)`. On Hiero, verifiers are system contracts invoked
    through the `HandleContext.dispatchChildTransaction()` or a dedicated verifier dispatch mechanism (see
    [section 5](#5-verifier-integration)). If verification fails, charge the submitter and reject.
-3. **Bundle size check.** Verify message count does not exceed `max_messages_per_bundle` and no individual payload
-   exceeds `max_message_payload_bytes`.
+3. **Bundle size check.** Verify no individual payload exceeds `max_message_payload_bytes`. A bundle with more
+   messages than `max_messages_per_bundle` is not rejected: a peer sizes its bundles by the limit it last received
+   from us, so a peer that last received a larger limit, such as one advertised before an earlier release lowered it,
+   can send larger bundles until our configuration update reaches it. The
+   handler handles the first `max_messages_per_bundle` new messages and leaves the rest for a later bundle, as
+   described under "Child record budget" in [section 7.3](#73-gasops-limits).
 4. **Replay defense.** Verify first message ID equals `received_message_id + 1`, IDs are contiguous and ascending,
    and last message ID equals `ClprQueueMetadata.next_message_id - 1`.
 5. **Running hash verification.** Recompute SHA-256 chain from `received_running_hash` and compare against
@@ -813,13 +817,20 @@ handled message, so the peer's next bundle resumes from the first unhandled one.
 (a control message, a DATA message whose Connector is missing or underfunded, or a reply with no callback) never
 wait for records. The first message is always handled, so every bundle moves the channel. A reply left for a later
 bundle keeps its DATA slot queued and unacknowledged, and a `DRAINED` channel does not close in a bundle that
-stopped early.
+stopped early. A bundle with more new messages than `max_messages_per_bundle` stops early the same way after that
+many messages, and each callback's gas share is computed over only the messages it handles.
 
-The bundled `max_messages_per_bundle = 17` fits this budget: 17 callbacks of 51 records each use 867 of the 890
-records, which leaves 23 for verification. A bundle that runs short anyway stops early as described above. Each
-callback's equal share of `contracts.maxGasPerTransaction` (15,000,000 by default) is then at most about 880,000
-gas. A network that already advertises a larger `max_messages_per_bundle` keeps it, because advertised delivery
-limits never shrink; a bundle with more messages than fit the budget stops early and the next bundle resumes it.
+The bundled `max_messages_per_bundle = 17` fits this budget when verification creates few records: 17 callbacks of
+51 records each use 867 of the 890 records, which leaves 23. The verifier call may itself use up to 51 records, so a
+verifier that creates more than 23 leaves the last callbacks for the next bundle, which stops early as described
+above. Each callback's equal share of `contracts.maxGasPerTransaction` (15,000,000 by default) is then at most
+about 880,000 gas. A network that already advertises a larger `max_messages_per_bundle` keeps it, because advertised
+delivery limits never shrink; a bundle with more messages than fit the budget stops early and the next bundle resumes
+it. Each network's upgrade file (`hedera-node/configuration/<network>/upgrade/clprLedgerConfiguration.json`) carries
+the bundled throttles, and an upgrade applies only the ones that differ and may change, so it never lowers an
+advertised delivery limit. A peer that still sizes its bundles by a larger limit we advertised on an earlier release keeps sending bundles
+sized for that limit until our configuration update reaches it; each of those delivers `max_messages_per_bundle`
+messages, and the update is enqueued when the first of them is handled.
 
 ---
 

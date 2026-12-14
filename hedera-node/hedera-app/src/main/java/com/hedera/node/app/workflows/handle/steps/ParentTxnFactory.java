@@ -90,6 +90,7 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.main.model.ConsensusTransaction;
 
 @Singleton
@@ -468,13 +469,18 @@ public class ParentTxnFactory {
      * consensus.handle.maxClprSubmitBundleFollowingRecords}, but no fewer than other transactions get, and no more than
      * end before the consensus time the next transaction reserves for system transactions and its preceding records.
      *
+     * <p>The platform spaces transactions {@link ConsensusLayerConstants#MIN_TRANS_TIMESTAMP_INCR_NANOS} apart, so the
+     * time between transactions is the smaller of that and {@code scheduling.consTimeSeparationNanos}.
+     *
      * @param config the configuration
      * @return the maximum number of following records for a {@code ClprSubmitBundle}
      */
     static int clprSubmitBundleFollowingRecords(@NonNull final Configuration config) {
         final var consensusConfig = config.getConfigData(ConsensusConfig.class);
         final var schedulingConfig = config.getConfigData(SchedulingConfig.class);
-        final int ceiling = schedulingConfig.consTimeSeparationNanos()
+        final int separationNanos = (int) Math.min(
+                schedulingConfig.consTimeSeparationNanos(), ConsensusLayerConstants.MIN_TRANS_TIMESTAMP_INCR_NANOS);
+        final int ceiling = separationNanos
                 - schedulingConfig.reservedSystemTxnNanos()
                 - consensusConfig.handleMaxPrecedingRecords()
                 - 2;

@@ -13,11 +13,11 @@ import com.swirlds.config.api.ConfigProperty;
  * @param handleMaxFollowingRecords the maximum number of records that can follow a transaction
  * @param handleMaxClprSubmitBundleFollowingRecords the maximum number of records that can follow a
  *     {@code ClprSubmitBundle}, which dispatches an application callback for each message in its bundle. Each
- *     transaction has {@code scheduling.consTimeSeparationNanos} of consensus time, and its following records must
- *     end before the time the next transaction reserves for system transactions and preceding records. So a bundle
- *     gets at most {@code scheduling.consTimeSeparationNanos - scheduling.reservedSystemTxnNanos -
- *     handleMaxPrecedingRecords - 2} (895 with the defaults) following records, and at least
- *     {@code handleMaxFollowingRecords}, whatever this is set to
+ *     transaction has the smaller of {@code scheduling.consTimeSeparationNanos} and the platform's 1000 nanos between
+ *     transactions, and its following records must end before the time the next transaction reserves for system
+ *     transactions and preceding records. So a bundle gets at most that time less
+ *     {@code scheduling.reservedSystemTxnNanos + handleMaxPrecedingRecords + 2} (895 with the defaults) following
+ *     records, and at least {@code handleMaxFollowingRecords}, whatever this is set to
  */
 @ConfigData("consensus")
 public record ConsensusConfig(

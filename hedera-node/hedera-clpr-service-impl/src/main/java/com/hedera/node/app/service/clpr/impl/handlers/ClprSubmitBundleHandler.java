@@ -486,9 +486,21 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         }
         var receivedMessageId = channel.receivedMessageId();
         boolean bundleDecodeFailure = false;
+        // A peer that has not yet received a lowered max_messages_per_bundle can send more messages than it allows.
+        // Handle at most that many and leave the rest for a later bundle, as when records run low below.
+        final int messagesToHandle = Math.min(newMessages.size(), throttles.maxMessagesPerBundle());
+        if (messagesToHandle < newMessages.size()) {
+            log.debug(
+                    "[ClprSubmitBundle] step10 bundle exceeds maxMessagesPerBundle conn={} newMessages={} "
+                            + "maxMessagesPerBundle={}; leaving receivedMsgId={} onward for a later bundle",
+                    channelId,
+                    newMessages.size(),
+                    throttles.maxMessagesPerBundle(),
+                    expectedFirstId + messagesToHandle);
+        }
         // Iterate the new tail only — replayed slots were dispatched in a prior bundle, so we
         // must not re-dispatch onClprMessage / re-enqueue a Reply for them.
-        long pendingCallbacks = newMessages.stream()
+        long pendingCallbacks = newMessages.subList(0, messagesToHandle).stream()
                 .filter(payload -> payload.hasMessage() || payload.hasMessageReply())
                 .count();
         // Reserve before reversible connector reimbursements or slashing payouts can fund the payer.
@@ -502,8 +514,8 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         final int messageChildRecords =
                 1 + configuration.getConfigData(ConsensusConfig.class).handleMaxFollowingRecords();
         final var savepointStack = context.savepointStack();
-        int handledMessageCount = newMessages.size();
-        for (int i = 0; i < newMessages.size(); i++) {
+        int handledMessageCount = messagesToHandle;
+        for (int i = 0; i < messagesToHandle; i++) {
             final var payload = newMessages.get(i);
             final long callbackGasLimit;
             if (payload.hasMessage() || payload.hasMessageReply()) {
@@ -1168,8 +1180,8 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             }
         }
 
-        // A DATA slot whose reply is left for a later bundle stays queued, so it and every later slot stay
-        // unacknowledged.
+        // Handling stops early when records run low or the bundle exceeds max_messages_per_bundle. A DATA slot whose
+        // reply is left for a later bundle stays queued, so it and every later slot stay unacknowledged.
         final boolean stoppedEarly = handledMessageCount < newMessages.size();
         final long ackedMessageId = stoppedEarly
                 ? ackBeforeUnhandledReplies(

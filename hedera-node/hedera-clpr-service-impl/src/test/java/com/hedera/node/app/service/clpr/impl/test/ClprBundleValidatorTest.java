@@ -222,21 +222,17 @@ class ClprBundleValidatorTest {
     }
 
     @Test
-    void enforcesMessageCountBeforeTrimmingReplayPrefix() {
-        final var channel = CHANNEL.copyBuilder().receivedMessageId(2).build();
+    void acceptsMoreMessagesThanMaxMessagesPerBundle() throws PreCheckException {
+        // A peer that has not yet received a lowered limit can send more messages than it allows
         final var messages = List.of(dataPayload(1), dataPayload(1), dataPayload(1));
-        final var content = bundle(channel, List.of(messages.getLast()))
-                .copyBuilder()
-                .messages(messages)
-                .build();
         final var config = LEDGER_CONFIG
                 .copyBuilder()
                 .throttles(THROTTLES.copyBuilder().maxMessagesPerBundle(2))
                 .build();
 
-        assertThatThrownBy(() -> subject.validate(channel, content, config))
-                .isInstanceOf(PreCheckException.class)
-                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+        // The handler, not the validator, leaves the new messages past the limit for a later bundle
+        assertThat(subject.validate(CHANNEL, bundle(CHANNEL, messages), config).newMessages())
+                .isEqualTo(messages);
     }
 
     @Test
@@ -799,10 +795,10 @@ class ClprBundleValidatorTest {
     }
 
     @Test
-    void prevalidationRejectsMoreMessagesThanMaxMessagesPerBundle() {
+    void prevalidationAcceptsMoreMessagesThanMaxMessagesPerBundle() throws PreCheckException {
         final var messages = Collections.nCopies(THROTTLES.maxMessagesPerBundle() + 1, dataPayload(1));
 
-        assertPrevalidationRejected(CHANNEL, bundle(CHANNEL, messages), CLPR_BUNDLE_VERIFICATION_FAILED);
+        subject.prevalidate(CHANNEL, bundle(CHANNEL, messages), LEDGER_CONFIG);
     }
 
     @Test

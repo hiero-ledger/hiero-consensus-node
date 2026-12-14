@@ -118,6 +118,17 @@ class ClprLedgerConfigurationFileTest {
                 .hasMessageContaining("Invalid CLPR throttles");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"mainnet", "testnet", "previewnet"})
+    void networkUpgradeFileAppliesTheBundledThrottles(final String network) throws IOException {
+        // Networks with CLPR state keep their stored throttles until an upgrade applies this file, which must match
+        // what genesis seeds
+        try (final var in = Files.newInputStream(
+                Path.of("..", "configuration", network, "upgrade", "clprLedgerConfiguration.json"))) {
+            assertThat(ClprLedgerConfigurationFile.parse(in)).isEqualTo(BUNDLED_THROTTLES);
+        }
+    }
+
     @Test
     void initialThrottlesUseBundledResourceWithoutFile() {
         final var config = configWithFile(tempDir.resolve("missing.json"), 15_000_000L);
