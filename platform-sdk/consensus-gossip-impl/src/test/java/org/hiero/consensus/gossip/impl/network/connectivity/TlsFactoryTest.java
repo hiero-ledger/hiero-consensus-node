@@ -195,7 +195,6 @@ class TlsFactoryTest extends ConnectivityTestBase {
         assertEquals(expectedMessage, exception.getMessage(), assertionMessage);
     }
 
-
     @Test
     void clientSocketIsClosedWhenHandshakeTimesOut() throws Throwable {
         final RosterWithKeys rosterAndCerts = genRosterLoadKeys(2);
