@@ -32,8 +32,8 @@ import org.hiero.consensus.gossip.impl.gossip.sync.SyncInputStream;
 import org.hiero.consensus.gossip.impl.gossip.sync.SyncOutputStream;
 import org.hiero.consensus.gossip.impl.network.connection.NotConnectedConnection;
 import org.hiero.consensus.gossip.impl.network.connectivity.SocketFactory;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
 
 public class OutboundConnectionManager implements ConnectionManager {
     private final Configuration configuration;
@@ -195,6 +195,18 @@ public class OutboundConnectionManager implements ConnectionManager {
     @Override
     public void newConnection(final Connection connection) {
         throw new UnsupportedOperationException("Does not accept connections");
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public void disconnect() {
+        currentConn.disconnect();
+        // the connection held by the lock can be newer than currentConn
+        try (final LockedResource<Connection> lockedConn = lock.lock()) {
+            lockedConn.getResource().disconnect();
+        }
     }
 
     /**

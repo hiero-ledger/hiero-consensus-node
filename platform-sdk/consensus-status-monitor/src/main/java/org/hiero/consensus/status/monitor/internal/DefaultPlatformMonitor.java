@@ -9,17 +9,15 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.Set;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.model.notification.IssNotification;
 import org.hiero.consensus.model.notification.IssNotification.IssType;
-import org.hiero.consensus.model.quiescence.QuiescenceCommand;
-import org.hiero.consensus.model.state.StateSavingResult;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.status.monitor.actions.CatastrophicFailureAction;
 import org.hiero.consensus.status.monitor.actions.PlatformStatusAction;
 import org.hiero.consensus.status.monitor.actions.SelfEventReachedConsensusAction;
-import org.hiero.consensus.status.monitor.actions.StateWrittenToDiskAction;
 import org.hiero.consensus.status.monitor.actions.TimeElapsedAction;
 import org.hiero.consensus.status.monitor.uptime.UptimeTracker;
 
@@ -83,6 +81,11 @@ public class DefaultPlatformMonitor implements PlatformMonitor {
 
     /**
      * {@inheritDoc}
+     *
+     * <p>Only a self event created in the current runtime demonstrates event-creation liveness
+     * and triggers the {@code CHECKING} &rarr; {@code ACTIVE} transition. Self events reaching
+     * consensus only via replay from local storage or via gossip are not sufficient on their
+     * own; {@link UptimeTracker#trackRound(ConsensusRound)} does not report them.
      */
     @Override
     public PlatformStatus consensusRound(@NonNull final ConsensusRound round) {
@@ -103,15 +106,6 @@ public class DefaultPlatformMonitor implements PlatformMonitor {
             lastQuiescenceCommand = command;
             lastQuiescenceCommandTime = time.now();
         }
-    }
-
-    /**
-     * {@inheritDoc}
-     */
-    @Override
-    public PlatformStatus stateWrittenToDisk(@NonNull final StateSavingResult result) {
-        return statusStateMachine.submitStatusAction(
-                new StateWrittenToDiskAction(result.round(), result.freezeState()));
     }
 
     /**

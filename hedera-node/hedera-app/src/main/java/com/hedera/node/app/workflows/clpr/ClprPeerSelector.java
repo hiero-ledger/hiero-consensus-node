@@ -93,9 +93,9 @@ public final class ClprPeerSelector {
         final var endpointsById = new HashMap<String, ClprEndpoint>();
         for (final var ep : providedEndpoints) {
             final var svc = ep.serviceEndpoint();
-            if (svc == null) {
-                logger.warn(
-                        "[CLPR-SYNC-OUTBOUND] endpoint missing serviceEndpoint channel={} endpoint={}", channelId, ep);
+            if (svc == null || svc.ipAddress().isEmpty()) {
+                // An endpoint without an address only initiates syncs, so it is never a dial target.
+                logger.debug("[CLPR-SYNC-OUTBOUND] skipping outbound-only endpoint channel={}", channelId);
                 continue;
             }
             final var host = canonicalHost(svc.ipAddress());
@@ -126,8 +126,8 @@ public final class ClprPeerSelector {
         try {
             return InetAddresses.toAddrString(InetAddresses.forString(host));
         } catch (final IllegalArgumentException e) {
-            // The client cache reports malformed destinations; retain their original spelling for retry tracking.
-            return host;
+            // The selected endpoint retains the original spelling for the resolver.
+            return NodeIdentity.dnsKey(host);
         }
     }
 
