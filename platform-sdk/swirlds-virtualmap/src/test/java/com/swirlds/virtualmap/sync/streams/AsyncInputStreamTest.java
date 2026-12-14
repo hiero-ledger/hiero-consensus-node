@@ -400,8 +400,9 @@ class AsyncInputStreamTest {
         }
 
         @ParameterizedTest
-        @ValueSource(strings = {"", "80", "FFFF"})
-        @DisplayName("EOFexception is propagated from work group, also if the stream ends inside a message length")
+        // Ends before a length, inside a length (2 cases), inside a message (2 cases: no bytes and 2 of 5 bytes)
+        @ValueSource(strings = {"", "80", "FFFF", "05", "050102"})
+        @DisplayName("EOFexception is propagated from work group, also if the stream ends inside a length or a message")
         void eofExceptionIsPropagated(final String data) throws InterruptedException {
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
                 final DataInputStream inputStream = new DataInputStream(

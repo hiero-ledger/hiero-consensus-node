@@ -63,11 +63,9 @@ public class AsyncOutputStream {
         DONE
     }
 
-    private final DataOutputStream outputStream;
-
-    /// Writes message lengths to [#outputStream]. It doesn't buffer, so messages can still be written to
-    /// [#outputStream] directly. Used only by the background writer thread.
-    private final WritableStreamingData lengthOutput;
+    /// Writes both message lengths and messages. It doesn't buffer, the base stream does. Used only by the
+    /// background writer thread.
+    private final WritableStreamingData output;
 
     /// Bounded buffer providing backpressure for [#sendAsync(byte[])]. Multi-producer / single-consumer:
     /// any thread may `offer` (via [#sendAsync]); ONLY the background writer thread ([#run()])
@@ -121,8 +119,7 @@ public class AsyncOutputStream {
             final int bufferSize,
             @NonNull final Duration flushInterval,
             @NonNull final Duration timeout) {
-        this.outputStream = Objects.requireNonNull(outputStream, "outputStream must not be null");
-        this.lengthOutput = new WritableStreamingData(outputStream);
+        this.output = new WritableStreamingData(Objects.requireNonNull(outputStream, "outputStream must not be null"));
         Objects.requireNonNull(flushInterval, "flushInterval must not be null");
         Objects.requireNonNull(timeout, "timeout must not be null");
 
@@ -266,7 +263,7 @@ public class AsyncOutputStream {
                     // once flushInterval has elapsed, so a queue that never runs dry still gets flushed.
                     final boolean drained = (msg == null) && (backoffStep >= SPIN_LIMIT);
                     if (drained || (System.nanoTime() - lastFlushNanos) >= flushIntervalNanos) {
-                        outputStream.flush();
+                        output.flush();
                         dirty = false;
                         lastFlushNanos = System.nanoTime();
                     }
@@ -289,15 +286,15 @@ public class AsyncOutputStream {
                 writeMessage(msg);
             }
 
-            lengthOutput.writeVarInt(END_OF_STREAM, false);
-            outputStream.flush();
+            output.writeVarInt(END_OF_STREAM, false);
+            output.flush();
         } catch (final IOException e) {
             // Recorded before finally sets DONE, so producers that see DONE can report it, see writerFailure
             writerFailure = e;
             logger.warn(RECONNECT.getMarker(), "Async output stream failed due to I/O error", e);
             throw new UncheckedIOException(e);
         } catch (final UncheckedIOException e) {
-            // Thrown by lengthOutput, which wraps I/O errors
+            // Thrown by output, which wraps I/O errors on writes
             writerFailure = e.getCause();
             logger.warn(RECONNECT.getMarker(), "Async output stream failed due to I/O error", e.getCause());
             throw e;
@@ -315,9 +312,10 @@ public class AsyncOutputStream {
     /// (e.g. simulated network latency) can override per-message behavior.
     ///
     /// @param messageBytes the serialized message bytes
-    /// @throws IOException if writing to the stream fails
+    /// @throws IOException if an overriding implementation fails to write
+    /// @throws UncheckedIOException if writing to the stream fails
     protected void writeMessage(@NonNull final byte[] messageBytes) throws IOException {
-        lengthOutput.writeVarInt(messageBytes.length, false);
-        outputStream.write(messageBytes);
+        output.writeVarInt(messageBytes.length, false);
+        output.writeBytes(messageBytes);
     }
 }

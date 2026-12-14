@@ -67,11 +67,8 @@ public class AsyncInputStream {
         DONE
     }
 
-    private final DataInputStream inputStream;
-
-    // Reads message lengths from inputStream. It doesn't buffer, so messages can still be read from
-    // inputStream directly.
-    private final ReadableStreamingData lengthInput;
+    // Reads both message lengths and messages. It doesn't buffer, the base stream does
+    private final ReadableStreamingData input;
 
     private final Queue<byte[]> inputQueue = new ConcurrentLinkedQueue<>();
 
@@ -102,8 +99,7 @@ public class AsyncInputStream {
             final int queueSizeThreshold,
             @NonNull final Duration timeout,
             final int maxMessageSizeBytes) {
-        this.inputStream = Objects.requireNonNull(inputStream, "inputStream must not be null");
-        this.lengthInput = new ReadableStreamingData(inputStream);
+        this.input = new ReadableStreamingData(Objects.requireNonNull(inputStream, "inputStream must not be null"));
         Objects.requireNonNull(timeout, "timeout must not be null");
 
         if (queueSizeThreshold <= 0) {
@@ -165,7 +161,10 @@ public class AsyncInputStream {
                 }
 
                 final byte[] messageBytes = new byte[len];
-                inputStream.readFully(messageBytes);
+                // PBJ returns fewer bytes, rather than throwing, when the stream ends
+                if (input.readBytes(messageBytes) < len) {
+                    throw new EOFException("Stream ended inside a message of " + len + " bytes");
+                }
                 inputQueue.add(messageBytes);
 
                 if (inputQueueSize.incrementAndGet() >= queueSizeThreshold) {
@@ -199,7 +198,7 @@ public class AsyncInputStream {
      */
     private int readLength() throws EOFException {
         try {
-            return lengthInput.readVarInt(false);
+            return input.readVarInt(false);
         } catch (final BufferUnderflowException e) {
             // PBJ signals the end of the data with an unchecked exception that has no message
             final EOFException eof = new EOFException("Stream ended inside a message length");
