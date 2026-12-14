@@ -102,7 +102,6 @@ import com.hedera.node.app.spi.records.SelfNodeAccountIdManager;
 import com.hedera.node.app.spi.workflows.HandleContext;
 import com.hedera.node.app.spi.workflows.SystemContext;
 import com.hedera.node.app.state.HederaRecordCache;
-import com.hedera.node.app.state.recordcache.LegacyListRecordSource;
 import com.hedera.node.app.store.ReadableStoreFactoryImpl;
 import com.hedera.node.app.workflows.handle.Dispatch;
 import com.hedera.node.app.workflows.handle.DispatchProcessor;
@@ -1452,8 +1451,7 @@ public class SystemTransactions {
                         onSuccess,
                         applyStakePeriodSideEffects);
                 if (streamMode != BLOCKS) {
-                    final var records =
-                            ((LegacyListRecordSource) handleOutput.recordSourceOrThrow()).precomputedRecords();
+                    final var records = handleOutput.recordSourceOrThrow().precomputedRecords();
                     blockRecordManager.endUserTransaction(records.stream(), state);
                 }
                 if (streamMode != RECORDS) {

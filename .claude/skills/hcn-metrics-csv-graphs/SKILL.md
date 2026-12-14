@@ -13,6 +13,13 @@ the user points to). Everything the scripts write goes under `$OUT`: `nodes.json
 Before starting, read [references/csv-format.md](references/csv-format.md) for the file layout, and how categories,
 topics and families work.
 
+**Used without AI too:** `hedera-node/tools/graph-node-metrics.py` is a plain command-line wrapper around these
+scripts. It runs `prepare.py` and `plot.py` with their command-line options, and imports `discover.py` (`find`,
+`issues`, `label`, `write_nodes`), `catalog.py` (`load_metrics`, `load_topics`, `selected_metrics`, `GroupNames`,
+`slug`, `OTHER`) and `statscsv.parse_user_time`. `GroupNames` turns topic names from `references/topics.md` into names
+like `gossip-sync`. When you change any of these, check that
+`graph-node-metrics.py --help`, `--list-groups` and a small render still work.
+
 ## Hard rules
 
 - **Never write throughput numbers into this skill** (`trans_per_sec`, `transH_per_sec` values, thresholds or ranges).
