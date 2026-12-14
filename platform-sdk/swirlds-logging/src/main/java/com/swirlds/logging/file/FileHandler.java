@@ -34,8 +34,9 @@ import java.nio.file.Path;
  *     overwritten. With rolling enabled it is not overwritten but kept as a rolled file.</li>
  *     <li>{@code formatTimestamp} - If set to true, epoch values are formatted as human-readable strings.</li>
  *     <li>{@code file-rolling.maxFileSize} - Maximum size of the file for size-based rolling.</li>
- *     <li>{@code file-rolling.maxFiles} - Number of rolled files that are kept besides the current file. When all
- *     are in use, the oldest one is dropped.</li>
+ *     <li>{@code file-rolling.maxFiles} - Number of rolled files that are kept besides the current file, from 1 to
+ *     100. A value outside this range is replaced by the nearest value inside it. When all are in use, the oldest
+ *     one is dropped.</li>
  * </ul>
  */
 public class FileHandler extends AbstractLogHandler {
