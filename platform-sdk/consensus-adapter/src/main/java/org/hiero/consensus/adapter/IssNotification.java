@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.consensus.model.notification;
+package org.hiero.consensus.adapter;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Objects;
 import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.model.notification.AbstractNotification;
+import org.hiero.consensus.model.notification.Notification;
 
 /**
  * This {@link Notification Notification} is triggered when there is an ISS (i.e. an

@@ -31,6 +31,8 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.concurrent.BlockingResourceProvider;
 import org.hiero.base.concurrent.locks.locked.LockedResource;
 import org.hiero.base.crypto.Hash;
+import org.hiero.consensus.adapter.system.SystemExitCode;
+import org.hiero.consensus.adapter.system.SystemExitUtils;
 import org.hiero.consensus.gossip.ReservedSignedStateResult;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.monitoring.FallenBehindMonitor;
@@ -41,8 +43,6 @@ import org.hiero.consensus.state.SignedStateFileReader;
 import org.hiero.consensus.state.signed.SignedState;
 import org.hiero.consensus.status.monitor.actions.FallenBehindAction;
 import org.hiero.consensus.status.monitor.actions.ReconnectCompleteAction;
-import org.hiero.consensus.system.SystemExitCode;
-import org.hiero.consensus.system.SystemExitUtils;
 
 /**
  * Orchestrates the reconnect process when a node falls behind.

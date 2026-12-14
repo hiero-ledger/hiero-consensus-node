@@ -3,7 +3,7 @@ package org.hiero.consensus.iss.detection;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
-import org.hiero.consensus.system.SystemExitCode;
+import org.hiero.consensus.adapter.system.SystemExitCode;
 
 /**
  * Invoked when a fatal error has occurred. Consumers should use this method to perform any cleanup or take any final

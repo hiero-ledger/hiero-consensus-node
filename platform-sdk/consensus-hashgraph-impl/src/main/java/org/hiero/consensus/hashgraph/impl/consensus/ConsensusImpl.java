@@ -36,6 +36,7 @@ import org.hiero.base.utility.Threshold;
 import org.hiero.consensus.hashgraph.config.ConsensusConfig;
 import org.hiero.consensus.hashgraph.impl.EventImpl;
 import org.hiero.consensus.hashgraph.impl.metrics.ConsensusMetrics;
+import org.hiero.consensus.main.model.ConsensusLayerConfig;
 import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.model.event.NonDeterministicGeneration;
 import org.hiero.consensus.model.event.PlatformEvent;
@@ -137,6 +138,8 @@ public class ConsensusImpl implements Consensus {
 
     /** Consensus configuration */
     private final ConsensusConfig config;
+    /** The number of rounds non-ancient */
+    private final int roundNonAncient;
     /** wall clock time */
     private final Time time;
     /** the roster of members */
@@ -211,7 +214,9 @@ public class ConsensusImpl implements Consensus {
         this.time = time;
         this.consensusMetrics = consensusMetrics;
 
-        this.rounds = new ConsensusRounds(config, roster);
+        this.roundNonAncient =
+                configuration.getConfigData(ConsensusLayerConfig.class).roundsNonAncient();
+        this.rounds = new ConsensusRounds(config, roundNonAncient, roster);
 
         this.noSuperMajorityLogger = new RateLimitedLogger(logger, time, Duration.ofMinutes(1));
         this.noJudgeLogger = new RateLimitedLogger(logger, time, Duration.ofMinutes(1));

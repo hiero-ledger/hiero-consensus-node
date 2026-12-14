@@ -44,7 +44,7 @@ import org.hiero.base.crypto.HashBuilder;
 import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.event.stream.config.EventConfig;
 import org.hiero.consensus.event.stream.config.EventStreamWiringConfig;
-import org.hiero.consensus.hashgraph.config.ConsensusConfig;
+import org.hiero.consensus.main.model.ConsensusLayerConfig;
 import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.Round;
@@ -174,7 +174,7 @@ public class DefaultTransactionHandler implements TransactionHandler {
         this.transactionOffsetNanos = transactionOffsetNanos;
 
         this.roundsNonAncient =
-                configuration.getConfigData(ConsensusConfig.class).roundsNonAncient();
+                configuration.getConfigData(ConsensusLayerConfig.class).roundsNonAncient();
         this.eventCutoverEnabled =
                 configuration.getConfigData(EventConfig.class).enableEventCutover();
         this.handlerMetrics = new RoundHandlingMetrics(time, metrics);

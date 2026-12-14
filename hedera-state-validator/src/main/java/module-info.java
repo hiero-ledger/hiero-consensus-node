@@ -41,6 +41,7 @@ module com.hedera.state.validator {
     requires org.hiero.base.utility;
     requires org.hiero.consensus.fakes;
     requires org.hiero.consensus.main.model;
+    requires org.hiero.consensus.main;
     requires org.hiero.consensus.metrics;
     requires org.hiero.consensus.model;
     requires org.hiero.consensus.pces.impl;
