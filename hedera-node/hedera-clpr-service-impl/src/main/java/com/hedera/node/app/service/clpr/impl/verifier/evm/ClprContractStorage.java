@@ -111,8 +111,9 @@ public final class ClprContractStorage {
      * acknowledged. Both counters are read from the proven Channel slots.
      *
      * <p>The running hash of {@code L} is returned as proven: 32 zero bytes for a slot proven empty. The sender deletes
-     * acknowledged messages, so a bundle without messages that proves the emptied slot of one is still accepted; its
-     * running hash is never used. A bundle with messages and an empty slot fails the CLPR service's running-hash check.
+     * acknowledged messages, so on a conforming sender a slot is empty only when {@code L <= ackedMessageId}. A bundle
+     * without messages that proves such a slot is still accepted; its running hash is never used. A bundle with
+     * messages that proves one starts at or before {@code ackedMessageId}, so the verify-bundle calls reject it.
      *
      * <p>Solidity packs primitive fields starting at the LSB of a slot, so on a 32-byte big-endian storage word the
      * first-declared field sits at the right (high index of the byte array).
@@ -121,8 +122,8 @@ public final class ClprContractStorage {
      * @return the queue metadata and the bundle's last message, whose id is 0 when every proven slot is a Channel slot
      * @throws ProofException           if the storage does not hold {@link #CHANNEL_SLOTS} or
      *                                  {@link #EXPECTED_SLOTS_WITH_MESSAGE} slots, none of them is a Channel slot of
-     *                                  the channel, a Channel slot is missing, or the other slot is the running-hash
-     *                                  slot of no message tried
+     *                                  the channel, a Channel slot is missing, {@code ackedMessageId} is 2^63 or more,
+     *                                  or the other slot is the running-hash slot of no message tried
      * @throws IllegalArgumentException if {@code channelId32} is not 32 bytes
      */
     @NonNull
@@ -148,6 +149,12 @@ public final class ClprContractStorage {
                 channelSlotValues.get(ChannelSlot.RECEIVED_MESSAGE_ID), SLOT_VALUE_LENGTH, "connReceivedMsgIdSlot");
         final long receivedMessageId = readUint64BigEndian(receivedIdSlot, 16);
         final long ackedMessageId = readUint64BigEndian(receivedIdSlot, 24);
+        // A conforming contract never acknowledges 2^63 messages; a larger uint64 would read as negative and pass the
+        // verify-bundle calls' check that a bundle starts after it.
+        if (ackedMessageId < 0) {
+            throw new ProofException(
+                    SOURCE, "ackedMessageId " + Long.toUnsignedString(ackedMessageId) + " exceeds 2^63 - 1");
+        }
 
         // Slot +15: endpointManifestVersion (uint64) — a lone field in its own slot, LSB-packed (last 8 bytes).
         final byte[] manifestVersionSlot = checkedCopy(

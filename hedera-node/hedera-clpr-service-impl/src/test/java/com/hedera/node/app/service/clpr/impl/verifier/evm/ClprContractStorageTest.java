@@ -198,6 +198,17 @@ class ClprContractStorageTest {
         }
 
         @Test
+        @DisplayName("given an acked message id of 2^63, then decodeQueueMetadata rejects the storage")
+        void givenAckedMessageIdOf2Pow63_thenThrowsProofException() {
+            // 2^63 is Long.MIN_VALUE when read as a signed long.
+            final ClprContractStorage storage = queueStorage(NEXT_MESSAGE_ID, Long.MIN_VALUE);
+
+            assertThatThrownBy(() -> storage.decodeQueueMetadata(CHANNEL_ID))
+                    .isInstanceOf(ProofException.class)
+                    .hasMessage("ClprContractStorage: ackedMessageId 9223372036854775808 exceeds 2^63 - 1");
+        }
+
+        @Test
         @DisplayName("given a status byte of 0xFF, then decodeQueueMetadata reads it unsigned")
         void givenStatusByteFF_thenDecodesItUnsigned() {
             final ClprContractStorage storage =
@@ -209,12 +220,14 @@ class ClprContractStorageTest {
         @Test
         @DisplayName("given fully packed slots, then decodeQueueMetadata ignores the bytes outside the decoded fields")
         void givenFullyPackedSlots_thenIgnoresBytesOutsideDecodedFields() {
-            // Only the nextMessageId/status/receivedMessageId windows are read; verifier/acked/reply bytes are not.
+            // Only the nextMessageId/status/receivedMessageId/ackedMessageId windows are read; verifier/reply bytes are
+            // not.
             final byte[] slot0 = bytes(32, 0x80);
             putUint64(slot0, 3, 7L);
             slot0[11] = 2;
             final byte[] slot1 = bytes(32, 0x90);
             putUint64(slot1, 16, 9L);
+            putUint64(slot1, 24, 5L);
 
             final ProvenQueueMetadata metadata = storage(slot0, slot1, bytes(32, 1), bytes(32, 2), manifestSlot(0L))
                     .decodeQueueMetadata(CHANNEL_ID);
@@ -222,6 +235,7 @@ class ClprContractStorageTest {
             assertThat(metadata.nextMessageId()).isEqualTo(7L);
             assertThat(metadata.status()).isEqualTo(2);
             assertThat(metadata.receivedMessageId()).isEqualTo(9L);
+            assertThat(metadata.ackedMessageId()).isEqualTo(5L);
         }
 
         @Test
