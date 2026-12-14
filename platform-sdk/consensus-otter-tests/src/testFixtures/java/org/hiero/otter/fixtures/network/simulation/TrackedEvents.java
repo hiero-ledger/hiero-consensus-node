@@ -73,7 +73,7 @@ final class TrackedEvents {
      * tracked, in which case the log would no longer accept it.
      *
      * @param event     the submitted event
-     * @param submitter the rank of the node that submitted it
+     * @param submitter the roster index of the node that submitted it
      * @return the tracked event, or {@code null} if the node has submitted the event before
      */
     @Nullable
