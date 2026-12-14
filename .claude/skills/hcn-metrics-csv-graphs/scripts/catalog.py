@@ -256,6 +256,65 @@ def load_groups(path=GROUPS_FILE):
     return groups
 
 
+# ---------------------------------------------------------------- group names
+
+def slug(text):
+    """Lowercase words joined by '-': 'Gossip & sync' -> 'gossip-sync'."""
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def glob_escape(text):
+    """Make text match itself in the fnmatch-based selectors."""
+    return re.sub(r"([*?\[])", r"[\1]", text)
+
+
+class GroupNames(object):
+    """Short names that each stand for a set of metrics, for people who type names rather than selectors
+    (hedera-node/tools/graph-node-metrics.py --groups). Matching is case-insensitive. A name is one of:
+      other          the metrics in no topic
+      <named group>  from references/metric-groups.md
+      <category>     e.g. platform, merkle_db
+      <topic>        the topic's slug, e.g. gossip-sync, in every category that has it
+      <cat>/<topic>  the topic in one category, e.g. platform/gossip-sync
+    """
+
+    def __init__(self, metrics, groups=None):
+        self.named = load_groups() if groups is None else groups
+        self.categories = {}  # lowercase name -> (name as shown, metric count)
+        self.topics = {}      # (category, topic) -> metric count, in display order
+        for m in metrics:
+            name, count = self.categories.get(m.cat.lower(), (m.cat, 0))
+            self.categories[m.cat.lower()] = (name, count + 1)
+            self.topics[(m.cat, m.topic)] = self.topics.get((m.cat, m.topic), 0) + 1
+
+    def selectors(self, name):
+        """Selectors for one name, or None if the name is unknown."""
+        key = name.strip().lower()
+        if key == "other":
+            return ["topic:%s" % glob_escape(OTHER)]
+        if key in self.named:
+            return ["group:%s" % key]
+        if name.strip() in self.named:
+            return ["group:%s" % name.strip()]
+        if key in self.categories:
+            return ["category:%s" % glob_escape(self.categories[key][0])]
+        if "/" in key:
+            cat, _, top = key.partition("/")
+            hits = [(c, t) for c, t in self.topics if c.lower() == cat.strip() and slug(t) == slug(top)]
+        else:
+            hits = [(c, t) for c, t in self.topics if slug(t) == slug(key)]
+        if hits:
+            return ["topic:%s/%s" % (glob_escape(c), glob_escape(t)) for c, t in hits]
+        return None
+
+    def all_names(self):
+        names = set(self.named) | {"other"} | set(n for n, _ in self.categories.values())
+        for c, t in self.topics:
+            names.add(slug(t))
+            names.add("%s/%s" % (c, slug(t)))
+        return sorted(names)
+
+
 # ---------------------------------------------------------------- menu
 
 def build_menu(metrics, topic_descs=None):
