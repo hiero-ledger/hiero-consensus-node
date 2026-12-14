@@ -272,6 +272,17 @@ public class RpcPeerProtocol implements PeerProtocol, GossipRpcSender {
             return false;
         }
 
+        // Gossip may have been halted between the check above and acquiring the permit. RpcProtocol.pause() sets the
+        // halt flag and then waits for all permits to be released, so if that wait already observed zero used permits,
+        // it will not see this one. Re-checking after the acquire closes the window: either pause() sees this permit
+        // and waits for it, or this check sees the halt flag.
+        if (gossipHalted.get()) {
+            permitProvider.release();
+            syncMetrics.doNotSyncHalted();
+            syncMetrics.reportSyncPhase(remotePeerId, SyncPhase.GOSSIP_HALTED);
+            return false;
+        }
+
         return true;
     }
 
