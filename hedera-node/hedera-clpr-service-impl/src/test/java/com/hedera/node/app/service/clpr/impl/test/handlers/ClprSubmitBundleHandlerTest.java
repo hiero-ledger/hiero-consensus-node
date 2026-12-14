@@ -371,7 +371,10 @@ class ClprSubmitBundleHandlerTest {
         setupHandleContext(bundleTxn(bundle), true);
         assertThatThrownBy(() -> subject.handle(handleContext))
                 .isInstanceOf(HandleException.class)
-                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED))
+                .satisfies(e -> ((HandleException) e).maybeReplay(feeChargingContext, handleContext));
+        // A malformed message range is misbehavior, even though the bundle also makes no progress
+        verify(feeChargingContext).charge(PAYER_ID, new Fees(0, 5_000_000L, 0), null);
     }
 
     @Test
@@ -621,8 +624,8 @@ class ClprSubmitBundleHandlerTest {
     }
 
     @Test
-    @DisplayName("duplicate bundle — second submission is a no-op, channel state unchanged")
-    void duplicateBundleIsNoOp() {
+    @DisplayName("duplicate bundle — second submission is rejected as no progress without penalty")
+    void duplicateBundleIsRejectedAsNoProgressWithoutPenalty() {
         putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
         putConnector();
 
@@ -637,9 +640,14 @@ class ClprSubmitBundleHandlerTest {
         final var runningHashAfterFirst = connAfterFirst.receivedRunningHash();
         final var nextMsgIdAfterFirst = connAfterFirst.nextMessageId();
 
-        // Second submission of the exact same bundle — replay-defense skips all messages
+        // Second submission of the exact same bundle, e.g. by another node — it makes no progress
         setupHandleContext(bundle, true);
-        subject.handle(handleContext);
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_NO_PROGRESS))
+                .satisfies(e -> ((HandleException) e).maybeReplay(feeChargingContext, handleContext));
+        // Losing the race to submit a bundle is not misbehavior
+        verify(feeChargingContext, never()).charge(any(), any(), any());
 
         final var connAfterSecond = channelStore.getChannel(CHANNEL_ID);
         assertThat(connAfterSecond.receivedMessageId()).isEqualTo(receivedIdAfterFirst);
@@ -647,6 +655,29 @@ class ClprSubmitBundleHandlerTest {
         assertThat(connAfterSecond.nextMessageId()).isEqualTo(nextMsgIdAfterFirst);
         // dispatch called exactly once across both submissions — the replay added no second call
         verify(handleContext, times(1)).dispatch(any());
+    }
+
+    @Test
+    @DisplayName("duplicate bundle does not resume a PAUSED channel")
+    void duplicateBundleDoesNotResumePausedChannel() {
+        putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
+        putConnector();
+        final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(dataPayload()));
+        setupHandleContext(bundle, true);
+        subject.handle(handleContext);
+        // The peer then violates response ordering, which pauses the channel
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .status(ClprChannelStatus.PAUSED)
+                .build());
+
+        setupHandleContext(bundle, true);
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_NO_PROGRESS));
+
+        assertThat(channelStore.getChannel(CHANNEL_ID).status()).isEqualTo(ClprChannelStatus.PAUSED);
     }
 
     @Test
