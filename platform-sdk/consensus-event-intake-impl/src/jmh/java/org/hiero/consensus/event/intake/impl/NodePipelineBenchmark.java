@@ -88,28 +88,28 @@ import org.openjdk.jmh.annotations.Warmup;
  * is fixed: G1 otherwise sizes it by the pause times of the collections during the recording, and in some forks it left
  * too little for a replay. The rest of the heap holds the live set of the recording, about 1 GB.
  *
- * <p>The replays of a fork vary far more than the forks do: 1.89% against 0.00%. Only the number of measured replays
- * lowers that noise, so a fork measures two replays, and three forks are the fewest whose noise reaches the target.
- * Each further fork records the network again.
+ * <p>The replays of a fork vary more than the forks do: 1.33% against 0.56%. Only the number of measured replays
+ * lowers that noise, so a fork measures two replays, and five forks are the fewest whose noise reaches the target.
+ * Each further fork records the network again. The first replay is already steady, so no replay is warmed up.
  *
  * <h2>Calibration</h2>
  * <ul>
- *   <li>Date / commit: 2026-12-11, 727161a4cf</li>
- *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms10g -Xmx10g -Xmn6g -XX:+AlwaysPreTouch</li>
+ *   <li>Date / commit: 2026-12-14, 9979d25117</li>
+ *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms8g -Xmx8g -Xmn6g -XX:+AlwaysPreTouch</li>
  *   <li>Parameter sets: NodePipelineBenchmark.node</li>
- *   <li>Steady state after: 2 s</li>
- *   <li>Noise (latency.mean, CV): 1.89% per 1 s iteration, 0.00% between forks, 0.00% between runs (2 of 2 runs quiet)</li>
- *   <li>Expected detectable regression: 0.98% (95 % CI half-width of one run)</li>
- *   <li>Samples per iteration: 106 k; expected stable: mean, p90, p99, p99.9, max; unmeasured: p99.99</li>
- *   <li>Runtime: 47.4 min per parameter set</li>
- *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48653432426, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48748653530, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48803715233</li>
+ *   <li>Steady state after: 0 s</li>
+ *   <li>Noise (latency.mean, CV): 1.33% per 1 s iteration, 0.56% between forks, - between runs (1 of 1 runs quiet)</li>
+ *   <li>Expected detectable regression: 0.96% (95 % CI half-width of one run)</li>
+ *   <li>Samples per iteration: 106 k; expected stable: mean, p50, p90, p99, p99.9, max; unmeasured: p99.99</li>
+ *   <li>Runtime: 61.6 min per parameter set</li>
+ *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/49240974624, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/49306042218</li>
  * </ul>
  */
 @State(Scope.Thread)
 @Fork(
-        value = 3,
+        value = 5,
         jvmArgsAppend = {"-Xms8g", "-Xmx8g", "-Xmn6g", "-XX:+AlwaysPreTouch"})
-@Warmup(iterations = 1, time = 5)
+@Warmup(iterations = 0)
 @Measurement(iterations = 2, time = 1)
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
