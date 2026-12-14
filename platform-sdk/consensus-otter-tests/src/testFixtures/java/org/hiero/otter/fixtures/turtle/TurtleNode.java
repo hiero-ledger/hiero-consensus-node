@@ -44,7 +44,7 @@ import java.util.function.Consumer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
+import org.hiero.consensus.AdapterBuildingBlocks;
 import org.hiero.consensus.PathsConfig;
 import org.hiero.consensus.event.stream.config.EventConfig;
 import org.hiero.consensus.io.RecycleBin;
@@ -125,7 +125,7 @@ public class TurtleNode extends AbstractNode implements Node, SimulatorTimeManag
     private OtterExecutionLayer executionLayer;
 
     @Nullable
-    private ConsensusLayerBuildingBlocks buildingBlocks;
+    private AdapterBuildingBlocks buildingBlocks;
 
     @Nullable
     private OtterApp otterApp;
@@ -296,7 +296,7 @@ public class TurtleNode extends AbstractNode implements Node, SimulatorTimeManag
 
             buildingBlocks = builder.buildingBlocks();
             final InputWire<PlatformStatusAction> platformStatusInputWire =
-                    buildingBlocks.statusMonitorModule().platformStatusActionInputWire();
+                    buildingBlocks.consensusLayer().getStatusMonitorModule().platformStatusActionInputWire();
 
             gossip.provideStatusActionSubmitter(platformStatusInputWire::put);
 
@@ -309,7 +309,8 @@ public class TurtleNode extends AbstractNode implements Node, SimulatorTimeManag
                             wrapConsumerWithNodeContext(resultsCollector::addConsensusRound));
 
             buildingBlocks
-                    .statusMonitorModule()
+                    .consensusLayer()
+                    .getStatusMonitorModule()
                     .platformStatusOutputWire()
                     .solderTo(
                             "nodePlatformStatusCollector",

@@ -16,4 +16,5 @@ open module org.hiero.consensus.network.simulation.test.fixtures {
     requires org.hiero.consensus.utility;
     requires com.swirlds.platform.core.test.fixtures;
     requires transitive com.swirlds.platform.core;
+    requires com.github.spotbugs.annotations;
 }

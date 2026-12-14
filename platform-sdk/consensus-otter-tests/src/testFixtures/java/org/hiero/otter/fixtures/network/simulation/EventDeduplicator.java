@@ -9,13 +9,13 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
+import org.hiero.base.sequence.map.SequenceMap;
+import org.hiero.base.sequence.map.StandardSequenceMap;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.roster.RosterWrapper;
-import org.hiero.consensus.model.sequence.map.SequenceMap;
-import org.hiero.consensus.model.sequence.map.StandardSequenceMap;
 
 /**
  * Recognizes events that have already been submitted to the simulated network, and keeps a {@link TrackedEvent} of each
@@ -34,7 +34,7 @@ import org.hiero.consensus.model.sequence.map.StandardSequenceMap;
  * than a duplicate.
  *
  * <p>One {@link TrackedEvent} is kept per descriptor and signature, with the nodes that have submitted it recorded as
- * its holders, in a bit set indexed by rank, which is the index of the node in the roster.
+ * its holders, in a bit set indexed by roster index.
  *
  * <p>This is the lookup half of {@link TrackedEvents}, which owns it: it finds the tracked event of a submission or of
  * a copy in flight by descriptor and signature. The other half, the tracked events in the order they were first
@@ -67,7 +67,7 @@ final class EventDeduplicator {
      */
     private final SequenceMap<EventDescriptorWrapper, List<TrackedEvent>> trackedByDescriptor =
             new StandardSequenceMap<>(
-                    ConsensusConstants.ROUND_FIRST, INITIAL_CAPACITY, true, EventDescriptorWrapper::birthRound);
+                    ConsensusLayerConstants.ROUND_FIRST, INITIAL_CAPACITY, true, EventDescriptorWrapper::birthRound);
 
     /**
      * The event window of the node that is furthest behind, which bounds what the rest of the network still needs.
@@ -80,7 +80,7 @@ final class EventDeduplicator {
      * only moves towards larger values, but the oldest event window in the network can move backwards when a node
      * restarts or when a node is added to a network that is already running, so the two are tracked separately.
      */
-    private long shiftedToThreshold = ConsensusConstants.ROUND_FIRST;
+    private long shiftedToThreshold = ConsensusLayerConstants.ROUND_FIRST;
 
     /**
      * Constructor.
@@ -102,7 +102,7 @@ final class EventDeduplicator {
      * recorded, it is not found again, nor sent again to a node that restarts later.
      *
      * @param event     the submitted event
-     * @param submitter the rank of the node submitting the event
+     * @param submitter the roster index of the node submitting the event
      * @return the tracked event if the submission was recorded, or is too old to be checked, and {@code null} if the
      *     node has submitted the event before
      */
