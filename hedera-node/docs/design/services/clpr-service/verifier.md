@@ -260,10 +260,13 @@ All three built-in EVM bundle verifiers receive the local Channel record's
 the service address to match the trusted anchor's service address. Ethereum uses the
 service address stored in the channel context. The state proof authenticates that
 service account or Sei store key. Queue slot keys must equal `keccak256(channelId32 || uint256(11))`
-plus the exact field offsets `{1,2,4,5,15}`. A bundle that carries messages also proves the
+plus the exact field offsets `{1,2,4,5,15}`. A bundle that carries messages may also prove the
 running-hash slot of its last message `L`, `_messageQueues[channelId][L].runningHashAfterProcessing`,
-at `keccak256(uint256(L) || keccak256(channelId32 || uint256(1))) + 1`. A hash cannot be inverted,
-so the key is bound to `L` by trying message IDs.
+at `keccak256(uint256(L) || keccak256(channelId32 || uint256(1))) + 1`. The Sei system contract
+requires that slot for such a bundle. Without it, the QBFT and Ethereum system contracts keep the
+peer's queue metadata, so the CLPR service checks the messages against `sentRunningHash`, the
+running hash of `nextMessageId - 1`. A hash cannot be inverted, so the key is bound to `L` by
+trying message IDs.
 The QBFT verifier proves a non-zero value there, and the system contract binds the key to `L` in
 `[ackedMessageId + messageCount, nextMessageId - 1]`, trying at most 512 message IDs.
 The Ethereum and Sei verifiers bind the key by trying `nextMessageId - 1` first, then at most
@@ -273,10 +276,11 @@ The sender's ClprService queues a new message only while `nextMessageId - ackedM
 below its `max_queue_depth`, but queues replies without that check, so up to about twice
 `max_queue_depth` messages can be unacknowledged. The search therefore covers every sender whose
 `max_queue_depth` is at most 5,000. The verifier returns the running hash of `L` as proven, even
-when the slot is empty: the sender deletes acknowledged messages, so a bundle without messages may
-prove an emptied slot, and a bundle with messages and an empty running hash fails the running-hash
-check. When a bundle stops before `nextMessageId - 1`, their system contracts scope the queue
-metadata to it: `next_message_id = L + 1` and `sent_running_hash` is the proven running hash of `L`.
+when the slot is empty: the sender deletes acknowledged messages, so an empty slot means
+`L ≤ ackedMessageId`. A bundle without messages may prove such a slot; a bundle with messages that
+proves one is rejected by the acked check below. When a bundle stops before `nextMessageId - 1`,
+their system contracts scope the queue metadata to it: `next_message_id = L + 1` and
+`sent_running_hash` is the proven running hash of `L`.
 They also reject a bundle whose first message, `L - messageCount + 1`, is at or before the proven
 `ackedMessageId`, taking `L = nextMessageId - 1` when the Ethereum bundle proves no last-message slot.
 Proof order is irrelevant; duplicate, missing, and unrelated keys are rejected. A valid
