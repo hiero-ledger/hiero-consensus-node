@@ -303,6 +303,6 @@ public class DefaultEventIntakeModule implements EventIntakeModule {
      */
     @Override
     public void destroy() {
-        throw new UnsupportedOperationException("Shutdown mechanism not implemented yet");
+        // Nothing to destroy
     }
 }

@@ -5,7 +5,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 
 /**
@@ -14,7 +14,7 @@ import org.hiero.consensus.state.signed.ReservedSignedState;
  */
 public class LockFreeStateNexus implements SignedStateNexus {
     private final AtomicReference<ReservedSignedState> currentState = new AtomicReference<>();
-    private final AtomicLong currentStateRound = new AtomicLong(ConsensusConstants.ROUND_UNDEFINED);
+    private final AtomicLong currentStateRound = new AtomicLong(ConsensusLayerConstants.ROUND_UNDEFINED);
 
     @Override
     public @Nullable ReservedSignedState getState(@NonNull final String reason) {
@@ -44,7 +44,7 @@ public class LockFreeStateNexus implements SignedStateNexus {
         final ReservedSignedState oldState = currentState.getAndSet(reservedSignedState);
         currentStateRound.set(
                 reservedSignedState == null
-                        ? ConsensusConstants.ROUND_UNDEFINED
+                        ? ConsensusLayerConstants.ROUND_UNDEFINED
                         : reservedSignedState.get().getRound());
         if (oldState != null) {
             oldState.close();

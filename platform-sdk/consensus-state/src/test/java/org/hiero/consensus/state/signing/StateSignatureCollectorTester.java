@@ -10,11 +10,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.main.model.NodeId;
-import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.test.fixtures.hashgraph.EventWindowBuilder;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.state.nexus.DefaultLatestCompleteStateNexus;
 import org.hiero.consensus.state.nexus.LatestCompleteStateNexus;
 import org.hiero.consensus.state.signed.ReservedSignedState;
@@ -57,11 +55,7 @@ public class StateSignatureCollectorTester extends DefaultStateSignatureCollecto
 
     @Override
     public List<ReservedSignedState> addReservedState(@NonNull final ReservedSignedState reservedSignedState) {
-        final EventWindow window = EventWindowBuilder.builder()
-                .setLatestConsensusRound(reservedSignedState.get().getRound())
-                .build();
-
-        latestSignedState.updateEventWindow(window);
+        latestSignedState.updateLatestRoundNum(reservedSignedState.get().getRound());
 
         return processStates(super.addReservedState(reservedSignedState));
     }

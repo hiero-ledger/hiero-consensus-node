@@ -9,6 +9,7 @@ import org.hiero.consensus.status.monitor.IllegalPlatformStatusException;
 import org.hiero.consensus.status.monitor.actions.CatastrophicFailureAction;
 import org.hiero.consensus.status.monitor.actions.DoneReplayingEventsAction;
 import org.hiero.consensus.status.monitor.actions.FallenBehindAction;
+import org.hiero.consensus.status.monitor.actions.FreezeCompleteAction;
 import org.hiero.consensus.status.monitor.actions.FreezePeriodEnteredAction;
 import org.hiero.consensus.status.monitor.actions.PlatformStatusAction;
 import org.hiero.consensus.status.monitor.actions.ReconnectCompleteAction;
@@ -54,6 +55,7 @@ public abstract class AbstractStatusLogic implements PlatformStatusLogic {
             case StartedReplayingEventsAction a -> onStartedReplayingEvents(a);
             case StateWrittenToDiskAction a -> onStateWrittenToDisk(a);
             case TimeElapsedAction a -> onTimeElapsed(a);
+            case FreezeCompleteAction a -> onFreezeComplete();
         };
     }
 
@@ -108,6 +110,11 @@ public abstract class AbstractStatusLogic implements PlatformStatusLogic {
     @NonNull
     protected PlatformStatusLogic onTimeElapsed(@NonNull final TimeElapsedAction action) {
         return this;
+    }
+
+    @NonNull
+    protected PlatformStatusLogic onFreezeComplete() {
+        return new FreezeCompleteStatusLogic();
     }
 
     /**

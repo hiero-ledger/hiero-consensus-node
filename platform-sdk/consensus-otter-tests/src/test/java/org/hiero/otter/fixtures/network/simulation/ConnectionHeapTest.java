@@ -188,7 +188,7 @@ class ConnectionHeapTest {
             for (int i = 0; i < 10; i++) {
                 final Instant arrival = START.plusMillis(random.nextInt(50));
                 connection.add(item(rank, arrival));
-                expectedArrivals.add(InFlightQueue.nanosSince(START, arrival));
+                expectedArrivals.add(SimulationTime.nanosSince(START, arrival));
             }
             heap.add(connection, rank);
         }

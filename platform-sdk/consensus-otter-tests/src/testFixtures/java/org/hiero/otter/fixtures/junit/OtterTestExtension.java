@@ -193,11 +193,10 @@ public class OtterTestExtension
         }
 
         final List<Capability> requiredCapabilities = getRequiredCapabilitiesFromTest(extensionContext);
-        final boolean allSupported =
-                switch (environment) {
-                    case TURTLE -> TurtleTestEnvironment.supports(requiredCapabilities);
-                    case CONTAINER -> ContainerTestEnvironment.supports(requiredCapabilities);
-                };
+        final boolean allSupported = switch (environment) {
+            case TURTLE -> TurtleTestEnvironment.supports(requiredCapabilities);
+            case CONTAINER -> ContainerTestEnvironment.supports(requiredCapabilities);
+        };
         return allSupported
                 ? ConditionEvaluationResult.enabled(
                         "Environment %s supports all required capabilities".formatted(environment))
@@ -295,11 +294,13 @@ public class OtterTestExtension
                 containerSpecs.map(ContainerSpecs::proxyEnabled).orElse(true);
         final boolean gcLoggingEnabled =
                 containerSpecs.map(ContainerSpecs::gcLogging).orElse(false);
+        final boolean debugEnabled = containerSpecs.map(ContainerSpecs::debug).orElse(false);
         final List<String> jvmArgs =
                 containerSpecs.map(specs -> List.of(specs.jvmArgs())).orElse(List.of());
 
         final Path outputDirectory = EnvironmentUtils.getDefaultOutputDirectory("container", extensionContext);
-        return new ContainerTestEnvironment(randomNodeIds, outputDirectory, proxyEnabled, gcLoggingEnabled, jvmArgs);
+        return new ContainerTestEnvironment(
+                randomNodeIds, outputDirectory, proxyEnabled, gcLoggingEnabled, debugEnabled, jvmArgs);
     }
 
     /**

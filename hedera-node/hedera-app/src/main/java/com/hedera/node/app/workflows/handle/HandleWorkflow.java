@@ -95,7 +95,6 @@ import com.hedera.node.app.spi.info.NodeInfo;
 import com.hedera.node.app.spi.workflows.record.StreamBuilder;
 import com.hedera.node.app.state.HederaRecordCache;
 import com.hedera.node.app.state.HederaRecordCache.DueDiligenceFailure;
-import com.hedera.node.app.state.recordcache.LegacyListRecordSource;
 import com.hedera.node.app.store.StoreFactoryImpl;
 import com.hedera.node.app.throttle.CongestionMetrics;
 import com.hedera.node.app.throttle.ThrottleServiceManager;
@@ -141,11 +140,11 @@ import javax.inject.Provider;
 import javax.inject.Singleton;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.main.model.ConsensusEvent;
 import org.hiero.consensus.main.model.ConsensusTransaction;
 import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.main.model.Round;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.platformstate.PlatformStateService;
 import org.hiero.consensus.platformstate.ReadablePlatformStateStore;
 import org.hiero.consensus.platformstate.WritablePlatformStateStore;
@@ -194,6 +193,7 @@ public class HandleWorkflow {
     private final CurrentPlatformStatus currentPlatformStatus;
     private final BlockHashSigner blockHashSigner;
     private final BlockBufferService blockBufferService;
+    private final DiskSpaceGate diskSpaceGate;
     private final Map<Class<?>, ServiceApiProvider<?>> apiProviders;
     private final QuiescenceController quiescenceController;
 
@@ -260,6 +260,7 @@ public class HandleWorkflow {
             @Nullable final AtomicBoolean systemEntitiesCreatedFlag,
             @NonNull final NodeRewardManager nodeRewardManager,
             @NonNull final BlockBufferService blockBufferService,
+            @NonNull final DiskSpaceGate diskSpaceGate,
             @NonNull final Map<Class<?>, ServiceApiProvider<?>> apiProviders,
             @NonNull final QuiescenceController quiescenceController,
             @NonNull final NodeFeeManager nodeFeeManager,
@@ -300,6 +301,7 @@ public class HandleWorkflow {
         this.nodeRewardManager = requireNonNull(nodeRewardManager);
         this.systemEntitiesCreatedFlag = systemEntitiesCreatedFlag;
         this.blockBufferService = requireNonNull(blockBufferService);
+        this.diskSpaceGate = requireNonNull(diskSpaceGate);
         this.apiProviders = requireNonNull(apiProviders);
         this.nodeFeeManager = requireNonNull(nodeFeeManager);
     }
@@ -317,6 +319,7 @@ public class HandleWorkflow {
             @NonNull final Consumer<ScopedSystemTransaction<StateSignatureTransaction>> stateSignatureTxnCallback) {
         logStartRound(round);
         blockBufferService.ensureNewBlocksPermitted();
+        diskSpaceGate.awaitFreeSpace();
         cacheWarmer.warm(state, round);
         final var firstEvent = round.getConsensusEvents().getFirst();
         if (streamMode != RECORDS) {
@@ -717,7 +720,7 @@ public class HandleWorkflow {
 
         final var handleOutput = executeSubmittedParent(topLevelTxn, eventBirthRound, state);
         if (streamMode != BLOCKS && !isNodeSubmittedTransaction) {
-            final var records = ((LegacyListRecordSource) handleOutput.recordSourceOrThrow()).precomputedRecords();
+            final var records = handleOutput.recordSourceOrThrow().precomputedRecords();
             blockRecordManager.endUserTransaction(records.stream(), state);
         }
         if (streamMode != RECORDS) {
@@ -870,8 +873,7 @@ public class HandleWorkflow {
                         blockRecordManager.setLastUsedConsensusTime(handleOutput.lastAssignedConsensusTime(), state);
                     }
                     if (streamMode != BLOCKS) {
-                        final var records =
-                                ((LegacyListRecordSource) handleOutput.recordSourceOrThrow()).precomputedRecords();
+                        final var records = handleOutput.recordSourceOrThrow().precomputedRecords();
                         blockRecordManager.endUserTransaction(records.stream(), state);
                     }
                 }
