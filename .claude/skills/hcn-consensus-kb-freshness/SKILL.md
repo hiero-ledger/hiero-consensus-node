@@ -1,5 +1,5 @@
 ---
-name: kb-freshness
+name: hcn-consensus-kb-freshness
 description: Check the consensus-layer knowledge base (platform-sdk/docs/consensus-layer) for drift against the code. Runs the deterministic engine, then performs the semantic (prose-vs-code) reading and presents a combined report. Use when asked to check, refresh, or audit the consensus-layer KB.
 ---
 

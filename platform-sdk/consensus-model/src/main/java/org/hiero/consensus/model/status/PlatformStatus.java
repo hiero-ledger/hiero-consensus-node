@@ -2,13 +2,12 @@
 package org.hiero.consensus.model.status;
 
 import edu.umd.cs.findbugs.annotations.Nullable;
-import org.hiero.base.UniqueId;
 import org.hiero.consensus.main.model.ConsensusLayerStatus;
 
 /**
  * The status of the Platform
  */
-public enum PlatformStatus implements UniqueId {
+public enum PlatformStatus {
     /**
      * The platform is starting up.
      */
@@ -70,7 +69,9 @@ public enum PlatformStatus implements UniqueId {
         this.id = id;
     }
 
-    @Override
+    /**
+     * @return the unique ID of this status, used as the value of the platform status metric
+     */
     public int getId() {
         return id;
     }
