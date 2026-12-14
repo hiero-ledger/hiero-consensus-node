@@ -5,7 +5,9 @@ import com.hedera.node.config.NetworkProperty;
 import com.hedera.node.config.NodeProperty;
 import com.swirlds.config.api.ConfigData;
 import com.swirlds.config.api.ConfigProperty;
+import com.swirlds.config.api.validation.annotation.Min;
 import java.time.Duration;
+import java.util.Set;
 
 /**
  * Configuration for the CLPR (Cross Ledger Protocol) service.
@@ -27,6 +29,10 @@ public record ClprConfig(
         // with a synthetic ClprUpdateLedgerConfiguration, when they differ from the current ones.
         @ConfigProperty(defaultValue = "clprLedgerConfiguration.json")
         String upgradeLedgerConfigurationFile,
+
+        // Upper bound for new queue credit. Lowering this ceiling does not revoke existing credit.
+        @ConfigProperty(defaultValue = "10000") @Min(1) @NetworkProperty
+        int maxQueueDepthCeiling,
 
         @ConfigProperty(defaultValue = "100000000") @NetworkProperty
         long minLockedStake,
@@ -59,6 +65,16 @@ public record ClprConfig(
         @ConfigProperty(defaultValue = "30000") long retryMaxDelayMs,
         @ConfigProperty(defaultValue = "5") @NetworkProperty int retryMaxAttempts,
         @ConfigProperty(defaultValue = "120") int circuitBreakerCooldownSeconds,
+        // Publish address-book domain names in this ledger's endpoint manifest, as Solo needs. It drives deterministic
+        // roster reconciliation, so set it through the network properties file (0.0.121), never per node.
+        @ConfigProperty(defaultValue = "false") @NetworkProperty
+        boolean publishDnsEndpoints,
+        // Let this node resolve and dial DNS names that peers publish. The resolved IP must pass the same checks.
+        @ConfigProperty(defaultValue = "false") @NodeProperty
+        boolean allowDnsPeerEndpoints,
+        // Additional numeric IP ranges this node may dial for CLPR sync, such as a local test network.
+        // Ordinary public unicast addresses need no entry; other unicast ranges require an IPv4 or IPv6 CIDR.
+        @ConfigProperty(defaultValue = "") @NodeProperty Set<String> additionalPeerEndpointCidrs,
         // --- Local peer exclusion heuristics ---
         // When false, CLPR does not reject inbound requests or remove outbound candidates
         // due to local shunning or open circuit-breaker state.
@@ -68,14 +84,15 @@ public record ClprConfig(
         int connectorQueueQuotaPct,
 
         // --- Verifier contract dispatch (CLPR-5.3) ---
-        // The dispatched call's gas must cover the EIP-7623 calldata floor (~40 gas per proof byte); a Hiero
-        // state proof carrying a WRAPS proof is ~15 KB, so even a single-message bundle needs ~640K gas
-        @ConfigProperty(defaultValue = "2000000") @NetworkProperty
+        // A 126 KiB Hiero proof plus ABI arguments needs up to 40 gas per calldata byte, plus execution.
+        // This also covers Ethereum mainnet verifyConfig with two 512-key sync committees (~2.2M gas).
+        @ConfigProperty(defaultValue = "8000000") @NetworkProperty
         long verifierGasLimit,
 
         // --- Node-submitted ClprSubmitBundle fee cap (tinybars) ---
         // Maximum fee the node will pay when submitting an inbound bundle for consensus.
-        @ConfigProperty(defaultValue = "1000000000") @NetworkProperty
+        // Must cover the shared verifier/callback gas reservation as well as base and byte fees.
+        @ConfigProperty(defaultValue = "100000000000") @NetworkProperty
         long nodeSubmitBundleMaxFee,
 
         // --- Sender-side state-proof verification (bring-up sanity check) ---
@@ -85,14 +102,6 @@ public record ClprConfig(
         // on a buggy proof builder; can be turned off in steady state to save CPU since the
         // receiver verifies independently.
         @ConfigProperty(defaultValue = "true") boolean verifyProofsAtSender,
-
-        // --- Restart rehydration (node-local, CLPR-4.3) ---
-        // Node-local file recording the outbound sync orchestrator's per-channel peer endpoints
-        // (and the channel ids themselves), so a restarted node can re-register channels and
-        // re-seed endpoints without iterating consensus state. Path is relative to the node working
-        // directory; serialized as JSON. This is NOT consensus state.
-        @ConfigProperty(defaultValue = "data/clpr/peer-endpoints.json")
-        String peerEndpointsFile,
 
         // --- Endpoint manifest construction lifecycle (design doc §8.1) ---
         // Grace period, extension size, and extension budget for the manifest construction that

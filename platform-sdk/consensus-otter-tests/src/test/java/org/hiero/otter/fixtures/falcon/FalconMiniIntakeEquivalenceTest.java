@@ -21,9 +21,9 @@ import org.hiero.consensus.event.intake.impl.deduplication.EventDeduplicator;
 import org.hiero.consensus.event.intake.impl.deduplication.StandardEventDeduplicator;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.event.generator.GeneratorEventGraphSourceBuilder;
-import org.hiero.consensus.model.event.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
+import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.test.fixtures.hashgraph.EventWindowBuilder;
 import org.hiero.consensus.orphan.DefaultOrphanBuffer;
@@ -116,8 +116,8 @@ class FalconMiniIntakeEquivalenceTest {
         final OrphanBuffer orphanBuffer = new DefaultOrphanBuffer(metrics, intakeEventCounter);
 
         final Set<EventDescriptorWrapper> released = new HashSet<>();
-        long ancientThreshold = ConsensusConstants.ROUND_FIRST;
-        long highestBirthRound = ConsensusConstants.ROUND_FIRST;
+        long ancientThreshold = ConsensusLayerConstants.ROUND_FIRST;
+        long highestBirthRound = ConsensusLayerConstants.ROUND_FIRST;
         int windowStep = 1 + random.nextInt(MAX_WINDOW_STEP);
         int deliveriesReleasingOrphans = 0;
         int shiftsReleasingOrphans = 0;

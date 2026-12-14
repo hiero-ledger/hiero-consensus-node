@@ -31,11 +31,11 @@ import org.hiero.consensus.gossip.impl.gossip.rpc.GossipRpcReceiverHandler;
 import org.hiero.consensus.gossip.impl.gossip.rpc.GossipRpcSender;
 import org.hiero.consensus.gossip.impl.gossip.rpc.SyncData;
 import org.hiero.consensus.gossip.impl.gossip.sync.SyncMetrics;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.EventOrigin;
 import org.hiero.consensus.model.event.PlatformEvent;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.monitoring.FallenBehindMonitor;
 import org.hiero.consensus.monitoring.FallenBehindStatus;
 
@@ -149,7 +149,7 @@ public class RpcPeerHandler implements GossipRpcReceiverHandler {
      * The last known pending round of the peer, based on their events and event windows we have received. It is a
      * maximum value during the length of a single connection.
      */
-    private final AtomicLong peerPendingConsensusRound = new AtomicLong(ConsensusConstants.ROUND_UNDEFINED);
+    private final AtomicLong peerPendingConsensusRound = new AtomicLong(ConsensusLayerConstants.ROUND_UNDEFINED);
 
     /** The number of rounds ahead of the pending round this node is willing to accept. */
     private final int farFutureEventOffset;
@@ -275,7 +275,7 @@ public class RpcPeerHandler implements GossipRpcReceiverHandler {
         }
         clearInternalState();
         state.peerStillSendingEvents = false;
-        peerPendingConsensusRound.set(ConsensusConstants.ROUND_UNDEFINED);
+        peerPendingConsensusRound.set(ConsensusLayerConstants.ROUND_UNDEFINED);
         syncBreakRequested = false;
         lastSyncProgress = time.now();
         this.syncMetrics.reportSyncPhase(peerId, SyncPhase.OUTSIDE_OF_RPC);

@@ -4,7 +4,7 @@ package org.hiero.consensus.state.nexus;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import org.hiero.base.Clearable;
-import org.hiero.consensus.model.hashgraph.ConsensusConstants;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.wiring.framework.component.SchedulerLabel;
 
@@ -33,7 +33,7 @@ public interface SignedStateNexus extends Clearable {
     /**
      * Returns the round of the current signed state
      *
-     * @return the round of the current signed state, or {@link ConsensusConstants#ROUND_UNDEFINED} if there is no
+     * @return the round of the current signed state, or {@link ConsensusLayerConstants#ROUND_UNDEFINED} if there is no
      * current signed state
      */
     long getRound();

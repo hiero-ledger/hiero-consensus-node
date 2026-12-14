@@ -16,49 +16,24 @@ The Hiero CLPR Service is deployed at EVM address `0x000000000000000000000000000
 (decimal `366`). This is a Hiero system-contract address following the standard Hedera
 numbering scheme.
 
-**Why this matters:** the service address is bound into the connector registration
-signature: `ECDSA(keccak256(connector_id ‖ service_address))` (spec §6.3 callout).
-Any Hiero connector contract must use `0x000000000000000000000000000000000000016e`
-as the `service_address` value when computing the binding.
-
 The address is a constant `CLPR_EVM_ADDRESS` in `ClprSystemContract`. It is also
 set in `LEDGER_CONFIGURATION.service_address` at genesis (via `V0650ClprSchema`).
 
 **Canonical spec note:** this address is Hiero-specific and must not appear in the
 canonical spec. Peer ledgers on non-Hiero platforms will have their own service
-address, and a connector's binding must use the service address of the *destination*
-ledger.
+address.
 
 ---
 
-## E-2. Signature schemes on `completeChannel`
+## E-2. Connector identity keys on `createConnector`
 
-Hiero supports two signature schemes for connector registration
-(`clpr_complete_channel.proto`, `ClprSignatureScheme` enum):
+The payer and the connector identity key sign the full transaction. The
+`identity_key` field in `clpr_create_connector.proto` accepts a HAPI Ed25519 key
+or a compressed ECDSA secp256k1 key. The connector ID is `keccak256(publicKey || salt)`
+with a 32-byte salt. For Ed25519, the input is the raw 32-byte public key. For
+secp256k1, it is the 64-byte uncompressed coordinates `x || y` without a prefix.
 
-- **`ECDSA_SECP256K1`** — matches the secp256k1 keys commonly used by EVM-derived
-  chains and by Hiero EVM accounts.
-- **`ED25519`** — matches the Ed25519 keys used by many native Hedera accounts.
-
-Both are verified through `CryptographyProvider.verifySync`.
-
-### Key and signature length conventions
-
-|     Scheme      |             Public key encoding             | Public key length | Signature length |
-|-----------------|---------------------------------------------|-------------------|------------------|
-| ECDSA secp256k1 | Uncompressed `x ‖ y` — **no** `0x04` prefix | 64 bytes          | 64 bytes         |
-| Ed25519         | Raw key bytes                               | 32 bytes          | 64 bytes         |
-
-For ECDSA, the 64-byte signature contains `r ‖ s` without a recovery byte. This is
-sufficient for signature verification. It is NOT sufficient for address recovery (which
-would require the recovery byte); signature verification uses the supplied public key
-directly rather than recovering a key from the signature.
-
-**Canonical spec note:** spec §6.2 lists no `signatureScheme` parameter to
-`completeChannel`. Per the drift review (S-11), the canonical spec should document
-"ledger-specific; consult your platform docs" for the signature scheme. Hiero's choice
-to support both schemes is additive; a peer connecting to Hiero should consult this
-document to determine acceptable key types.
+Channel creation verifies the peer configuration and the derived channel ID.
 
 See also: [C-6 in DRIFT-REVIEW-2026-05.md](DRIFT-REVIEW-2026-05.md#c-6) for the
 outstanding endpoint-signature verification work that will build on these conventions.
@@ -129,24 +104,13 @@ See [C-6 in DRIFT-REVIEW-2026-05.md](DRIFT-REVIEW-2026-05.md#c-6) for the plan.
 
 ## E-5. `PrivilegesVerifier`-based admin gating
 
-Admin-gated CLPR operations — `closeChannel`, `redactMessage`, and
-`updateLedgerConfiguration` — require the transaction payer to be:
+The treasury (by default `0.0.2`), system admin (by default `0.0.50`), and configured
+`accounts.clprAdmin` payer can submit `deleteChannel`, `evictPeerEndpoint`, and
+`updateLedgerConfiguration`.
+See [privileged transactions](../../../privileged-transactions.md#authorization-privileges-for-clpr-transactions).
 
-- **Account `0.0.2`** — the treasury account (Hiero "superuser")
-- **Account `0.0.50`** — the system admin account
-
-This is enforced by `PrivilegesVerifier.checkClprAdmin` inside `AbstractClprHandler`.
-The framework rejects unauthorized payers with `AUTHORIZATION_FAILED` before the
-handler's `doHandle` method is invoked.
-
-**There is no separate CLPR admin key in state or config.** Hiero does not define a
-per-service admin key for CLPR. Admin authority is inherited from the platform's
-standard privileged-account model.
-
-This matches the standard Hedera platform admin model used by other system services
-(e.g., file update, token pause). It means CLPR admin ops require the same governance
-process as any other Hedera system operation — no additional key management or
-CLPR-specific governance.
+`PrivilegesVerifier` checks the payer's authority. The framework rejects unauthorized
+payers with `AUTHORIZATION_FAILED` before invoking the handler.
 
 **Canonical spec note:** the canonical spec should not require an admin key field on
 the CLPR Service state or in `ClprLedgerConfiguration`. Platforms choose their own
@@ -181,7 +145,7 @@ to the storage it has paid for — either at registration time (locked stake det
 slot count) or through a rent model. This aligns with Hiero's broader paid-storage
 model. The flat percentage quota is a placeholder until that paid-storage model is
 implemented. **Future work:** tie slot quota to locked stake or a separate storage
-payment at `completeConnector` time; consider consistency with the EVM implementation's
+payment at `createConnector` time; consider consistency with the EVM implementation's
 approach to the same problem.
 
 **Canonical spec note:** the canonical spec does not define per-connector queue quotas.
@@ -261,41 +225,152 @@ written for Hiero must return this format.
 
 See [`verifier.md`](verifier.md) for the full verifier dispatch flow.
 
+**Reply size and minimum protocol progress:** `max_message_payload_bytes` bounds the complete
+serialized `ClprMessagePayload`, including the reply id, status and protobuf framing. Local
+configurations require at least 15 bytes, enough for an empty error reply at any message id.
+Application return data is bounded by the local limit, the peer's payload limit, and the peer's
+sync limit after a conservative proof allowance. Accepted and deferred config updates can lower
+this budget. If even an empty error exceeds it, Hiero skips the application call and its charges,
+preserves connector fault statuses, and queues an empty `APPLICATION_ERROR` for a funded connector. ACK, anchor,
+manifest and config progress are retained. This minimum response can exceed an invalid peer limit
+or the conservative allowance; the proof builder still enforces the actual serialized bundle limit.
+After dispatch, an oversized or malformed ABI return rolls back the application call and its nested
+effects before Hiero queues an empty `APPLICATION_ERROR`. Connector compensation and the network fee
+for executed gas remain charged. A fitting successful return commits and produces `SUCCESS`.
+
+A legacy or external peer may return a successful reply above the current local payload limit.
+Hiero preserves its attested execution status, hash, ACK and connector-fault slashing decision.
+When its serialized payload exceeds the current local limit, the originating application instead
+receives `onClprResponseUnavailable(bytes32 channelId, uint64 messageId, uint8 status)`, with the
+original status and no response data. `SUCCESS` still means the destination committed; unavailable
+data must not trigger compensation for failed execution. A fitting reply, including a legitimate
+empty response, uses the existing four-argument `onClprResponse` callback.
+
+The unavailable-data callback is a local application interface extension; reply wire fields and
+status values are unchanged. Applications must implement the new hook to receive this notification.
+Delivery remains best-effort: if the hook is absent or reverts, the reply is still accepted and ACKed,
+and Hiero does not fall back to an ordinary callback with misleading status or ambiguous empty data.
+Such applications must reconcile from the attested reply. See application dispatch details in
+[`clpr-hiero-impl-spec.md` §7](clpr-hiero-impl-spec.md#7-application-dispatch).
+
 ---
 
 ## E-9. Lazy `ConfigUpdate` prepended at send
 
 Hiero implements lazy config propagation per spec §1.3 / §4.3 step 1a.
 
-**Mechanism (in `ClprServiceApiImpl.sendMessage`, lines 124–141):**
+**On a local send:** compare the channel's `lastConfigTimestamp` with the local
+`ClprLedgerConfiguration.timestamp`. When stale, prepend a `ClprControlMessage.configUpdate`
+before DATA. Existing slots plus the new DATA may use up to `max_queue_depth - 1` slots.
+A configuration update prepended by the same send can use the last ordinary slot.
+Separately, outstanding DATA plus the new DATA must fit the peer's most recently advertised
+DATA credit; controls and replies do not consume that credit. The existing bounded connector
+quota scan also counts total DATA, so this needs no additional persistent counter or queue scan.
+A terminal reply removes its original DATA before its callback, making that credit available to
+nested sends even before the handler publishes its final ACK frontier.
 
-1. Read the channel's `lastConfigTimestamp`.
-2. Read the singleton `ClprLedgerConfiguration.timestamp`.
-3. If the channel's timestamp is older than the singleton's, **prepend a
-   `ClprControlMessage.configUpdate` to the queue** at `nextMessageId` before the
-   caller's data message.
-4. To guarantee the prepend fits, `sendMessage` reserves an extra slot: the
-   `max_queue_depth` check treats current depth + 2 as the threshold (one for the
-   config update, one for the data message) when a config prepend is needed.
+**On an inbound bundle:** after selecting the accepted prefix and its acknowledgement,
+enqueue a stale configuration if the outstanding queue uses less than the current
+ordinary budget `Q = throttles.max_queue_depth`. Another `Q` slots remain reserved for
+application replies, bounding total outbound depth by `2 * Q`. A full ordinary budget can
+defer the update until traffic drains; it cannot revoke the reply credit needed for progress.
 
-**Mirrored on inbound:** `ClprSubmitBundleHandler` (lines 280–293) applies any
-`ConfigUpdate` control messages before processing data messages in the same bundle,
-updating `peerConfigTimestamp` mid-iteration. See drift review C?-9 for discussion of
-ordering semantics within a bundle.
+The local `max_queue_depth`, `max_message_payload_bytes`, `max_sync_bytes` and
+`max_messages_per_bundle` are expand-only. Peers may have queued DATA or assembled a bundle
+using an earlier advertisement. Lowering any one of these limits fails the entire administrator
+update at consensus with `INVALID_CLPR_CONFIGURATION` and preserves its timestamp.
+Hiero bounds new advertisements at 65,536 bytes per serialized DATA, 4 MiB per sync frame,
+1,000 messages per bundle, and the positive network property `clpr.maxQueueDepthCeiling`
+(default 10,000) for queue depth. Genesis caps each field at its ceiling. An upgrade file
+uses `max(existing, min(requested, ceiling))` independently for each field. This preserves
+earlier advertisements above a ceiling and permits independent changes to gas and endpoints.
+If the effective throttles are unchanged, the upgrade preserves the timestamp.
 
-**Why lazy rather than eager:** sending a config update on every ledger configuration
-change would require enqueuing one control message per active channel — O(channels)
-writes in `updateLedgerConfiguration`. Lazy propagation defers that cost to the next
-actual send, which may never happen on an idle channel.
+Hiero reserves 114 bytes for sync framing and 2 KiB for the separately encoded verifier call,
+including the trust anchor, channel context and ABI padding. Each native or compact proof fits
+both the peer's wire budget and the smaller of the local consensus calldata limit and 128 KiB.
+At default settings the largest proof is 126 KiB. Sync resumes at the first unreceived message.
+When a queued head and a new manifest cannot fit in one proof, the sender sends the head with
+the channel receipt first. A later proof can install the manifest once the receiver has drained its DATA.
+A native sender can send the manifest alone when it has no deliverable queued head.
+If the peer still needs the manifest and requests the same message range again, the sender
+alternates manifest offers with channel proofs that carry any queued messages and the current
+receipt. A receipt can release the peer's last outstanding reply even when the sender's queue
+is empty. The next manifest offer can then succeed at the same receive ID.
+Prevalidation checks the complete encoded call against the receiver's configured calldata limit.
+Hiero caps new DATA and replies at 64 KiB. For a single message, the sender reserves
+23 KiB for the native TSS signature, both Merkle paths and framing. It also reserves the
+larger of 17 KiB and the serialized channel size, including the cached peer manifest,
+trust anchor and channel context. With a 64 KiB calldata limit and a channel of at most
+17 KiB, up to 22 KiB remains for the serialized payload. Each additional byte of channel
+state reduces this allowance by one byte. When an application result exceeds the budget,
+its effects roll back. If even the minimum reply cannot fit, inbound DATA receives the
+minimum error reply without dispatching the application.
+Channel completion and authenticated anchor or manifest growth must leave space for a
+15-byte terminal reply when the channel exceeds 17 KiB. The relay rejects a proof that
+fails this structural check before it pays to submit the transaction. If growth lowers the payload
+budget, the sender checks unreceived queue entries against the new budget. The peer
+can acknowledge entries in the same bundle. When an entry exceeds the budget or more
+than 1,000 entries still need checking, the update can be retried after delivery advances.
+The advertised sync limit retains its separate 64 KiB wire headroom requirement. Peers with different calldata
+limits must coordinate the smaller bound. The default verifier allowance is 8,000,000 gas.
+Admission requires that much gas throttle headroom. Operators using a custom EVM verifier or
+gas allowance must size it for their verifier's execution cost. The 4 MiB transport limit also carries frames produced
+under the previous default. Legacy or external senders that offer larger proofs may need to
+repack them to fit the verifier. Individual DATA previously admitted above 64 KiB, or a
+channel whose proofs have exceptionally large manifests or witnesses, can still exceed a
+single verifiable prefix. These cases require peer coordination.
 
----
+Because local queue credit never decreases, the current limit also covers all credit
+advertised since this rule took effect. No additional singleton, migration schema, or
+block-stream field is required. Peer configuration proofs and `ConfigUpdate` encodings
+remain unchanged. Acknowledging a configuration alone does not prove that previously
+admitted DATA has drained; supporting decreases would require an additional protocol or
+capacity mechanism in a future change.
+
+Peers must not enqueue new DATA beyond the latest advertised outstanding-DATA credit.
+Incoming peer configuration updates must also preserve all four delivery limits. A decrease
+rejects the entire bundle with `CLPR_BUNDLE_VERIFICATION_FAILED` before any application
+dispatch. Each update is compared with the most recent advertisement, including earlier updates
+in the same bundle. Omitting throttles preserves the previous advertisement. Limits lowered
+before this rule took effect cannot be reconstructed from the current configuration.
+
+An inbound bundle accepts the longest prefix whose generated replies fit the reserve.
+Its received ID/hash and outbound DATA acknowledgement advance only through that prefix.
+One-way acknowledgements and independently proved anchor/manifest/status progress can
+advance even when no DATA fits. Before paying to submit a bundle, the relay checks the
+prefix and any anchor or manifest growth against its working state. A full queue defers
+the bundle until a later sync. Consensus repeats the checks against current state and
+decides ordering and any cases for which local queue reads were inconclusive.
+
+Accepted inbound `ConfigUpdate` messages update both local loop variables and the channel
+store before later callbacks, so nested `sendMessage` calls see the new peer limits.
+The pre-existing completion-time config propagation behavior is unchanged; the non-decreasing
+local limit also covers a peer using an older configuration proved before channel completion.
+
+Lazy publication avoids an O(channels) rewrite on each configuration change.
 
 ## E-10. Application execution gas and endpoint compensation
 
-Before verifier or application EVM execution, the submitting transaction's original
-payer prepays the network fee for `contracts.maxGasPerTransaction` gas. The gas-unit
-price uses the ordinary ContractCall price, congestion multiplier, and active exchange
-rate. Unused gas fees are refunded once the entire parent transaction succeeds. If a
+Immediately before the first verifier or application EVM dispatch, the submitting
+transaction's original payer reserves the network gas fee. Early validation failures do
+not create an escrow. Bundles reserve before processing DATA or response payloads,
+including before reversible connector compensation or slashing payouts. This prevents
+those transfers from backing the parent's gas payment, even when a callback is later
+skipped. A bundle reserves `contracts.maxGasPerTransaction` gas because
+its shared allowance covers both verification and callbacks; completion reserves only
+its verifier allowance, with its billable reservation capped at 300,000 gas units.
+The configured transaction maximum therefore determines a bundle payer's worst-case
+required balance, so CLPR execution profiles must choose it deliberately. The signed
+`transactionFee` must cover already charged base/byte fees plus the gas reservation.
+Node-submitted bundles sign `clpr.nodeSubmitBundleMaxFee`, which defaults to 1,000 HBAR.
+Explicitly configured caps still apply and must cover this reservation and the other
+applicable fees; increasing the cap does not increase the charge for actual execution.
+Before bundle validation, the handler also reserves signed-fee headroom for the full
+possible endpoint misbehavior penalty. This reserves capacity only: the penalty is
+collected only when applicable, and the gas escrow must leave that headroom available.
+The gas-unit price uses the ordinary ContractCall price, congestion multiplier, and active
+exchange rate; globally free fees or a free ContractCall service make this gas free. Unused gas fees are refunded once the entire parent transaction succeeds. If a
 later failure rolls back application state, payment for gas already used is replayed
 against that original payer before other failure penalties. Reversible transfers from
 connectors never provide the backing for this network payment.
@@ -310,17 +385,22 @@ connectorDebit = networkGasFee + endpointCompensation
 ```
 
 The connector's worst-case gas reimbursement and compensation are transferred before
-the callback. Unused gas reimbursement is returned afterward. Response callbacks use
+the callback. Unused gas reimbursement is returned afterward. If an oversized or malformed
+return rolls back the application, the finalized child throttle usage still counts toward consensus
+capacity for subsequent callbacks and transactions. Response callbacks use
 the same gas payment and reimbursement path without the DATA compensation. An absent
 or underfunded originating connector causes best-effort response delivery to be skipped.
-Reverted callbacks still pay for gas consumed. A dispatch without a reported EVM result
-consumes its full gas reservation for billing.
+Reverted callbacks still pay for gas consumed. Gas is reported before rollback clears stream-builder results. A pre-execution failure
+without an EVM outcome bills zero gas; a reverted execution pays its reported gas.
 
-The sum of verifier and application gas grants cannot exceed the transaction cap.
-Callbacks share the remaining allowance: each DATA or response payload receives at
-most `min(maxGasPerMessage, remainingGas / remainingCallbackPayloads)`. Skipped payloads
-release their share for later callbacks. Once granted, gas capacity is consumed in full
-regardless of billed EVM gas refunds, so repeated storage refunds cannot reopen capacity.
+Verification and callbacks share the transaction cap. After a successful verifier call, gas
+left in its root frame can fund callbacks. When consensus reserved verifier gas, the amount
+returned to the callback budget is also limited to what the throttle released. The throttle
+retains the verifier's reported gas usage, including the EVM refund floor. An exempt or
+unthrottled parent keeps enough of its fee escrow to pay the capped verifier fee. A verifier without a usage report consumes its
+full grant. Each remaining callback receives at most
+`min(maxGasPerMessage, remainingGas / remainingCallbackPayloads)`. Skipped callbacks release
+their share. An issued callback grant consumes its full execution capacity.
 Application children use consensus throttling with the connector as child payer while
 retaining the CLPR service's synthetic EVM sender. When the verifier adapter does not
 report gas into the shared accounting ledger, its full configured gas allowance is
@@ -330,9 +410,12 @@ A multi-message bundle can therefore give each callback less than the per-messag
 ceiling. Applications must stay within the callback's allocated grant; exhausting it
 produces the existing application error response. Per-message limits remain ceilings.
 
-When integrating the separate [CLPR fee proposal](https://github.com/hiero-ledger/hiero-consensus-node/pull/28137),
-reconcile any prepaid verifier GAS fee with the actual-gas escrow to avoid charging the
-same execution twice. That fee proposal does not replace callback gas accounting.
+Verifier fees are billed once through the shared escrow, capped at 300,000 gas units
+across the operation. Native measured-fee settlement recognizes that ownership and adds
+applicable stored-byte fees without charging verifier gas again. Without an escrow-owned
+verifier, compatibility settlement applies the same billing cap. This reconciles the
+[CLPR fee proposal](https://github.com/hiero-ledger/hiero-consensus-node/pull/28137) with
+callback accounting; callback gas remains billed for its reported execution.
 
 See also the economics section in [config-and-slashing.md](config-and-slashing.md).
 

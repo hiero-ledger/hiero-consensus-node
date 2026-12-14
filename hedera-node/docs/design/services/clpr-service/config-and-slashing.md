@@ -38,7 +38,7 @@ derived from the network's HIP-26 EVM chain ID, `contracts.chainId`, as `eip155:
 
 |            Key            |            Default            | Network? |                                  Purpose                                   |
 |---------------------------|-------------------------------|----------|----------------------------------------------------------------------------|
-| `minLockedStake`          | `100 000 000` tinybars        | yes      | Required stake for `completeConnector`; transferred to `stakingAccount`.   |
+| `minLockedStake`          | `100 000 000` tinybars        | yes      | Required stake for `createConnector`; transferred to `stakingAccount`.     |
 | `stakingAccount`          | `0.0.803` (account num `803`) | yes      | Holds locked connector stake; created at genesis/upgrade if CLPR enabled.  |
 | `slashBasePenalty`        | `10 000 000` tinybars         | yes      | Base slash on first offence.                                               |
 | `slashMultiplier`         | `2`                           | yes      | Geometric escalation factor per repeat offence.                            |
@@ -68,24 +68,42 @@ derived from the network's HIP-26 EVM chain ID, `contracts.chainId`, as `eip155:
 
 ### Queue monopolisation (CLPR-3.5, used by `ClprServiceApiImpl`)
 
-|           Key            | Default | Network? |                          Purpose                          |
-|--------------------------|---------|----------|-----------------------------------------------------------|
-| `connectorQueueQuotaPct` | `50`    | yes      | Max % of total queue depth a single connector may occupy. |
+|           Key            | Default | Network? |                                         Purpose                                          |
+|--------------------------|---------|----------|------------------------------------------------------------------------------------------|
+| `connectorQueueQuotaPct` | `50`    | yes      | Max % of total queue depth a single connector may occupy.                                |
+| `maxQueueDepthCeiling`   | `10000` | yes      | Positive ceiling on newly configured local queue depth; does not revoke existing credit. |
 
 ### Dispatch gas budgets (CLPR-4.4 / 5.3)
 
 |        Key         |   Default   | Network? |                                  Purpose                                  |
 |--------------------|-------------|----------|---------------------------------------------------------------------------|
-| `verifierGasLimit` | `2 000 000` | yes      | Gas for `ClprVerifier.verifyBundle` / `verifyConfig` (`EvmClprVerifier`). |
+| `verifierGasLimit` | `8 000 000` | yes      | Gas for `ClprVerifier.verifyBundle` / `verifyConfig` (`EvmClprVerifier`). |
 
-> `ClprCompleteChannel` and `ClprSubmitBundle` each reserve `verifierGasLimit` from the network gas throttle
+> `ClprCreateChannel` and `ClprSubmitBundle` each reserve `verifierGasLimit` from the network gas throttle
 > (`contracts.maxGasPerSec` / `maxGasPerSecBackend`), the same way a contract call reserves its gas limit, so verifier
 > execution can't run unthrottled.
 >
 > The dispatched verifier call must carry at least the EIP-7623 calldata floor for its input, about 40 gas per byte
 > of (mostly non-zero) proof data. A Hiero state proof carries a ~13.7 KB TSS signature, so a `verifyConfig` call
 > needs ~0.6M gas, a `verifyConfig` with an endpoint manifest proof ~1.2M, and a `verifyBundle` ~0.6M plus ~60K per
-> message.
+> message. An Ethereum mainnet-preset `verifyConfig` carries both sync committees' full key sets (2 × 512 keys,
+> ~50 KB), so it needs ~2.1M, and ~2.2M with an endpoint manifest proof. The 8M default also covers a 126 KiB Hiero
+> proof plus ABI arguments and verifier execution. Verifier dispatch rejects a configured limit above
+> `contracts.maxGasPerTransaction`.
+>
+> At mainnet sizes, the Ethereum endpoint manifest proof also carries one non-signer proof (~419 bytes, ~16K gas) per
+> sync committee member that did not sign its header, so `verifyConfig` grows as participation drops: ~2.4M gas at
+> 512/512, and the default `verifierGasLimit` supports participation down to 480/512 (~2.91M). Raising
+> `verifierGasLimit` lowers that floor until two size limits on the createChannel bind:
+>
+> |             Limit              |   Value   |    Configurable     |       Lowest participation that fits       |
+> |--------------------------------|-----------|---------------------|--------------------------------------------|
+> | gRPC transaction size          | 133,120 B | no (hard-coded)     | 342/512, the 2/3 supermajority (132,316 B) |
+> | EVM calldata of `verifyConfig` | 131,072 B | yes (network prop.) | 345/512 (130,980 B, ~5.04M gas)            |
+>
+> The gRPC limit is `NettyGrpcServerManager.MAX_TRANSACTION_SIZE`; the calldata limit is
+> `jumboTransactions.ethereumMaxCallDataSize`, which applies to every EVM call. The calldata limit binds first, so a
+> mainnet channel can't be opened at 342–344/512 even though the verifier accepts that participation.
 >
 > Application-message dispatch gas is **not** a node-config value. `ClprSubmitBundleHandler`
 > caps each application callback (`onClprMessage` / `onClprResponse`) at the per-Channel
@@ -138,6 +156,15 @@ of them is rejected:
   and when `LEDGER_CONFIGURATION` does not exist yet (it is then seeded from the same file).
 - `max_gas_per_message` is capped at `contracts.maxGasPerTransaction` in both cases, and the
   throttles are validated like `CLPR_UPDATE_LEDGER_CONFIGURATION` validates them.
+- Local `max_queue_depth`, `max_message_payload_bytes`, `max_sync_bytes` and `max_messages_per_bundle`
+  are expand-only. Lowering any one rejects the entire admin transaction with
+  `INVALID_CLPR_CONFIGURATION`. Queue depth increases must also fit the positive
+  `clpr.maxQueueDepthCeiling` (default 10,000). Lowering this ceiling does not shrink an existing
+  larger limit, but prevents further increases. Gas and endpoint limits remain adjustable.
+- Growth ceilings are 64 KiB per DATA payload, 4 MiB per sync frame, 1,000 messages per bundle
+  and `clpr.maxQueueDepthCeiling` for queue depth. Genesis caps each field before advertising it.
+  Upgrades use `max(existing, min(requested, ceiling))` for each field, preserving legacy
+  advertisements. If the resulting throttles match the stored configuration, the timestamp stays unchanged.
 - The file is node-local. As with `throttles.json`, every node must have an identical file, or
   nodes seed different state and ISS.
 
@@ -178,15 +205,18 @@ new_locked_stake = max(0, connector.locked_stake − penalty)
 Returned `SlashResult(updatedConnector, penaltyAmount, banned)` is consumed by
 `ClprSubmitBundleHandler`, which also credits the submitting endpoint with
 `endpoint_payout`. If `banned`, the connector record stays in state but
-`deregisterConnector` is blocked while banned (per `ClprDeregisterConnectorHandler`).
+`deleteConnector` is blocked while banned (per `ClprDeleteConnectorHandler`).
 
 ### Which `ClprMessageReplyStatus` triggers a slash?
 
 (Spec §4.6, Hiero implementation):
-- `APPLICATION_ERROR` — slashes destination connector (target was unsuitable).
-- `CONNECTOR_NOT_FOUND` — slashes source connector (lied about their own ID).
-- `CONNECTOR_UNDERFUNDED` — slashes source connector.
-- `SUCCESS`, `CHANNEL_CLOSED`, `REDACTED` — no slash.
+- `APPLICATION_ERROR` — no slash (the destination application call failed or could not run).
+- `CONNECTOR_NOT_FOUND` — slashes source connector when the reply arrives (lied about their own ID).
+- `CONNECTOR_UNDERFUNDED` — slashes the destination connector when the Data Message is processed,
+and the source connector when the reply arrives.
+- `SUCCESS` — no slash. `CLOSING` and `DRAINED` channels still dispatch inbound Data Messages
+and use the normal charging and reply-status rules; there is no separate channel-closed reply status.
+See canonical [§2.1.1](https://github.com/LFDT-CLPR/clpr-spec/blob/945082d69e65dd0fd9e9bdf8d59cb8121579f6fd/clpr-service-spec.md#211-channel-status-transitions).
 
 The endpoint payout always goes to the *submitting* endpoint, regardless of which side
 is at fault. See `ClprSubmitBundleHandler` for the exact branches.
@@ -200,9 +230,18 @@ and endpoint incentives.
 
 ### Per-message charge on successful dispatch
 
-Application execution gas is paid to the network by the original bundle payer before
-any EVM execution. The parent holds the full transaction gas allowance until completion,
+Application execution gas is paid to the network by the original bundle payer through
+one escrow created immediately before the first EVM dispatch. Early validation failures
+create no escrow. Bundles reserve before processing DATA or response payloads,
+including before reversible connector compensation or slashing payouts. This prevents
+those transfers from backing the parent's gas payment, even when a callback is later
+skipped. The parent holds the full transaction gas allowance until completion,
 then refunds unused fees. A later parent rollback retains payment for executed gas.
+Verifier billing is capped at 300,000 units and collected only once, even when the native
+fee calculator also settles byte charges. Already charged base/byte fees count against
+the payer's signed maximum together with the escrow and the full possible endpoint
+misbehavior penalty. Penalty headroom is reserved before bundle validation without
+collecting the penalty; collection occurs only when the penalty applies.
 
 A receiving DATA connector reimburses actual gas plus the existing flat endpoint
 compensation (`messageExecutionCost + messageExecutionCost * endpointMarginPercent / 100`).
@@ -212,10 +251,10 @@ compensation; absent or underfunded source connectors skip best-effort delivery.
 Callbacks rejected by consensus throttling before execution incur no gas charge,
 so their entire gas reimbursement is returned to the connector.
 
-The full sum of verifier and callback gas grants is capped by
-`contracts.maxGasPerTransaction`. Remaining callback payloads share the available gas,
-with each grant capped by `maxGasPerMessage`. EVM billing refunds do not restore granted
-execution capacity. See [E-10](clpr-hiero-spec.md#e-10-application-execution-gas-and-endpoint-compensation)
+Verification and callback execution share `contracts.maxGasPerTransaction`. A successful
+verifier releases unused root-frame gas after accounting for intrinsic gas, the calldata floor
+and the fee owed. EVM billing refunds leave execution capacity unchanged. Remaining callbacks share the
+available gas, with each grant capped by `maxGasPerMessage`. See [E-10](clpr-hiero-spec.md#e-10-application-execution-gas-and-endpoint-compensation)
 for pricing, rollback, and grant-allocation details.
 
 ### Slashing payouts (non-success path)
