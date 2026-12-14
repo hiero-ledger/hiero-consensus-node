@@ -21,7 +21,11 @@ public class PlatformStatusMetrics {
      */
     public PlatformStatusMetrics(@NonNull final Metrics metrics) {
         metrics.getOrCreate(StatConstructor.createEnumStat(
-                "PlatformStatus", Metrics.PLATFORM_CATEGORY, PlatformStatus.values(), currentStatus::get));
+                "PlatformStatus",
+                Metrics.PLATFORM_CATEGORY,
+                PlatformStatus.values(),
+                PlatformStatus::getId,
+                currentStatus::get));
     }
 
     /**
