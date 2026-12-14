@@ -820,17 +820,18 @@ bundle keeps its DATA slot queued and unacknowledged, and a `DRAINED` channel do
 stopped early. A bundle with more new messages than `max_messages_per_bundle` stops early the same way after that
 many messages, and each callback's gas share is computed over only the messages it handles.
 
-The bundled `max_messages_per_bundle = 17` fits this budget when verification creates few records: 17 callbacks of
-51 records each use 867 of the 890 records, which leaves 23. The verifier call may itself use up to 51 records, so a
-verifier that creates more than 23 leaves the last callbacks for the next bundle, which stops early as described
-above. Each callback's equal share of `contracts.maxGasPerTransaction` (15,000,000 by default) is then at most
-about 880,000 gas. A network that already advertises a larger `max_messages_per_bundle` keeps it, because advertised
-delivery limits never shrink; a bundle with more messages than fit the budget stops early and the next bundle resumes
-it. Each network's upgrade file (`hedera-node/configuration/<network>/upgrade/clprLedgerConfiguration.json`) carries
-the bundled throttles, and an upgrade applies only the ones that differ and may change, so it never lowers an
-advertised delivery limit. A peer that still sizes its bundles by a larger limit we advertised on an earlier release keeps sending bundles
-sized for that limit until our configuration update reaches it; each of those delivers `max_messages_per_bundle`
-messages, and the update is enqueued when the first of them is handled.
+The bundled `max_messages_per_bundle = 17` fits this budget when verification creates few records: 17 callbacks of 51
+records each use 867 of the 890 records, which leaves 23. The verifier call may itself use up to 51 records, so a
+verifier that creates more than 23 leaves the last callbacks for the next bundle, which stops early as described above.
+Each callback's equal share of the effective gas limit per transaction (`contracts.maxGasPerTransaction`, 15,000,000 by
+default) is then at most about 880,000 gas. A network that already advertises a larger `max_messages_per_bundle` keeps
+it, because advertised delivery limits never shrink; a bundle with more messages than fit the budget stops early and the
+next bundle resumes it. Each network's upgrade file
+(`hedera-node/configuration/<network>/upgrade/clprLedgerConfiguration.json`) carries the bundled throttles, and an
+upgrade applies only the ones that differ and may change, so it never lowers an advertised delivery limit. A peer that
+still sizes its bundles by a larger limit we advertised on an earlier release keeps sending bundles sized for that limit
+until our configuration update reaches it; each of those delivers `max_messages_per_bundle` messages, and the update is
+enqueued when the first of them is handled.
 
 ---
 
@@ -925,13 +926,13 @@ classpath resource `clpr/clprLedgerConfiguration.json`), and a changed copy of t
 `networkAdmin.upgradeSysFilesLoc` is applied at upgrade with a synthetic `ClprUpdateLedgerConfiguration`, the same
 way `throttles.json` is applied. The bundled defaults are:
 
-|       Spec Parameter        |                      Hiero Default                      |
-|-----------------------------|---------------------------------------------------------|
-| `max_queue_depth`           | `10000`                                                 |
-| `max_message_payload_bytes` | `65536`                                                 |
-| `max_messages_per_bundle`   | `17`                                                    |
-| `max_gas_per_message`       | `15000000` (capped at `contracts.maxGasPerTransaction`) |
-| `max_sync_bytes`            | `4194304`                                               |
+|       Spec Parameter        |                        Hiero Default                         |
+|-----------------------------|--------------------------------------------------------------|
+| `max_queue_depth`           | `10000`                                                      |
+| `max_message_payload_bytes` | `65536`                                                      |
+| `max_messages_per_bundle`   | `17`                                                         |
+| `max_gas_per_message`       | `15000000` (capped at the effective max gas per transaction) |
+| `max_sync_bytes`            | `4194304`                                                    |
 
 ## 9.2 Relationship Between Config and State
 

@@ -16,7 +16,7 @@ public class IssDetectionConfigurationExtension implements ConfigurationExtensio
      */
     @NonNull
     public Set<Class<? extends Record>> getConfigDataTypes() {
-        return Set.of(IssDetectionWiringConfig.class);
+        return Set.of(IssDetectionConfig.class, IssDetectionWiringConfig.class);
     }
 
     /**

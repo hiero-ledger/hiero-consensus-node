@@ -7,13 +7,13 @@ import com.swirlds.config.api.Configuration;
 import com.swirlds.config.api.ConfigurationBuilder;
 import com.swirlds.config.extensions.test.fixtures.ConfigUtils;
 import com.swirlds.logging.api.internal.configuration.InternalLoggingConfig;
-import com.swirlds.platform.builder.ModulesConfig;
 import com.swirlds.platform.health.OSHealthCheckConfig;
 import java.util.Arrays;
 import java.util.Set;
 import org.hiero.consensus.BasicConfig;
 import org.hiero.consensus.FallenBehindConfig;
 import org.hiero.consensus.PathsConfig;
+import org.hiero.consensus.main.ModulesConfig;
 import org.hiero.consensus.wiring.framework.WiringConfig;
 import org.junit.jupiter.api.Test;
 
