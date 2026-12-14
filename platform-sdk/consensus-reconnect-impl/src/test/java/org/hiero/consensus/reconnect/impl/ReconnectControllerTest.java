@@ -16,8 +16,10 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.hedera.hapi.node.state.roster.Roster;
 import com.swirlds.base.test.fixtures.time.FakeTime;
@@ -446,6 +448,41 @@ class ReconnectControllerTest {
                 .stop(LONG_TIMEOUT, "Controller did not finished when expected");
 
         assertEquals(1, counter.get());
+    }
+
+    @Test
+    @DisplayName("A reconnect waits for a state snapshot in progress before peers may provide a state")
+    @SuppressWarnings("unchecked")
+    void reconnectWaitsForStateSnapshot() {
+        final AtomicReference<Duration> snapshotInProgress = new AtomicReference<>(Duration.ofSeconds(1));
+        final VirtualMap root = mock(VirtualMap.class);
+        when(root.snapshotInProgressDuration()).thenAnswer(inv -> snapshotInProgress.get());
+        final VirtualMapState state = mock(VirtualMapState.class);
+        when(state.getRoot()).thenReturn(root);
+        final StateLifecycleManager<VirtualMapState, VirtualMap> lifecycleManager = mock(StateLifecycleManager.class);
+        when(lifecycleManager.getMutableState()).thenReturn(state);
+        final ReconnectController controller = new ReconnectController(
+                configuration,
+                Time.getCurrent(),
+                roster,
+                platform,
+                reconnectCoordinator,
+                lifecycleManager,
+                savedStateController,
+                consensusStateEventHandler,
+                stateProvider,
+                selfId,
+                fallenBehindMonitor,
+                signedStateValidator);
+
+        final var scenario = new ReconnectScenario(controller).start().reportFallenBehind(nodeIds[1], nodeIds[2]);
+        // The controller checks the snapshot more than once, so it's waiting for it
+        verify(root, timeout(LONG_TIMEOUT.toMillis()).atLeast(2)).snapshotInProgressDuration();
+        assertFalse(stateProvider.isWaitingForResource(), "The controller must not wait for a state yet");
+        assertFalse(stateProvider.acquireProvidePermit(), "No peer may provide a state while a snapshot is written");
+
+        snapshotInProgress.set(null);
+        scenario.waitForReconnectToRequestState().stop(LONG_TIMEOUT, "Controller did not finished when expected");
     }
 
     @Test

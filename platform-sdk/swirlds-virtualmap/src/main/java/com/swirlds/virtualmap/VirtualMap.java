@@ -1519,16 +1519,25 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
     }
 
     /**
-     * Creates a snapshot of the current virtual map
+     * Creates a snapshot of the current virtual map.
+     *
+     * <p>If the data source has exactly this copy's data, its snapshot is written directly. It's the case
+     * when this is the oldest copy in the pipeline, and its cache has no mutations, for example the first
+     * copy of a map received in a reconnect. Otherwise, a snapshot of a data source copy with this copy's
+     * cache flushed into it is written. The data source copy holds a full copy of the data source's
+     * in-memory indexes until the snapshot is written.
+     *
      * @param outputDirectory target snapshot directory
      * @throws IOException for IO errors
      */
     public void createSnapshot(@NonNull final Path outputDirectory) throws IOException {
         checkDataSourceCanBeCopied();
-        // The copy holds a full copy of the in-memory indexes until it's closed. It's registered before it's
-        // made, so that a reconnect, which makes another copy, can wait for it. See snapshotCopyOpenDuration()
-        pipeline.snapshotCopyOpened();
+        // A reconnect learner waits for snapshots in progress, see snapshotInProgressDuration()
+        pipeline.snapshotStarted();
         try {
+            if (pipeline.pausePipelineAndExecute("snapshot", () -> snapshotDataSourceIfUpToDate(outputDirectory))) {
+                return;
+            }
             // The data source copy is only used to create the snapshot below, so it doesn't need compaction
             final VirtualDataSource dataSourceCopy = createDataSourceCopy(false);
             try {
@@ -1539,21 +1548,52 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
                 dataSourceCopy.close();
             }
         } finally {
-            pipeline.snapshotCopyClosed();
+            pipeline.snapshotFinished();
         }
     }
 
     /**
-     * Returns how long a data source copy made by {@link #createSnapshot(Path)} for this map or any other
-     * copy of it has been open without a break. Such a copy holds a full copy of the data source's in-memory
-     * indexes until the snapshot is written, which takes up to a minute for large maps. A reconnect learner
-     * makes one more such copy, so starting a reconnect while a snapshot copy is open needs memory for both.
+     * Writes a snapshot of the data source directly, without a copy, if the data source has exactly this
+     * copy's data. It's the case when this is the oldest copy in the pipeline, so all older copies are flushed
+     * to the data source or merged into this copy, and this copy's cache has no mutations, so no older copies
+     * are merged into it and it has no changes of its own. The cache is checked explicitly: the copy's hash
+     * doesn't tell, as the first copy of a map received in a reconnect is created with its hash set.
      *
-     * @return the time since some snapshot data source copy has been open, or null if none is open
+     * <p>Must be called while the pipeline is paused, so that no other data source copy or snapshot is made
+     * meanwhile, as the async snapshot in {@link #flush()} does the same on the pipeline thread.
+     *
+     * @param outputDirectory target snapshot directory
+     * @return true if the snapshot is written, false if this copy's data must be written from a data source copy
+     */
+    private boolean snapshotDataSourceIfUpToDate(@NonNull final Path outputDirectory) {
+        if (!pipeline.isOldestCopy(this)
+                || !cache.isEmpty()
+                || (metadata.getFirstLeafPath() != dataSource.getFirstLeafPath())
+                || (metadata.getLastLeafPath() != dataSource.getLastLeafPath())) {
+            return false;
+        }
+        final long start = System.currentTimeMillis();
+        dataSourceBuilder.snapshot(outputDirectory, dataSource);
+        logger.info(
+                VIRTUAL_MERKLE_STATS.getMarker(),
+                "Wrote a snapshot of {} from its data source without a copy in {} ms",
+                getLabel(),
+                System.currentTimeMillis() - start);
+        return true;
+    }
+
+    /**
+     * Returns how long snapshots of this map or any other copy of it, written by {@link #createSnapshot(Path)},
+     * have been in progress without a break. Writing a snapshot takes up to a minute for large maps. A reconnect
+     * learner makes a data source copy, which holds a full copy of the data source's in-memory indexes. If the
+     * snapshot is written from another such copy, both need memory at once. If the snapshot is written from the
+     * data source directly, the learner's copy waits for the snapshot to be written, while the teacher waits too.
+     *
+     * @return the time since some snapshot has been in progress, or null if none is in progress
      */
     @Nullable
-    public Duration snapshotCopyOpenDuration() {
-        return pipeline.snapshotCopiesOpenDuration();
+    public Duration snapshotInProgressDuration() {
+        return pipeline.snapshotsInProgressDuration();
     }
 
     /**

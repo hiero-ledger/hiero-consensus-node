@@ -99,21 +99,20 @@ public class VirtualPipeline {
     private final VirtualMapStatistics statistics;
 
     /**
-     * Guards {@link #openSnapshotCopies} and {@link #snapshotCopiesOpenSinceNanos}.
+     * Guards {@link #snapshotsInProgress} and {@link #snapshotsInProgressSinceNanos}.
      */
-    private final Object snapshotCopiesLock = new Object();
+    private final Object snapshotsLock = new Object();
 
     /**
-     * The number of data source copies, made to write snapshots of copies in this pipeline, that aren't
-     * closed yet. Each of them holds a full copy of the data source's in-memory indexes.
+     * The number of synchronous snapshots of copies in this pipeline that aren't finished yet.
      */
-    private int openSnapshotCopies;
+    private int snapshotsInProgress;
 
     /**
-     * The time, as returned by {@link System#nanoTime()}, since some snapshot data source copy has been open
-     * without a break. Only valid while {@link #openSnapshotCopies} is positive.
+     * The time, as returned by {@link System#nanoTime()}, since some snapshot has been in progress without a
+     * break. Only valid while {@link #snapshotsInProgress} is positive.
      */
-    private long snapshotCopiesOpenSinceNanos;
+    private long snapshotsInProgressSinceNanos;
 
     /**
      * Create a new pipeline for a family of fast copies on a virtual root.
@@ -143,46 +142,56 @@ public class VirtualPipeline {
     }
 
     /**
-     * Registers a data source copy made to write a snapshot of a copy in this pipeline. It must be called
-     * before the copy is made, and each call must be followed by {@link #snapshotCopyClosed()} once the copy
-     * is closed, also if making the copy fails.
+     * Registers a snapshot of a copy in this pipeline that is being written. Each call must be followed by
+     * {@link #snapshotFinished()} once the snapshot is written, also if writing it fails.
      */
-    public void snapshotCopyOpened() {
-        synchronized (snapshotCopiesLock) {
-            if (openSnapshotCopies == 0) {
-                snapshotCopiesOpenSinceNanos = System.nanoTime();
+    public void snapshotStarted() {
+        synchronized (snapshotsLock) {
+            if (snapshotsInProgress == 0) {
+                snapshotsInProgressSinceNanos = System.nanoTime();
             }
-            openSnapshotCopies++;
+            snapshotsInProgress++;
         }
     }
 
     /**
-     * Unregisters a data source copy registered with {@link #snapshotCopyOpened()}, after it's closed.
+     * Unregisters a snapshot registered with {@link #snapshotStarted()}, once it's written or failed.
      */
-    public void snapshotCopyClosed() {
-        synchronized (snapshotCopiesLock) {
-            if (openSnapshotCopies == 0) {
-                throw new IllegalStateException("No snapshot data source copy is open");
+    public void snapshotFinished() {
+        synchronized (snapshotsLock) {
+            if (snapshotsInProgress == 0) {
+                throw new IllegalStateException("No snapshot is in progress");
             }
-            openSnapshotCopies--;
+            snapshotsInProgress--;
         }
     }
 
     /**
-     * Returns how long data source copies made to write snapshots of copies in this pipeline have been open
-     * without a break. Such a copy holds a full copy of the data source's in-memory indexes until the snapshot
-     * is written.
+     * Returns how long snapshots of copies in this pipeline have been in progress without a break.
      *
-     * @return the time since some snapshot data source copy has been open, or null if none is open
+     * @return the time since some snapshot has been in progress, or null if none is in progress
      */
     @Nullable
-    public Duration snapshotCopiesOpenDuration() {
-        synchronized (snapshotCopiesLock) {
-            if (openSnapshotCopies == 0) {
+    public Duration snapshotsInProgressDuration() {
+        synchronized (snapshotsLock) {
+            if (snapshotsInProgress == 0) {
                 return null;
             }
-            return Duration.ofNanos(System.nanoTime() - snapshotCopiesOpenSinceNanos);
+            return Duration.ofNanos(System.nanoTime() - snapshotsInProgressSinceNanos);
         }
+    }
+
+    /**
+     * Checks whether the given copy is the oldest copy in this pipeline. All older copies were flushed to
+     * the data source or merged into this copy then. A true result stays valid until the copy is destroyed:
+     * only destroyed copies are removed from the pipeline, and new copies are always newer.
+     *
+     * @param copy the copy to check
+     * @return true if the copy is the oldest copy in this pipeline
+     */
+    public boolean isOldestCopy(@NonNull final VirtualRoot copy) {
+        final PipelineListNode<VirtualRoot> first = copies.getFirst();
+        return (first != null) && (first.getValue() == copy);
     }
 
     /**

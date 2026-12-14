@@ -308,27 +308,26 @@ class VirtualPipelineTests {
 
     @Test
     @Tag(TestComponentTags.VMAP)
-    @DisplayName("Snapshot copies are open until the last one is closed")
-    void snapshotCopiesOpenUntilLastClosed() throws InterruptedException {
-        final VirtualPipeline pipeline = new VirtualPipeline(DEFAULT_VIRTUAL_MAP_CONFIG, "snapshotCopies");
+    @DisplayName("Snapshots are in progress until the last one is finished")
+    void snapshotsInProgressUntilLastFinished() throws InterruptedException {
+        final VirtualPipeline pipeline = new VirtualPipeline(DEFAULT_VIRTUAL_MAP_CONFIG, "snapshots");
         try {
-            assertNull(pipeline.snapshotCopiesOpenDuration(), "no snapshot copy is open");
-            pipeline.snapshotCopyOpened();
-            final Duration firstOpen = pipeline.snapshotCopiesOpenDuration();
-            assertNotNull(firstOpen, "a snapshot copy is open");
+            assertNull(pipeline.snapshotsInProgressDuration(), "no snapshot is in progress");
+            pipeline.snapshotStarted();
+            assertNotNull(pipeline.snapshotsInProgressDuration(), "a snapshot is in progress");
             MILLISECONDS.sleep(20);
-            pipeline.snapshotCopyOpened();
-            pipeline.snapshotCopyClosed();
-            // The time is counted from when the first copy was opened, as copies were open without a break
-            final Duration stillOpen = pipeline.snapshotCopiesOpenDuration();
-            assertNotNull(stillOpen, "a snapshot copy is still open");
-            assertTrue(stillOpen.compareTo(Duration.ofMillis(20)) >= 0, "open duration must not be reset");
-            pipeline.snapshotCopyClosed();
-            assertNull(pipeline.snapshotCopiesOpenDuration(), "all snapshot copies are closed");
+            pipeline.snapshotStarted();
+            pipeline.snapshotFinished();
+            // The time is counted from when the first snapshot started, as snapshots were in progress without a break
+            final Duration stillInProgress = pipeline.snapshotsInProgressDuration();
+            assertNotNull(stillInProgress, "a snapshot is still in progress");
+            assertTrue(stillInProgress.compareTo(Duration.ofMillis(20)) >= 0, "the duration must not be reset");
+            pipeline.snapshotFinished();
+            assertNull(pipeline.snapshotsInProgressDuration(), "all snapshots are finished");
             assertThrows(
                     IllegalStateException.class,
-                    pipeline::snapshotCopyClosed,
-                    "closing more snapshot copies than opened must fail");
+                    pipeline::snapshotFinished,
+                    "finishing more snapshots than started must fail");
         } finally {
             pipeline.shutdown(false);
             assertTrue(pipeline.awaitTermination(2, TimeUnit.SECONDS), "thread should stop");
