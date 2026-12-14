@@ -65,10 +65,12 @@ import org.openjdk.jmh.annotations.Warmup;
  * <p>{@link LatencyProfiler} reports the latencies and the bytes allocated per recorded event: run the benchmark with
  * {@code -prof} and the profiler's class name. JMH's primary score is the time of a replay, which the recording fixes.
  *
- * <p>Replaying one recording results in 100,000 latencies that p99.9 needs. The heap holds what a replay allocates in
- * the young generation, so that no garbage collection occurs during the measurement: in a local heap sweep, both
- * invocations were discarded at 4 GB and none at 6 GB. The calibration on the benchmark machine ran with 8 GB and
- * discarded none.
+ * <p>Replaying one recording results in 100,000 latencies that p99.9 needs. The young generation holds what a replay
+ * allocates, so that no garbage collection occurs during the measurement. A replay allocates about 2.4 GiB, so
+ * {@code -Xmn4g} pins the young generation to 4 GiB; without it, G1 sizes the young generation by its own heuristics,
+ * up to 60% of the heap, and a heap of 4 GB discarded every invocation in a local heap sweep. The old generation holds
+ * the recording and the node, 684 MiB after the {@code System.gc()} of every invocation's setup, measured locally with
+ * a GC log. The calibration on the benchmark machine ran with 8 GB, without {@code -Xmn}, and discarded none.
  *
  * <h2>Calibration</h2>
  * <ul>
@@ -86,7 +88,7 @@ import org.openjdk.jmh.annotations.Warmup;
 @State(Scope.Thread)
 @Fork(
         value = 2,
-        jvmArgsAppend = {"-Xms6g", "-Xmx6g", "-XX:+AlwaysPreTouch"})
+        jvmArgsAppend = {"-Xms6g", "-Xmx6g", "-Xmn4g", "-XX:+AlwaysPreTouch"})
 @Warmup(iterations = 1, time = 1)
 @Measurement(iterations = 2, time = 1)
 @BenchmarkMode(Mode.AverageTime)
