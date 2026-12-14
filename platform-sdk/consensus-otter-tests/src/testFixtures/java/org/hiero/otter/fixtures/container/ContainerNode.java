@@ -135,6 +135,9 @@ public class ContainerNode extends AbstractNode implements Node, TimeTickReceive
     /** Whether GC logging is enabled for the consensus node process */
     private final boolean gcLoggingEnabled;
 
+    /** Whether a debugger can attach to the processes in the container */
+    private final boolean debugEnabled;
+
     /** JVM arguments to add when starting up the java process */
     private final List<String> jvmArgs;
 
@@ -153,6 +156,7 @@ public class ContainerNode extends AbstractNode implements Node, TimeTickReceive
      * @param networkConfiguration the network configuration for this node
      * @param consensusRoundPool   the shared pool for deduplicating consensus rounds
      * @param gcLoggingEnabled     {@code true} if GC logging should be enabled for the node process
+     * @param debugEnabled         {@code true} if a debugger should be able to attach to the processes in the container
      * @param jvmArgs              additional JVM arguments to pass to the node process
      */
     public ContainerNode(
@@ -165,6 +169,7 @@ public class ContainerNode extends AbstractNode implements Node, TimeTickReceive
             @NonNull final NetworkConfiguration networkConfiguration,
             @NonNull final ConsensusRoundPool consensusRoundPool,
             final boolean gcLoggingEnabled,
+            final boolean debugEnabled,
             @NonNull final List<String> jvmArgs) {
         super(selfId, keysAndCerts, networkConfiguration);
 
@@ -176,9 +181,10 @@ public class ContainerNode extends AbstractNode implements Node, TimeTickReceive
                 new ContainerNodeConfiguration(() -> lifeCycle, networkConfiguration.overrideProperties());
         this.random = new SecureRandom();
         this.gcLoggingEnabled = gcLoggingEnabled;
+        this.debugEnabled = debugEnabled;
         this.jvmArgs = List.copyOf(requireNonNull(jvmArgs, "jvmArgs must not be null"));
 
-        container = new ContainerImage(dockerImage, network, selfId);
+        container = new ContainerImage(dockerImage, network, selfId, debugEnabled);
         container.start();
 
         containerControlConnection = new GrpcConnection<>(
@@ -225,6 +231,7 @@ public class ContainerNode extends AbstractNode implements Node, TimeTickReceive
                         .id(selfId.id())
                         .build())
                 .gcLoggingEnabled(gcLoggingEnabled)
+                .debugEnabled(debugEnabled)
                 .jvmArgs(jvmArgs)
                 .build();
         containerControlConnection.call(client -> client.init(initRequest));

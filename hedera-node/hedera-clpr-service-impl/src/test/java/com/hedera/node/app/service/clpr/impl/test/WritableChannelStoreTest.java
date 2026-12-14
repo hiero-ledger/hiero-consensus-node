@@ -7,13 +7,17 @@ import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.CHAN
 import static com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema.INDEXED_CHANNELS_STATE_ID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.hapi.node.state.clpr.ClprChannelSequence;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
 import com.hedera.hapi.node.state.primitives.ProtoBytes;
 import com.hedera.hapi.node.state.primitives.ProtoLong;
+import com.hedera.node.app.hapi.utils.EntityType;
 import com.hedera.node.app.service.clpr.impl.WritableChannelStore;
+import com.hedera.node.app.service.entityid.WritableEntityCounters;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.state.spi.WritableStates;
 import com.swirlds.state.test.fixtures.FunctionWritableSingletonState;
@@ -37,6 +41,9 @@ class WritableChannelStoreTest {
 
     @Mock
     private WritableStates writableStates;
+
+    @Mock
+    private WritableEntityCounters entityCounters;
 
     private final AtomicReference<ClprChannelSequence> sequence = new AtomicReference<>();
 
@@ -74,7 +81,7 @@ class WritableChannelStoreTest {
         lenient()
                 .when(writableStates.<ProtoBytes, ProtoLong>get(CHANNEL_INDEX_NUMS_STATE_ID))
                 .thenReturn(indexNums);
-        subject = new WritableChannelStore(writableStates);
+        subject = new WritableChannelStore(writableStates, entityCounters);
     }
 
     @Test
@@ -181,6 +188,39 @@ class WritableChannelStoreTest {
 
         assertThat(indexNumOf(CHANNEL_ID_1)).isEqualTo(1L);
         assertThat(subject.syncableChannelIds()).containsExactly(CHANNEL_ID_1);
+    }
+
+    @Test
+    @DisplayName("putAndIncrementCount persists a new channel and counts it")
+    void putAndIncrementCountCountsTheChannel() {
+        subject.putAndIncrementCount(channel(CHANNEL_ID_1, ClprChannelStatus.ACTIVE));
+
+        assertThat(subject.getChannel(CHANNEL_ID_1)).isEqualTo(channel(CHANNEL_ID_1, ClprChannelStatus.ACTIVE));
+        verify(entityCounters).incrementEntityTypeCount(EntityType.CLPR_CHANNEL);
+    }
+
+    @Test
+    @DisplayName("put overwrites a channel without counting it")
+    void putDoesNotCount() {
+        subject.putAndIncrementCount(channel(CHANNEL_ID_1, ClprChannelStatus.ACTIVE));
+
+        subject.put(channel(CHANNEL_ID_1, ClprChannelStatus.CLOSING));
+
+        assertThat(subject.getChannel(CHANNEL_ID_1)).isEqualTo(channel(CHANNEL_ID_1, ClprChannelStatus.CLOSING));
+        verify(entityCounters).incrementEntityTypeCount(EntityType.CLPR_CHANNEL);
+    }
+
+    @Test
+    @DisplayName("removing a channel uncounts it only if it exists")
+    void removedChannelIsUncountedOnlyIfItExists() {
+        subject.remove(CHANNEL_ID_1);
+        verifyNoInteractions(entityCounters);
+
+        subject.putAndIncrementCount(channel(CHANNEL_ID_1, ClprChannelStatus.PENDING));
+        subject.remove(CHANNEL_ID_1);
+
+        verify(entityCounters).decrementEntityTypeCounter(EntityType.CLPR_CHANNEL);
+        assertThat(subject.getChannel(CHANNEL_ID_1)).isNull();
     }
 
     private long indexNumOf(final Bytes channelId) {

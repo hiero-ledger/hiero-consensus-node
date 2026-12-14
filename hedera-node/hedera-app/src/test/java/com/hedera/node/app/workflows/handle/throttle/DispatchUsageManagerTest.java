@@ -495,6 +495,31 @@ class DispatchUsageManagerTest {
     }
 
     @Test
+    void doesntReclaimFrontendCapacityOnFailedImplicitCreationNamingNoNode() {
+        final var body = TransactionBody.newBuilder()
+                .transactionID(NONDESCRIPT_TXN_BODY.transactionIDOrThrow())
+                .build();
+        given(dispatch.txnCategory()).willReturn(HandleContext.TransactionCategory.USER);
+        given(dispatch.txnInfo())
+                .willReturn(new TransactionInfo(
+                        SignedTransaction.DEFAULT, body, SignatureMap.DEFAULT, Bytes.EMPTY, CRYPTO_TRANSFER, null));
+        given(dispatch.streamBuilder()).willReturn(recordBuilder);
+        given(recordBuilder.status()).willReturn(INVALID_ACCOUNT_AMOUNTS);
+        given(dispatch.stack()).willReturn(stack);
+        given(dispatch.readableStoreFactory()).willReturn(readableStoreFactory);
+        given(readableStoreFactory.readableStore(ReadableAccountStore.class)).willReturn(readableAccountStore);
+        given(throttleServiceManager.numImplicitCreations(body, readableAccountStore))
+                .willReturn(1);
+        given(networkInfo.selfNodeInfo()).willReturn(selfNodeInfo);
+        given(selfNodeInfo.accountId()).willReturn(CREATOR_ACCOUNT_ID);
+
+        subject.finalizeAndSaveUsage(dispatch);
+
+        verify(throttleServiceManager, never()).reclaimFrontendThrottleCapacity(anyInt(), any(), anyBoolean());
+        verify(throttleServiceManager).saveThrottleSnapshotsAndCongestionLevelStartsTo(stack);
+    }
+
+    @Test
     void reclaimsHighVolumeFrontendCapacityOnFailedImplicitCreation() {
         given(dispatch.txnCategory()).willReturn(HandleContext.TransactionCategory.USER);
         given(dispatch.txnInfo()).willReturn(CRYPTO_TRANSFER_TXN_INFO);
