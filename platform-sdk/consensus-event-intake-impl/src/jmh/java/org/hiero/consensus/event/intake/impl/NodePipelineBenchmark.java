@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.event.intake.impl;
 
-import static com.swirlds.platform.builder.ConsensusModuleBuilder.createModule;
+import static org.hiero.consensus.main.ConsensusModuleBuilder.createModule;
 import static org.hiero.consensus.wiring.framework.wires.SolderType.INJECT;
 
-import com.swirlds.platform.builder.ModulesConfig;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -20,6 +19,7 @@ import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
 import org.hiero.consensus.benchmark.tools.pipeline.PipelineTimer;
 import org.hiero.consensus.hashgraph.HashgraphModule;
 import org.hiero.consensus.io.SimpleRecycleBin;
+import org.hiero.consensus.main.ModulesConfig;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.roster.RosterWrapper;
