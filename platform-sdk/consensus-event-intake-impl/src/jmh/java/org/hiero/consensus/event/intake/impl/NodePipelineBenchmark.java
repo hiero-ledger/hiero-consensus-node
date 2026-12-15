@@ -125,7 +125,7 @@ public class NodePipelineBenchmark {
     private static final int NUMBER_OF_EVENTS = 115_000;
 
     /** The number of received events whose latencies a replay records. */
-    private static final int EXPECTED_ARRIVALS = 105_556;
+    private static final int EXPECTED_NUM_CONSENSUS_EVENTS = 105_556;
 
     /** The number of rounds the engine decides in a replay. */
     private static final long EXPECTED_DECIDED_ROUNDS = 672;
@@ -286,8 +286,9 @@ public class NodePipelineBenchmark {
     @TearDown(Level.Invocation)
     public void verifyInvocation() throws IOException {
         context.exceptions().throwIfAny();
-        if (timer.arrivals() != EXPECTED_ARRIVALS) {
-            throw new IllegalStateException("Expected " + EXPECTED_ARRIVALS + " arrivals, but got " + timer.arrivals());
+        if (timer.arrivals() != EXPECTED_NUM_CONSENSUS_EVENTS) {
+            throw new IllegalStateException(
+                    "Expected " + EXPECTED_NUM_CONSENSUS_EVENTS + " arrivals, but got " + timer.arrivals());
         }
         if (decidedRounds.get() != EXPECTED_DECIDED_ROUNDS) {
             throw new IllegalStateException(
