@@ -17,7 +17,7 @@ relay:
     MIRROR_NODE_STARTUP_MAX_ATTEMPTS: 600
     MIRROR_NODE_STARTUP_RETRY_DELAY_MS: 1000
   readinessProbe:
-    initialDelaySeconds: 0
+    initialDelaySeconds: 300
     periodSeconds: 1
     failureThreshold: 120
     timeoutSeconds: 2
