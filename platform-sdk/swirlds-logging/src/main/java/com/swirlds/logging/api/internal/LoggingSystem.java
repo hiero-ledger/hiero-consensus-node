@@ -168,6 +168,9 @@ public class LoggingSystem implements LogEventConsumer {
 
     /**
      * Checks if the logger with the given name is enabled for the given level.
+     * <p>
+     * With handlers, the logger is enabled if at least one handler is enabled. Without a handler the events go to the
+     * emergency logger, and the levels of the configuration decide.
      *
      * @param name  the name of the logger
      * @param level the level to check
@@ -182,21 +185,26 @@ public class LoggingSystem implements LogEventConsumer {
             EMERGENCY_LOGGER.logNPE("level");
             return true;
         }
+        if (handlers.isEmpty()) {
+            if (marker == null) { // favor inlining
+                return levelConfig.get().isEnabled(name, level);
+            } else {
+                return levelConfig.get().isEnabled(name, level, marker);
+            }
+        }
         for (final LogHandler handler : handlers) {
             if (handler.isEnabled(name, level, marker)) {
                 return true;
             }
         }
-
-        if (marker == null) { // favor inlining
-            return levelConfig.get().isEnabled(name, level);
-        } else {
-            return levelConfig.get().isEnabled(name, level, marker);
-        }
+        return false;
     }
 
     /**
-     * Process the event if any of the handlers is able to handle it
+     * Process the event if any of the handlers is able to handle it.
+     * <p>
+     * The event goes to the emergency logger if no handler is installed, or if every handler that is enabled for the
+     * event failed. An event that all handlers filter out is dropped.
      *
      * @param event the event to process
      */
@@ -207,12 +215,14 @@ public class LoggingSystem implements LogEventConsumer {
         }
         try {
             boolean handled = false;
+            boolean useEmergencyLogger = handlers.isEmpty();
             for (LogHandler logHandler : handlers) {
                 if (logHandler.isEnabled(event.loggerName(), event.level(), event.marker())) {
                     try {
                         logHandler.handle(event);
                         handled = true;
                     } catch (final Throwable throwable) {
+                        useEmergencyLogger = true;
                         EMERGENCY_LOGGER.log(
                                 Level.ERROR,
                                 "Exception in handling log event by logHandler "
@@ -221,7 +231,9 @@ public class LoggingSystem implements LogEventConsumer {
                     }
                 }
             }
-            if (!handled && levelConfig.get().isEnabled(event.loggerName(), event.level(), event.marker())) {
+            if (!handled
+                    && useEmergencyLogger
+                    && levelConfig.get().isEnabled(event.loggerName(), event.level(), event.marker())) {
                 EMERGENCY_LOGGER.log(event);
             }
         } catch (final Throwable throwable) {

@@ -8,6 +8,7 @@ import static com.swirlds.logging.test.fixtures.util.LoggingTestUtils.getLines;
 import static com.swirlds.logging.test.fixtures.util.LoggingTestUtils.linesToStatements;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.swirlds.base.context.Context;
@@ -411,6 +412,63 @@ public class LoggingSystemTest {
 
         final List<LogEvent> loggedEvents = inMemoryHandler.getEvents();
         assertEquals(0, loggedEvents.size());
+    }
+
+    @Test
+    @DisplayName("Test that an event that every handler filters out is dropped")
+    void testEventFilteredByAllHandlersIsDropped() {
+        // given
+        final Configuration configuration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.level", "INFO")
+                .withValue("logging.handler.HANDLER1.level", "ERROR")
+                .getOrCreateConfig();
+        final InMemoryHandler handler = new InMemoryHandler("HANDLER1", configuration);
+        final LoggingSystem loggingSystem = new LoggingSystem(configuration);
+        loggingSystem.addHandler(handler);
+        final LoggerImpl logger = loggingSystem.getLogger("test.Class");
+
+        // when
+        logger.info("info-message"); // allowed by the global level, filtered out by the handler
+        logger.error("error-message");
+
+        // then
+        assertThat(handler.getEvents())
+                .extracting(event -> event.message().getMessage())
+                .containsExactly("error-message");
+        assertThat(EmergencyLoggerImpl.getInstance().publishLoggedEvents()).isEmpty();
+        assertThat(provider.getLines()).noneMatch(line -> line.contains("info-message"));
+        assertFalse(logger.isInfoEnabled());
+    }
+
+    @Test
+    @DisplayName("Test that an event goes to the emergency logger if the only handler that is enabled for it fails")
+    void testEventOfFailingHandlerGoesToEmergencyLogger() {
+        // given
+        final Configuration configuration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.handler.HANDLER1.level", "OFF")
+                .getOrCreateConfig();
+        final LoggingSystem loggingSystem = new LoggingSystem(configuration);
+        loggingSystem.addHandler(new InMemoryHandler("HANDLER1", configuration)); // filters every event out
+        loggingSystem.addHandler(new LogHandler() {
+            @Override
+            public boolean isEnabled(final String name, final Level level, final Marker marker) {
+                return true;
+            }
+
+            @Override
+            public void handle(final LogEvent event) {
+                throw new IllegalStateException("Exception in handler");
+            }
+        });
+
+        // when
+        loggingSystem.getLogger("test.Class").info("info-message");
+
+        // then
+        final List<LogEvent> emergencyEvents = EmergencyLoggerImpl.getInstance().publishLoggedEvents();
+        assertThat(emergencyEvents).hasSize(2);
+        assertThat(emergencyEvents.get(0).throwable()).hasMessage("Exception in handler");
+        assertThat(emergencyEvents.get(1).message().getMessage()).isEqualTo("info-message");
     }
 
     @Test
