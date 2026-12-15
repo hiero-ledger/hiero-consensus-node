@@ -23,7 +23,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class ClprLedgerConfigurationFileTest {
     /** The current throttles in the bundled resource. */
     private static final ClprThrottles BUNDLED_THROTTLES = ClprThrottles.newBuilder()
-            .maxMessagesPerBundle(1_000)
+            .maxMessagesPerBundle(17)
             .maxMessagePayloadBytes(65_536)
             .maxGasPerMessage(15_000_000L)
             .maxQueueDepth(10_000)
@@ -108,6 +108,16 @@ class ClprLedgerConfigurationFileTest {
         assertThatThrownBy(() -> ClprLedgerConfigurationFile.parse(streamOf(jsonOf(zeroQueueDepth))))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Invalid CLPR throttles");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"mainnet", "testnet", "previewnet"})
+    void networkUpgradeFileAppliesTheBundledThrottles(final String network) throws IOException {
+        // Networks with CLPR state keep their stored throttles until an upgrade applies this file
+        try (final var in = Files.newInputStream(
+                Path.of("..", "configuration", network, "upgrade", "clprLedgerConfiguration.json"))) {
+            assertThat(ClprLedgerConfigurationFile.parse(in)).isEqualTo(BUNDLED_THROTTLES);
+        }
     }
 
     @Test

@@ -498,8 +498,11 @@ cross-platform spec section 4.2:
 2. **Call verifier contract** via `verifyBundle(proof_bytes)`. On Hiero, verifiers are system contracts invoked
    through the `HandleContext.dispatchChildTransaction()` or a dedicated verifier dispatch mechanism (see
    [section 5](#5-verifier-integration)). If verification fails, charge the submitter and reject.
-3. **Bundle size check.** Verify message count does not exceed `max_messages_per_bundle` and no individual payload
-   exceeds `max_message_payload_bytes`.
+3. **Bundle size check.** Verify no individual payload exceeds `max_message_payload_bytes`. A bundle with more
+   messages than `max_messages_per_bundle` is not rejected: a peer sizes its bundles by the limit it last received
+   from us, so after we lower the limit it can send larger bundles until our configuration update reaches it. The
+   handler handles the first `max_messages_per_bundle` new messages and leaves the rest for a later bundle, as
+   described under "Child record budget" in [section 7.3](#73-gasops-limits).
 4. **Replay defense.** Verify first message ID equals `received_message_id + 1`, IDs are contiguous and ascending,
    and last message ID equals `ClprQueueMetadata.next_message_id - 1`.
 5. **Running hash verification.** Recompute SHA-256 chain from `received_running_hash` and compare against
@@ -764,6 +767,36 @@ The `max_messages_per_bundle` configuration must be calibrated so that a full bu
 dispatches does not exceed the per-transaction ops limit. This is a configuration tuning concern, not a code
 change.
 
+**Child record budget:** Every application callback is a child transaction with its own record, and a callback
+can create as many records as a standalone contract call: its own record plus `consensus.handle.maxFollowingRecords`
+following records (51 with the defaults). A `ClprSubmitBundle` therefore gets its own following-record limit,
+`consensus.handle.maxClprSubmitBundleFollowingRecords` (default `890`), while other transactions keep
+`consensus.handle.maxFollowingRecords` (default `50`). The node uses at least `consensus.handle.maxFollowingRecords`
+and at most `scheduling.consTimeSeparationNanos - scheduling.reservedSystemTxnNanos -
+consensus.handle.maxPrecedingRecords - 2` (895 with the defaults), so a bundle's last following record comes before
+the time the next transaction reserves for system transactions and its preceding records.
+
+An EVM verifier call and each `onClprMessage` / `onClprResponse` callback run in a savepoint capped at 51 records,
+so none of them can use more records than a standalone contract call. Right before dispatching a callback, the handler
+checks the records left. If fewer than 51 remain, it stops: it commits the messages it has handled and leaves the
+rest for a later bundle, with no error reply. `received_message_id` and the received running hash stop at the last
+handled message, so the peer's next bundle resumes from the first unhandled one. Messages that dispatch no callback
+(a control message, a DATA message whose Connector is missing or underfunded, or a reply with no callback) never
+wait for records. The first message is always handled, so every bundle moves the channel. A reply left for a later
+bundle keeps its DATA slot queued and unacknowledged, and a `DRAINED` channel does not close in a bundle that
+stopped early. A bundle with more new messages than `max_messages_per_bundle` stops early the same way after that
+many messages, and each callback's gas share is computed over only the messages it handles.
+
+The bundled `max_messages_per_bundle = 17` fits this budget when verification creates few records: 17 callbacks of
+51 records each use 867 of the 890 records, which leaves 23. The verifier call may itself use up to 51 records, so a
+verifier that creates more than 23 leaves the last callbacks for the next bundle, which stops early as described
+above. Each callback's equal share of `contracts.maxGasPerTransaction` (15,000,000 by default) is then at most
+about 880,000 gas. A network that already has CLPR state keeps its stored throttles, so each network's upgrade files
+(`hedera-node/configuration/<network>/upgrade/clprLedgerConfiguration.json`) carry the same throttles and lower
+`max_messages_per_bundle` to 17 at upgrade. A peer with a longer backlog keeps sending bundles sized for the old
+limit until our configuration update reaches it; each of those delivers 17 messages, and the update is enqueued
+when the first of them is handled.
+
 ---
 
 # 8. Security Model
@@ -861,7 +894,7 @@ way `throttles.json` is applied. The bundled defaults are:
 |-----------------------------|---------------------------------------------------------|
 | `max_queue_depth`           | `10000`                                                 |
 | `max_message_payload_bytes` | `65536`                                                 |
-| `max_messages_per_bundle`   | `1000`                                                  |
+| `max_messages_per_bundle`   | `17`                                                    |
 | `max_gas_per_message`       | `15000000` (capped at `contracts.maxGasPerTransaction`) |
 | `max_sync_bytes`            | `4194304`                                               |
 

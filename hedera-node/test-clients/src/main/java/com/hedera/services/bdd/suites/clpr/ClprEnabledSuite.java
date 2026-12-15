@@ -94,6 +94,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -101,6 +102,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
@@ -126,6 +128,8 @@ public class ClprEnabledSuite {
     private static final String CLPR_CONTRACT = "ClprSystemContract";
     private static final String VERIFIER_CONTRACT = "ClprPassThroughVerifier";
     private static final String CONNECTOR_CONTRACT = "PassThroughAuth";
+    // Counts its deliveries, and creates a child contract in each callback
+    private static final String CALLBACK_APPLICATION = "SelfDestructClpr";
     private static final long GAS_TO_OFFER = 500_000L;
     private static final String INGEST_BYPASS_NODE = "4";
     // ClprMaintenance is never submitted, only externalized by nodes in the block stream
@@ -342,6 +346,94 @@ public class ClprEnabledSuite {
                 }));
     }
 
+    @LeakyHapiTest(overrides = {"clpr.messageExecutionCost", "clpr.endpointMarginPercent"})
+    @DisplayName("A bundle delivers more callbacks than the default following records of one transaction allow")
+    final Stream<DynamicTest> bundleDeliversCallbacksPastDefaultFollowingRecords() {
+        // Each callback creates a child contract, so its record and the child's put 60 messages well past the
+        // 50 following records of any other transaction
+        final int messageCount = 60;
+        final var delivered = new AtomicInteger();
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                    final var operations = callbackApplicationSetup(crypto, Map.of());
+                    operations.add(submitCallbackBundle(crypto, "manyCallbacksBundle", messageCount, delivered));
+                    operations.add(withOpContext((spec, log) ->
+                            assertEquals(messageCount, delivered.get(), "Every message gets its callback")));
+                    operations.add(assertDeliveries(messageCount));
+                    return blockingOrder(operations.toArray(SpecOperation[]::new));
+                }));
+    }
+
+    @LeakyHapiTest(
+            overrides = {
+                "clpr.messageExecutionCost",
+                "clpr.endpointMarginPercent",
+                "consensus.handle.maxClprSubmitBundleFollowingRecords"
+            })
+    @DisplayName("A bundle that runs low on child records stops early, and later bundles deliver the rest")
+    final Stream<DynamicTest> bundleStopsEarlyAtTheChildRecordLimitAndNextBundleResumes() {
+        // Each callback's records come out of the bundle's 120 following records, and a callback is only dispatched
+        // while a standalone contract call's 51 remain, so a bundle handles only some of the 60 messages
+        final int messageCount = 60;
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                    final var operations = callbackApplicationSetup(
+                            crypto, Map.of("consensus.handle.maxClprSubmitBundleFollowingRecords", "120"));
+                    operations.add(withOpContext((spec, log) -> {
+                        // The peer re-proves the same messages each time; the handled prefix is skipped
+                        int total = 0;
+                        int bundles = 0;
+                        while (total < messageCount) {
+                            assertTrue(bundles < messageCount, "Every bundle moves the channel");
+                            final var delivered = new AtomicInteger();
+                            allRunFor(
+                                    spec,
+                                    submitCallbackBundle(
+                                            crypto, "recordLimitedBundle" + bundles, messageCount, delivered));
+                            assertTrue(delivered.get() > 0, "Each bundle handles at least its first message");
+                            total += delivered.get();
+                            bundles++;
+                            allRunFor(spec, assertDeliveries(total));
+                        }
+                        assertEquals(messageCount, total, "No message is delivered twice");
+                        assertTrue(bundles > 1, "The first bundle stops before its last message");
+                        log.info("Delivered {} messages in {} bundles", total, bundles);
+                    }));
+                    return blockingOrder(operations.toArray(SpecOperation[]::new));
+                }));
+    }
+
+    @LeakyHapiTest(overrides = {"clpr.messageExecutionCost", "clpr.endpointMarginPercent"})
+    @DisplayName("A bundle over a lowered max_messages_per_bundle delivers that many, and the next bundle the rest")
+    final Stream<DynamicTest> bundleOverLoweredMessageLimitIsDeliveredAcrossBundles() {
+        // As at an upgrade that lowers the limit, a peer that still has the old limit sends a larger backlog
+        final int lowerLimit = 5;
+        final int messageCount = 8;
+        final var firstDelivered = new AtomicInteger();
+        final var secondDelivered = new AtomicInteger();
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                    final var operations = callbackApplicationSetup(crypto, Map.of());
+                    operations.add(clprUpdateLedgerConfiguration()
+                            .configuration(ledgerConfig(lowerLimit))
+                            .payingWith(GENESIS));
+                    operations.add(submitCallbackBundle(crypto, "oversizeBundle", messageCount, firstDelivered));
+                    operations.add(withOpContext((spec, log) ->
+                            assertEquals(lowerLimit, firstDelivered.get(), "The bundle delivers the limit")));
+                    operations.add(assertDeliveries(lowerLimit));
+                    // The peer re-proves the same messages; the handled prefix is skipped
+                    operations.add(submitCallbackBundle(crypto, "remainderBundle", messageCount, secondDelivered));
+                    operations.add(withOpContext((spec, log) -> assertEquals(
+                            messageCount - lowerLimit, secondDelivered.get(), "The next bundle delivers the rest")));
+                    operations.add(assertDeliveries(messageCount));
+                    // Restore the limit the other tests expect
+                    operations.add(clprUpdateLedgerConfiguration()
+                            .configuration(ledgerConfig())
+                            .payingWith(GENESIS));
+                    return blockingOrder(operations.toArray(SpecOperation[]::new));
+                }));
+    }
+
     @HapiTest
     @DisplayName("The internal endpoint-publication wire body passes ingest when enabled")
     final Stream<DynamicTest> internalEndpointPublicationPassesIngest() {
@@ -507,6 +599,86 @@ public class ClprEnabledSuite {
         return submitted;
     }
 
+    /**
+     * Returns the operations that create a funded channel and connector, and {@link #CALLBACK_APPLICATION} to receive
+     * its messages, with the CLPR fees the callback tests use and {@code extraOverrides}.
+     */
+    private static ArrayList<SpecOperation> callbackApplicationSetup(
+            final ClprChannelCrypto crypto, final Map<String, String> extraOverrides) {
+        final var operations = contractSetup();
+        final var overrides = new LinkedHashMap<String, String>();
+        overrides.put("clpr.messageExecutionCost", "1000000");
+        overrides.put("clpr.endpointMarginPercent", "10");
+        overrides.putAll(extraOverrides);
+        operations.add(overridingAllOf(overrides));
+        operations.add(uploadInitCode(CALLBACK_APPLICATION));
+        operations.add(contractCreate(CALLBACK_APPLICATION).refusingEthConversion());
+        final var txns = clprTxns(crypto);
+        for (final var name : List.of("updateLedgerConfiguration", "createChannel", "createConnector")) {
+            operations.add(dispatch(txns.get(name), false, false));
+        }
+        operations.add(cryptoTransfer(tinyBarsFromTo(GENESIS, CONNECTOR_CONTRACT, ONE_HUNDRED_HBARS)));
+        return operations;
+    }
+
+    /**
+     * Submits one bundle that proves {@code messageCount} messages to {@link #CALLBACK_APPLICATION} and adds the
+     * callbacks it dispatches to {@code delivered}. Each callback must succeed and create its child.
+     */
+    private static SpecOperation submitCallbackBundle(
+            final ClprChannelCrypto crypto, final String via, final int messageCount, final AtomicInteger delivered) {
+        return withOpContext((spec, log) -> {
+            final var applicationId = spec.registry().getContractId(CALLBACK_APPLICATION);
+            final var payload = ClprMessagePayload.newBuilder()
+                    .setMessage(ClprMessage.newBuilder()
+                            .setConnectorId(ByteString.copyFrom(crypto.connectorId()))
+                            .setTargetApplication(ByteString.copyFrom(asSolidityAddress(applicationId)))
+                            .setSender(ByteString.copyFrom(new byte[20]))
+                            .setMessageData(ByteString.EMPTY))
+                    .build();
+            allRunFor(
+                    spec,
+                    clprSubmitBundle()
+                            .channelId(crypto.channelId())
+                            .endpointNodeId(0L)
+                            .bundlePayload(toBundleProofBytes(
+                                    ClprChannelStatus.ACTIVE,
+                                    0L,
+                                    0L,
+                                    new byte[32],
+                                    Collections.nCopies(messageCount, payload)))
+                            .payingWith(CALLER)
+                            .via(via)
+                            .hasKnownStatus(SUCCESS),
+                    getTxnRecord(via).exposingAllTo(records -> {
+                        final var callbacks = records.stream()
+                                .filter(r -> r.hasContractCallResult()
+                                        && r.getContractCallResult()
+                                                .getContractID()
+                                                .equals(applicationId))
+                                .toList();
+                        callbacks.forEach(callback -> assertEquals(
+                                SUCCESS,
+                                callback.getReceipt().getStatus(),
+                                "No callback fails for lack of child records"));
+                        final long creations = records.stream()
+                                .filter(r -> r.hasContractCreateResult())
+                                .count();
+                        assertEquals(callbacks.size(), creations, "Every callback creates its child");
+                        delivered.addAndGet(callbacks.size());
+                    }));
+        });
+    }
+
+    /**
+     * Checks {@link #CALLBACK_APPLICATION}'s delivery count. A callback that failed would have rolled back its
+     * delivery and been answered {@code APPLICATION_ERROR}.
+     */
+    private static SpecOperation assertDeliveries(final int expected) {
+        return contractCallLocal(CALLBACK_APPLICATION, "deliveries")
+                .exposingTypedResultsTo(results -> assertEquals(BigInteger.valueOf(expected), results[0]));
+    }
+
     private static ArrayList<SpecOperation> contractSetup() {
         return new ArrayList<>(List.of(
                 uploadInitCode(CONNECTOR_CONTRACT, CLPR_CONTRACT),
@@ -587,10 +759,15 @@ public class ClprEnabledSuite {
     }
 
     private static ClprLedgerConfiguration ledgerConfig() {
+        return ledgerConfig(HapiClprUpdateLedgerConfiguration.defaultThrottles().getMaxMessagesPerBundle());
+    }
+
+    private static ClprLedgerConfiguration ledgerConfig(final int maxMessagesPerBundle) {
         return ClprLedgerConfiguration.newBuilder()
                 .setChainId("hiero:testing")
                 .setServiceAddress(ByteString.copyFrom(CLPR_SERVICE_ADDRESS_20))
-                .setThrottles(HapiClprUpdateLedgerConfiguration.defaultThrottles())
+                .setThrottles(HapiClprUpdateLedgerConfiguration.defaultThrottles().toBuilder()
+                        .setMaxMessagesPerBundle(maxMessagesPerBundle))
                 .build();
     }
 

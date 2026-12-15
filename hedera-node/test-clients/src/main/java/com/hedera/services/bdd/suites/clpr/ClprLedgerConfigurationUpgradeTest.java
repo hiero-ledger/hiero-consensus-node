@@ -74,7 +74,7 @@ public class ClprLedgerConfigurationUpgradeTest {
                         "contracts.chainId",
                         chainId -> clprGetLedgerConfiguration()
                                 .chainId("eip155:" + chainId)
-                                .maxMessagesPerBundle(1_000)
+                                .maxMessagesPerBundle(17)
                                 .maxQueueDepth(10_000)),
                 // Now write the upgrade file to the node's working dirs
                 doWithStartupConfig(
