@@ -427,9 +427,14 @@ reply. A manifest version of zero indicates that the verifier supplied no
 bundle manifest update.
 
 Verifier returns must use canonical ABI layout. Encode dynamic values in field or
-array order with contiguous tails and no trailing bytes. Invalid returns yield
-`CLPR_VERIFIER_CONFIG_FAILED` or `CLPR_BUNDLE_VERIFICATION_FAILED`, respectively.
-The bundle check applies during local prevalidation and consensus handling.
+array order with contiguous tails and no trailing bytes, and encode strings as
+well-formed UTF-8. Invalid returns yield `CLPR_VERIFIER_CONFIG_FAILED` or
+`CLPR_BUNDLE_VERIFICATION_FAILED`, respectively. The bundle check applies during
+local prevalidation and consensus handling.
+
+A return must match the declared tuple exactly. An extra trailing field fails like
+any other trailing bytes, so a change to a verifier return ABI needs a new,
+versioned interface rather than an appended field.
 
 This requirement also applies to existing channels. A channel retains its bound
 verifier, so custom verifier contracts that emit noncanonical returns must use
@@ -447,7 +452,7 @@ local-prevalidation path (`verifyBundleLocally` throws by default). Follow the E
    smart-contract module.
 2. Add `<Ledger>VerifierSystemContract`, its call factory, call attempt, and
    `verifyConfig(bytes,bytes32,bytes)` / `verifyBundle(bytes,bytes,bytes)` translators and
-   calls, returning `ClprVerifierAbi.VERIFY_CONFIG_OUTPUTS` / `VERIFY_BUNDLE_RETURN`.
+   calls with the return schemas in `ClprVerifierAbi`.
 3. Register it: the `ProcessorModule` system-contract map and module includes, a
    `<Ledger>VerifierTranslatorsModule`, `SystemContractMethod.SystemContract` and
    `Category`, and `AbstractNativeSystemContract.isClprVerifierDebugTarget`.

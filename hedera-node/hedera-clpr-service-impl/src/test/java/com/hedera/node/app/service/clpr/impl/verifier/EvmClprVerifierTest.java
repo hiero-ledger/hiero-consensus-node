@@ -311,6 +311,45 @@ class EvmClprVerifierTest {
                 .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
     }
 
+    /**
+     * Verifies that message payload offsets cannot all point at one large payload. Plain Headlong decodes such a
+     * return into a copy of that payload per offset, so decoding work grows with the number of offsets rather than
+     * the return's size.
+     */
+    @Test
+    void verifyBundleRejectsMessageOffsetsAliasingOnePayload() {
+        final int aliases = 1_000;
+        final int payloadBytes = 8_192;
+        final var messages = new byte[aliases][];
+        messages[0] = new byte[payloadBytes];
+        Arrays.fill(messages, 1, aliases, new byte[0]);
+        final var manifest = Tuple.of(BigInteger.ZERO, SERVICE_ADDR, new Tuple[0]);
+        final var encoded = BUNDLE_RETURN.encode(
+                Tuple.of(ClprVerifierAbi.absentMetadataTuple(), messages, new byte[0], new byte[0], manifest));
+        final int wordSize = 32;
+        // The six-word metadata tuple precedes the message array offset; each element offset follows the length word
+        final int messageArray = encoded.getInt(7 * wordSize - Integer.BYTES);
+        final int firstOffset = encoded.getInt(messageArray + 2 * wordSize - Integer.BYTES);
+        for (int i = 1; i < aliases; i++) {
+            encoded.putInt(messageArray + (i + 2) * wordSize - Integer.BYTES, firstOffset);
+        }
+        final byte[] aliased = encoded.array();
+        // Plain Headlong turns this return of about 100 KB into about 8 MB of message payloads
+        final byte[][] lenientMessages = BUNDLE_RETURN.decode(aliased).get(1);
+        assertThat(aliased.length).isLessThan(128 * 1024);
+        assertThat(Arrays.stream(lenientMessages)
+                        .mapToLong(message -> message.length)
+                        .sum())
+                .isEqualTo((long) aliases * payloadBytes);
+
+        givenConfig();
+        givenDispatchReturns(Bytes.wrap(aliased));
+
+        assertThatThrownBy(() -> subject.verifyBundle(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+    }
+
     @ParameterizedTest
     @MethodSource("invalidLocalEvmResults")
     void verifyBundleLocallyRejectsMissingOrMalformedResults(final Bytes result) {

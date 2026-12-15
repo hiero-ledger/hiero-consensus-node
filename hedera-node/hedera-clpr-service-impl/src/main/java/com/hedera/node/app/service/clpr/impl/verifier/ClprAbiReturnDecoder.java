@@ -11,6 +11,9 @@ import com.esaulpaugh.headlong.abi.TupleType;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Checks the strict ABI layout before decoding verifier output. Each dynamic value must occupy the
@@ -18,7 +21,8 @@ import java.nio.ByteBuffer;
  * encoded size. Nonempty arrays of zero-width values are rejected because their element count
  * can grow without increasing the encoded size.
  *
- * <p>Headlong still handles value decoding, including replacement of malformed UTF-8 in strings.
+ * <p>Strings must be well-formed UTF-8. Headlong would replace malformed bytes with U+FFFD, so
+ * different returns could decode to the same value. Headlong then decodes the values.
  */
 final class ClprAbiReturnDecoder {
     private static final int WORD_BYTES = 32;
@@ -87,8 +91,13 @@ final class ClprAbiReturnDecoder {
         final var element = array.getElementType();
         if (element.typeCode() == TYPE_CODE_BYTE) {
             // Headlong represents ABI bytes and string as arrays of bytes.
-            final long paddedLength = (length + WORD_BYTES - 1L) & -WORD_BYTES;
-            return checkedEnd(buffer, data, paddedLength);
+            // Widen before adding, so a length near Integer.MAX_VALUE cannot overflow to a negative size
+            final long paddedLength = ((long) length + WORD_BYTES - 1) & -WORD_BYTES;
+            final int end = checkedEnd(buffer, data, paddedLength);
+            if (array.isString()) {
+                requireUtf8(buffer, data, length);
+            }
+            return end;
         }
 
         final int elementHeadSize = headSize(element);
@@ -150,6 +159,26 @@ final class ClprAbiReturnDecoder {
     private static void requireOffset(final ByteBuffer buffer, final int start, final int expectedOffset) {
         if (readSizeWord(buffer, start) != expectedOffset) {
             throw new IllegalArgumentException("Noncanonical offset in verifier ABI return");
+        }
+    }
+
+    /**
+     * Checks that a string value is well-formed UTF-8.
+     *
+     * @param buffer the encoded verifier return
+     * @param start the absolute offset of the string's bytes
+     * @param length the number of bytes in the string, already checked to fit in the buffer
+     * @throws IllegalArgumentException if the bytes are not well-formed UTF-8
+     */
+    private static void requireUtf8(final ByteBuffer buffer, final int start, final int length) {
+        try {
+            StandardCharsets.UTF_8
+                    .newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(buffer.slice(start, length));
+        } catch (final CharacterCodingException e) {
+            throw new IllegalArgumentException("Malformed UTF-8 string in verifier ABI return", e);
         }
     }
 
