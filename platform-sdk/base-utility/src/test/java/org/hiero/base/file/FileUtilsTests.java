@@ -684,6 +684,35 @@ class FileUtilsTests {
     }
 
     @Test
+    @DisplayName("cleanDirectory() empties directories without owner write permission, like Commons IO")
+    void cleanDirectoryReadOnlyDirectoriesTest() throws IOException {
+        final Path dir = testDirectory.resolve("cleanReadOnly");
+        final Path readOnly = dir.resolve("readOnly");
+        Files.createDirectories(readOnly.resolve("nested"));
+        Files.writeString(readOnly.resolve("file.txt"), "x");
+        Files.writeString(readOnly.resolve("nested/deep.txt"), "y");
+        Files.writeString(dir.resolve("top.txt"), "top");
+        try {
+            Files.setPosixFilePermissions(readOnly.resolve("nested"), PosixFilePermissions.fromString("r-x------"));
+            Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("r-x------"));
+            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("r-x------"));
+        } catch (final UnsupportedOperationException e) {
+            return; // POSIX permissions not supported on this file system
+        }
+
+        try {
+            cleanDirectory(dir);
+
+            assertTrue(isDirectory(dir));
+            try (final Stream<Path> children = Files.list(dir)) {
+                assertEquals(0, children.count());
+            }
+        } finally {
+            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    @Test
     @DisplayName("cleanDirectory() attempts every entry and reports all failures at the end")
     void cleanDirectoryContinuesAfterFailureTest() throws IOException {
         final Path dir = testDirectory.resolve("cleanWithFailure");
@@ -692,21 +721,22 @@ class FileUtilsTests {
         Files.writeString(locked.resolve("stuck.txt"), "stuck");
         Files.writeString(dir.resolve("a.txt"), "a");
         Files.writeString(dir.resolve("z.txt"), "z");
-        // Without write permission on "locked", its contents cannot be deleted
+        // Without read permission on "locked", its contents cannot be listed, so they cannot be deleted
         try {
-            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("r-x------"));
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("---------"));
         } catch (final UnsupportedOperationException e) {
             return; // POSIX permissions not supported on this file system
         }
         try {
-            if (Files.isWritable(locked)) {
+            if (Files.isReadable(locked)) {
                 return; // running with privileges that ignore permissions, e.g. as root
             }
             final IOException e = assertThrows(IOException.class, () -> cleanDirectory(dir));
             assertTrue(e.getSuppressed().length > 0);
             assertFalse(exists(dir.resolve("a.txt")));
             assertFalse(exists(dir.resolve("z.txt")));
-            assertTrue(exists(locked.resolve("stuck.txt")));
+            assertTrue(exists(locked));
+            assertEquals("---------", PosixFilePermissions.toString(Files.getPosixFilePermissions(locked)));
         } finally {
             Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwx------"));
         }

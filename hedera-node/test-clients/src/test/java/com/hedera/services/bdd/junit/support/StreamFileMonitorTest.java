@@ -155,6 +155,49 @@ class StreamFileMonitorTest {
         assertEquals(List.of("a-block.txt", "d-afterRestart.txt"), List.copyOf(reported));
     }
 
+    @Test
+    void stoppedWorkerDoesNotOverwriteSnapshotTakenOnRestart() throws Exception {
+        final var inCallback = new CountDownLatch(1);
+        final var release = new CountDownLatch(1);
+        // The same observer stays registered across stop() and start(), so start() takes a new snapshot of it
+        monitor.addObserver(dir.toFile(), file -> {
+            record(file);
+            if (file.getName().equals("last.txt")) {
+                inCallback.countDown();
+                // Keep blocking through the interrupt from stop(), so the old worker finishes only after start()
+                boolean interrupted = false;
+                while (true) {
+                    try {
+                        release.await();
+                        break;
+                    } catch (final InterruptedException e) {
+                        interrupted = true;
+                    }
+                }
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        monitor.start();
+
+        // The only new file, so the worker blocks in the callback for the last entry of its scan
+        write("last.txt");
+        assertTrue(inCallback.await(TIMEOUT_MS, MILLISECONDS));
+        monitor.stop();
+        write("whileStopped.txt");
+        // The restart snapshot includes "whileStopped.txt"; the stopped worker must not replace it with its own
+        monitor.start();
+        release.countDown();
+
+        MILLISECONDS.sleep(QUIET_PERIOD_MS);
+        assertEquals(List.of("last.txt"), List.copyOf(reported));
+        write("afterRestart.txt");
+        awaitReported("last.txt", "afterRestart.txt");
+        MILLISECONDS.sleep(QUIET_PERIOD_MS);
+        assertEquals(List.of("last.txt", "afterRestart.txt"), List.copyOf(reported));
+    }
+
     private void record(final File file) {
         reported.add(file.getName());
     }

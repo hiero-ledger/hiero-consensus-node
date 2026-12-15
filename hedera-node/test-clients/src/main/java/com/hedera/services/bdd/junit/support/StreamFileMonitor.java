@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.apache.logging.log4j.LogManager;
@@ -44,7 +45,12 @@ final class StreamFileMonitor {
     private static final class Observer {
         private final File root;
         private final Consumer<File> onFileCreate;
-        private volatile Set<File> known = Set.of();
+        /**
+         * The files seen by the last complete scan. Replaced only by compare-and-set against the snapshot a scan
+         * started from, so a worker that was stopped mid-scan can never overwrite a newer snapshot taken by
+         * {@link #initialize()} on restart.
+         */
+        private final AtomicReference<Set<File>> known = new AtomicReference<>(Set.of());
 
         private Observer(@NonNull final File root, @NonNull final Consumer<File> onFileCreate) {
             this.root = requireNonNull(root);
@@ -54,12 +60,12 @@ final class StreamFileMonitor {
         private void initialize() {
             final Set<File> current = new HashSet<>();
             scan(root, current, file -> {}, () -> false);
-            known = current;
+            known.set(current);
         }
 
         private void checkAndNotify(@NonNull final BooleanSupplier stopped) {
             final Set<File> current = new HashSet<>();
-            final Set<File> previous = known;
+            final Set<File> previous = known.get();
             final boolean completed = scan(
                     root,
                     current,
@@ -74,7 +80,7 @@ final class StreamFileMonitor {
                     },
                     stopped);
             if (completed) {
-                known = current;
+                known.compareAndSet(previous, current);
             }
         }
 
@@ -106,7 +112,8 @@ final class StreamFileMonitor {
                     onFile.accept(child);
                 }
             }
-            return true;
+            // A stop during the last callback also makes the scan incomplete
+            return !stopped.getAsBoolean();
         }
     }
 
