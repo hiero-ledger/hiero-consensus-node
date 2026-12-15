@@ -201,4 +201,28 @@ class ClprConfigTest {
         assertThat(config.inboundSyncIdleTimeout()).isEqualTo(Duration.ofSeconds(45));
         assertThat(config.syncTimeoutSeconds()).isEqualTo(1);
     }
+
+    @Test
+    void bundleSubmissionInFlightWindowDefaultsToTenSeconds() {
+        final var config = HederaTestConfigBuilder.createConfig().getConfigData(ClprConfig.class);
+        assertThat(config.bundleSubmissionInFlightWindow()).isEqualTo(Duration.ofSeconds(10));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0s,0", "250ms,250", "1m,60000"})
+    void bundleSubmissionInFlightWindowAcceptsZeroAndPositiveValues(final String value, final long expectedMillis) {
+        // Zero turns the hold off
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("clpr.bundleSubmissionInFlightWindow", value)
+                .getOrCreateConfig()
+                .getConfigData(ClprConfig.class);
+        assertThat(config.bundleSubmissionInFlightWindow()).isEqualTo(Duration.ofMillis(expectedMillis));
+    }
+
+    @Test
+    void negativeBundleSubmissionInFlightWindowIsRefused() {
+        // As for the inbound deadlines, the duration converter refuses a negative value
+        final var builder = HederaTestConfigBuilder.create().withValue("clpr.bundleSubmissionInFlightWindow", "-1s");
+        assertThatThrownBy(builder::getOrCreateConfig).isInstanceOf(RuntimeException.class);
+    }
 }

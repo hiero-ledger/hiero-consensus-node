@@ -103,6 +103,11 @@ public record ClprConfig(
         // must be positive and at most Long.MAX_VALUE nanoseconds.
         @ConfigProperty(defaultValue = "10s") @ConstraintMethod("inboundSyncIdleTimeoutIsSchedulable")
         Duration inboundSyncIdleTimeout,
+        // --- Bundle submission (node-local) ---
+        // Longest a bundle this node submitted holds back further submissions for its channel that do not go beyond
+        // it, described in sync-workflow.md; the hold ends sooner once committed state shows the submission landed.
+        // Zero turns the hold off.
+        @ConfigProperty(defaultValue = "10s") Duration bundleSubmissionInFlightWindow,
         // --- Queue monopolization protection (CLPR-3.5) ---
         @ConfigProperty(defaultValue = "50") @NetworkProperty
         int connectorQueueQuotaPct,

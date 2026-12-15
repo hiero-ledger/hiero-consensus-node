@@ -167,6 +167,26 @@ each refusal is logged at DEBUG and summarized at WARN at most once a minute.
 and submits via `AppContext.Gossip.submit(TransactionBody)` — the same path used by
 TSS and Hints submissions.
 
+The node pays for each submission, so a bundle is submitted only if `ClprBundlePrevalidator` accepts it and it moves
+its channel forward:
+
+- The same bytes get the same answer for a minute without being verified again, unless a later state could change it.
+- The bundle must be aligned with this node's view of its channel and advance it. A bundle ahead of that view, or one
+  that repeats the last applied bundle to an active channel, is skipped. An acknowledgement does not count when the
+  next message to acknowledge is a DATA message and the bundle carries no reply, since consensus acknowledges a DATA
+  message only with its reply. On a `PAUSED` channel, any bundle with messages advances it, since consensus resumes
+  the channel.
+- For `clpr.bundleSubmissionInFlightWindow` after a submission, a bundle for the same channel is submitted only if it
+  goes beyond what committed state and every submission still in flight carry together: a message delivered or
+  acknowledged past all of them, or a change to the channel's state while none of them makes one. The hold ends sooner
+  once committed state shows the submission landed: its messages and the acknowledgement consensus applies reached,
+  and every trust anchor, manifest or status change it carried applied. A submission whose gossip fails holds nothing
+  back.
+- Nothing is submitted while the platform is `FREEZING`; the status is checked before and after verification.
+
+Skipped bundles are counted per reason as `clpr` metrics (`bundleSubmissionsSkipped_<reason>`), next to
+`bundleSubmissions`.
+
 Key Hiero choices:
 - **No `SignatureMap`.** The platform event-level signature is the endpoint's signature
 for the bundle (spec §1.5 endpoint signature). The transaction body therefore must be

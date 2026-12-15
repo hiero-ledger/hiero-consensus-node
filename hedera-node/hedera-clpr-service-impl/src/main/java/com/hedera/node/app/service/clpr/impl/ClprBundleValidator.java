@@ -594,6 +594,30 @@ public class ClprBundleValidator {
         return selectPrefix(channel, bundle, newAckedMessageId, checkpoints, maxQueueDepth);
     }
 
+    /**
+     * Returns whether acknowledging past {@code channel}'s {@code acked_message_id} needs a reply: the next message to
+     * acknowledge is a DATA message, which {@link #validateReplies} acknowledges only together with its reply. A bundle
+     * with no reply among its new messages therefore leaves the acknowledgement where it is. The queue is read before
+     * gossip, while consensus may be changing it, so a missing message is inconclusive and returns {@code false}, which
+     * leaves the decision to consensus.
+     *
+     * @param channel the channel as read before gossip
+     * @param queue this ledger's outbound message queue
+     * @return whether the next message to acknowledge is a DATA message
+     */
+    public static boolean acknowledgementNeedsReply(
+            @NonNull final ClprChannel channel, @NonNull final ReadableMessageQueueStore queue) {
+        requireNonNull(channel);
+        requireNonNull(queue);
+        final var next = queue.getMessage(channel.channelId(), channel.ackedMessageId() + 1);
+        if (next == null) {
+            return false;
+        }
+        // As in validateReplies, every message other than a control or reply message waits for its reply.
+        final var payload = next.payload();
+        return payload == null || !(payload.hasControl() || payload.hasMessageReply());
+    }
+
     private record AckCheckpoint(int replyIndex, long ackWithoutReply) {}
 
     private static ReplyValidation.AckedThrough selectPrefix(
@@ -753,7 +777,7 @@ public class ClprBundleValidator {
      * @param localStatus this channel's stored status
      * @return {@code true} if the transition counts as progress
      */
-    private static boolean isStateTransitionProgress(
+    public static boolean isStateTransitionProgress(
             @NonNull final ClprChannelStatus peerStatus, @NonNull final ClprChannelStatus localStatus) {
         if ((peerStatus == ClprChannelStatus.CLOSING
                         || peerStatus == ClprChannelStatus.DRAINED

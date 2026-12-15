@@ -39,6 +39,7 @@ public final class ClprConfigBuilder {
     private int inboundSyncMaxStreams = 32;
     private Duration inboundSyncFirstFrameTimeout = Duration.ofSeconds(2);
     private Duration inboundSyncIdleTimeout = Duration.ofSeconds(10);
+    private Duration bundleSubmissionInFlightWindow = Duration.ofSeconds(10);
     private int connectorQueueQuotaPct = 50;
     private long verifierGasLimit = 300_000L;
     private boolean verifyProofsAtSender = true;
@@ -201,6 +202,11 @@ public final class ClprConfigBuilder {
         return this;
     }
 
+    public ClprConfigBuilder bundleSubmissionInFlightWindow(final Duration bundleSubmissionInFlightWindow) {
+        this.bundleSubmissionInFlightWindow = bundleSubmissionInFlightWindow;
+        return this;
+    }
+
     public ClprConfigBuilder verifierGasLimit(final long verifierGasLimit) {
         this.verifierGasLimit = verifierGasLimit;
         return this;
@@ -276,6 +282,7 @@ public final class ClprConfigBuilder {
                 inboundSyncMaxStreams,
                 inboundSyncFirstFrameTimeout,
                 inboundSyncIdleTimeout,
+                bundleSubmissionInFlightWindow,
                 connectorQueueQuotaPct,
                 verifierGasLimit,
                 nodeSubmitBundleMaxFee,

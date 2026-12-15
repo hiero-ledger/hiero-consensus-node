@@ -14,8 +14,10 @@ import static java.util.Objects.requireNonNull;
 
 import com.hedera.hapi.node.base.ResponseHeader;
 import com.hedera.hapi.node.contract.ContractCallLocalQuery;
+import com.hedera.hapi.node.state.clpr.ClprBundleContent;
 import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
+import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprSyncPayload;
 import com.hedera.hapi.node.transaction.Query;
 import com.hedera.node.app.fees.ExchangeRateManager;
@@ -25,6 +27,7 @@ import com.hedera.node.app.service.clpr.ReadableChannelStore;
 import com.hedera.node.app.service.clpr.ReadableLedgerConfigurationStore;
 import com.hedera.node.app.service.clpr.ReadableMessageQueueStore;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator;
+import com.hedera.node.app.service.clpr.impl.ClprBundleValidator.ValidatedBundle;
 import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierFactory;
 import com.hedera.node.app.service.contract.impl.handlers.ContractHandlers;
 import com.hedera.node.app.spi.records.RecordCache;
@@ -41,6 +44,7 @@ import com.swirlds.common.utility.AutoCloseableWrapper;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.state.State;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.function.Supplier;
 import javax.inject.Inject;
 import javax.inject.Provider;
@@ -131,11 +135,13 @@ public class ClprBundlePrevalidator {
      *
      * @param payload the inbound sync payload
      * @param configuration the node configuration
+     * @return what validation established, for the caller to decide whether the bundle is worth submitting
      * @throws PreCheckException with the response code consensus handling reports for the same failure, including
      *     {@code CLPR_NO_PROGRESS} for a bundle that is valid but changes nothing. Other unexpected failures propagate
      *     as runtime exceptions, which callers must treat as a rejection.
      */
-    public void validate(@NonNull final ClprSyncPayload payload, @NonNull final Configuration configuration)
+    @NonNull
+    public Prevalidation validate(@NonNull final ClprSyncPayload payload, @NonNull final Configuration configuration)
             throws PreCheckException {
         requireNonNull(payload);
         requireNonNull(configuration);
@@ -170,16 +176,87 @@ public class ClprBundlePrevalidator {
                                 channel.channelId(), content.metadataOrThrow().endpointManifestVersion());
             }
             final var aligned = bundleValidator.prevalidate(channel, content, ledgerConfig);
-            if (aligned != null) {
-                bundleValidator.prevalidateCapacity(
-                        channel,
-                        aligned,
-                        ledgerConfig.throttlesOrThrow(),
-                        configuration,
-                        stores.readableStore(ReadableMessageQueueStore.class));
+            if (aligned == null) {
+                return new Prevalidation(channel, null);
             }
+            final var queue = stores.readableStore(ReadableMessageQueueStore.class);
+            bundleValidator.prevalidateCapacity(
+                    channel, aligned, ledgerConfig.throttlesOrThrow(), configuration, queue);
+            final var metadata = content.metadata();
+            // As in validateReplies, the acknowledgement passes the next DATA message only with a reply among the new
+            // messages; without any reply, it stays where it is.
+            final boolean ackWaitsForReply = metadata != null
+                    && metadata.receivedMessageId() > channel.ackedMessageId()
+                    && aligned.newMessages().stream().noneMatch(ClprMessagePayload::hasMessageReply)
+                    && ClprBundleValidator.acknowledgementNeedsReply(channel, queue);
+            return new Prevalidation(channel, aligned, ackWaitsForReply);
         } catch (final HandleException e) {
             throw new PreCheckException(e.getStatus());
+        }
+    }
+
+    /**
+     * What {@link #validate} established about a bundle that passed it.
+     *
+     * @param channel the channel as read for validation, possibly older than the state consensus applies the bundle to
+     * @param aligned the bundle validated against {@code channel}, or {@code null} if it is ahead of that view, so
+     *     only a later state can tell whether consensus will accept it
+     * @param ackWaitsForReply whether the bundle acknowledges past {@code acked_message_id} while the next message to
+     *     acknowledge is a DATA message and none of the bundle's new messages is a reply, so consensus keeps the
+     *     acknowledgement where it is ({@link ClprBundleValidator#acknowledgementNeedsReply})
+     */
+    public record Prevalidation(
+            @NonNull ClprChannel channel, @Nullable ValidatedBundle aligned, boolean ackWaitsForReply) {
+        public Prevalidation {
+            requireNonNull(channel);
+        }
+
+        /** A result whose acknowledgement, if it has one, does not wait for a reply. */
+        public Prevalidation(@NonNull final ClprChannel channel, @Nullable final ValidatedBundle aligned) {
+            this(channel, aligned, false);
+        }
+
+        /**
+         * Whether the bundle moves {@link #channel()} forward at consensus: new messages, an acknowledgement past
+         * {@code acked_message_id} that does not wait for a reply, a new trust anchor, a newer endpoint manifest, a
+         * status transition, or, for a {@code PAUSED} channel, any messages at all. Consensus resumes a paused channel
+         * with every bundle it accepts, including one whose messages the channel has all received. A bundle that passes
+         * validation without any of these, such as a copy of the bundle last applied to an active channel, changes
+         * nothing at consensus.
+         *
+         * @return whether the bundle is aligned with the channel and moves it forward
+         */
+        public boolean advancesChannel() {
+            if (aligned == null) {
+                return false;
+            }
+            final var content = aligned.content();
+            final var metadata = content.metadata();
+            if (metadata == null) {
+                return advancesTrustAnchor(content) || aligned.shouldUpdateManifest();
+            }
+            return !aligned.newMessages().isEmpty()
+                    || acknowledgedThrough() > channel.ackedMessageId()
+                    || aligned.hasStateProgress()
+                    || (channel.status() == ClprChannelStatus.PAUSED
+                            && !content.messages().isEmpty());
+        }
+
+        /**
+         * The last of this ledger's messages acknowledged once consensus applies the bundle: the bundle's
+         * acknowledgement, or {@link #channel()}'s if the bundle has no queue metadata or its acknowledgement waits for
+         * a reply ({@link #ackWaitsForReply()}).
+         *
+         * @return the acknowledgement the bundle leaves on its channel
+         */
+        public long acknowledgedThrough() {
+            final var metadata = aligned == null ? null : aligned.content().metadata();
+            return metadata == null || ackWaitsForReply ? channel.ackedMessageId() : metadata.receivedMessageId();
+        }
+
+        private boolean advancesTrustAnchor(@NonNull final ClprBundleContent content) {
+            return content.newTrustAnchor().length() > 0
+                    && !content.newTrustAnchorId().equals(channel.trustAnchorId());
         }
     }
 

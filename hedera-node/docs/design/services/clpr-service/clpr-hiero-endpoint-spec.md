@@ -692,15 +692,16 @@ the standard Hiero configuration system. Parameters prefixed with `clpr.` in pro
 
 ## 9.2 Sync Parameters
 
-|              Parameter              |    Type     | Default |                                                 Description                                                 |
-|-------------------------------------|-------------|---------|-------------------------------------------------------------------------------------------------------------|
-| `clpr.maxConcurrentSyncs`           | `int`       | `4`     | Maximum simultaneous outbound sync calls per node.                                                          |
-| `clpr.syncTimeoutSeconds`           | `int`       | `30`    | Deadline shared by DNS lookup and streaming sync.                                                           |
-| `clpr.maxPayloadBufferAge`          | `long` (ms) | `60000` | Maximum age of a buffered inbound payload before discard.                                                   |
-| `clpr.maxStateAgeSeconds`           | `int`       | `30`    | Maximum acceptable age of signed state for proof construction.                                              |
-| `clpr.inboundSyncMaxStreams`        | `int`       | `32`    | Node-local. Inbound sync streams admitted at once; `0` turns inbound sync off.                              |
-| `clpr.inboundSyncFirstFrameTimeout` | `Duration`  | `2s`    | Node-local. Longest wait for an admitted caller's first frame; must be positive.                            |
-| `clpr.inboundSyncIdleTimeout`       | `Duration`  | `10s`   | Node-local. Longest wait for an inbound caller's next frame, or for it to read the reply; must be positive. |
+|               Parameter               |    Type     | Default |                                                         Description                                                          |
+|---------------------------------------|-------------|---------|------------------------------------------------------------------------------------------------------------------------------|
+| `clpr.maxConcurrentSyncs`             | `int`       | `4`     | Maximum simultaneous outbound sync calls per node.                                                                           |
+| `clpr.syncTimeoutSeconds`             | `int`       | `30`    | Deadline shared by DNS lookup and streaming sync.                                                                            |
+| `clpr.maxPayloadBufferAge`            | `long` (ms) | `60000` | Maximum age of a buffered inbound payload before discard.                                                                    |
+| `clpr.maxStateAgeSeconds`             | `int`       | `30`    | Maximum acceptable age of signed state for proof construction.                                                               |
+| `clpr.inboundSyncMaxStreams`          | `int`       | `32`    | Node-local. Inbound sync streams admitted at once; `0` turns inbound sync off.                                               |
+| `clpr.inboundSyncFirstFrameTimeout`   | `Duration`  | `2s`    | Node-local. Longest wait for an admitted caller's first frame; must be positive.                                             |
+| `clpr.inboundSyncIdleTimeout`         | `Duration`  | `10s`   | Node-local. Longest wait for an inbound caller's next frame, or for it to read the reply; must be positive.                  |
+| `clpr.bundleSubmissionInFlightWindow` | `Duration`  | `10s`   | Node-local. Longest a submitted bundle holds back bundles for its channel that do not go beyond it; `0s` turns the hold off. |
 
 `clpr.syncTimeoutSeconds` must be positive too, and each inbound sync timeout must be at most `Long.MAX_VALUE`
 nanoseconds (about 292 years), the longest delay the node's deadline timer accepts. A value outside these bounds fails
