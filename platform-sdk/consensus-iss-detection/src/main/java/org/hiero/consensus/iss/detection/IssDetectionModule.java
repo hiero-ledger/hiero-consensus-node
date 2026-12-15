@@ -11,7 +11,10 @@ import java.util.List;
 import java.util.Queue;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.base.io.SerializableLong;
+import org.hiero.consensus.adapter.IssNotification;
+import org.hiero.consensus.adapter.scratchpad.Scratchpad;
 import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.iss.detection.config.IssDetectionConfig;
 import org.hiero.consensus.iss.detection.config.IssDetectionWiringConfig;
 import org.hiero.consensus.iss.detection.internal.DefaultIssDetector;
 import org.hiero.consensus.iss.detection.internal.DefaultIssHandler;
@@ -19,9 +22,6 @@ import org.hiero.consensus.iss.detection.internal.IssDetector;
 import org.hiero.consensus.iss.detection.internal.IssHandler;
 import org.hiero.consensus.iss.detection.internal.IssScratchpad;
 import org.hiero.consensus.main.model.NodeId;
-import org.hiero.consensus.model.notification.IssNotification;
-import org.hiero.consensus.pces.config.PcesConfig;
-import org.hiero.consensus.scratchpad.Scratchpad;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.wiring.framework.component.ComponentWiring;
 import org.hiero.consensus.wiring.framework.component.InputWireLabel;
@@ -102,7 +102,7 @@ public class IssDetectionModule {
         final SerializableLong issRound = issScratchpad.get(IssScratchpad.LAST_ISS_ROUND);
 
         final boolean forceIgnorePcesSignatures =
-                configuration.getConfigData(PcesConfig.class).forceIgnorePcesSignatures();
+                configuration.getConfigData(IssDetectionConfig.class).forceIgnorePcesSignatures();
 
         // Only validate preconsensus signature transactions if we are not recovering from an ISS.
         // ISS round == null means we haven't observed an ISS yet.

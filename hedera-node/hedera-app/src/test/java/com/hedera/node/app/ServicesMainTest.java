@@ -2,11 +2,11 @@
 package com.hedera.node.app;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.hiero.consensus.system.SystemExitCode.NODE_ID_NOT_PROVIDED;
+import static org.hiero.consensus.adapter.system.SystemExitCode.NODE_ID_NOT_PROVIDED;
 import static org.mockito.Mockito.mockStatic;
 
 import com.swirlds.platform.config.legacy.ConfigurationException;
-import org.hiero.consensus.system.SystemExitUtils;
+import org.hiero.consensus.adapter.system.SystemExitUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.MockedStatic;
