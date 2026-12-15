@@ -27,7 +27,7 @@ import org.hiero.consensus.crypto.PbjStreamHasher;
 import org.hiero.consensus.crypto.PlatformSigner;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.fakes.noop.NoOpRecycleBin;
-import org.hiero.consensus.hashgraph.config.ConsensusConfig;
+import org.hiero.consensus.main.model.ConsensusLayerConfig;
 import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
@@ -93,7 +93,7 @@ public class PcesGraphSlicer {
 
         if (builder.consensusSnapshot != null) {
             final int roundsNonAncient =
-                    configuration.getConfigData(ConsensusConfig.class).roundsNonAncient();
+                    configuration.getConfigData(ConsensusLayerConfig.class).roundsNonAncient();
             final EventWindow eventWindow =
                     EventWindowUtils.createEventWindow(builder.consensusSnapshot, roundsNonAncient);
             orphanBufferSource.setEventWindow(eventWindow);

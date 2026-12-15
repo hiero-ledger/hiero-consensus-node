@@ -14,8 +14,7 @@ import org.hiero.consensus.model.hashgraph.EventWindow;
  * can be put on the network; only the last window a node reports within a tick is kept, since the ones before it are
  * superseded and would be discarded on arrival anyway.
  *
- * <p>Nodes are identified by their rank, which is their index in the roster, and the windows are kept in arrays indexed
- * by rank.
+ * <p>Nodes are identified by their index in the roster, and the windows are kept in arrays indexed by it.
  *
  * <p>Nodes report while they are running concurrently. Reporting is safe from several nodes in parallel, as long as
  * each reports only its own window, because then every element of the arrays has a single writer. Everything else is
@@ -24,22 +23,22 @@ import org.hiero.consensus.model.hashgraph.EventWindow;
 final class NodeEventWindows {
 
     /**
-     * The most recent event window reported by each node, indexed by rank.
+     * The most recent event window reported by each node, indexed by roster index.
      */
     private final EventWindow[] latest;
 
     /**
-     * The event window reported by each node since the previous tick, indexed by rank, or {@code null} for a node that
-     * has not reported one since it was last taken by {@link #takeNewlyReported(int)}. Until then it also serves as the
-     * record of whether anything has changed since the last tick, which is what {@link #oldestIfChanged()} needs to
-     * know.
+     * The event window reported by each node since the previous tick, indexed by roster index, or {@code null} for a
+     * node that has not reported one since it was last taken by {@link #takeNewlyReported(int)}. Until then it also
+     * serves as the record of whether anything has changed since the last tick, which is what
+     * {@link #oldestIfChanged()} needs to know.
      */
     private final EventWindow[] newlyReported;
 
     /**
      * Constructor. Gives every node the genesis event window, which it has until it reports one.
      *
-     * @param nodeCount the number of nodes in the network; their ranks are {@code 0} to {@code nodeCount - 1}
+     * @param nodeCount the number of nodes in the network; their roster indices are {@code 0} to {@code nodeCount - 1}
      */
     NodeEventWindows(final int nodeCount) {
         latest = new EventWindow[nodeCount];
@@ -50,35 +49,35 @@ final class NodeEventWindows {
     /**
      * Records the latest event window of a node.
      *
-     * @param rank        the rank of the node
+     * @param index       the roster index of the node
      * @param eventWindow its latest event window
      */
-    void report(final int rank, @NonNull final EventWindow eventWindow) {
-        latest[rank] = eventWindow;
-        newlyReported[rank] = eventWindow;
+    void report(final int index, @NonNull final EventWindow eventWindow) {
+        latest[index] = eventWindow;
+        newlyReported[index] = eventWindow;
     }
 
     /**
      * Gets the latest event window of a node.
      *
-     * @param rank the rank of the node
+     * @param index the roster index of the node
      * @return its latest event window
      */
     @NonNull
-    EventWindow latest(final int rank) {
-        return latest[rank];
+    EventWindow latest(final int index) {
+        return latest[index];
     }
 
     /**
      * Takes the event window a node has reported since the previous tick, if any.
      *
-     * @param rank the rank of the node
+     * @param index the roster index of the node
      * @return the event window, or {@code null} if the node has not reported one since it was last taken
      */
     @Nullable
-    EventWindow takeNewlyReported(final int rank) {
-        final EventWindow eventWindow = newlyReported[rank];
-        newlyReported[rank] = null;
+    EventWindow takeNewlyReported(final int index) {
+        final EventWindow eventWindow = newlyReported[index];
+        newlyReported[index] = null;
         return eventWindow;
     }
 

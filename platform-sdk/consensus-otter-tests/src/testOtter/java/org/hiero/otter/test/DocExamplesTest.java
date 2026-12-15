@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.stream.Stream;
 import org.hiero.consensus.hashgraph.config.ConsensusConfig_;
+import org.hiero.consensus.main.model.ConsensusLayerConfig_;
 import org.hiero.otter.fixtures.Capability;
 import org.hiero.otter.fixtures.Network;
 import org.hiero.otter.fixtures.Node;
@@ -88,7 +89,7 @@ class DocExamplesTest {
         // Set the rounds non-ancient and expired to smaller values to allow nodes to fall behind quickly
         for (final Node node : nodes) {
             node.configuration()
-                    .withConfigValue(ConsensusConfig_.ROUNDS_NON_ANCIENT, 5L)
+                    .withConfigValue(ConsensusLayerConfig_.ROUNDS_NON_ANCIENT, 5L)
                     .withConfigValue(ConsensusConfig_.ROUNDS_EXPIRED, 10L);
         }
 
