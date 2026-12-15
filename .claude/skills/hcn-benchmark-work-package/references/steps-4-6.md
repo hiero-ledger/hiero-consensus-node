@@ -87,6 +87,8 @@ python3 .github/workflows/support/scripts/benchmarks/analyze_calibration.py "$OU
   measures. GitHub therefore lists the run under `main`; the measured commit is in its `run-info.properties`.
 - **The probe takes** about 5 to 10 minutes per parameter set, after the queue. The other inputs (`profilers`,
   `max-load`, `attempts`, `deadline-minutes`) rarely change.
+- **`params` limits a run to some parameter sets,** as `name=value` separated by spaces, for example
+  `-f params="numNodes=10"` to repeat a single set. A benchmark without the parameter runs all its sets.
 - **Its analysis ends with the configuration run:** the warmup and measurement for the annotations, the percentiles
   that its iterations report, its runtime, and its `jmh-args`.
 - **Choose the iteration length with the developer** if the printed one does not fit the nightly time:
