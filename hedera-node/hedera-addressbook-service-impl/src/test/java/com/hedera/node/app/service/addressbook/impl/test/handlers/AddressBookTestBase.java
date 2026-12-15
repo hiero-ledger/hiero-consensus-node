@@ -54,10 +54,13 @@ import com.swirlds.state.test.fixtures.FunctionWritableSingletonState;
 import com.swirlds.state.test.fixtures.MapReadableKVState;
 import com.swirlds.state.test.fixtures.MapWritableKVState;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.security.KeyPairGenerator;
+import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.Random;
 import java.util.function.Function;
+import org.hiero.base.crypto.CertificateUtils;
 import org.hiero.consensus.model.roster.RosterEntryWrapper;
 import org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory;
 import org.junit.jupiter.api.BeforeEach;
@@ -400,6 +403,41 @@ public class AddressBookTestBase {
         final var account =
                 Account.newBuilder().accountId(contextPayerId).key(key).build();
         given(accountStore.getAccountById(contextPayerId)).willReturn(account);
+    }
+
+    /**
+     * Replaces the node state with exactly the given nodes.
+     *
+     * @param nodes the nodes to put in state
+     */
+    protected void givenNodesInState(@NonNull final Node... nodes) {
+        givenEntityCounters(nodes.length + 2);
+        final var builder = MapWritableKVState.<EntityNumber, Node>builder(NODES_STATE_ID, NODES_STATE_LABEL);
+        for (final var stateNode : nodes) {
+            builder.value(EntityNumber.newBuilder().number(stateNode.nodeId()).build(), stateNode);
+        }
+        writableNodeState = builder.build();
+        given(writableStates.<EntityNumber, Node>get(NODES_STATE_ID)).willReturn(writableNodeState);
+        writableStore = new WritableNodeStore(writableStates, writableEntityCounters);
+    }
+
+    /**
+     * Returns a new self-signed certificate with the same subject as the given one but a different key.
+     *
+     * @param cert the certificate whose subject to reuse
+     * @return the new certificate
+     */
+    public static X509Certificate certificateWithSameSubjectAs(@NonNull final X509Certificate cert) {
+        try {
+            final var keyPairGenerator = KeyPairGenerator.getInstance("RSA");
+            keyPairGenerator.initialize(2048);
+            final var keyPair = keyPairGenerator.generateKeyPair();
+            final var subject = cert.getSubjectX500Principal().getName();
+            return CertificateUtils.generateCertificate(
+                    subject, keyPair, subject, keyPair, new SecureRandom(), "SHA384withRSA");
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     public static List<X509Certificate> generateX509Certificates(final int n) {

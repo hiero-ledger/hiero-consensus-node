@@ -4,8 +4,8 @@ package com.hedera.node.app.state.listeners;
 import static org.mockito.Mockito.verify;
 
 import com.hedera.node.app.blocks.failure.IssDetectionStagingCoordinator;
-import org.hiero.consensus.model.notification.IssNotification;
-import org.hiero.consensus.model.notification.IssNotification.IssType;
+import org.hiero.consensus.adapter.IssNotification;
+import org.hiero.consensus.adapter.IssNotification.IssType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;

@@ -89,7 +89,7 @@ class NestedRecordProcessorTest {
     void nestedConstantNamesUseUnderscoresInsteadOfDots() throws IOException {
         final String generated = compileAndReadConstants(ROOT, LEAF);
 
-        // a dot is not valid in a constant name, and javapoet accepts it as a qualified name, so the generated file
+        // a dot is not valid in a constant name, so the generated file
         // would not compile if the separator were kept
         assertTrue(generated.contains("PREHANDLER_TYPE"), generated);
         assertTrue(generated.contains("PREHANDLER_CAPACITY"), generated);

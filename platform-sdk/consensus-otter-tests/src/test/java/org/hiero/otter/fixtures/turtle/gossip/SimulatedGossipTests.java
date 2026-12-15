@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.otter.fixtures.turtle.gossip;
 
+import static org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory.createEqualWeightRosterWrapper;
 import static org.hiero.consensus.wiring.framework.schedulers.builders.TaskSchedulerConfiguration.DIRECT_THREADSAFE_CONFIGURATION;
 import static org.hiero.otter.fixtures.network.BandwidthLimit.UNLIMITED_BANDWIDTH;
-import static org.hiero.otter.fixtures.network.simulation.TestRosters.rosterOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -16,6 +16,8 @@ import static org.mockito.Mockito.when;
 import com.hedera.hapi.node.state.roster.Roster;
 import com.swirlds.base.test.fixtures.time.FakeTime;
 import com.swirlds.base.time.Time;
+import com.swirlds.config.api.Configuration;
+import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.time.Instant;
@@ -53,6 +55,7 @@ import org.hiero.consensus.wiring.framework.wires.input.BindableInputWire;
 import org.hiero.consensus.wiring.framework.wires.output.StandardOutputWire;
 import org.hiero.otter.fixtures.internal.network.ConnectionKey;
 import org.hiero.otter.fixtures.network.Topology.ConnectionState;
+import org.hiero.otter.fixtures.network.simulation.Echoes;
 import org.hiero.otter.fixtures.network.simulation.GossipNetwork;
 import org.hiero.otter.fixtures.network.simulation.SimulatedNetworkConnectivity;
 import org.junit.jupiter.api.Test;
@@ -62,6 +65,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 class SimulatedGossipTests {
+
+    /** The default configuration, whose production broadcast and sync settings the delivery delays follow. */
+    private static final Configuration CONFIGURATION = new TestConfigBuilder().getOrCreateConfig();
 
     /**
      * Given a list of events that may contain duplicates, create a set of unique event descriptors.
@@ -123,8 +129,13 @@ class SimulatedGossipTests {
             eventSubmitters.put(nodeId, node.eventSubmitter());
             gossips.add(node.gossip());
         }
-        final SimulatedNetworkConnectivity network =
-                new SimulatedNetworkConnectivity(randotron, time.now(), rosterOf(gossips), gossips);
+        final SimulatedNetworkConnectivity network = new SimulatedNetworkConnectivity(
+                randotron,
+                time.now(),
+                createEqualWeightRosterWrapper(randotron, 1L, nodeIds),
+                gossips,
+                Echoes.SEND,
+                CONFIGURATION);
         gossipNetwork.connectivity = network;
         network.setConnections(connections);
 
@@ -194,8 +205,10 @@ class SimulatedGossipTests {
         final SimulatedNetworkConnectivity network = new SimulatedNetworkConnectivity(
                 randotron,
                 time.now(),
-                rosterOf(List.of(self.gossip(), peer.gossip())),
-                List.of(self.gossip(), peer.gossip()));
+                createEqualWeightRosterWrapper(randotron, 1L, selfId, peerId),
+                List.of(self.gossip(), peer.gossip()),
+                Echoes.SEND,
+                CONFIGURATION);
         gossipNetwork.connectivity = network;
 
         final ConnectionState connectionState =
@@ -374,7 +387,12 @@ class SimulatedGossipTests {
         final TestGossipNetwork gossipNetwork = new TestGossipNetwork();
         final TestNode node = createNode(gossipNetwork, nodeId, PlatformStatus.ACTIVE, new ArrayList<>(), syncProgress);
         gossipNetwork.connectivity = new SimulatedNetworkConnectivity(
-                Randotron.create(), Instant.EPOCH, rosterOf(List.of(node.gossip())), List.of(node.gossip()));
+                Randotron.create(),
+                Instant.EPOCH,
+                createEqualWeightRosterWrapper(Randotron.create(), 1L, nodeId),
+                List.of(node.gossip()),
+                Echoes.SEND,
+                CONFIGURATION);
         return node;
     }
 

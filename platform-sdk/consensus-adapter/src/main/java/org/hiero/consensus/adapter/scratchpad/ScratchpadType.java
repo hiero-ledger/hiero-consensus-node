@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.consensus.scratchpad;
+package org.hiero.consensus.adapter.scratchpad;
 
 /**
  * Defines a {@link Scratchpad} type. Implementations must be enums.

@@ -37,7 +37,7 @@ class ReconnectCompleteStatusLogicTests {
         time = new FakeTime();
         final Configuration configuration = new TestConfigBuilder().getOrCreateConfig();
         logic = new ReconnectCompleteStatusLogic(
-                reconnectStateRound, null, configuration.getConfigData(PlatformStatusConfig.class));
+                reconnectStateRound, false, configuration.getConfigData(PlatformStatusConfig.class));
     }
 
     @Test
@@ -61,14 +61,14 @@ class ReconnectCompleteStatusLogicTests {
     @Test
     @DisplayName("Go to FREEZING when the round written precisely matches the reconnect state round")
     void toFreezingWithPreciseRoundMatch() {
-        assertNoTransition(logic, new FreezePeriodEnteredAction(0), logic.getStatus());
+        assertNoTransition(logic, new FreezePeriodEnteredAction(), logic.getStatus());
         assertTransition(logic, new StateWrittenToDiskAction(reconnectStateRound, false), PlatformStatus.FREEZING);
     }
 
     @Test
     @DisplayName("Go to FREEZING when the round written doesn't precisely match the reconnect state round")
     void toFreezingWithImpreciseRoundMatch() {
-        assertNoTransition(logic, new FreezePeriodEnteredAction(0), logic.getStatus());
+        assertNoTransition(logic, new FreezePeriodEnteredAction(), logic.getStatus());
         assertTransition(logic, new StateWrittenToDiskAction(reconnectStateRound + 5, false), PlatformStatus.FREEZING);
     }
 
@@ -78,7 +78,7 @@ class ReconnectCompleteStatusLogicTests {
         final Configuration configuration = new TestConfigBuilder().getOrCreateConfig();
         // this logic is being constructed as if the freeze boundary was crossed while in the BEHIND status
         logic = new ReconnectCompleteStatusLogic(
-                reconnectStateRound, 10L, configuration.getConfigData(PlatformStatusConfig.class));
+                reconnectStateRound, true, configuration.getConfigData(PlatformStatusConfig.class));
 
         assertTransition(logic, new StateWrittenToDiskAction(reconnectStateRound, false), PlatformStatus.FREEZING);
     }
@@ -92,8 +92,8 @@ class ReconnectCompleteStatusLogicTests {
     @Test
     @DisplayName("Throw exception when receiving duplicate freeze round notification")
     void duplicateFreezeRound() {
-        assertNoTransition(logic, new FreezePeriodEnteredAction(0), logic.getStatus());
-        assertException(logic, new FreezePeriodEnteredAction(0), logic.getStatus());
+        assertNoTransition(logic, new FreezePeriodEnteredAction(), logic.getStatus());
+        assertException(logic, new FreezePeriodEnteredAction(), logic.getStatus());
     }
 
     @Test

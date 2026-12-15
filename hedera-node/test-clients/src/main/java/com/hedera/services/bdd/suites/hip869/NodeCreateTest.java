@@ -5,6 +5,7 @@ import static com.hedera.node.app.hapi.utils.CommonPbjConverters.toPbj;
 import static com.hedera.services.bdd.junit.EmbeddedReason.MUST_SKIP_INGEST;
 import static com.hedera.services.bdd.junit.EmbeddedReason.NEEDS_STATE_ACCESS;
 import static com.hedera.services.bdd.junit.hedera.utils.NetworkUtils.endpointFor;
+import static com.hedera.services.bdd.junit.hedera.utils.WorkingDirUtils.generateUniqueGossipCertificates;
 import static com.hedera.services.bdd.spec.HapiSpec.hapiTest;
 import static com.hedera.services.bdd.spec.keys.TrieSigMapGenerator.uniqueWithFullPrefixesFor;
 import static com.hedera.services.bdd.spec.queries.QueryVerbs.getTxnRecord;
@@ -61,18 +62,11 @@ import com.hedera.services.bdd.spec.keys.KeyShape;
 import com.hedera.services.bdd.spec.transactions.node.HapiNodeCreate;
 import com.hedera.services.bdd.spec.utilops.embedded.ViewNodeOp;
 import com.hederahashgraph.api.proto.java.ServiceEndpoint;
-import java.security.KeyStoreException;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.ExecutionException;
-import java.util.stream.IntStream;
 import java.util.stream.Stream;
-import org.hiero.consensus.fakes.crypto.KeysAndCertsGenerator;
-import org.hiero.consensus.main.model.KeysAndCerts;
-import org.hiero.consensus.main.model.NodeId;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.DynamicTest;
 
@@ -92,13 +86,6 @@ public class NodeCreateTest {
             Arrays.asList(endpointFor("192.168.1.200", 123), endpointFor("192.168.1.201", 123));
     public static List<ServiceEndpoint> SERVICES_ENDPOINTS_IPS = List.of(endpointFor("192.168.1.205", 234));
     public static final ServiceEndpoint GRPC_PROXY_ENDPOINT_IP = endpointFor("192.168.1.255", 123);
-    private static List<X509Certificate> gossipCertificates;
-
-    @BeforeAll
-    static void beforeAll() {
-        gossipCertificates = generateX509Certificates(2);
-    }
-
     /**
      * This test is to check if the node creation fails during ingest when the admin key is missing.
      * @see <a href="https://github.com/hashgraph/hedera-improvement-proposal/blob/main/HIP/hip-869.md#specification">HIP-869</a>
@@ -110,7 +97,7 @@ public class NodeCreateTest {
                 cryptoCreate(nodeAccount),
                 nodeCreate("testNode", nodeAccount)
                         .adminKey(NONSENSE_KEY)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .hasPrecheck(KEY_REQUIRED));
     }
 
@@ -127,7 +114,7 @@ public class NodeCreateTest {
                 nodeCreate("nodeCreate", nodeAccount)
                         .setNode("4") // exclude nodes 1-3
                         .adminKey(NONSENSE_KEY)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .hasKnownStatus(KEY_REQUIRED));
     }
 
@@ -143,7 +130,7 @@ public class NodeCreateTest {
                 nodeCreate("nodeCreate", nodeAccount)
                         .adminKey(WRONG_LENGTH_EDDSA_KEY)
                         .signedBy(GENESIS)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .hasPrecheck(INVALID_ADMIN_KEY));
     }
 
@@ -248,7 +235,7 @@ public class NodeCreateTest {
                 cryptoCreate(nodeAccount),
                 nodeCreate("nodeCreate", nodeAccount)
                         .adminKey(ED_25519_KEY)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .gossipEndpoint(gossipEndpoints)
                         .hasKnownStatus(GOSSIP_ENDPOINTS_EXCEEDED_LIMIT));
     }
@@ -302,7 +289,7 @@ public class NodeCreateTest {
                 cryptoCreate(nodeAccount),
                 nodeCreate("nodeCreate", nodeAccount)
                         .adminKey(ED_25519_KEY)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .serviceEndpoint(serviceEndpoints)
                         .hasKnownStatus(SERVICE_ENDPOINTS_EXCEEDED_LIMIT));
     }
@@ -375,7 +362,7 @@ public class NodeCreateTest {
                 cryptoCreate(nodeAccount),
                 nodeCreate("nodeCreate", nodeAccount)
                         .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .grpcWebProxyEndpoint(GRPC_PROXY_ENDPOINT_IP)
                         .hasKnownStatus(INVALID_SERVICE_ENDPOINT));
     }
@@ -383,7 +370,7 @@ public class NodeCreateTest {
     private static HapiNodeCreate canonicalNodeCreate(final String nodeAccount) throws CertificateEncodingException {
         return nodeCreate("nodeCreate", nodeAccount)
                 .description("hello")
-                .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                .gossipCaCertificate(uniqueGossipCertificate())
                 .grpcCertificateHash("hash".getBytes())
                 // Defaults to FQDN's for all endpoints
                 .gossipEndpoint(GOSSIP_ENDPOINTS_FQDNS)
@@ -397,14 +384,10 @@ public class NodeCreateTest {
     private static ViewNodeOp verifyCanonicalCreate(final HapiNodeCreate nodeCreate) {
         return viewNode("nodeCreate", node -> {
             assertEquals("hello", node.description(), "Description invalid");
-            try {
-                assertEquals(
-                        ByteString.copyFrom(gossipCertificates.getFirst().getEncoded()),
-                        ByteString.copyFrom(node.gossipCaCertificate().toByteArray()),
-                        "Gossip CA invalid");
-            } catch (CertificateEncodingException e) {
-                throw new RuntimeException(e);
-            }
+            assertEquals(
+                    ByteString.copyFrom(nodeCreate.getGossipCaCertificate().orElseThrow()),
+                    ByteString.copyFrom(node.gossipCaCertificate().toByteArray()),
+                    "Gossip CA invalid");
             assertEquals(
                     ByteString.copyFrom("hash".getBytes()),
                     ByteString.copyFrom(node.grpcCertificateHash().toByteArray()),
@@ -425,9 +408,7 @@ public class NodeCreateTest {
         final var nodeAccount = "nodeAccount";
         return hapiTest(
                 cryptoCreate(nodeAccount),
-                nodeCreate("ntb", nodeAccount)
-                        .description(description)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("ntb", nodeAccount).description(description).gossipCaCertificate(uniqueGossipCertificate()),
                 viewNode(
                         "ntb", node -> assertEquals(description, node.description(), "Node was created successfully")));
     }
@@ -451,7 +432,7 @@ public class NodeCreateTest {
                         .signedBy("payer")
                         .sigMapPrefixes(uniqueWithFullPrefixesFor("payer"))
                         .setNode("4")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .hasKnownStatus(UNAUTHORIZED)
                         .via("nodeCreationFailed"),
                 // Validate that the failed transaction charges the correct fees.
@@ -464,7 +445,7 @@ public class NodeCreateTest {
                 nodeCreate("ntb", nodeAccount)
                         .adminKey(ED_25519_KEY)
                         .fee(ONE_HBAR)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .via("nodeCreation"),
                 // But, note that the fee will not be charged for privileged payer
                 // The fee is charged here because the payer is not privileged
@@ -477,7 +458,7 @@ public class NodeCreateTest {
                         .signedBy("payer", "randomAccount", "testKey")
                         .sigMapPrefixes(uniqueWithFullPrefixesFor("payer", "randomAccount", "testKey"))
                         .setNode("4")
-                        .gossipCaCertificate(gossipCertificates.getLast().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .hasKnownStatus(UNAUTHORIZED)
                         .via("multipleSigsCreation"),
                 withOpContext((spec, log) -> allRunFor(
@@ -511,7 +492,7 @@ public class NodeCreateTest {
                         .signedBy("payer")
                         .description(description)
                         .setNode("4")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .fee(1)
                         .hasKnownStatus(INSUFFICIENT_TX_FEE)
                         .via("nodeCreationFailed"),
@@ -519,7 +500,7 @@ public class NodeCreateTest {
                 nodeCreate("ntb", nodeAccount)
                         .adminKey(ED_25519_KEY)
                         .description(description)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .via("nodeCreation"),
                 getTxnRecord("nodeCreation").logged(),
                 // But, note that the fee will not be charged for privileged payer
@@ -533,7 +514,7 @@ public class NodeCreateTest {
                         .signedBy("payer", "randomAccount", "testKey")
                         .description(description)
                         .setNode("4")
-                        .gossipCaCertificate(gossipCertificates.getLast().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .fee(1)
                         .hasKnownStatus(INSUFFICIENT_TX_FEE)
                         .via("multipleSigsCreation"));
@@ -549,7 +530,7 @@ public class NodeCreateTest {
                 nodeCreate("ntb", nodeAccount)
                         .payingWith("payer")
                         .description(description)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .fee(ONE_HBAR)
                         .hasKnownStatus(UNAUTHORIZED)
                         .via("nodeCreation"));
@@ -565,7 +546,7 @@ public class NodeCreateTest {
                 overriding("nodes.maxNumber", "1"),
                 cryptoCreate(nodeAccount),
                 nodeCreate("testNode", nodeAccount)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .hasKnownStatus(MAX_NODES_CREATED));
     }
 
@@ -577,7 +558,7 @@ public class NodeCreateTest {
                 cryptoCreate(nodeAccount),
                 nodeCreate("testNode", nodeAccount)
                         .accountNum(50000)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .hasKnownStatus(INVALID_NODE_ACCOUNT_ID));
     }
 
@@ -592,7 +573,7 @@ public class NodeCreateTest {
                 cryptoCreate(nodeAccount),
                 nodeCreate("testNode", nodeAccount)
                         .description("toolarge")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .hasKnownStatus(INVALID_NODE_DESCRIPTION));
     }
 
@@ -604,7 +585,7 @@ public class NodeCreateTest {
                 cryptoCreate(nodeAccount),
                 nodeCreate("testNode", nodeAccount)
                         .gossipEndpoint(GOSSIP_ENDPOINTS_FQDNS)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .hasKnownStatus(GOSSIP_ENDPOINT_CANNOT_HAVE_FQDN));
     }
 
@@ -619,7 +600,7 @@ public class NodeCreateTest {
                 cryptoCreate(nodeAccount),
                 nodeCreate("testNode", nodeAccount)
                         .description("toolarge")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .hasPrecheck(NOT_SUPPORTED));
     }
 
@@ -632,7 +613,7 @@ public class NodeCreateTest {
                 nodeCreate("testNode", nodeAccount)
                         .adminKey("adminKey")
                         .payingWith(DEFAULT_PAYER)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .description("newNode"),
                 viewNode("testNode", node -> assertEquals("newNode", node.description(), "Description invalid")));
     }
@@ -646,7 +627,7 @@ public class NodeCreateTest {
                 nodeCreate("testNode", nodeAccount)
                         .adminKey("adminKey")
                         .payingWith(ADDRESS_BOOK_CONTROL)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .description("newNode"),
                 viewNode("testNode", node -> assertEquals("newNode", node.description(), "Description invalid")));
     }
@@ -660,7 +641,7 @@ public class NodeCreateTest {
                 nodeCreate("testNode", nodeAccount)
                         .adminKey("adminKey")
                         .payingWith(SYSTEM_ADMIN)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .description("newNode"),
                 viewNode("testNode", node -> assertEquals("newNode", node.description(), "Description invalid")));
     }
@@ -675,7 +656,7 @@ public class NodeCreateTest {
                 nodeCreate("testNode", nodeAccount)
                         .adminKey("adminKey")
                         .payingWith("payer")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .description("newNode")
                         .hasKnownStatus(UNAUTHORIZED));
     }
@@ -688,7 +669,7 @@ public class NodeCreateTest {
                 cryptoCreate(nodeAccount),
                 nodeCreate("testNode", nodeAccount)
                         .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .grpcWebProxyEndpoint(ServiceEndpoint.getDefaultInstance())
                         .description("newNode")
                         .hasKnownStatus(INVALID_SERVICE_ENDPOINT));
@@ -704,13 +685,11 @@ public class NodeCreateTest {
                 cryptoCreate(account),
                 newKeyNamed(adminKey),
                 // create new node
-                nodeCreate(node1, account)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate(node1, account).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 // try to create new node with same account
                 nodeCreate(node2, account)
                         .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .accountId(account)
                         .hasKnownStatus(ACCOUNT_IS_LINKED_TO_A_NODE),
                 nodeDelete(node1));
@@ -729,7 +708,7 @@ public class NodeCreateTest {
                 nodeCreate(node, account)
                         .adminKey("adminKey")
                         .accountId(account)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .hasKnownStatus(ACCOUNT_DELETED));
     }
 
@@ -763,15 +742,17 @@ public class NodeCreateTest {
         assertEquals(expected.getPort(), actual.port(), "Service endpoint port invalid");
     }
 
-    public static List<X509Certificate> generateX509Certificates(final int n) {
-        final var nodeIds = IntStream.range(0, n).mapToObj(NodeId::of).toList();
+    /**
+     * Returns the DER encoding of a newly generated gossip certificate whose subject no other node uses.
+     */
+    public static byte[] uniqueGossipCertificate() throws CertificateEncodingException {
+        return generateX509Certificates(1).getFirst().getEncoded();
+    }
 
-        try {
-            return KeysAndCertsGenerator.generateKeysAndCerts(nodeIds).values().stream()
-                    .map(KeysAndCerts::sigCert)
-                    .toList();
-        } catch (ExecutionException | InterruptedException | KeyStoreException e) {
-            throw new RuntimeException(e);
-        }
+    /**
+     * Generates {@code n} gossip certificates, each with a subject no other node uses.
+     */
+    public static List<X509Certificate> generateX509Certificates(final int n) {
+        return generateUniqueGossipCertificates(n);
     }
 }
