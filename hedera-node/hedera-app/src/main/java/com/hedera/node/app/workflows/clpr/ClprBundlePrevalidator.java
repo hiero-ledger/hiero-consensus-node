@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.workflows.clpr;
 
+import static com.hedera.hapi.node.base.ResponseCodeEnum.BUSY;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_VERIFICATION_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CHANNEL_NOT_FOUND;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INVALID_CHANNEL_STATUS;
@@ -42,15 +43,22 @@ import com.hedera.node.app.workflows.query.QueryContextImpl;
 import com.hedera.node.config.data.ClprConfig;
 import com.hedera.node.config.data.JumboTransactionsConfig;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
+import com.swirlds.base.time.Time;
 import com.swirlds.common.utility.AutoCloseableWrapper;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.state.State;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
+import java.time.Duration;
 import java.util.function.Supplier;
 import javax.inject.Inject;
 import javax.inject.Provider;
 import javax.inject.Singleton;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.Marker;
+import org.apache.logging.log4j.MarkerManager;
+import org.hiero.base.concurrent.throttle.RateLimitedLogger;
 
 /**
  * Verifies inbound sync bundles locally before the node pays to submit them for consensus. A bundle that consensus
@@ -69,12 +77,21 @@ import javax.inject.Singleton;
  * <p>The verifier runs in a static EVM frame here, but as a non-static child dispatch at consensus. A verifier whose
  * {@code verifyBundle} changes state, for example by writing storage or emitting events, therefore always fails here,
  * even when consensus would accept its result.
+ *
+ * <p>A bundle received on an inbound sync stream is verified only if the stream's
+ * {@link ClprInboundSyncLimits.Permit} has budget for the call; bundles this node fetched itself are not charged.
  */
 @Singleton
 public class ClprBundlePrevalidator {
+    private static final Logger logger = LogManager.getLogger(ClprBundlePrevalidator.class);
+    private static final Marker CLPR = MarkerManager.getMarker("CLPR");
+
     /** Native CLPR sender identity for local verifier calls; matches the verifier dispatch at consensus. */
     private static final ClprDispatchMetadata CLPR_DISPATCH_METADATA =
             new ClprDispatchMetadata(CLPR_SERVICE_ACCOUNT_ID, CLPR_EVM_ADDRESS_BYTES);
+
+    /** Says which size check rejected a bundle, at most once a minute; the caller sees only the response code. */
+    private final RateLimitedLogger sizeLog = new RateLimitedLogger(logger, Time.getCurrent(), Duration.ofMinutes(1));
 
     private final Supplier<AutoCloseableWrapper<State>> stateAccessor;
     private final ClprBundleValidator bundleValidator;
@@ -122,8 +139,8 @@ public class ClprBundlePrevalidator {
      *
      * <p>The checks run in this order, and the first failure is reported: CLPR is enabled; the channel id is 32 bytes;
      * the channel exists and is neither {@code CLOSED} nor {@code PENDING}; the raw payload fits
-     * {@code max_sync_bytes}; the proof verifies; the successor trust-anchor invariant holds;
-     * and {@link ClprBundleValidator#prevalidate} passes.
+     * {@code max_sync_bytes} and the verifier's call data limit; the proof verifies; the successor trust-anchor
+     * invariant holds; and {@link ClprBundleValidator#prevalidate} passes.
      *
      * <p>This runs on the working state while the handle thread changes it, so the channel read here can be older than
      * the state consensus applies the bundle to. When the proof aligns with that view, a full queue
@@ -145,6 +162,26 @@ public class ClprBundlePrevalidator {
     @NonNull
     public Prevalidation validate(@NonNull final ClprSyncPayload payload, @NonNull final Configuration configuration)
             throws PreCheckException {
+        return validate(payload, configuration, null);
+    }
+
+    /**
+     * Same as {@link #validate(ClprSyncPayload, Configuration)}, for a bundle received on an inbound sync stream whose
+     * permit is charged for the local verifier call.
+     *
+     * @param payload the inbound sync payload
+     * @param configuration the node configuration
+     * @param permit the inbound stream's permit, or {@code null} for a bundle this node fetched itself
+     * @return what validation established, for the caller to decide whether the bundle is worth submitting
+     * @throws PreCheckException as {@link #validate(ClprSyncPayload, Configuration)} does, or with {@code BUSY} if the
+     *     permit's verification budget is exhausted, in which case the verifier was not run
+     */
+    @NonNull
+    public Prevalidation validate(
+            @NonNull final ClprSyncPayload payload,
+            @NonNull final Configuration configuration,
+            @Nullable final ClprInboundSyncLimits.Permit permit)
+            throws PreCheckException {
         requireNonNull(payload);
         requireNonNull(configuration);
         final var config = configuration.getConfigData(ClprConfig.class);
@@ -161,13 +198,18 @@ public class ClprBundlePrevalidator {
             final var ledgerConfig =
                     stores.readableStore(ReadableLedgerConfigurationStore.class).getConfiguration();
             bundleValidator.validatePayloadSize(payload.bundlePayload(), ledgerConfig.throttlesOrThrow());
+            // The verifier's call data holds the whole payload, so a payload over the call data limit cannot verify.
+            // Rejecting it here spares encoding it, with the code the verifier call would report.
+            validateTruePreCheck(
+                    fitsCallData(payload.channelId(), "raw payload", payload.bundlePayload(), configuration),
+                    CLPR_BUNDLE_VERIFICATION_FAILED);
             final var verifier = verifierFactory.getVerifier(channel.verifierContractOrThrow());
             final var content = verifier.verifyBundleLocally(
                     payload.bundlePayload(),
                     channel.trustAnchor(),
                     channel.channelContext(),
-                    callData ->
-                            callVerifier(state, stores, channel, configuration, config.verifierGasLimit(), callData));
+                    callData -> callVerifier(
+                            state, stores, channel, configuration, config.verifierGasLimit(), callData, permit));
             bundleValidator.validateTrustAnchor(content);
             // Pure acks may be rejected as NoProgress. Still retain the peer's proven view of our
             // manifest so the sync runtime does not keep resending an already observed manifest.
@@ -323,9 +365,11 @@ public class ClprBundlePrevalidator {
      * @param configuration the node configuration
      * @param gasLimit the gas available to the verifier, {@code clpr.verifierGasLimit}
      * @param callData the ABI-encoded {@code verifyBundle} call
+     * @param permit the inbound stream's permit, charged for the call before it runs; or {@code null}
      * @return the raw EVM return bytes
-     * @throws HandleException with {@code CLPR_BUNDLE_VERIFICATION_FAILED} if the call fails or reverts, or returns no
-     *     result
+     * @throws HandleException with {@code CLPR_BUNDLE_VERIFICATION_FAILED} if the call data is over its limit, or the
+     *     call fails or reverts, or returns no result; or with {@code BUSY} if the permit's verification budget is
+     *     exhausted
      */
     private Bytes callVerifier(
             @NonNull final State state,
@@ -333,10 +377,14 @@ public class ClprBundlePrevalidator {
             @NonNull final ClprChannel channel,
             @NonNull final Configuration configuration,
             final long gasLimit,
-            @NonNull final Bytes callData) {
-        if (callData.length()
-                > configuration.getConfigData(JumboTransactionsConfig.class).ethereumMaxCallDataSize()) {
+            @NonNull final Bytes callData,
+            @Nullable final ClprInboundSyncLimits.Permit permit) {
+        // ABI encoding adds to the payload, so call data can go over the limit even when the raw payload did not.
+        if (!fitsCallData(channel.channelId(), "encoded call data", callData, configuration)) {
             throw new HandleException(CLPR_BUNDLE_VERIFICATION_FAILED);
+        }
+        if (permit != null && !permit.tryStartVerification(channel.channelId())) {
+            throw new HandleException(BUSY);
         }
         final var query = Query.newBuilder()
                 .contractCallLocal(ContractCallLocalQuery.newBuilder()
@@ -374,5 +422,36 @@ public class ClprBundlePrevalidator {
             throw new HandleException(CLPR_BUNDLE_VERIFICATION_FAILED);
         }
         return response.functionResultOrThrow().contractCallResult();
+    }
+
+    /**
+     * Whether {@code bytes} fit the verifier's call data limit; if not, says so in a rate-limited diagnostic with the
+     * byte count, the limit and which bytes were measured, but nothing of their content.
+     */
+    private boolean fitsCallData(
+            @NonNull final Bytes channelId,
+            @NonNull final String measured,
+            @NonNull final Bytes bytes,
+            @NonNull final Configuration configuration) {
+        final int limit =
+                configuration.getConfigData(JumboTransactionsConfig.class).ethereumMaxCallDataSize();
+        if (bytes.length() <= limit) {
+            return true;
+        }
+        logger.debug(
+                "[CLPR-SUBMIT] bundle too large to verify channel={} {}={} bytes limit={}",
+                channelId,
+                measured,
+                bytes.length(),
+                limit);
+        sizeLog.info(
+                CLPR,
+                "Rejected CLPR bundles too large to verify: {} of {} bytes is over the verifier call data limit of {} "
+                        + "(latest channel {})",
+                measured,
+                bytes.length(),
+                limit,
+                channelId);
+        return false;
     }
 }

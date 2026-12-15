@@ -11,7 +11,8 @@ import java.util.Optional;
 
 /**
  * Why a Hiero node closed an inbound CLPR {@code sync} stream for a reason that says nothing about its own health: it
- * was at its limit of inbound streams, or the caller did not keep to one of its deadlines.
+ * was at its limit of inbound streams, overall or for the caller's source address; the caller sent more on one stream
+ * than the node's receiver policy allows; or the caller did not keep to one of its deadlines.
  *
  * <p>The node closes such a stream with the reason's status code and names the reason in the {@link #TRAILER} trailer.
  * A Hiero sync client that sees a recognized reason with the matching code retries on a later sync without counting a
@@ -21,6 +22,16 @@ import java.util.Optional;
 public enum ClprSyncCloseReason {
     /** The node was already serving its limit of inbound streams. */
     BUSY("busy", Status.Code.RESOURCE_EXHAUSTED, "CLPR inbound sync is busy"),
+    /** The caller's source address already held its limit of inbound streams. */
+    SOURCE_ADDRESS_BUSY(
+            "source-address-busy",
+            Status.Code.RESOURCE_EXHAUSTED,
+            "CLPR inbound sync is busy for the caller's source address"),
+    /** The caller sent more messages on one stream than the node's receiver policy allows. */
+    MESSAGE_LIMIT(
+            "message-limit", Status.Code.RESOURCE_EXHAUSTED, "CLPR sync stream went over the inbound message limit"),
+    /** The caller delivered more bundles on one stream than the node's receiver policy allows. */
+    BUNDLE_LIMIT("bundle-limit", Status.Code.RESOURCE_EXHAUSTED, "CLPR sync stream went over the inbound bundle limit"),
     /** The caller sent nothing within the first-message deadline. */
     FIRST_FRAME_DEADLINE(
             "first-frame-deadline", Status.Code.DEADLINE_EXCEEDED, "CLPR sync stream reached its first-frame deadline"),
@@ -55,6 +66,18 @@ public enum ClprSyncCloseReason {
     @NonNull
     public Status status() {
         return code.toStatus().withDescription(description);
+    }
+
+    /**
+     * The status a stream closed for this reason is closed with, its description followed by {@code detail}.
+     *
+     * @param detail what the peer did, for example the limit and the count it reached
+     * @return the status
+     */
+    @NonNull
+    public Status status(@NonNull final String detail) {
+        requireNonNull(detail);
+        return code.toStatus().withDescription(description + ": " + detail);
     }
 
     /** Fresh trailers naming this reason, to close a stream with. */

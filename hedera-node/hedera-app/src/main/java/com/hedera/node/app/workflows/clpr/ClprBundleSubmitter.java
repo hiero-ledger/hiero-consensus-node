@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.workflows.clpr;
 
+import static com.hedera.hapi.node.base.ResponseCodeEnum.BUSY;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CHANNEL_NOT_FOUND;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INVALID_CHANNEL_STATUS;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_NOT_ENABLED;
@@ -105,7 +106,7 @@ public class ClprBundleSubmitter {
 
     /** Rejections that a later state or configuration could turn into acceptance of the same bytes. */
     private static final Set<ResponseCodeEnum> RETRYABLE =
-            EnumSet.of(CLPR_QUEUE_FULL, CLPR_NOT_ENABLED, CLPR_CHANNEL_NOT_FOUND, CLPR_INVALID_CHANNEL_STATUS);
+            EnumSet.of(BUSY, CLPR_QUEUE_FULL, CLPR_NOT_ENABLED, CLPR_CHANNEL_NOT_FOUND, CLPR_INVALID_CHANNEL_STATUS);
 
     /** Why a bundle was not submitted although it may be valid. */
     @VisibleForTesting
@@ -206,7 +207,24 @@ public class ClprBundleSubmitter {
      * @return {@code true} if the bundle was submitted, or needs no transaction on this sync; {@code false} otherwise
      */
     public boolean submitBundle(@NonNull final ClprSyncPayload payload) {
-        requireNonNull(payload);
+        return submit(requireNonNull(payload), null);
+    }
+
+    /**
+     * Same as {@link #submitBundle}, for a payload a caller delivered on an inbound sync stream: its local verification
+     * is charged to the stream's permit, and is skipped, with nothing submitted, when the permit's budget is exhausted.
+     *
+     * @param payload the received sync payload from the peer
+     * @param permit the inbound stream's permit
+     * @return {@code true} if the bundle was submitted, or needs no transaction on this sync; {@code false} otherwise
+     */
+    public boolean submitInboundBundle(
+            @NonNull final ClprSyncPayload payload, @NonNull final ClprInboundSyncLimits.Permit permit) {
+        return submit(requireNonNull(payload), requireNonNull(permit));
+    }
+
+    private boolean submit(
+            @NonNull final ClprSyncPayload payload, @Nullable final ClprInboundSyncLimits.Permit permit) {
         final var configuration = configProvider.getConfiguration();
         final var clprConfig = configuration.getConfigData(ClprConfig.class);
         if (!clprConfig.enabled()) {
@@ -242,7 +260,7 @@ public class ClprBundleSubmitter {
         }
         Outcome outcome = null;
         try {
-            outcome = verifyAndSubmit(payload, configuration, clprConfig, now);
+            outcome = verifyAndSubmit(payload, configuration, clprConfig, permit, now);
             return outcome.result();
         } finally {
             // Only an answer the same bytes would get again is reused; anything else is verified again next time.
@@ -262,10 +280,11 @@ public class ClprBundleSubmitter {
             @NonNull final ClprSyncPayload payload,
             @NonNull final Configuration configuration,
             @NonNull final ClprConfig clprConfig,
+            @Nullable final ClprInboundSyncLimits.Permit permit,
             final long now) {
         final Prevalidation result;
         try {
-            result = prevalidator.validate(payload, configuration);
+            result = prevalidator.validate(payload, configuration, permit);
         } catch (final PreCheckException e) {
             final var status = e.responseCode();
             return new Outcome(onRejection(payload, status), !RETRYABLE.contains(status));
@@ -316,6 +335,12 @@ public class ClprBundleSubmitter {
                 // A full queue can be retried on the next sync.
                 logger.debug("[CLPR-SUBMIT] skipped inbound bundle conn={} status={}", payload.channelId(), status);
                 yield true;
+            }
+            case BUSY -> {
+                // ClprInboundSyncLimits already reported the exhausted verification budget; the peer's next sync
+                // delivers the bundle again from the same receive position.
+                logger.debug("[CLPR-SUBMIT] skipped inbound bundle conn={} status={}", payload.channelId(), status);
+                yield false;
             }
             default -> {
                 logger.debug(

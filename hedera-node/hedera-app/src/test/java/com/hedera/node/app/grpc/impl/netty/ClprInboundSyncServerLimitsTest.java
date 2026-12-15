@@ -27,8 +27,11 @@ import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
+import io.grpc.Attributes;
 import io.grpc.CallOptions;
+import io.grpc.ForwardingServerCall;
 import io.grpc.ForwardingServerCallListener;
+import io.grpc.Grpc;
 import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
@@ -52,6 +55,8 @@ import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -305,6 +310,28 @@ class ClprInboundSyncServerLimitsTest {
 
     @Test
     @Timeout(60)
+    @DisplayName("a stream past its source address's limit is refused as source-address-busy before a session opens")
+    void refusesStreamsBeyondTheSourceAddressLimit() throws Exception {
+        startServer(
+                configWith("clpr.inboundSyncMaxStreams", "4", "clpr.inboundSyncMaxStreamsPerSourceAddress", "1"),
+                ClprInboundSyncServerLimitsTest::openSession,
+                new RemoteAddressOverride(new InetSocketAddress("192.0.2.1", 50211)));
+
+        final var first = openStream();
+        assertThat(first.write(bytes(opening()))).isTrue();
+        assertThat(read(first)).isNotNull();
+
+        final var second = openStream();
+        second.write(bytes(opening()));
+        final var failure = catchFailure(second);
+        thenClosedFor(failure, ClprSyncCloseReason.SOURCE_ADDRESS_BUSY);
+        assertThat(ClprSyncCloseReason.of(new ClprSyncException("Streaming sync read failed", failure)))
+                .contains(ClprSyncCloseReason.SOURCE_ADDRESS_BUSY);
+        assertThat(sessionsOpened).hasValue(1);
+    }
+
+    @Test
+    @Timeout(60)
     @DisplayName("a refusal reaches a client wrapped as the sync client wraps it, and is recognized as a close reason")
     void refusalIsRecognizedThroughTheClientsWrapping() throws Exception {
         startServer(configWith("clpr.inboundSyncMaxStreams", "0"), ClprInboundSyncServerLimitsTest::openSession);
@@ -359,6 +386,28 @@ class ClprInboundSyncServerLimitsTest {
         assertThat(e.getStatus().getDescription()).isEqualTo(reason.status().getDescription());
         assertThat(e.getTrailers()).isNotNull();
         assertThat(e.getTrailers().get(ClprSyncCloseReason.TRAILER)).isEqualTo(reason.wireName());
+    }
+
+    /**
+     * Reports every call as coming from {@code remoteAddress}: the transport attribute the server reads a caller's
+     * source address from. The test's own calls arrive over loopback, which per-source-address limits skip.
+     */
+    private record RemoteAddressOverride(@NonNull SocketAddress remoteAddress) implements ServerInterceptor {
+        @Override
+        public <ReqT, RespT> ServerCall.Listener<ReqT> interceptCall(
+                final ServerCall<ReqT, RespT> call, final Metadata headers, final ServerCallHandler<ReqT, RespT> next) {
+            final var attributes = call.getAttributes().toBuilder()
+                    .set(Grpc.TRANSPORT_ATTR_REMOTE_ADDR, remoteAddress)
+                    .build();
+            return next.startCall(
+                    new ForwardingServerCall.SimpleForwardingServerCall<>(call) {
+                        @Override
+                        public Attributes getAttributes() {
+                            return attributes;
+                        }
+                    },
+                    headers);
+        }
     }
 
     /** Counts the sync handler's listener callbacks once they return, so a test can wait for the server's side. */
@@ -433,13 +482,8 @@ class ClprInboundSyncServerLimitsTest {
         final var workflow = new ClprSyncWorkflow() {
             @NonNull
             @Override
-            public ClprStreamingSyncSession openStreamingSync() {
-                throw new UnsupportedOperationException();
-            }
-
-            @NonNull
-            @Override
-            public ClprStreamingSyncSession openStreamingSync(@Nullable final String correlationId) {
+            public ClprStreamingSyncSession openStreamingSync(
+                    @NonNull final String correlationId, @NonNull final ClprInboundSyncLimits.Permit permit) {
                 sessionsOpened.incrementAndGet();
                 return sessions.create();
             }
