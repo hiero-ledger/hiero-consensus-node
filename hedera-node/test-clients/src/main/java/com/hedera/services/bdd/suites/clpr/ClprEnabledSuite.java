@@ -346,16 +346,23 @@ public class ClprEnabledSuite {
                 }));
     }
 
-    @LeakyHapiTest(overrides = {"clpr.messageExecutionCost", "clpr.endpointMarginPercent"})
-    @DisplayName("A bundle delivers more callbacks than the default following records of one transaction allow")
+    @LeakyHapiTest(
+            overrides = {
+                "clpr.messageExecutionCost",
+                "clpr.endpointMarginPercent",
+                "consensus.handle.maxFollowingRecords"
+            })
+    @DisplayName("A bundle's callbacks create more records than the following records of one transaction allow")
     final Stream<DynamicTest> bundleDeliversCallbacksPastDefaultFollowingRecords() {
-        // Each callback creates a child contract, so its record and the child's put 60 messages well past the
-        // 50 following records of any other transaction
-        final int messageCount = 60;
+        // A bundle dispatches only the callbacks that fit its records at 1 + maxFollowingRecords each, so with 20
+        // following records all 30 callbacks fit. Each creates a child contract, so their 60 records are well past
+        // the 20 following records of any other transaction, and past the default 50
+        final int messageCount = 30;
         final var delivered = new AtomicInteger();
         return hapiTest(ClprChannelCrypto.withVerifier(
                 VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
-                    final var operations = callbackApplicationSetup(crypto, Map.of());
+                    final var operations =
+                            callbackApplicationSetup(crypto, Map.of("consensus.handle.maxFollowingRecords", "20"));
                     operations.add(submitCallbackBundle(crypto, "manyCallbacksBundle", messageCount, delivered));
                     operations.add(withOpContext((spec, log) ->
                             assertEquals(messageCount, delivered.get(), "Every message gets its callback")));
@@ -372,9 +379,9 @@ public class ClprEnabledSuite {
             })
     @DisplayName("A bundle that runs low on child records stops early, and later bundles deliver the rest")
     final Stream<DynamicTest> bundleStopsEarlyAtTheChildRecordLimitAndNextBundleResumes() {
-        // Each callback's records come out of the bundle's 120 following records, and a callback is only dispatched
-        // while a standalone contract call's 51 remain, so a bundle handles only some of the 60 messages
-        final int messageCount = 60;
+        // A bundle dispatches only the callbacks that fit its 120 following records at a standalone contract call's
+        // 51 each, so it handles only some of the 12 messages
+        final int messageCount = 12;
         return hapiTest(ClprChannelCrypto.withVerifier(
                 VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
                     final var operations = callbackApplicationSetup(

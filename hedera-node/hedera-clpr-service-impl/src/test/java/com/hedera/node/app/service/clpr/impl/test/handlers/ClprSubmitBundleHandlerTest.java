@@ -2131,6 +2131,51 @@ class ClprSubmitBundleHandlerTest {
         assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isEqualTo(2);
     }
 
+    @Test
+    void sharesGasOnlyAcrossCallbacksThatFitInTheRecordsAndResumesTheRest() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        final var inbound = List.of(dataPayload(), dataPayload(), dataPayload());
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, inbound), true);
+        putConnector();
+        pricedGasContext();
+        givenMaxGasPerMessage(1000);
+        // max_messages_per_bundle allows all three, but the records left after verification fit two callbacks
+        given(applicationStack.childRecordCapacity()).willReturn(2 * MESSAGE_CHILD_RECORDS);
+
+        subject.handle(handleContext);
+
+        final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(handleContext, times(2)).dispatch(captor.capture());
+        assertThat(captor.getAllValues().stream()
+                        .mapToLong(o -> o.body().contractCallOrThrow().gas())
+                        .toArray())
+                .containsExactly(450, 450);
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isEqualTo(2);
+
+        // The next bundle resumes from the third message, which gets that bundle's gas
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, inbound), true);
+        pricedGasContext();
+        givenMaxGasPerMessage(1000);
+
+        subject.handle(handleContext);
+
+        final var resumed = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(handleContext, times(3)).dispatch(resumed.capture());
+        assertThat(resumed.getValue().body().contractCallOrThrow().gas()).isEqualTo(900);
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isEqualTo(3);
+    }
+
+    private void givenMaxGasPerMessage(final long maxGasPerMessage) {
+        given(configStore.getConfiguration())
+                .willReturn(createLedgerConfig()
+                        .copyBuilder()
+                        .throttles(createLedgerConfig()
+                                .throttlesOrThrow()
+                                .copyBuilder()
+                                .maxGasPerMessage(maxGasPerMessage))
+                        .build());
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void fundedConnectorCannotFinanceAnUnderfundedParentsGasEscrow(final boolean response) {
@@ -4941,8 +4986,10 @@ class ClprSubmitBundleHandlerTest {
         putConnector();
         final var inbound = List.of(dataPayload(), dataPayload(), dataPayload());
         setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, inbound), true);
-        // The second message still has a standalone contract call's records, the third does not
-        given(applicationStack.childRecordCapacity()).willReturn(MESSAGE_CHILD_RECORDS, MESSAGE_CHILD_RECORDS - 1);
+        // The records left before dispatch fit three callbacks, but when their turns come, the second message still
+        // has a standalone contract call's records and the third does not
+        given(applicationStack.childRecordCapacity())
+                .willReturn(3 * MESSAGE_CHILD_RECORDS, MESSAGE_CHILD_RECORDS, MESSAGE_CHILD_RECORDS - 1);
 
         subject.handle(handleContext);
 
@@ -5032,6 +5079,124 @@ class ClprSubmitBundleHandlerTest {
         assertThat(afterRetry.ackedMessageId()).isEqualTo(2);
         assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNull();
         verify(handleContext, times(2)).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void depthOverTheLimitAfterLeavingAFreeingReplyRecoversWhenTheReplyIsHandled() {
+        // The queue is full at max_queue_depth 2: a DATA slot awaiting its reply, then three one-way replies
+        putOutboundDataMessage(1);
+        putOutboundSlot(2, replyPayload(7));
+        putOutboundSlot(3, replyPayload(8));
+        putOutboundSlot(4, replyPayload(9));
+        putChannel(ClprChannelStatus.ACTIVE, 5, 0, ZERO_HASH);
+        putConnector();
+        // The peer received every slot, and sends a DATA message before the reply that frees the queue
+        final var inbound = List.of(dataPayload(), replyPayload(1));
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 4, ZERO_HASH, inbound), true);
+        setQueueDepth(2);
+        // The records fit one callback, so the reply is left for the next bundle
+        given(applicationStack.childRecordCapacity()).willReturn(MESSAGE_CHILD_RECORDS - 1);
+
+        subject.handle(handleContext);
+
+        final var stopped = channelStore.getChannel(CHANNEL_ID);
+        assertThat(stopped.receivedMessageId()).isEqualTo(1);
+        assertThat(stopped.ackedMessageId()).isZero();
+        // Dispatch checked depth with the reply's acknowledgement, so the stored depth exceeds 2 * max_queue_depth,
+        // by no more than the four slots the reply would have acknowledged
+        assertThat(stopped.nextMessageId() - stopped.ackedMessageId() - 1)
+                .isGreaterThan(4)
+                .isLessThanOrEqualTo(4 + 4);
+
+        // The next bundle resumes at the reply, which acknowledges those slots
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 4, ZERO_HASH, inbound), true);
+        setQueueDepth(2);
+
+        subject.handle(handleContext);
+
+        final var resumed = channelStore.getChannel(CHANNEL_ID);
+        assertThat(resumed.receivedMessageId()).isEqualTo(2);
+        assertThat(resumed.ackedMessageId()).isEqualTo(4);
+        assertThat(resumed.nextMessageId() - resumed.ackedMessageId() - 1).isLessThanOrEqualTo(4);
+    }
+
+    @Test
+    void oneWaySlotAboveTheLoweredAckSurvivesAnEarlyStopAndIsDeletedOnResume() {
+        putOutboundDataMessage(1);
+        putOutboundSlot(2, replyPayload(9));
+        putChannel(ClprChannelStatus.ACTIVE, 3, 0, ZERO_HASH);
+        putConnector();
+        final var inbound = List.of(dataPayload(), replyPayload(1));
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, inbound), true);
+        // The records fit one callback, so the reply to DATA 1 is left for the next bundle
+        given(applicationStack.childRecordCapacity()).willReturn(MESSAGE_CHILD_RECORDS - 1);
+
+        subject.handle(handleContext);
+
+        // The acknowledgement stops before DATA 1, so the one-way reply in slot 2 is not deleted yet
+        final var first = channelStore.getChannel(CHANNEL_ID);
+        assertThat(first.receivedMessageId()).isEqualTo(1);
+        assertThat(first.ackedMessageId()).isZero();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNotNull();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNotNull();
+
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, inbound), true);
+        subject.handle(handleContext);
+
+        final var resumed = channelStore.getChannel(CHANNEL_ID);
+        assertThat(resumed.status()).isEqualTo(ClprChannelStatus.ACTIVE);
+        assertThat(resumed.receivedMessageId()).isEqualTo(2);
+        assertThat(resumed.ackedMessageId()).isEqualTo(2);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNull();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNull();
+    }
+
+    @Test
+    void ackStopsBeforeTheFirstOfTwoUnhandledRepliesAndResumes() {
+        putOutboundDataMessage(1);
+        putOutboundDataMessage(2);
+        putChannel(ClprChannelStatus.ACTIVE, 3, 0, ZERO_HASH);
+        putConnector();
+        final var inbound = List.of(dataPayload(), replyPayload(1), replyPayload(2));
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, inbound), true);
+        given(applicationStack.childRecordCapacity()).willReturn(MESSAGE_CHILD_RECORDS - 1);
+
+        subject.handle(handleContext);
+
+        // Both replies are left for the next bundle, so the acknowledgement stops before the first unanswered DATA
+        final var first = channelStore.getChannel(CHANNEL_ID);
+        assertThat(first.receivedMessageId()).isEqualTo(1);
+        assertThat(first.ackedMessageId()).isZero();
+
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, inbound), true);
+        subject.handle(handleContext);
+
+        // The resumed bundle answers both DATA slots in order, with no ordering violation
+        final var resumed = channelStore.getChannel(CHANNEL_ID);
+        assertThat(resumed.status()).isEqualTo(ClprChannelStatus.ACTIVE);
+        assertThat(resumed.receivedMessageId()).isEqualTo(3);
+        assertThat(resumed.ackedMessageId()).isEqualTo(2);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNull();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNull();
+    }
+
+    @Test
+    void closingChannelWithAnUnhandledReplyStaysClosing() {
+        putOutboundDataMessage(1);
+        putChannel(ClprChannelStatus.CLOSING, 2, 0, ZERO_HASH);
+        putConnector();
+        final var inbound = List.of(dataPayload(), replyPayload(1));
+        setupHandleContext(buildBundle(ClprChannelStatus.CLOSING, 0, 1, ZERO_HASH, inbound), true);
+        given(applicationStack.childRecordCapacity()).willReturn(MESSAGE_CHILD_RECORDS - 1);
+
+        subject.handle(handleContext);
+
+        // DATA 1 is still unacknowledged, so the drain check does not move the channel past CLOSING
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.receivedMessageId()).isEqualTo(1);
+        assertThat(channel.ackedMessageId()).isZero();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNotNull();
+        assertThat(channel.status()).isEqualTo(ClprChannelStatus.CLOSING);
     }
 
     @Test

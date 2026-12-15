@@ -515,8 +515,11 @@ cross-platform spec section 4.2:
 > (no messages processed, no acks updated). The Channel auto-resumes to ACTIVE when a bundle arrives
 > with correctly ordered responses.
 
-6. **Acknowledgement update.** Update `acked_message_id` from `ClprQueueMetadata.received_message_id`. Delete
-   acknowledged Response Messages and Control Messages from outbound queue.
+6. **Acknowledgement update.** Take the new acknowledgement from `ClprQueueMetadata.received_message_id`. After
+   dispatch (step 8), store it in `acked_message_id` and delete the acknowledged Response Messages and Control
+   Messages from the outbound queue. If the bundle stops early, both use the acknowledgement for the handled
+   messages, which stops before the DATA slot of any reply left for a later bundle (see "Child record budget" in
+   [section 7.3](#73-gasops-limits)).
    **Queue state check:** After ack update, check `ClprQueueMetadata.status`. If `CLOSING`, `DRAINED`, or `CLOSED` and
    Channel is `ACTIVE` or `PAUSED`, transition to `CLOSING` (the local `ClprQueueMetadata.status` reflects
    the Channel status). The peer has initiated a close; this side mirrors it.
@@ -544,7 +547,9 @@ cross-platform spec section 4.2:
    Tracked in [#28316](https://github.com/hiero-ledger/hiero-consensus-node/issues/28316).
 
 **Failure isolation:** A failure on one message does not stop processing of remaining messages. Each message is
-handled independently.
+handled independently. Handling can still stop early, before a callback the bundle's records don't fit or past
+`max_messages_per_bundle`; that message and the rest are left for a later bundle with no error reply (see "Child
+record budget" in [section 7.3](#73-gasops-limits)).
 
 ### 3.2.2 sendMessage (System Contract Method)
 
@@ -804,21 +809,28 @@ change.
 can create as many records as a standalone contract call: its own record plus `consensus.handle.maxFollowingRecords`
 following records (51 with the defaults). A `ClprSubmitBundle` therefore gets its own following-record limit,
 `consensus.handle.maxClprSubmitBundleFollowingRecords` (default `890`), while other transactions keep
-`consensus.handle.maxFollowingRecords` (default `50`). The node uses at least `consensus.handle.maxFollowingRecords`
-and at most `scheduling.consTimeSeparationNanos - scheduling.reservedSystemTxnNanos -
-consensus.handle.maxPrecedingRecords - 2` (895 with the defaults), so a bundle's last following record comes before
-the time the next transaction reserves for system transactions and its preceding records.
+`consensus.handle.maxFollowingRecords` (default `50`). The node uses at least `consensus.handle.maxFollowingRecords` and
+at most the time between transactions, the smaller of `scheduling.consTimeSeparationNanos` and the platform's 1000
+nanos, less the transaction offset fixed at startup (`scheduling.reservedSystemTxnNanos +
+consensus.handle.maxPrecedingRecords + 1`) and 1 (895 with the defaults), so a bundle's last following record comes
+before the time the next transaction reserves for system transactions and its preceding records.
 
-An EVM verifier call and each `onClprMessage` / `onClprResponse` callback run in a savepoint capped at 51 records,
-so none of them can use more records than a standalone contract call. Right before dispatching a callback, the handler
-checks the records left. If fewer than 51 remain, it stops: it commits the messages it has handled and leaves the
-rest for a later bundle, with no error reply. `received_message_id` and the received running hash stop at the last
-handled message, so the peer's next bundle resumes from the first unhandled one. Messages that dispatch no callback
-(a control message, a DATA message whose Connector is missing or underfunded, or a reply with no callback) never
-wait for records. The first message is always handled, so every bundle moves the channel. A reply left for a later
-bundle keeps its DATA slot queued and unacknowledged, and a `DRAINED` channel does not close in a bundle that
-stopped early. A bundle with more new messages than `max_messages_per_bundle` stops early the same way after that
-many messages, and each callback's gas share is computed over only the messages it handles.
+An EVM verifier call and each `onClprMessage` / `onClprResponse` callback run in a savepoint capped at 51 records, so
+none of them can use more records than a standalone contract call. Right before dispatching a callback, the handler
+checks the records left. If fewer than 51 remain, it stops: it commits the messages it has handled and leaves the rest
+for a later bundle, with no error reply. `received_message_id` and the received running hash stop at the last handled
+message, so the peer's next bundle resumes from the first unhandled one. Messages that dispatch no callback (a control
+message, a DATA message whose Connector is missing or underfunded, or a reply with no callback) never wait for records.
+The first message is always handled, so every bundle moves the channel. A reply left for a later bundle keeps its DATA
+slot queued and unacknowledged, and a `DRAINED` channel does not close in a bundle that stopped early. If that reply
+would have freed queue room that the handled messages' replies used, the queue depth exceeds `2 × max_queue_depth` by at
+most the slots the reply would acknowledge, until a later bundle handles the reply; meanwhile the handler accepts no
+message that needs a reply unless its acknowledgements make room. A bundle with more new messages than
+`max_messages_per_bundle` stops early the same way after that many messages. Before dispatching, the handler also counts
+the callbacks that fit in the records left after verification (at least one), dispatches no more than that, and shares
+the callback gas among at most that many, so a larger `max_messages_per_bundle` delivers the extra messages in later
+bundles rather than giving each callback too little gas. If a bundle's following records leave no time for a due
+scheduled transaction after it, that transaction runs after the next user transaction instead.
 
 The bundled `max_messages_per_bundle = 17` fits this budget when verification creates few records: 17 callbacks of 51
 records each use 867 of the 890 records, which leaves 23. The verifier call may itself use up to 51 records, so a

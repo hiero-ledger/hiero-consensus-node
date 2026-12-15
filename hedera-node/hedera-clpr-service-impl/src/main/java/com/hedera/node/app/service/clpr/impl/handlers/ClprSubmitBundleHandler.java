@@ -487,6 +487,12 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         }
         var receivedMessageId = channel.receivedMessageId();
         boolean bundleDecodeFailure = false;
+        // Each message's callback can create as many records as a standalone contract call: its own record and the
+        // following records of any transaction. Rather than fail a message because this transaction is running out
+        // of records, stop before its callback so the next bundle resumes from it.
+        final int messageChildRecords =
+                1 + configuration.getConfigData(ConsensusConfig.class).handleMaxFollowingRecords();
+        final var savepointStack = context.savepointStack();
         // A peer that has not yet received a lowered max_messages_per_bundle can send more messages than it allows.
         // Handle at most that many and leave the rest for a later bundle, as when records run low below.
         final int messagesToHandle = Math.min(newMessages.size(), throttles.maxMessagesPerBundle());
@@ -499,30 +505,42 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                     throttles.maxMessagesPerBundle(),
                     expectedFirstId + messagesToHandle);
         }
+        // A max_messages_per_bundle above the record budget allows more callbacks than the records left after
+        // verification fit. Dispatch no more callbacks than that and share the gas only among them, so a message past
+        // them waits for a later bundle's gas rather than running with too little gas to succeed.
+        final int callbacksThatFit = Math.max(1, savepointStack.childRecordCapacity() / messageChildRecords);
+        int dispatchedCallbacks = 0;
         // Iterate the new tail only — replayed slots were dispatched in a prior bundle, so we
         // must not re-dispatch onClprMessage / re-enqueue a Reply for them.
         long pendingCallbacks = newMessages.subList(0, messagesToHandle).stream()
-                .filter(payload -> payload.hasMessage() || payload.hasMessageReply())
+                .filter(ClprSubmitBundleHandler::hasCallback)
                 .count();
         // Reserve before reversible connector reimbursements or slashing payouts can fund the payer.
         // The EVM verifier already reserves this same escrow when verification executes contract code.
         if (pendingCallbacks > 0 && !gasAccounting.reserveParentGas()) {
             throw new HandleException(INSUFFICIENT_PAYER_BALANCE);
         }
-        // Each message's callback can create as many records as a standalone contract call: its own record and the
-        // following records of any transaction. Rather than fail a message because this transaction is running out
-        // of records, stop before its callback so the next bundle resumes from it.
-        final int messageChildRecords =
-                1 + configuration.getConfigData(ConsensusConfig.class).handleMaxFollowingRecords();
-        final var savepointStack = context.savepointStack();
         int handledMessageCount = messagesToHandle;
         for (int i = 0; i < messagesToHandle; i++) {
             final var payload = newMessages.get(i);
             final long callbackGasLimit;
-            if (payload.hasMessage() || payload.hasMessageReply()) {
+            if (hasCallback(payload)) {
+                if (i > 0 && dispatchedCallbacks >= callbacksThatFit) {
+                    log.debug(
+                            "[ClprSubmitBundle] step10 dispatched the callbacks that fit conn={} handledMessages={} "
+                                    + "callbacksThatFit={}; leaving receivedMsgId={} onward for a later bundle",
+                            channelId,
+                            i,
+                            callbacksThatFit,
+                            expectedFirstId + i);
+                    handledMessageCount = i;
+                    break;
+                }
+                // Positive, since this message is pending and fewer callbacks than fit were dispatched
+                final long sharingCallbacks = Math.min(pendingCallbacks, callbacksThatFit - dispatchedCallbacks);
                 callbackGasLimit = Math.min(
                         throttles.maxGasPerMessage(),
-                        gasAccounting.availableApplicationGas(Long.MAX_VALUE) / pendingCallbacks);
+                        gasAccounting.availableApplicationGas(Long.MAX_VALUE) / sharingCallbacks);
                 pendingCallbacks--;
             } else {
                 callbackGasLimit = 0;
@@ -657,6 +675,7 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                             receivedMessageId = expectedFirstId + i - 1;
                             break;
                         }
+                        dispatchedCallbacks++;
 
                         final long replyPayloadLimit = Math.min(
                                 finalReplyPayloadLimit,
@@ -990,6 +1009,9 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                         receivedMessageId = expectedFirstId + i - 1;
                         break;
                     }
+                    if (dispatchesCallback) {
+                        dispatchedCallbacks++;
+                    }
                     // The reply completes this DATA slot. Acknowledged one-way slots are deleted after Step 10.
                     messageQueueStore.remove(channelId, replyTargetId);
                     if (dispatchesCallback) {
@@ -1181,8 +1203,17 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             }
         }
 
-        // Handling stops early when records run low or the bundle exceeds max_messages_per_bundle. A DATA slot whose
-        // reply is left for a later bundle stays queued, so it and every later slot stay unacknowledged.
+        // Handling stops early when records run low, or the bundle has more messages than max_messages_per_bundle or
+        // more callbacks than its records fit. A DATA slot whose reply is left for a later bundle stays queued, so it
+        // and every later slot stay unacknowledged.
+        //
+        // Step 8 sized the accepted prefix, and dispatch checked queue depth, with the acknowledgement of every
+        // accepted reply. So when a reply that freed room is left for a later bundle, the stored depth can exceed
+        // 2 * max_queue_depth by at most the slots that reply would have acknowledged. This lasts only until a later
+        // bundle, which resumes before that reply, handles it; meanwhile Step 8 accepts a message that needs a reply
+        // only if its prefix's acknowledgements make room, and local sends are refused. Checking depth against the
+        // lower acknowledgement instead would refuse replies to the DATA messages before the freeing reply, so a
+        // nearly full queue could never reach it.
         final boolean stoppedEarly = handledMessageCount < newMessages.size();
         final long ackedMessageId = stoppedEarly
                 ? ackBeforeUnhandledReplies(
@@ -1337,6 +1368,17 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             hash = ClprHashUtils.computeRunningHash(hash, message);
         }
         return hash;
+    }
+
+    /**
+     * Returns whether handling a message can dispatch an application callback: a DATA message, or a reply to one of
+     * this ledger's DATA messages.
+     *
+     * @param payload the message
+     * @return whether the message can dispatch a callback
+     */
+    private static boolean hasCallback(@NonNull final ClprMessagePayload payload) {
+        return payload.hasMessage() || payload.hasMessageReply();
     }
 
     /**

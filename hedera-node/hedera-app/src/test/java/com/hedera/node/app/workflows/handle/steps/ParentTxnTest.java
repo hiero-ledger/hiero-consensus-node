@@ -26,6 +26,7 @@ import com.hedera.hapi.node.base.TransactionID;
 import com.hedera.hapi.node.transaction.ExchangeRateSet;
 import com.hedera.hapi.node.transaction.SignedTransaction;
 import com.hedera.hapi.node.transaction.TransactionBody;
+import com.hedera.node.app.ServicesMain;
 import com.hedera.node.app.blocks.BlockStreamManager;
 import com.hedera.node.app.blocks.impl.BlockStreamBuilder;
 import com.hedera.node.app.blocks.impl.BoundaryStateChangeListener;
@@ -73,6 +74,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @ExtendWith(MockitoExtension.class)
 class ParentTxnTest {
     private static final long CONGESTION_MULTIPLIER = 2L;
+    // 100 nanos reserved for system transactions, 3 preceding records, and 1
+    private static final int TXN_OFFSET_NANOS =
+            ServicesMain.transactionOffsetNanos(HederaTestConfigBuilder.create().getOrCreateConfig());
     private static final Instant CONSENSUS_NOW = Instant.ofEpochSecond(1_234_567L, 890);
     private static final ConsensusTransaction PLATFORM_TXN = new TransactionWrapper(Bytes.EMPTY);
     private static final AccountID PAYER_ID =
@@ -209,8 +213,10 @@ class ParentTxnTest {
                 .withValue("consensus.handle.maxClprSubmitBundleFollowingRecords", 950)
                 .getOrCreateConfig();
 
-        // 1000 nanos between transactions, less 100 reserved for system transactions, 3 preceding records, and 2
-        assertThat(ParentTxnFactory.clprSubmitBundleFollowingRecords(config)).isEqualTo(895);
+        // 1000 nanos between transactions, less the 104 nano offset and 1
+        assertThat(TXN_OFFSET_NANOS).isEqualTo(104);
+        assertThat(ParentTxnFactory.clprSubmitBundleFollowingRecords(config, TXN_OFFSET_NANOS))
+                .isEqualTo(895);
     }
 
     @Test
@@ -220,14 +226,16 @@ class ParentTxnTest {
                 .withValue("consensus.handle.maxClprSubmitBundleFollowingRecords", 950)
                 .withValue("scheduling.consTimeSeparationNanos", 2000)
                 .getOrCreateConfig();
-        assertThat(ParentTxnFactory.clprSubmitBundleFollowingRecords(wider)).isEqualTo(895);
+        assertThat(ParentTxnFactory.clprSubmitBundleFollowingRecords(wider, TXN_OFFSET_NANOS))
+                .isEqualTo(895);
 
-        // A narrower property spacing still lowers the ceiling: 900 - 100 - 3 - 2
+        // A narrower property spacing still lowers the ceiling: 900 - 104 - 1
         final var narrower = HederaTestConfigBuilder.create()
                 .withValue("consensus.handle.maxClprSubmitBundleFollowingRecords", 950)
                 .withValue("scheduling.consTimeSeparationNanos", 900)
                 .getOrCreateConfig();
-        assertThat(ParentTxnFactory.clprSubmitBundleFollowingRecords(narrower)).isEqualTo(795);
+        assertThat(ParentTxnFactory.clprSubmitBundleFollowingRecords(narrower, TXN_OFFSET_NANOS))
+                .isEqualTo(795);
     }
 
     @Test
@@ -236,7 +244,24 @@ class ParentTxnTest {
                 .withValue("consensus.handle.maxClprSubmitBundleFollowingRecords", 10)
                 .getOrCreateConfig();
 
-        assertThat(ParentTxnFactory.clprSubmitBundleFollowingRecords(config)).isEqualTo(50);
+        assertThat(ParentTxnFactory.clprSubmitBundleFollowingRecords(config, TXN_OFFSET_NANOS))
+                .isEqualTo(50);
+    }
+
+    @Test
+    void submitBundleFollowingRecordsUseTheStartupTransactionOffset() {
+        // The offset is fixed at startup, so later changes to the properties it came from do not move the ceiling
+        final var changed = HederaTestConfigBuilder.create()
+                .withValue("consensus.handle.maxClprSubmitBundleFollowingRecords", 950)
+                .withValue("scheduling.reservedSystemTxnNanos", 50)
+                .withValue("consensus.handle.maxPrecedingRecords", 1)
+                .getOrCreateConfig();
+        assertThat(ParentTxnFactory.clprSubmitBundleFollowingRecords(changed, TXN_OFFSET_NANOS))
+                .isEqualTo(895);
+
+        // A larger offset at startup lowers it: 1000 - 304 - 1
+        assertThat(ParentTxnFactory.clprSubmitBundleFollowingRecords(changed, 304))
+                .isEqualTo(695);
     }
 
     @Test
@@ -488,7 +513,8 @@ class ParentTxnTest {
                 childDispatchFactory,
                 transactionChecker,
                 Map.of(TokenServiceApi.class, TOKEN_SERVICE_API_PROVIDER),
-                NodeFeeAccumulator.NOOP);
+                NodeFeeAccumulator.NOOP,
+                TXN_OFFSET_NANOS);
     }
 
     private void givenExistingCreator() {

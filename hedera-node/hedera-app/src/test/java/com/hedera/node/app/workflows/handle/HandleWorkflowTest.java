@@ -2105,6 +2105,37 @@ class HandleWorkflowTest {
         assertTrue(full.get());
     }
 
+    @Test
+    void dueScheduleWithNoConsensusTimeLeftIsScannedAgainByTheNextUserTxn() throws Exception {
+        givenSubjectWith(
+                BLOCKS, BlockStreamWriterMode.FILE, emptyList(), Map.of("scheduling.longTermEnabled", "true"), 104);
+        final var executionStart = NOW.minusSeconds(3);
+        final var entityIdStates =
+                mock(WritableStates.class, withSettings().extraInterfaces(CommittableWritableStates.class));
+        given(state.getWritableStates(EntityIdService.NAME)).willReturn(entityIdStates);
+        given(state.getWritableStates(ScheduleService.NAME)).willReturn(mock(WritableStates.class));
+        // The user transaction's following records end past the last time a scheduled transaction can start
+        // (NOW + 1000 - 50 - 104), as after a ClprSubmitBundle with many callbacks
+        given(blockStreamManager.lastUsedConsensusTime()).willReturn(NOW.plusNanos(890));
+        final var iter = mock(ExecutableTxnIterator.class);
+        given(iter.hasNext()).willReturn(true);
+        given(scheduleService.executableTxns(any(), any(), any())).willReturn(iter);
+        final var method = HandleWorkflow.class.getDeclaredMethod(
+                "executeAsManyScheduled", State.class, Instant.class, Instant.class, NodeInfo.class);
+        method.setAccessible(true);
+        final var lastExecutedSecond = HandleWorkflow.class.getDeclaredField("lastExecutedSecond");
+        lastExecutedSecond.setAccessible(true);
+        final long lastExecutedSecondBefore = lastExecutedSecond.getLong(subject);
+
+        assertFalse((boolean) method.invoke(subject, state, executionStart, NOW, mock(NodeInfo.class)));
+
+        verify(iter, never()).next();
+        // Neither marked done nor skipped, so the schedule due three seconds ago is found by the next scan
+        verify(blockStreamManager).setLastIntervalProcessTime(executionStart);
+        verify(blockStreamManager, never()).setLastIntervalProcessTime(NOW);
+        assertEquals(lastExecutedSecondBefore, lastExecutedSecond.getLong(subject));
+    }
+
     @ParameterizedTest
     @CsvSource({"0,false", "1,true", "2,true", "37,true", "38,false", "1001,false"})
     void fullBlockRejectsDueScheduleUnlessPayerIsThrottleExempt(final long payerNum, final boolean exempt)
