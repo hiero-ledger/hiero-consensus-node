@@ -22,12 +22,12 @@ testModuleInfo {
 
 jmhModuleInfo {
     requires("com.swirlds.config.extensions.test.fixtures")
-    requires("com.swirlds.platform.core")
     requires("org.hiero.base.concurrent")
     requires("org.hiero.base.utility")
     requires("org.hiero.consensus.benchmark.tools")
     requires("org.hiero.consensus.event.intake.impl")
     requires("org.hiero.consensus.hashgraph")
+    requires("org.hiero.consensus.main")
     requires("org.hiero.consensus.metrics")
     requires("org.hiero.consensus.model.test.fixtures")
     requires("org.hiero.consensus.pces")
