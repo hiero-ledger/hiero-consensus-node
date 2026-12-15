@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
 import org.hiero.base.crypto.Hash;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 
 /**
  * As the name suggest, the sole purpose of this class is to accumulate changes, so that they could be applied to the
@@ -24,7 +25,7 @@ public class PlatformStateValueAccumulator implements PlatformStateModifier {
      * The round of this state. This state represents the handling of all transactions that have reached consensus in
      * all previous rounds. All transactions from this round will eventually be applied to this state.
      */
-    private long round = GENESIS_ROUND;
+    private long round = ConsensusLayerConstants.GENESIS_ROUND;
 
     private boolean roundUpdated;
 

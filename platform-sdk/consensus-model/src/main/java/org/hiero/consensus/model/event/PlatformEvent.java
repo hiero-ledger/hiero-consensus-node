@@ -447,6 +447,7 @@ public class PlatformEvent implements ConsensusEvent, Hashable {
     /**
      * Signal that all transactions have been prehandled for this event.
      */
+    @Override
     public void signalPrehandleCompletion() {
         prehandleCompleted.countDown();
     }
@@ -454,6 +455,7 @@ public class PlatformEvent implements ConsensusEvent, Hashable {
     /**
      * Wait until all transactions have been prehandled for this event.
      */
+    @Override
     public void awaitPrehandleCompletion() {
         abortAndLogIfInterrupted(prehandleCompleted::await, "interrupted while waiting for prehandle completion");
     }

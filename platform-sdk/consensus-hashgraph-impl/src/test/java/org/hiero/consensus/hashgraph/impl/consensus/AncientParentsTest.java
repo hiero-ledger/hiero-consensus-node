@@ -20,6 +20,7 @@ import org.hiero.consensus.hashgraph.impl.test.fixtures.event.generator.OtherPar
 import org.hiero.consensus.hashgraph.impl.test.fixtures.event.generator.StandardGraphGenerator;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.event.source.EventSource;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.event.source.StandardEventSource;
+import org.hiero.consensus.main.model.ConsensusLayerConfig_;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.model.hashgraph.EventWindow;
@@ -52,7 +53,7 @@ class AncientParentsTest {
         final List<Integer> partitionNodes = List.of(0, 1);
 
         final Configuration configuration = new TestConfigBuilder()
-                .withValue(ConsensusConfig_.ROUNDS_NON_ANCIENT, 25)
+                .withValue(ConsensusLayerConfig_.ROUNDS_NON_ANCIENT, 25)
                 .withValue(ConsensusConfig_.ROUNDS_EXPIRED, 25)
                 .getOrCreateConfig();
 
