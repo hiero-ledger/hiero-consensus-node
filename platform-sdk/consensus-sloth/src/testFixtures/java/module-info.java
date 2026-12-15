@@ -72,6 +72,7 @@ module org.hiero.sloth.fixtures {
     requires io.helidon.common.tls;
     requires io.helidon.common;
     requires io.helidon.webclient.api;
+    requires io.helidon.webserver.http2;
     requires io.helidon.webserver;
     requires java.net.http;
     requires org.antlr.antlr4.runtime;
