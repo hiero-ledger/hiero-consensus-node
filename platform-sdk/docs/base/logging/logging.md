@@ -9,7 +9,8 @@
 ### Introduction
 
 The Hedera Logging API is a custom logging API which is crafted to meet our unique requirements, ensuring compatibility with various software integrations.
-In addition, it acts as a bridge, redirecting log events from e.g. [SLF4J](https://www.slf4j.org) to our library, providing flexibility for all dependencies used in the project.
+In addition, it acts as a bridge, redirecting log events from [Log4j 2](https://logging.apache.org/log4j/2.x/) to our library, providing flexibility for the dependencies that log with Log4j 2.
+The bridge is the module `swirlds-logging-log4j-appender`. It is enabled by setting `logging.provider.log4j.enabled = true` in the configuration file.
 Our goal was to create a logging library that is lightweight, efficient, and easy to use, while also being highly performant and flexible.
 
 ### Architecture
@@ -90,9 +91,9 @@ Here’s how to use it:
 The configuration syntax is designed for clarity and ease of use.
 It allows setting a global default logging level and specific levels for packages or classes, with an option to introduce filters for markers.
 
-For practicality, the `logging.properties` file will reload every second, ensuring up-to-date logging configurations at all times.
+The configuration is read from the file `log.properties` in the current working directory. To use another file, set the `LOG_CONFIG_PATH` environment variable to the path of that file.
 
-The default search path for the properties file is the current working directory. It can be modified by setting the `LOG_CONFIG_PATH` environment variable.
+The file is reloaded periodically, see [Update the configuration at runtime](#update-the-configuration-at-runtime).
 
 The format of the logging configuration is user-friendly and self-explanatory.
 
@@ -126,11 +127,13 @@ Here's a sample configuration for marker filters:
 # Marker filter configuration
 logging.marker.CONFIG = ENABLED
 logging.marker.CRYPTO = DISABLED
-logging.marker.OTHER = DEFAULT
+logging.marker.OTHER = UNDEFINED
 ```
 
-In this configuration, the `logging.marker.NAME` pattern is used, where `NAME` represents the marker's name, and the value can be set to `ENABLED`, `DISABLED`, or `DEFAULT`.
+In this configuration, the `logging.marker.NAME` pattern is used, where `NAME` represents the marker's name, and the value can be set to `ENABLED`, `DISABLED`, or `UNDEFINED`.
 For example, `logging.marker.CONFIG = ENABLED` would ensure that all log messages tagged with the `CONFIG` marker are displayed, irrespective of their log level.
+`logging.marker.CRYPTO = DISABLED` hides all log messages tagged with the `CRYPTO` marker, irrespective of their log level.
+With `UNDEFINED` the marker has no effect, and the log level decides.
 
 ### Example Configuration
 
