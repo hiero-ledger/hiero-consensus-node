@@ -1306,7 +1306,15 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
     /// @param compactionEnabled whether background compaction should be enabled in the copy
     /// @return the data source copy, the caller is responsible for closing it
     private VirtualDataSource createDataSourceCopy(final boolean compactionEnabled) {
-        final DataSourceAndCacheCopy copy = copyDataSourceAndCache(compactionEnabled);
+        return flushIntoDataSourceCopy(copyDataSourceAndCache(compactionEnabled));
+    }
+
+    /// Flushes a cache snapshot into the data source copy taken with it. Must be called after the virtual
+    /// pipeline is unpaused.
+    ///
+    /// @param copy the data source copy and the cache snapshot
+    /// @return the data source copy, the caller is responsible for closing it
+    private VirtualDataSource flushIntoDataSourceCopy(@NonNull final DataSourceAndCacheCopy copy) {
         final VirtualDataSource dataSourceCopy = copy.dataSource();
         try {
             // Then flush the cache snapshot to the data source copy
@@ -1345,20 +1353,30 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
     /// @return the data source copy and the cache snapshot
     private DataSourceAndCacheCopy copyDataSourceAndCache(final boolean compactionEnabled) {
         final long waitStart = System.currentTimeMillis();
-        return pipeline.pausePipelineAndExecute("detach", () -> {
-            final long start = System.currentTimeMillis();
-            // Lifecycle thread is paused, no cache flushes/merges, it's safe to take cache snapshot
-            final VirtualNodeCache cacheSnapshot = cache.snapshot();
-            // And copy the data source
-            final VirtualDataSource dataSourceCopy = dataSourceBuilder.copy(dataSource, compactionEnabled);
-            logger.info(
-                    VIRTUAL_MERKLE_STATS.getMarker(),
-                    "Copied the data source of {}: waited {} ms for the pipeline, pipeline paused for {} ms",
-                    getLabel(),
-                    start - waitStart,
-                    System.currentTimeMillis() - start);
-            return new DataSourceAndCacheCopy(cacheSnapshot, dataSourceCopy);
-        });
+        return pipeline.pausePipelineAndExecute(
+                "detach", () -> copyDataSourceAndCacheWhilePaused(compactionEnabled, waitStart));
+    }
+
+    /// Copies this map's data source and takes a snapshot of its cache. Must be called while the virtual
+    /// pipeline is paused.
+    ///
+    /// @param compactionEnabled whether background compaction should be enabled in the copy
+    /// @param waitStart when the caller started to wait for the pipeline to pause, in milliseconds
+    /// @return the data source copy and the cache snapshot
+    private DataSourceAndCacheCopy copyDataSourceAndCacheWhilePaused(
+            final boolean compactionEnabled, final long waitStart) {
+        final long start = System.currentTimeMillis();
+        // Lifecycle thread is paused, no cache flushes/merges, it's safe to take cache snapshot
+        final VirtualNodeCache cacheSnapshot = cache.snapshot();
+        // And copy the data source
+        final VirtualDataSource dataSourceCopy = dataSourceBuilder.copy(dataSource, compactionEnabled);
+        logger.info(
+                VIRTUAL_MERKLE_STATS.getMarker(),
+                "Copied the data source of {}: waited {} ms for the pipeline, pipeline paused for {} ms",
+                getLabel(),
+                start - waitStart,
+                System.currentTimeMillis() - start);
+        return new DataSourceAndCacheCopy(cacheSnapshot, dataSourceCopy);
     }
 
     /**
@@ -1532,11 +1550,19 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
      */
     public void createSnapshot(@NonNull final Path outputDirectory) throws IOException {
         checkDataSourceCanBeCopied();
-        if (pipeline.pausePipelineAndExecute("snapshot", () -> snapshotDataSourceIfUpToDate(outputDirectory))) {
+        final long waitStart = System.currentTimeMillis();
+        // The pipeline is paused once, both to check whether the data source is up to date and to copy it if not
+        final DataSourceAndCacheCopy copy = pipeline.pausePipelineAndExecute("snapshot", () -> {
+            if (snapshotDataSourceIfUpToDate(outputDirectory)) {
+                return null;
+            }
+            // The data source copy is only used to create the snapshot below, so it doesn't need compaction
+            return copyDataSourceAndCacheWhilePaused(false, waitStart);
+        });
+        if (copy == null) {
             return;
         }
-        // The data source copy is only used to create the snapshot below, so it doesn't need compaction
-        final VirtualDataSource dataSourceCopy = createDataSourceCopy(false);
+        final VirtualDataSource dataSourceCopy = flushIntoDataSourceCopy(copy);
         try {
             // Snapshot the copy to the target dir
             dataSourceBuilder.snapshot(outputDirectory, dataSourceCopy);

@@ -219,33 +219,38 @@ public class ReconnectController implements Runnable {
      * @throws InterruptedException if the thread is interrupted while waiting
      */
     private boolean waitForStateSnapshots() throws InterruptedException {
-        final Future<Void> snapshotsWritten = stateLifecycleManager.snapshotsWritten();
+        Future<Void> snapshotsWritten = stateLifecycleManager.snapshotsWritten();
         if (snapshotsWritten.isDone()) {
-            return true;
+            return run.get();
         }
-        logger.info(RECONNECT.getMarker(), "Delaying the reconnect until a state is written to disk");
-        final Instant waitStart = time.now();
+        logger.info(RECONNECT.getMarker(), "Delaying the reconnect until no state snapshot is in progress");
+        final long waitStart = time.nanoTime();
         while (run.get()) {
+            if (snapshotsWritten.isDone()) {
+                // Another snapshot may have started since the future was returned
+                snapshotsWritten = stateLifecycleManager.snapshotsWritten();
+                if (snapshotsWritten.isDone()) {
+                    logger.info(
+                            RECONNECT.getMarker(),
+                            "No state snapshot is in progress anymore, resuming the reconnect after waiting {} ms",
+                            Duration.ofNanos(time.nanoTime() - waitStart).toMillis());
+                    return true;
+                }
+            }
             try {
                 snapshotsWritten.get(SNAPSHOT_WAIT_CHECK_INTERVAL.toMillis(), TimeUnit.MILLISECONDS);
             } catch (final TimeoutException e) {
-                final Duration waited = Duration.between(waitStart, time.now());
+                final Duration waited = Duration.ofNanos(time.nanoTime() - waitStart);
                 if (waited.compareTo(SNAPSHOT_WAIT_WARNING_THRESHOLD) >= 0) {
                     snapshotWaitWarningLogger.warn(
                             RECONNECT.getMarker(),
-                            "The reconnect has been waiting for a state to be written to disk for {} seconds. The "
-                                    + "write may be stuck",
+                            "The reconnect has been waiting for {} seconds for state snapshots to finish. A "
+                                    + "snapshot may be stuck",
                             waited.toSeconds());
                 }
-                continue;
             } catch (final ExecutionException e) {
                 // Not expected: the future completes normally, also if a snapshot fails
             }
-            logger.info(
-                    RECONNECT.getMarker(),
-                    "A state was written to disk, resuming the reconnect after waiting {} ms",
-                    Duration.between(waitStart, time.now()).toMillis());
-            return true;
         }
         return false;
     }

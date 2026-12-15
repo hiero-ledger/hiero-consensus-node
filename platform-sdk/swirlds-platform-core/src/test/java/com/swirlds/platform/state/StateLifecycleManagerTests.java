@@ -187,13 +187,77 @@ class StateLifecycleManagerTests {
     void snapshotsWrittenCompletesWhenSnapshotFinishes() throws Exception {
         assertTrue(stateLifecycleManager.snapshotsWritten().isDone(), "No snapshot is in progress yet");
 
-        final CountDownLatch snapshotStarted = new CountDownLatch(1);
-        final CountDownLatch finishSnapshot = new CountDownLatch(1);
+        final BlockingSnapshot snapshot = startBlockingSnapshot(true);
+        try {
+            final Future<Void> snapshotsWritten = stateLifecycleManager.snapshotsWritten();
+            assertFalse(snapshotsWritten.isDone(), "A snapshot is in progress");
+            snapshot.finish();
+            snapshotsWritten.get(5, TimeUnit.SECONDS);
+        } finally {
+            snapshot.finishAndJoin();
+        }
+        assertTrue(stateLifecycleManager.snapshotsWritten().isDone(), "No snapshot is in progress anymore");
+    }
+
+    @Test
+    @DisplayName("Snapshots written - completes once the last of overlapping snapshots finishes")
+    void snapshotsWrittenCompletesWhenLastOverlappingSnapshotFinishes() throws Exception {
+        final BlockingSnapshot first = startBlockingSnapshot(false);
+        final BlockingSnapshot second = startBlockingSnapshot(false);
+        try {
+            final Future<Void> snapshotsWritten = stateLifecycleManager.snapshotsWritten();
+            // A caller can't complete the future for other callers
+            stateLifecycleManager.snapshotsWritten().cancel(false);
+            assertFalse(
+                    stateLifecycleManager.snapshotsWritten().isDone(), "Cancelling a returned future has no effect");
+
+            first.finishAndJoin();
+            assertFalse(snapshotsWritten.isDone(), "The second snapshot is still in progress");
+            second.finish();
+            snapshotsWritten.get(5, TimeUnit.SECONDS);
+        } finally {
+            first.finishAndJoin();
+            second.finishAndJoin();
+        }
+        assertTrue(stateLifecycleManager.snapshotsWritten().isDone(), "No snapshot is in progress anymore");
+    }
+
+    @Test
+    @DisplayName("Snapshots written - a snapshot started after the previous ones finished gets a new future")
+    void snapshotsWrittenIsNewForNextSnapshot() throws Exception {
+        startBlockingSnapshot(false).finishAndJoin();
+        final Future<Void> previousWritten = stateLifecycleManager.snapshotsWritten();
+        assertTrue(previousWritten.isDone(), "The previous snapshot is finished");
+
+        final BlockingSnapshot next = startBlockingSnapshot(false);
+        try {
+            final Future<Void> nextWritten = stateLifecycleManager.snapshotsWritten();
+            assertFalse(nextWritten.isDone(), "The next snapshot is in progress");
+            next.finish();
+            nextWritten.get(5, TimeUnit.SECONDS);
+        } finally {
+            next.finishAndJoin();
+        }
+    }
+
+    /**
+     * Starts a snapshot on its own thread, and waits until it's in progress. The snapshot is in progress until
+     * {@link BlockingSnapshot#finish()} is called.
+     *
+     * @param fail whether the snapshot fails when it's finished
+     * @return the snapshot in progress
+     */
+    private BlockingSnapshot startBlockingSnapshot(final boolean fail) throws Exception {
+        final CountDownLatch started = new CountDownLatch(1);
+        final CountDownLatch finish = new CountDownLatch(1);
         final VirtualMap root = mock(VirtualMap.class);
         doAnswer(invocation -> {
-                    snapshotStarted.countDown();
-                    finishSnapshot.await();
-                    throw new IOException("Test: snapshot failed");
+                    started.countDown();
+                    finish.await();
+                    if (fail) {
+                        throw new IOException("Test: snapshot failed");
+                    }
+                    return null;
                 })
                 .when(root)
                 .createSnapshot(any());
@@ -204,21 +268,30 @@ class StateLifecycleManagerTests {
             try {
                 stateLifecycleManager.createSnapshot(state, Path.of("snapshotsWritten"));
             } catch (final Exception e) {
-                // The snapshot fails on purpose
+                // Expected, if the snapshot fails
             }
         });
         writer.start();
-        try {
-            assertTrue(snapshotStarted.await(5, TimeUnit.SECONDS), "The snapshot should have started");
-            final Future<Void> snapshotsWritten = stateLifecycleManager.snapshotsWritten();
-            assertFalse(snapshotsWritten.isDone(), "A snapshot is in progress");
-            finishSnapshot.countDown();
-            snapshotsWritten.get(5, TimeUnit.SECONDS);
-        } finally {
-            finishSnapshot.countDown();
-            writer.join(TimeUnit.SECONDS.toMillis(5));
+        assertTrue(started.await(5, TimeUnit.SECONDS), "The snapshot should have started");
+        return new BlockingSnapshot(finish, writer);
+    }
+
+    /**
+     * A snapshot in progress, started with {@link #startBlockingSnapshot(boolean)}.
+     *
+     * @param finishLatch counted down to finish the snapshot
+     * @param writer the thread writing the snapshot
+     */
+    private record BlockingSnapshot(CountDownLatch finishLatch, Thread writer) {
+        void finish() {
+            finishLatch.countDown();
         }
-        assertTrue(stateLifecycleManager.snapshotsWritten().isDone(), "No snapshot is in progress anymore");
+
+        void finishAndJoin() throws InterruptedException {
+            finish();
+            writer.join(TimeUnit.SECONDS.toMillis(5));
+            assertFalse(writer.isAlive(), "The snapshot should have finished");
+        }
     }
 
     private static SignedState newSignedState() {
