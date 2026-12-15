@@ -86,11 +86,16 @@ jobs:
     steps:
       - name: Prepare Runner
         id: prepare-runner
-        uses: pandaswhocode/initialize-github-job@5dbfbc4329ceab48a57d983325dadbd3ec8123e9 # v1.2.2
+        uses: pandaswhocode/initialize-github-job@03eac70d9f0dbb6dee9ceb192b7a14dabf268702 # v1.6.0
         with:
           checkout: "true"
           checkout-ref: "${{ github.ref }}"
           checkout-token: "${{ secrets.GITHUB_TOKEN }}"
+          setup-java: "true"
+          java-distribution: "temurin"
+          java-version: "${{ inputs.java-version }}"
+          setup-teleport: "true"
+          teleport-version: "18.4.0"
 
       - name: Validate Input Parameters
         env:
@@ -177,11 +182,6 @@ jobs:
           sudo chmod a+rx ${kubectl}
           which kubectl
 
-      - name: Install Teleport Client
-        uses: teleport-actions/setup@176c25dfcd19cd31a252f275d579822b243e7b9c # v1.0.6
-        with:
-          version: 18.4.0
-
       - name: Authorize Teleport SSH Access
         uses: teleport-actions/auth@3b365df2b4f64891358392a444ff34929ba0d0b1 # v2.1.2
         with:
@@ -205,12 +205,6 @@ jobs:
 
       - name: Setup Google Cloud SDK
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
-
-      - name: Setup Java
-        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
-        with:
-          distribution: temurin
-          java-version: "${{ inputs.java-version }}"
 
       - name: Install Task
         uses: arduino/setup-task@b91d5d2c96a56797b48ac1e0e89220bf64044611 # v2.0.0

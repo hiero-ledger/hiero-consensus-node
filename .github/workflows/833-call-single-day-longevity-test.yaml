@@ -183,11 +183,18 @@ jobs:
     steps:
       - name: Prepare Runner
         id: prepare-runner
-        uses: pandaswhocode/initialize-github-job@5dbfbc4329ceab48a57d983325dadbd3ec8123e9 # v1.2.2
+        uses: pandaswhocode/initialize-github-job@03eac70d9f0dbb6dee9ceb192b7a14dabf268702 # v1.6.0
         with:
           checkout: "true"
           checkout-ref: "${{ github.ref }}"
           checkout-token: "${{ secrets.GITHUB_TOKEN }}"
+          setup-java: "true"
+          java-distribution: "temurin"
+          java-version: "${{ inputs.java-version }}"
+          setup-node: "true"
+          node-version: "24"
+          setup-teleport: "true"
+          teleport-version: "18.4.0"
 
       - name: Checkout target CN Code
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -236,11 +243,6 @@ jobs:
           sudo chmod a+rx ${kubectl}
           which kubectl
 
-      - name: Install Teleport Client
-        uses: teleport-actions/setup@176c25dfcd19cd31a252f275d579822b243e7b9c # v1.0.6
-        with:
-          version: 18.4.0
-
       - name: Authorize Teleport SSH Access
         id: auth-ssh
         uses: teleport-actions/auth@3b365df2b4f64891358392a444ff34929ba0d0b1 # v2.1.2
@@ -274,12 +276,6 @@ jobs:
           sudo ln -s $(find /home/runner/_work/_tool/helm/ -type f -path '*/linux-amd64/*' -name 'helm') /usr/bin/helm
           which helm
           helm version
-
-      - name: Setup Java
-        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
-        with:
-          distribution: temurin
-          java-version: "${{ inputs.java-version }}"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@4d9f0ba0025fe599b4ebab900eb7f3a1d93ef4c2 # v5.0.0
@@ -365,11 +361,6 @@ jobs:
           cd "${{ github.workspace }}"/target_consensus_node
           ./gradlew --no-daemon :hedera-state-validator:fatModuleJar
           cd "${{ github.workspace }}"
-
-      - name: Setup Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: "24"
 
       # Set up kind; needed for configuring the solo environment
       - name: Setup Kind

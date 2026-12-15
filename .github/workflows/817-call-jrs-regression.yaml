@@ -169,12 +169,17 @@ jobs:
     steps:
       - name: Prepare Runner
         id: prepare-runner
-        uses: pandaswhocode/initialize-github-job@5dbfbc4329ceab48a57d983325dadbd3ec8123e9 # v1.2.2
+        uses: pandaswhocode/initialize-github-job@03eac70d9f0dbb6dee9ceb192b7a14dabf268702 # v1.6.0
         with:
           checkout: "true"
           checkout-ref: "${{ inputs.ref || inputs.branch-name || '' }}"
           checkout-token: "${{ secrets.GITHUB_TOKEN }}"
           checkout-fetch-depth: "0"
+          setup-java: "true"
+          java-distribution: "${{ inputs.java-distribution }}"
+          java-version: "${{ inputs.java-version }}"
+          setup-node: "true"
+          node-version: "24"
 
       - name: Determine JRS Parameters
         id: jrs-parameters
@@ -224,17 +229,6 @@ jobs:
           fi
 
           echo "file=${FINAL_PATH}" >> "${GITHUB_OUTPUT}"
-
-      - name: Setup NodeJS Environment
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: "24"
-
-      - name: Setup Java
-        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
-        with:
-          distribution: ${{ inputs.java-distribution }}
-          java-version: ${{ inputs.java-version }}
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@4d9f0ba0025fe599b4ebab900eb7f3a1d93ef4c2 # v5.0.0

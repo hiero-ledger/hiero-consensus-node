@@ -667,18 +667,15 @@ jobs:
       disposition: ${{ steps.decide.outputs.disposition }}
       decided-at: ${{ steps.decide.outputs.decided-at }}
     steps:
-      - name: Harden Runner
+      - name: Initialize GitHub Job
         if: ${{ always() }}
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: pandaswhocode/initialize-github-job@03eac70d9f0dbb6dee9ceb192b7a14dabf268702 # v1.6.0
         with:
           egress-policy: audit
-
-      - name: Checkout Code
-        if: ${{ always() }}
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          sparse-checkout: .github/workflows/support/scripts
-          persist-credentials: false
+          checkout: "true"
+          checkout-token: "${{ secrets.GITHUB_TOKEN }}"
+          checkout-sparse: ".github/workflows/support/scripts"
+          checkout-persist: "false"
 
       - name: Install Utility Tools
         if: ${{ always() }}
@@ -993,16 +990,14 @@ jobs:
     # Only the full SDCT test (sdct) reports to Chewie, once the Jenkins build has started; a Chewie failure is a warning
     if: ${{ (inputs.test-name || 'sdct') == 'sdct' && needs.canonical-test.outputs.state == 'running' }}
     steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+      - name: Initialize GitHub Job
+        uses: pandaswhocode/initialize-github-job@03eac70d9f0dbb6dee9ceb192b7a14dabf268702 # v1.6.0
         with:
           egress-policy: audit
-
-      - name: Checkout Code
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          sparse-checkout: .github/workflows/support/chewie
-          persist-credentials: false
+          checkout: "true"
+          checkout-token: "${{ secrets.GITHUB_TOKEN }}"
+          checkout-sparse: ".github/workflows/support/chewie"
+          checkout-persist: "false"
 
       - name: Report Running to Chewie
         env:
@@ -1030,18 +1025,15 @@ jobs:
     # Only the full SDCT test (sdct) reports to Chewie; also on failures and cancels
     if: ${{ always() && (inputs.test-name || 'sdct') == 'sdct' }}
     steps:
-      - name: Harden Runner
+      - name: Initialize GitHub Job
         if: ${{ always() }}
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: pandaswhocode/initialize-github-job@03eac70d9f0dbb6dee9ceb192b7a14dabf268702 # v1.6.0
         with:
           egress-policy: audit
-
-      - name: Checkout Code
-        if: ${{ always() }}
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          sparse-checkout: .github/workflows/support/chewie
-          persist-credentials: false
+          checkout: "true"
+          checkout-token: "${{ secrets.GITHUB_TOKEN }}"
+          checkout-sparse: ".github/workflows/support/chewie"
+          checkout-persist: "false"
 
       - name: Report Final Status to Chewie
         if: ${{ always() }}

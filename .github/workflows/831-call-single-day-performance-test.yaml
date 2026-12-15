@@ -177,11 +177,18 @@ jobs:
     steps:
       - name: Prepare Runner
         id: prepare-runner
-        uses: pandaswhocode/initialize-github-job@5dbfbc4329ceab48a57d983325dadbd3ec8123e9 # v1.2.2
+        uses: pandaswhocode/initialize-github-job@03eac70d9f0dbb6dee9ceb192b7a14dabf268702 # v1.6.0
         with:
           checkout: "true"
           checkout-ref: "${{ github.ref }}"
           checkout-token: "${{ secrets.github-token }}"
+          setup-java: "true"
+          java-distribution: "temurin"
+          java-version: "${{ inputs.java-version }}"
+          setup-node: "true"
+          node-version: "24"
+          setup-teleport: "true"
+          teleport-version: "18.4.0"
 
       - name: Checkout target CN Code
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -221,11 +228,6 @@ jobs:
           sudo chmod a+rx ${kubectl}
           which kubectl
 
-      - name: Install Teleport Client
-        uses: teleport-actions/setup@176c25dfcd19cd31a252f275d579822b243e7b9c # v1.0.6
-        with:
-          version: 18.4.0
-
       - name: Authorize Teleport SSH Access
         id: auth-ssh
         uses: teleport-actions/auth@3b365df2b4f64891358392a444ff34929ba0d0b1 # v2.1.2
@@ -259,12 +261,6 @@ jobs:
           sudo ln -s $(find /home/runner/_work/_tool/helm/ -type f -path '*/linux-amd64/*' -name 'helm') /usr/bin/helm
           which helm
           helm version
-
-      - name: Setup Java
-        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
-        with:
-          distribution: temurin
-          java-version: "${{ inputs.java-version }}"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@4d9f0ba0025fe599b4ebab900eb7f3a1d93ef4c2 # v5.0.0
@@ -350,11 +346,6 @@ jobs:
           cd "${{ github.workspace }}"/target_consensus_node
           ./gradlew --no-daemon :hedera-state-validator:fatModuleJar
           cd "${{ github.workspace }}"
-
-      - name: Setup Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: "24"
 
       # Set up kind; needed for configuring the solo environment
       - name: Setup Kind
@@ -945,15 +936,18 @@ jobs:
       run_NLG_Time: ${{ inputs.nlg-time }}
 
     steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+      - name: Initialize GitHub Job
+        uses: pandaswhocode/initialize-github-job@03eac70d9f0dbb6dee9ceb192b7a14dabf268702 # v1.6.0
         with:
           egress-policy: audit
-
-      - name: Checkout Code
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          ref: ${{ github.ref }}
+          checkout: "true"
+          checkout-ref: "${{ github.ref }}"
+          checkout-token: "${{ secrets.GITHUB_TOKEN }}"
+          setup-java: "true"
+          java-distribution: "temurin"
+          java-version: "${{ inputs.java-version }}"
+          setup-teleport: "true"
+          teleport-version: "18.4.0"
 
       - name: Print parameters
         run: |
@@ -971,11 +965,6 @@ jobs:
           sudo cp "${{ github.workspace }}"/.github/workflows/support/citr/kubectlt ${kubectl}
           sudo chmod a+rx ${kubectl}
           which kubectl
-
-      - name: Install Teleport Client
-        uses: teleport-actions/setup@176c25dfcd19cd31a252f275d579822b243e7b9c # v1.0.6
-        with:
-          version: 18.4.0
 
       - name: Authorize Teleport SSH Access
         id: auth-ssh
@@ -1003,12 +992,6 @@ jobs:
 
       - name: Setup Google Cloud SDK
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
-
-      - name: Setup Java
-        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
-        with:
-          distribution: temurin
-          java-version: "${{ inputs.java-version }}"
 
       - name: Install Task
         uses: arduino/setup-task@b91d5d2c96a56797b48ac1e0e89220bf64044611 # v2.0.0
@@ -1142,15 +1125,18 @@ jobs:
       NFTscore: ${{ steps.NftTransferLoadTestLogs.outputs.value }}
       MerkleDBscore: ${{ steps.CryptoBenchMerkleDbLogs.outputs.value }}
     steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+      - name: Initialize GitHub Job
+        uses: pandaswhocode/initialize-github-job@03eac70d9f0dbb6dee9ceb192b7a14dabf268702 # v1.6.0
         with:
           egress-policy: audit
-
-      - name: Checkout Code
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          ref: ${{ github.ref }}
+          checkout: "true"
+          checkout-ref: "${{ github.ref }}"
+          checkout-token: "${{ secrets.GITHUB_TOKEN }}"
+          setup-java: "true"
+          java-distribution: "temurin"
+          java-version: "${{ inputs.java-version }}"
+          setup-teleport: "true"
+          teleport-version: "18.4.0"
 
       - name: Print parameters
         run: |
@@ -1168,11 +1154,6 @@ jobs:
           sudo cp "${{ github.workspace }}"/.github/workflows/support/citr/kubectlt ${kubectl}
           sudo chmod a+rx ${kubectl}
           which kubectl
-
-      - name: Install Teleport Client
-        uses: teleport-actions/setup@176c25dfcd19cd31a252f275d579822b243e7b9c # v1.0.6
-        with:
-          version: 18.4.0
 
       - name: Authorize Teleport SSH Access
         uses: teleport-actions/auth@3b365df2b4f64891358392a444ff34929ba0d0b1 # v2.1.2
@@ -1197,12 +1178,6 @@ jobs:
 
       - name: Setup Google Cloud SDK
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
-
-      - name: Setup Java
-        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
-        with:
-          distribution: temurin
-          java-version: "${{ inputs.java-version }}"
 
       - name: Install Task
         uses: arduino/setup-task@b91d5d2c96a56797b48ac1e0e89220bf64044611 # v2.0.0
@@ -1492,15 +1467,15 @@ jobs:
       ValidatorStatus: ${{ steps.validator-status.outputs.value }}
 
     steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+      - name: Initialize GitHub Job
+        uses: pandaswhocode/initialize-github-job@03eac70d9f0dbb6dee9ceb192b7a14dabf268702 # v1.6.0
         with:
           egress-policy: audit
-
-      - name: Checkout Code
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          ref: ${{ github.ref }}
+          checkout: "true"
+          checkout-ref: "${{ github.ref }}"
+          checkout-token: "${{ secrets.GITHUB_TOKEN }}"
+          setup-teleport: "true"
+          teleport-version: "18.1.4"
 
       - name: Print parameters
         run: |
@@ -1518,11 +1493,6 @@ jobs:
           sudo cp "${{ github.workspace }}"/.github/workflows/support/citr/kubectlt ${kubectl}
           sudo chmod a+rx ${kubectl}
           which kubectl
-
-      - name: Install Teleport Client
-        uses: teleport-actions/setup@176c25dfcd19cd31a252f275d579822b243e7b9c # v1.0.6
-        with:
-          version: 18.1.4
 
       - name: Authorize Teleport SSH Access
         uses: teleport-actions/auth@3b365df2b4f64891358392a444ff34929ba0d0b1 # v2.1.2
