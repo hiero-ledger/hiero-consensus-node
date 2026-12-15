@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 open module org.hiero.otter.test {
     requires org.hiero.base.crypto;
+    requires org.hiero.consensus.adapter;
     requires org.hiero.consensus.event.creator;
     requires org.hiero.consensus.hashgraph;
     requires org.hiero.consensus.main.model;

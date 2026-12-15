@@ -63,7 +63,7 @@ class InFlightEventsTest {
         return new InFlightEvents(
                 nodeIds.size(),
                 (sender, receiver) -> !downConnections.contains(Map.entry(NodeId.of(sender), NodeId.of(receiver))),
-                rank -> eventWindow,
+                index -> eventWindow,
                 START);
     }
 
@@ -207,7 +207,7 @@ class InFlightEventsTest {
         addEvent(NODE_0, NODE_1, 10);
         final PlatformEvent towardsNodeOne = addEvent(NODE_1, NODE_0, 10);
 
-        inFlightEvents.clearIncoming(rank(NODE_0));
+        inFlightEvents.clearIncoming(indexOf(NODE_0));
 
         deliver(at(20), node0);
         assertThat(node0.receivedEvents).isEmpty();
@@ -448,7 +448,7 @@ class InFlightEventsTest {
         final PlatformEvent event = mock(PlatformEvent.class);
         when(event.getSenderId()).thenReturn(sender);
         when(event.getBirthRound()).thenReturn(birthRound);
-        inFlightEvents.add(rank(sender), rank(receiver), new EventInTransit(event, sender, at(arrivalMillis)));
+        inFlightEvents.add(indexOf(sender), indexOf(receiver), new EventInTransit(event, sender, at(arrivalMillis)));
         return event;
     }
 
@@ -461,13 +461,13 @@ class InFlightEventsTest {
     }
 
     /**
-     * Gets the rank of a node. The nodes of these tests have the ids {@code 0} to {@code n - 1}, so a node's rank,
-     * which is its position in node id order, is its id.
+     * Gets the roster index of a node. The nodes of these tests have the ids {@code 0} to {@code n - 1}, so a node's
+     * roster index, which is its position in node id order, is its id.
      *
      * @param nodeId the node
-     * @return the rank of the node
+     * @return the roster index of the node
      */
-    private static int rank(@NonNull final NodeId nodeId) {
+    private static int indexOf(@NonNull final NodeId nodeId) {
         return (int) nodeId.id();
     }
 
@@ -478,6 +478,6 @@ class InFlightEventsTest {
      * @param receiver the receiver to deliver to
      */
     private void deliver(@NonNull final Instant now, @NonNull final RecordingReceiver receiver) {
-        inFlightEvents.deliverArrived(now, rank(receiver.getNodeId()), receiver);
+        inFlightEvents.deliverArrived(now, indexOf(receiver.getNodeId()), receiver);
     }
 }

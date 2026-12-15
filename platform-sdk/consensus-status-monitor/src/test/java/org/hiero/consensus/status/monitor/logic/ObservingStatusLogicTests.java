@@ -44,7 +44,7 @@ class ObservingStatusLogicTests {
     @Test
     @DisplayName("Go to FREEZING")
     void toFreezing() {
-        assertNoTransition(logic, new FreezePeriodEnteredAction(0), logic.getStatus());
+        assertNoTransition(logic, new FreezePeriodEnteredAction(), logic.getStatus());
 
         time.tick(Duration.ofSeconds(2));
         assertNoTransition(
@@ -95,8 +95,8 @@ class ObservingStatusLogicTests {
     @Test
     @DisplayName("Throw exception when receiving duplicate freeze round notification")
     void duplicateFreezeRound() {
-        assertNoTransition(logic, new FreezePeriodEnteredAction(0), logic.getStatus());
-        assertException(logic, new FreezePeriodEnteredAction(0), logic.getStatus());
+        assertNoTransition(logic, new FreezePeriodEnteredAction(), logic.getStatus());
+        assertException(logic, new FreezePeriodEnteredAction(), logic.getStatus());
     }
 
     @Test
