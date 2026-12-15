@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The default logging system is a singleton that is used as the logging system. It acts as a wrapper around a single
@@ -62,11 +63,16 @@ public class DefaultLoggingSystem {
     private final LoggingSystem internalLoggingSystem;
 
     /**
+     * The failure that the last reload reported, {@code null} if it reported none.
+     */
+    private final AtomicReference<String> lastReloadFailure = new AtomicReference<>();
+
+    /**
      * The default constructor.
      */
     private DefaultLoggingSystem() {
         try {
-            final Configuration configuration = createConfiguration();
+            final Configuration configuration = createConfiguration(configFilePath());
             this.internalLoggingSystem = new LoggingSystem(configuration);
             this.internalLoggingSystem.installHandlers();
             this.internalLoggingSystem.installProviders();
@@ -99,7 +105,51 @@ public class DefaultLoggingSystem {
     }
 
     private void updateConfiguration() {
-        reloadConfiguration(configFilePath()).ifPresent(this.internalLoggingSystem::update);
+        reload(configFilePath(), this.internalLoggingSystem, lastReloadFailure);
+    }
+
+    /**
+     * Reloads the configuration from the given file and applies it to the given logging system. A missing file changes
+     * nothing. A file that can not be read or that has a malformed value changes nothing either: the current
+     * configuration stays active, and the failure is reported to the emergency logger. The reload runs every few
+     * seconds, so the same failure is reported once and not on every run.
+     *
+     * @param configFilePath the path of the configuration file
+     * @param loggingSystem  the logging system to update
+     * @param lastFailure    the failure that the last reload reported, {@code null} if it reported none
+     */
+    static void reload(
+            @NonNull final Path configFilePath,
+            @NonNull final LoggingSystem loggingSystem,
+            @NonNull final AtomicReference<String> lastFailure) {
+        try {
+            reloadConfiguration(configFilePath).ifPresent(loggingSystem::update);
+            lastFailure.set(null);
+        } catch (final IOException | RuntimeException e) {
+            final String failure = describe(e);
+            if (!failure.equals(lastFailure.getAndSet(failure))) {
+                EMERGENCY_LOGGER.log(
+                        Level.WARN,
+                        "Unable to reload logging configuration from path: '%s'. Keeping the current configuration."
+                                .formatted(configFilePath),
+                        e);
+            }
+        }
+    }
+
+    /**
+     * Returns the description of the given throwable and of all its causes. The cause names the malformed value.
+     *
+     * @param throwable the throwable
+     * @return the description
+     */
+    @NonNull
+    private static String describe(@NonNull final Throwable throwable) {
+        final StringBuilder description = new StringBuilder();
+        for (Throwable current = throwable; current != null; current = current.getCause()) {
+            description.append(current).append(System.lineSeparator());
+        }
+        return description.toString();
     }
 
     /**
@@ -108,24 +158,15 @@ public class DefaultLoggingSystem {
      * tasks, such as flushing the handlers.
      *
      * @param configFilePath the path of the configuration file
-     * @return the configuration, or an empty optional if the file is missing or can not be read. In that case the
-     * current configuration stays active.
+     * @return the configuration, or an empty optional if the file is missing
+     * @throws IOException if the file can not be read
      */
     @NonNull
-    static Optional<Configuration> reloadConfiguration(@NonNull final Path configFilePath) {
+    static Optional<Configuration> reloadConfiguration(@NonNull final Path configFilePath) throws IOException {
         if (!Files.exists(configFilePath)) {
             return Optional.empty();
         }
-        try {
-            return Optional.of(loadConfiguration(configFilePath));
-        } catch (final IOException e) {
-            EMERGENCY_LOGGER.log(
-                    Level.WARN,
-                    "Unable to reload logging configuration from path: '%s'. Keeping the current configuration."
-                            .formatted(configFilePath),
-                    e);
-            return Optional.empty();
-        }
+        return Optional.of(loadConfiguration(configFilePath));
     }
 
     @NonNull
@@ -145,24 +186,34 @@ public class DefaultLoggingSystem {
                 .build();
     }
 
+    /**
+     * Loads the configuration at startup. If the file is missing, can not be read or has a malformed value, this is
+     * reported to the emergency logger and the default configuration is used.
+     *
+     * @param configFilePath the path of the configuration file
+     * @return the configuration of the file, or the default configuration
+     */
     @NonNull
-    private static Configuration createConfiguration() {
-        final Path configFilePath = configFilePath();
+    static Configuration createConfiguration(@NonNull final Path configFilePath) {
+        final String message = "Unable to load logging configuration from path: '%s'. Using default configuration."
+                .formatted(configFilePath);
         try {
             if (!FileSystemUtils.waitForPathPresence(configFilePath)) {
                 throw new FileNotFoundException("File not found: " + configFilePath);
             }
 
-            return loadConfiguration(configFilePath);
-        } catch (IOException e) {
-            EMERGENCY_LOGGER.log(
-                    Level.WARN,
-                    "Unable to load logging configuration from path: '%s'. Using default configuration."
-                            .formatted(configFilePath));
-            return ConfigurationBuilder.create()
-                    .withConfigDataType(InternalLoggingConfig.class)
-                    .build();
+            final Configuration configuration = loadConfiguration(configFilePath);
+            LoggingSystem.validate(configuration);
+            return configuration;
+        } catch (final FileNotFoundException e) {
+            // Running without a configuration file is a normal case, so no stack trace
+            EMERGENCY_LOGGER.log(Level.WARN, message);
+        } catch (final IOException | RuntimeException e) {
+            EMERGENCY_LOGGER.log(Level.WARN, message, e);
         }
+        return ConfigurationBuilder.create()
+                .withConfigDataType(InternalLoggingConfig.class)
+                .build();
     }
 
     /**

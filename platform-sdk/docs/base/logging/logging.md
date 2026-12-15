@@ -154,6 +154,16 @@ By default, the configuration file is reloaded every 10 seconds.
 This can be changed by setting the `logging.reloadConfigPeriod` property in the configuration file.
 A reload will only update levels and markers, all other properties (like new handlers) will be ignored today.
 
+### Malformed values
+
+A malformed value does not stop the application. It is reported on standard error.
+
+- If a level, a marker or `logging.reloadConfigPeriod` is malformed, the whole file is rejected.
+  At startup the default configuration is used. At a reload the current configuration stays active, and the failure is
+  reported once.
+- A handler that can not be created, for example because of a malformed `file-rolling.maxFileSize`, is skipped.
+  All other handlers are installed.
+
 ## Handlers
 
 ### Introduction

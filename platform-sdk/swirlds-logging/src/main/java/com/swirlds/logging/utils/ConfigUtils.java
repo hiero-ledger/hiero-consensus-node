@@ -113,19 +113,20 @@ public class ConfigUtils {
         @NonNull
         public static DataSize parseFrom(final @NonNull String value) {
             final String result = value.replaceAll("\\s", "").toLowerCase();
-            DataUnit unit =
-                    switch (result.charAt(result.length() - 2)) {
-                        case 'k':
-                            yield KILO_BYTE;
-                        case 'm':
-                            yield MEGA_BYTE;
-                        case 'g':
-                            yield GIGA_BYTE;
-                        case 't':
-                            yield TERA_BYTE;
-                        default:
-                            yield BYTE;
-                    };
+            // A value with a single character, such as "5", has no unit.
+            final char unitSymbol = result.length() > 1 ? result.charAt(result.length() - 2) : ' ';
+            DataUnit unit = switch (unitSymbol) {
+                case 'k':
+                    yield KILO_BYTE;
+                case 'm':
+                    yield MEGA_BYTE;
+                case 'g':
+                    yield GIGA_BYTE;
+                case 't':
+                    yield TERA_BYTE;
+                default:
+                    yield BYTE;
+            };
 
             return new DataSize(unit.getValueFromString(result), unit);
         }

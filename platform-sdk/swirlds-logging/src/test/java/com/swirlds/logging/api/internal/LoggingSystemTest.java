@@ -51,6 +51,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 @WithContext
 @WithSystemError
@@ -1081,6 +1083,81 @@ public class LoggingSystemTest {
 
         // then
         assertThrowsNPE(() -> loggingSystem.update(null));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "logging.level, DEBG",
+        "logging.level.com.sample, DEBG",
+        "logging.marker.OTHER, DEFAULT",
+        "logging.handler.HANDLER1.level, DEBG",
+        "logging.handler.HANDLER1.level.com.sample, DEBG",
+        "logging.handler.HANDLER1.marker.OTHER, DEFAULT"
+    })
+    @DisplayName("Test that an update with a malformed value is rejected and changes nothing")
+    void testUpdateWithInvalidValueChangesNothing(final String property, final String value) {
+        // given
+        final Configuration initialConfiguration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.level", "ERROR")
+                .getOrCreateConfig();
+        final Configuration invalidConfiguration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.level.com.other", "TRACE")
+                .withValue(property, value)
+                .getOrCreateConfig();
+        final LoggingSystem loggingSystem = new LoggingSystem(initialConfiguration);
+
+        // then
+        Assertions.assertThrows(IllegalArgumentException.class, () -> loggingSystem.update(invalidConfiguration));
+        // the rejected configuration must not become the current one, so it is rejected again
+        Assertions.assertThrows(IllegalArgumentException.class, () -> loggingSystem.update(invalidConfiguration));
+        assertThat(loggingSystem.isEnabled("com.other.Foo", Level.TRACE, null)).isFalse();
+        assertThat(loggingSystem.isEnabled("com.other.Foo", Level.WARN, null)).isFalse();
+        assertThat(loggingSystem.isEnabled("com.other.Foo", Level.ERROR, null)).isTrue();
+    }
+
+    @Test
+    @DisplayName("Test that a handler that can not be created is skipped")
+    void testInstallHandlersSkipsHandlerThatCanNotBeCreated(@TempDir final Path tempDir) {
+        // given
+        final Configuration configuration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.handler.BROKEN.type", "file")
+                .withValue("logging.handler.BROKEN.enabled", "true")
+                .withValue(
+                        "logging.handler.BROKEN.file",
+                        tempDir.resolve("broken.log").toString())
+                .withValue("logging.handler.BROKEN.file-rolling.maxFileSize", "big")
+                .withValue("logging.handler.CONSOLE.type", "console")
+                .withValue("logging.handler.CONSOLE.enabled", "true")
+                .getOrCreateConfig();
+        final LoggingSystem loggingSystem = new LoggingSystem(configuration);
+
+        // when
+        loggingSystem.installHandlers();
+
+        // then
+        assertThat(loggingSystem.getHandlers()).extracting(LogHandler::getName).containsExactly("ConsoleHandler");
+        assertThat(LoggingTestUtils.getEmergencyLoggerEvents(Level.ERROR))
+                .extracting(event -> event.message().getMessage())
+                .containsExactly("Unable to create logging handler 'BROKEN'");
+    }
+
+    @Test
+    @DisplayName("Test that a handler property without an attribute is reported")
+    void testHandlerPropertyWithoutAttributeIsReported() {
+        // given
+        final Configuration configuration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.handler.CONSOLE", "console")
+                .getOrCreateConfig();
+        final LoggingSystem loggingSystem = new LoggingSystem(configuration);
+
+        // when
+        loggingSystem.installHandlers();
+
+        // then
+        assertThat(loggingSystem.getHandlers()).isEmpty();
+        assertThat(LoggingTestUtils.getEmergencyLoggerEvents(Level.ERROR))
+                .extracting(event -> event.message().getMessage())
+                .containsExactly("No 'type' attribute for logging handler 'CONSOLE' found");
     }
 
     @Test
