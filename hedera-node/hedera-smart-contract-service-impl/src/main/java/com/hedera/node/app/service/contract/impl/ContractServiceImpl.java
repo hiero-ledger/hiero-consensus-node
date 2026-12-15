@@ -134,6 +134,14 @@ public class ContractServiceImpl implements ContractService {
     }
 
     /**
+     * Builds the EVMs of all versions now; left to Dagger, the first contract transaction would build them,
+     * including the KZG trusted setup, on the handle thread.
+     */
+    public void initializeEvms() {
+        component.transactionProcessors();
+    }
+
+    /**
      * @return all contract transaction handlers
      */
     public ContractHandlers handlers() {

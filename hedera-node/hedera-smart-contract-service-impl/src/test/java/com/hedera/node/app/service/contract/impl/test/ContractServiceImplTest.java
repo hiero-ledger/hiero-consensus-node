@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.service.contract.impl.test;
 
+import static com.hedera.node.app.service.contract.impl.test.TestHelpers.DEFAULT_CONFIG;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.isA;
@@ -64,6 +66,13 @@ class ContractServiceImplTest {
     @Test
     void handlersAreAvailable() {
         assertNotNull(subject.handlers());
+    }
+
+    @Test
+    void evmsCanBeInitializedBeforeAnyTransaction() {
+        when(appContext.configSupplier()).thenReturn(() -> DEFAULT_CONFIG);
+
+        assertDoesNotThrow(subject::initializeEvms);
     }
 
     @Test
