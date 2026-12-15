@@ -6,6 +6,10 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 
 /**
  * The logger interface. That is the interface that is used by the application to log messages.
+ * <p>
+ * A throwable that is the last argument and has no placeholder in the message is logged as the throwable of the
+ * statement, as in log4j and SLF4J: {@code logger.error("Unable to read {}", file, exception)} logs the stack trace of
+ * the exception.
  */
 public interface Logger {
 

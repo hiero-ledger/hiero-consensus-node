@@ -17,6 +17,13 @@ on:
         type: string
         required: true
         default: "ConsensusImplBenchmark"
+      params:
+        description:
+          "Only the parameter sets with these values, as name=value separated by spaces, e.g. numNodes=10;
+          a benchmark without the parameter runs all its sets (default: all)."
+        type: string
+        required: false
+        default: ""
       profilers:
         description: "JMH profilers, separated by spaces."
         type: string
@@ -124,6 +131,7 @@ jobs:
           BENCHMARK_REF: ${{ inputs.ref || github.ref }}
           MODULE: ${{ inputs.module }}
           BENCHMARK: ${{ inputs.benchmark }}
+          PARAMS: ${{ inputs.params }}
           JMH_ARGS: ${{ inputs.jmh-args }}
         run: |
           mkdir -p "${RESULTS_DIR}"
@@ -138,6 +146,7 @@ jobs:
             echo "run_type=calibration"
             echo "module=${MODULE}"
             echo "benchmark=${BENCHMARK}"
+            echo "params=${PARAMS}"
             echo "jmh_args=${JMH_ARGS}"
             echo "started=$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
           } > "${RESULTS_DIR}/run-info.properties"
@@ -152,6 +161,7 @@ jobs:
         env:
           MODULE: ${{ inputs.module }}
           BENCHMARK: ${{ inputs.benchmark }}
+          PARAMS: ${{ inputs.params }}
           PROFILERS: ${{ inputs.profilers }}
           JMH_ARGS: ${{ inputs.jmh-args }}
           MAX_LOAD: ${{ inputs.max-load }}
@@ -159,13 +169,18 @@ jobs:
           DEADLINE_MINUTES: ${{ inputs.deadline-minutes }}
         run: |
           jar=$(ls "platform-sdk/${MODULE}/build/libs/${MODULE}"-*-jmh-merged.jar)
+          read -r -a entries <<< "${PARAMS}"
+          param_args=()
+          for entry in "${entries[@]}"; do
+            param_args+=(--param "${entry}")
+          done
           profiler_args=()
           for profiler in ${PROFILERS}; do
             profiler_args+=(--profiler "${profiler}")
           done
           # shellcheck disable=SC2086 # JMH_ARGS holds several arguments
           python3 .github/workflows/support/scripts/benchmarks/run_benchmarks.py \
-            --jar "${jar}" --benchmark "${BENCHMARK}" --out "${RESULTS_DIR}" "${profiler_args[@]}" \
+            --jar "${jar}" --benchmark "${BENCHMARK}" "${param_args[@]}" --out "${RESULTS_DIR}" "${profiler_args[@]}" \
             --max-load "${MAX_LOAD}" --attempts "${ATTEMPTS}" --deadline "$((DEADLINE_MINUTES * 60))" -- ${JMH_ARGS}
 
       - name: Record Environment After
