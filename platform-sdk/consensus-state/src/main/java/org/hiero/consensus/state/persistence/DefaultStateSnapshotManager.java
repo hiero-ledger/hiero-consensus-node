@@ -35,8 +35,7 @@ import org.hiero.base.file.FileSystemManager;
 import org.hiero.base.utility.Threshold;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.roster.RosterUtils;
-import org.hiero.consensus.state.SignedStateFileWriter;
-import org.hiero.consensus.state.SignedStateFileWriter.StateWrite;
+import org.hiero.consensus.state.WriteStateTask;
 import org.hiero.consensus.state.config.StateConfig;
 import org.hiero.consensus.state.saved.SavedStateInfo;
 import org.hiero.consensus.state.saved.StateDumpRequest;
@@ -123,45 +122,47 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
      */
     @Override
     @Nullable
-    public StateSavingResult saveStateTask(@NonNull final ReservedSignedState reservedSignedState) {
+    public StateSavingResult saveStateToDisk(@NonNull final ReservedSignedState reservedSignedState) {
         final long start = time.nanoTime();
-
-        // This method owns the reservation, and this block is the only place that releases it. The state is only
-        // used inside the block: an asynchronous snapshot can only complete once the state is released, and the
-        // state's data source may be closed after that, so everything needed later is read here.
-        final long round;
+        final long round = reservedSignedState.get().getRound();
+        final Path directory = getSignedStateDir(round);
         final Instant consensusTimestamp;
         final boolean freezeState;
-        final Path directory;
-        final StateWrite stateWrite;
-        try (reservedSignedState) {
-            final SignedState signedState = reservedSignedState.get();
-            round = signedState.getRound();
-            if (signedState.hasStateBeenSavedToDisk()) {
-                logger.info(
-                        EXCEPTION.getMarker(),
-                        "Not saving signed state for round {} to disk because it has already been saved.",
-                        round);
-                return null;
-            }
-            checkSignatures(signedState);
-            consensusTimestamp = signedState.getConsensusTimestamp();
-            freezeState = signedState.isFreezeState();
-            directory = getSignedStateDir(round);
-            stateWrite = startWrite(reservedSignedState, round, directory);
-            if (stateWrite == null) {
-                return null;
-            }
-            // Marked before the release, since an asynchronous snapshot only completes after it. If the write then
-            // fails, this state isn't saved again
-            signedState.stateSavedToDisk();
-        }
 
-        if (!completeWrite(stateWrite, round, directory)) {
+        try (final WriteStateTask writeStateTask =
+                new WriteStateTask(configuration, fileSystemManager, selfId, stateLifecycleManager)) {
+            // This method owns the reservation, and this block is the only place that releases it. The state is only
+            // used inside the block: an asynchronous snapshot can only complete once the state is released, and the
+            // state's data source may be closed after that, so everything needed later is read here.
+            try (reservedSignedState) {
+                final SignedState signedState = reservedSignedState.get();
+                if (signedState.hasStateBeenSavedToDisk()) {
+                    logger.info(
+                            EXCEPTION.getMarker(),
+                            "Not saving signed state for round {} to disk because it has already been saved.",
+                            round);
+                    return null;
+                }
+                checkSignatures(signedState);
+                consensusTimestamp = signedState.getConsensusTimestamp();
+                freezeState = signedState.isFreezeState();
+                writeStateTask.start(reservedSignedState, directory, getReason(signedState));
+                // Marked before the release, since an asynchronous snapshot only completes after it. If the write
+                // then fails, this state isn't saved again
+                signedState.stateSavedToDisk();
+            }
+            writeStateTask.complete();
+        } catch (final Throwable e) {
+            logger.error(
+                    EXCEPTION.getMarker(),
+                    "Unable to write signed state to disk for round {} to {}.",
+                    round,
+                    directory,
+                    e);
             return null;
         }
-        final ConsensusSnapshot oldestConsensusSnapshot = deleteOldStates();
 
+        final ConsensusSnapshot oldestConsensusSnapshot = deleteOldStates();
         stateSnapshotManagerMetrics
                 .getStateToDiskTimeMetric()
                 .update(TimeUnit.NANOSECONDS.toMillis(time.nanoTime() - start));
@@ -176,23 +177,28 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
      * {@inheritDoc}
      */
     @Override
-    public void dumpStateTask(@NonNull final StateDumpRequest request) {
+    public void dumpStateToDisk(@NonNull final StateDumpRequest request) {
         final ReservedSignedState reservedSignedState = request.reservedSignedState();
+        final long round = reservedSignedState.get().getRound();
+        final StateToDiskReason reason = getReason(reservedSignedState.get());
+        final Path directory = fileSystemManager
+                .resolve(reason.getDescription())
+                .resolve(String.format("node%d_round%d", selfId.id(), round));
 
-        // This method owns the reservation, and this block is the only place that releases it
-        final long round;
-        final Path directory;
-        final StateWrite stateWrite;
-        try (reservedSignedState) {
-            final SignedState signedState = reservedSignedState.get();
-            round = signedState.getRound();
-            directory = fileSystemManager
-                    .resolve(getReason(signedState).getDescription())
-                    .resolve(String.format("node%d_round%d", selfId.id(), round));
-            stateWrite = startWrite(reservedSignedState, round, directory);
-        }
-        if (stateWrite != null) {
-            completeWrite(stateWrite, round, directory);
+        try (final WriteStateTask writeStateTask =
+                new WriteStateTask(configuration, fileSystemManager, selfId, stateLifecycleManager)) {
+            // This method owns the reservation, and this block is the only place that releases it
+            try (reservedSignedState) {
+                writeStateTask.start(reservedSignedState, directory, reason);
+            }
+            writeStateTask.complete();
+        } catch (final Throwable e) {
+            logger.error(
+                    EXCEPTION.getMarker(),
+                    "Unable to write signed state to disk for round {} to {}.",
+                    round,
+                    directory,
+                    e);
         }
 
         request.finishedCallback().run();
@@ -201,57 +207,6 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
     @NonNull
     private static StateToDiskReason getReason(@NonNull final SignedState state) {
         return Optional.ofNullable(state.getStateToDiskReason()).orElse(UNKNOWN);
-    }
-
-    /**
-     * Starts writing the signed state to the specified directory via {@link SignedStateFileWriter}. The caller keeps
-     * the reservation, and must release it before completing the write with {@link #completeWrite}.
-     *
-     * @param reservedSignedState the reserved state to write
-     * @param round               the round of the state
-     * @param directory           the target directory for the state files
-     * @return the started write, or {@code null} if it couldn't be started
-     */
-    @Nullable
-    private StateWrite startWrite(
-            @NonNull final ReservedSignedState reservedSignedState, final long round, @NonNull final Path directory) {
-        try {
-            return SignedStateFileWriter.startWritingSignedStateToDisk(
-                    configuration,
-                    fileSystemManager,
-                    selfId,
-                    directory,
-                    getReason(reservedSignedState.get()),
-                    reservedSignedState,
-                    stateLifecycleManager);
-        } catch (final Throwable e) {
-            logWriteFailure(round, directory, e);
-            return null;
-        }
-    }
-
-    /**
-     * Completes a write started by {@link #startWrite}, after the state is released.
-     *
-     * @param stateWrite the started write
-     * @param round      the round of the state
-     * @param directory  the target directory for the state files
-     * @return {@code true} if the state was written successfully, {@code false} otherwise
-     */
-    private boolean completeWrite(
-            @NonNull final StateWrite stateWrite, final long round, @NonNull final Path directory) {
-        try (stateWrite) {
-            stateWrite.complete();
-            return true;
-        } catch (final Throwable e) {
-            logWriteFailure(round, directory, e);
-            return false;
-        }
-    }
-
-    private static void logWriteFailure(final long round, @NonNull final Path directory, @NonNull final Throwable e) {
-        logger.error(
-                EXCEPTION.getMarker(), "Unable to write signed state to disk for round {} to {}.", round, directory, e);
     }
 
     /**

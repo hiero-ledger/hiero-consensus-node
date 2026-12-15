@@ -252,7 +252,7 @@ public class BlockStreamRecoveryWorkflow {
                     platformContext.getFileSystemManager(),
                     selfId,
                     outputPath,
-                    reservedSignedState.get(),
+                    reservedSignedState,
                     stateLifecycleManager);
         } catch (IOException e) {
             throw new RuntimeException(e);

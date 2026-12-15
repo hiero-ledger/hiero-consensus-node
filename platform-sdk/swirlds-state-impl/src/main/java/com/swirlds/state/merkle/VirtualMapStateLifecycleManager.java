@@ -18,6 +18,8 @@ import com.swirlds.virtualmap.VirtualMap;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.logging.log4j.LogManager;
@@ -229,8 +231,13 @@ public class VirtualMapStateLifecycleManager implements StateLifecycleManager<Vi
         log.info(STATE_TO_DISK.getMarker(), "Creating a snapshot on demand (async) in {} for {}", targetPath, state);
 
         final VirtualMap virtualMap = state.getRoot();
-        return virtualMap.createSnapshotAsync(targetPath).whenComplete((result, error) -> {
-            if (error != null) {
+        final CompletableFuture<Void> snapshotFuture = virtualMap.createSnapshotAsync(targetPath);
+        // Return the map's own future rather than the one whenComplete() creates: cancelling a dependent future
+        // doesn't cancel the one it depends on, so VirtualMap#flush would never see a cancellation
+        snapshotFuture.whenComplete((result, error) -> {
+            if (error instanceof CancellationException) {
+                log.warn(STATE_TO_DISK.getMarker(), "Snapshot on demand (async) to {} was cancelled", targetPath);
+            } else if (error != null) {
                 log.error(
                         EXCEPTION.getMarker(),
                         "Unable to write a snapshot on demand (async) for {} to {}.",
@@ -246,6 +253,7 @@ public class VirtualMapStateLifecycleManager implements StateLifecycleManager<Vi
             }
             snapshotMetrics.updateWriteStateToDiskTimeMetric(time.currentTimeMillis() - startTime);
         });
+        return snapshotFuture;
     }
 
     /**

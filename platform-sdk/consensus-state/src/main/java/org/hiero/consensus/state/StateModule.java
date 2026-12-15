@@ -203,7 +203,7 @@ public class StateModule {
         allReservedSignedStatesWire.solderTo(saveToDiskFilter.getInputWire());
         saveToDiskFilter
                 .getOutputWire()
-                .solderTo(stateSnapshotManagerWiring.getInputWire(StateSnapshotManager::saveStateTask));
+                .solderTo(stateSnapshotManagerWiring.getInputWire(StateSnapshotManager::saveStateToDisk));
 
         // Filter to complete states only and store in latestCompleteStateNexus
         allReservedSignedStatesWire

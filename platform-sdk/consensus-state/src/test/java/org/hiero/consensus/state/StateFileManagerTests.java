@@ -175,7 +175,7 @@ class StateFileManagerTests {
                 SWIRLD_NAME,
                 stateLifecycleManager);
 
-        final StateSavingResult stateSavingResult = manager.saveStateTask(signedState.reserve("test"));
+        final StateSavingResult stateSavingResult = manager.saveStateToDisk(signedState.reserve("test"));
         // This state is irrelevant in this test context and thus should be released
         stateLifecycleManager.getMutableState().release();
 
@@ -188,8 +188,8 @@ class StateFileManagerTests {
     }
 
     @Test
-    @DisplayName("saveStateTask() doesn't read the state after an async snapshot releases it")
-    void saveStateTaskDoesNotReadReleasedStateTest() {
+    @DisplayName("saveStateToDisk() doesn't read the state after an async snapshot releases it")
+    void saveStateToDiskDoesNotReadReleasedStateTest() {
         final SignedState signedState =
                 spy(new RandomSignedStateGenerator().setRound(42).build());
         signedState.markAsStateToSave(PERIODIC_SNAPSHOT);
@@ -220,7 +220,7 @@ class StateFileManagerTests {
         doAnswer(recordReadAfterRelease).when(signedState).getRound();
         doAnswer(recordReadAfterRelease).when(signedState).getConsensusTimestamp();
 
-        final StateSavingResult stateSavingResult = manager.saveStateTask(reservedSignedState);
+        final StateSavingResult stateSavingResult = manager.saveStateToDisk(reservedSignedState);
         stateLifecycleManager.getMutableState().release();
 
         assertNotNull(stateSavingResult, "the state should be saved");
@@ -247,7 +247,7 @@ class StateFileManagerTests {
                 stateLifecycleManager);
         signedState.markAsStateToSave(ISS);
         initLifecycleManagerAndMakeStateImmutable(signedState);
-        manager.dumpStateTask(StateDumpRequest.create(signedState.reserve("test")));
+        manager.dumpStateToDisk(StateDumpRequest.create(signedState.reserve("test")));
         stateLifecycleManager.getMutableState().release();
 
         final Path stateDirectory = testDirectory.resolve("iss").resolve("node1234_round" + signedState.getRound());
@@ -335,7 +335,7 @@ class StateFileManagerTests {
                 assertTrue(
                         nextBoundary == null || CompareTo.isGreaterThanOrEqualTo(timestamp, nextBoundary),
                         "timestamp should be after the boundary");
-                final StateSavingResult stateSavingResult = manager.saveStateTask(reservedSignedState);
+                final StateSavingResult stateSavingResult = manager.saveStateToDisk(reservedSignedState);
 
                 savedStates.add(signedState);
 
@@ -426,7 +426,7 @@ class StateFileManagerTests {
                 new RandomSignedStateGenerator(random).setRound(issRound).build();
         initLifecycleManagerAndMakeStateImmutable(issState);
         issState.markAsStateToSave(ISS);
-        manager.dumpStateTask(StateDumpRequest.create(issState.reserve("test")));
+        manager.dumpStateToDisk(StateDumpRequest.create(issState.reserve("test")));
         stateLifecycleManager.getMutableState().release();
         validateSavingOfState(issState, issDirectory);
 
@@ -438,7 +438,7 @@ class StateFileManagerTests {
                 new RandomSignedStateGenerator(random).setRound(fatalRound).build();
         initLifecycleManagerAndMakeStateImmutable(fatalState);
         fatalState.markAsStateToSave(FATAL_ERROR);
-        manager.dumpStateTask(StateDumpRequest.create(fatalState.reserve("test")));
+        manager.dumpStateToDisk(StateDumpRequest.create(fatalState.reserve("test")));
         stateLifecycleManager.getMutableState().release();
         validateSavingOfState(fatalState, fatalDirectory);
 
@@ -450,7 +450,7 @@ class StateFileManagerTests {
             issState.markAsStateToSave(PERIODIC_SNAPSHOT);
             states.add(signedState);
             initLifecycleManagerAndMakeStateImmutable(signedState);
-            manager.saveStateTask(signedState.reserve("test"));
+            manager.saveStateToDisk(signedState.reserve("test"));
             stateLifecycleManager.getMutableState().release();
 
             // Verify that the states we want to be on disk are still on disk
@@ -539,7 +539,7 @@ class StateFileManagerTests {
         final SignedState signedState =
                 new RandomSignedStateGenerator(random).setRound(round).build();
         initLifecycleManagerAndMakeStateImmutable(signedState);
-        manager.saveStateTask(signedState.reserve("test"));
+        manager.saveStateToDisk(signedState.reserve("test"));
         stateLifecycleManager.getMutableState().release();
         validateSavingOfState(signedState);
     }

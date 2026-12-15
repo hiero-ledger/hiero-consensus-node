@@ -93,7 +93,7 @@ public class GenesisPlatformStateCommand extends AbstractCommand {
                     fileSystemManager,
                     NO_NODE_ID,
                     outputDir,
-                    reservedSignedState.get(),
+                    reservedSignedState,
                     stateLifecycleManager);
         }
 

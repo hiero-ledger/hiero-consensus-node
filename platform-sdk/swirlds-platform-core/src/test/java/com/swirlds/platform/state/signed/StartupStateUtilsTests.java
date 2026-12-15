@@ -156,7 +156,7 @@ public class StartupStateUtilsTests {
                     selfId,
                     savedStateDirectory,
                     StateToDiskReason.PERIODIC_SNAPSHOT,
-                    reservedSignedState.get(),
+                    reservedSignedState,
                     stateLifecycleManager);
         }
 
