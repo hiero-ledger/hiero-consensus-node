@@ -85,11 +85,11 @@ import org.openjdk.jmh.annotations.Warmup;
  * between the parameter sets. Each invocation's setup ends with {@code System.gc()}; an invocation during whose
  * measured part a garbage collection runs is discarded and replaced by the next invocation. The heap of 2 GB is the
  * default for the consensus-layer benchmarks: in a local heap sweep with the recording of 28 nodes, no invocation was
- * discarded at 2 GB. The calibration on the benchmark machine ran with 8 GB.
+ * discarded at 2 GB. The calibration on the benchmark machine discarded no invocation.
  *
  * <p>The two benchmark methods differ in how many calls they time per second, so each has its own {@code @Fork},
  * {@code @Warmup}, and {@code @Measurement}, and its calibration block in its Javadoc. On the benchmark machine, each
- * fork settles at a latency level of its own: the forks differ by 2% to 4%, many times more than the iterations of one
+ * fork settles at a latency level of its own: the forks differ by 2% to 6%, many times more than the iterations of one
  * fork, and that sets how small a regression one night detects. The cause is open (#27940).
  *
  * <p>Run with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}.
@@ -314,15 +314,15 @@ public class ShadowgraphBenchmark {
      *
      * <h2>Calibration</h2>
      * <ul>
-     *   <li>Date / commit: 2026-11-18, e696b4b6f9</li>
-     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms8g -Xmx8g -XX:+AlwaysPreTouch</li>
+     *   <li>Date / commit: 2026-12-14, 40c63211b4</li>
+     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms2g -Xmx2g -XX:+AlwaysPreTouch</li>
      *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
      *   <li>Steady state after: 5 s / 5 s</li>
-     *   <li>Noise (latency.mean, CV): 0.46% / 0.65% per 5 s iteration, 3.82% / 4.21% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
-     *   <li>Expected detectable regression: 3.35% / 3.70% (95 % CI half-width of one run)</li>
-     *   <li>Samples per iteration: 3.9 M / 2.3 M; expected stable: mean, p50, p90, p99, p99.9, p99.99 / mean, p90, p99, p99.9, p99.99</li>
-     *   <li>Runtime: 4.8 / 21.8 min per parameter set</li>
-     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/44132468757, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/44280814515</li>
+     *   <li>Noise (latency.mean, CV): 0.60% / 0.56% per 5 s iteration, 5.64% / 3.72% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+     *   <li>Expected detectable regression: 4.94% / 3.27% (95 % CI half-width of one run)</li>
+     *   <li>Samples per iteration: 4.0 M / 2.4 M; expected stable: p90, p99, p99.9, p99.99 / mean, p50, p90, p99, p99.9, p99.99</li>
+     *   <li>Runtime: 3.0 / 5.2 min per parameter set</li>
+     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48971376342, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/49359299394</li>
      * </ul>
      */
     @Benchmark
@@ -351,15 +351,15 @@ public class ShadowgraphBenchmark {
      *
      * <h2>Calibration</h2>
      * <ul>
-     *   <li>Date / commit: 2026-11-18, e696b4b6f9</li>
-     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms8g -Xmx8g -XX:+AlwaysPreTouch</li>
+     *   <li>Date / commit: 2026-12-14, 40c63211b4</li>
+     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms2g -Xmx2g -XX:+AlwaysPreTouch</li>
      *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
      *   <li>Steady state after: 5 s / 5 s</li>
-     *   <li>Noise (latency.mean, CV): 0.46% / 0.40% per 10 s iteration, 1.66% / 9.58% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
-     *   <li>Expected detectable regression: 1.48% / 8.36% (95 % CI half-width of one run)</li>
-     *   <li>Samples per iteration: 147 k / 27 k; expected stable: mean, p50, p90, p99, p99.9 / -; unmeasured: p99.99 / p99.9, p99.99</li>
-     *   <li>Runtime: 5.6 / 22.7 min per parameter set</li>
-     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/44132491036, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/44280831984</li>
+     *   <li>Noise (latency.mean, CV): 0.47% / 0.40% per 10 s iteration, 1.58% / 1.67% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+     *   <li>Expected detectable regression: 1.41% / 1.48% (95 % CI half-width of one run)</li>
+     *   <li>Samples per iteration: 150 k / 28 k; expected stable: mean, p50, p90, p99, p99.9 / mean, p50, p90, p99; unmeasured: p99.99 / p99.9, p99.99</li>
+     *   <li>Runtime: 3.8 / 6.0 min per parameter set</li>
+     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48971376342, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/49359316191</li>
      * </ul>
      */
     @Benchmark

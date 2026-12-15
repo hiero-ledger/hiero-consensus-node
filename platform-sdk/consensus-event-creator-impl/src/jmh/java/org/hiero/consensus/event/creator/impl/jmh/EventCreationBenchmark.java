@@ -389,15 +389,15 @@ public class EventCreationBenchmark {
      *
      * <h2>Calibration</h2>
      * <ul>
-     *   <li>Date / commit: 2026-11-03, 541e76d535</li>
-     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms6g -Xmx6g -XX:+AlwaysPreTouch</li>
+     *   <li>Date / commit: 2026-12-14, 40c63211b4</li>
+     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms2g -Xmx2g -XX:+AlwaysPreTouch</li>
      *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
      *   <li>Steady state after: 5 s / 5 s</li>
-     *   <li>Noise (latency.mean, CV): 0.32% / 0.20% per 10 s iteration, 1.45% / 1.22% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
-     *   <li>Expected detectable regression: 1.66% / 1.39% (95 % CI half-width of one run)</li>
-     *   <li>Samples per iteration: 518 k / 188 k; expected stable: mean, p50, p90, p99, p99.9 / mean, p50, p90, p99, p99.9; unmeasured: p99.99 / p99.99</li>
-     *   <li>Runtime: 2.4 / 6.6 min per parameter set</li>
-     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/41704363692, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/41720353542</li>
+     *   <li>Noise (latency.mean, CV): 0.18% / 0.21% per 10 s iteration, 1.71% / 1.47% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+     *   <li>Expected detectable regression: 1.94% / 1.68% (95 % CI half-width of one run)</li>
+     *   <li>Samples per iteration: 568 k / 194 k; expected stable: mean, p50, p90, p99, p99.9 / mean, p50, p90, p99, p99.9; unmeasured: p99.99 / p99.99</li>
+     *   <li>Runtime: 1.8 / 2.1 min per parameter set</li>
+     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48971369281, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/49359263646</li>
      * </ul>
      */
     @Benchmark
@@ -417,15 +417,15 @@ public class EventCreationBenchmark {
      *
      * <h2>Calibration</h2>
      * <ul>
-     *   <li>Date / commit: 2026-11-03, 541e76d535</li>
-     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms6g -Xmx6g -XX:+AlwaysPreTouch</li>
+     *   <li>Date / commit: 2026-12-14, 40c63211b4</li>
+     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms2g -Xmx2g -XX:+AlwaysPreTouch</li>
      *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
      *   <li>Steady state after: 5 s / 5 s</li>
-     *   <li>Noise (latency.mean, CV): 0.30% / 1.07% per 5 s iteration, 2.70% / 6.23% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
-     *   <li>Expected detectable regression: 1.67% / 3.85% (95 % CI half-width of one run)</li>
-     *   <li>Samples per iteration: 2.3 M / 2.5 M; expected stable: mean, p50, p90, p99, p99.9, p99.99 / mean, p99, p99.99</li>
-     *   <li>Runtime: 6.2 / 20.2 min per parameter set</li>
-     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/41704363692, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/41720368042</li>
+     *   <li>Noise (latency.mean, CV): 0.37% / 0.33% per 5 s iteration, 2.01% / 3.42% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+     *   <li>Expected detectable regression: 1.25% / 2.11% (95 % CI half-width of one run)</li>
+     *   <li>Samples per iteration: 2.5 M / 2.5 M; expected stable: mean, p50, p90, p99, p99.9, p99.99 / mean, p50, p90, p99, p99.99</li>
+     *   <li>Runtime: 4.3 / 5.4 min per parameter set</li>
+     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48971369281, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/49359280831</li>
      * </ul>
      */
     @Benchmark

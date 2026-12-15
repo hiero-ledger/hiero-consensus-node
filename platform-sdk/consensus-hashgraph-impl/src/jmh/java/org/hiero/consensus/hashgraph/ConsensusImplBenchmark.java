@@ -69,21 +69,21 @@ import org.openjdk.jmh.infra.Blackhole;
  * latency results and {@code latency.mean} exclude garbage collection. JMH's primary score, measured by JMH itself,
  * still includes discarded invocations. The heap of 2 GB is the default for the consensus-layer benchmarks: in a local
  * heap sweep with the recording of 28 nodes, no invocation was discarded down to 1 GB. The calibration on the benchmark
- * machine ran with 6 GB and discarded no invocation.
+ * machine discarded no invocation.
  *
  * <p>Run with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}.
  *
  * <h2>Calibration</h2>
  * <ul>
- *   <li>Date / commit: 2026-11-03, 2b129c77e0</li>
- *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms6g -Xmx6g -XX:+AlwaysPreTouch</li>
+ *   <li>Date / commit: 2026-12-14, 40c63211b4</li>
+ *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms2g -Xmx2g -XX:+AlwaysPreTouch</li>
  *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
  *   <li>Steady state after: 5 s / 0 s</li>
- *   <li>Noise (latency.mean, CV): 0.10% / 0.08% per 30 s iteration, 0.31% / 0.53% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
- *   <li>Expected detectable regression: 0.36% / 0.60% (95 % CI half-width of one run)</li>
- *   <li>Samples per iteration: 3.3 M / 1.3 M; expected stable: mean, p50, p90, p99, p99.9, p99.99 / mean, p50, p90, p99, p99.9, p99.99, max</li>
- *   <li>Runtime: 4.4 / 8.8 min per parameter set</li>
- *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/41641833481, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/41654357977</li>
+ *   <li>Noise (latency.mean, CV): 0.10% / 0.07% per 30 s iteration, 0.56% / 0.34% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+ *   <li>Expected detectable regression: 0.64% / 0.38% (95 % CI half-width of one run)</li>
+ *   <li>Samples per iteration: 3.5 M / 1.2 M; expected stable: mean, p50, p90, p99, p99.9, p99.99 / mean, p50, p90, p99, p99.9, p99.99, max</li>
+ *   <li>Runtime: 3.8 / 4.2 min per parameter set</li>
+ *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48971362343, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/49359248050</li>
  * </ul>
  */
 @State(Scope.Thread)
