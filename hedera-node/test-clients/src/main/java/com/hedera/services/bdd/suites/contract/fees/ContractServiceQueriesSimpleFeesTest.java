@@ -8,6 +8,7 @@ import static com.hedera.services.bdd.spec.queries.QueryVerbs.explicitContractCa
 import static com.hedera.services.bdd.spec.queries.QueryVerbs.getContractBytecode;
 import static com.hedera.services.bdd.spec.queries.QueryVerbs.getContractInfo;
 import static com.hedera.services.bdd.spec.queries.QueryVerbs.getTxnRecord;
+import static com.hedera.services.bdd.spec.transactions.TxnVerbs.contractCreate;
 import static com.hedera.services.bdd.spec.utilops.CustomSpecAssert.allRunFor;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.sourcing;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.validateChargedUsdForQueries;
@@ -15,6 +16,7 @@ import static com.hedera.services.bdd.spec.utilops.UtilVerbs.validateNodePayment
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.validateNonZeroNodePaymentForQuery;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.withOpContext;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HUNDRED_HBARS;
+import static com.hedera.services.bdd.suites.contract.Utils.asSolidityAddress;
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.CONTRACT_CALL_LOCAL_BASE_FEE;
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.CONTRACT_GET_BYTECODE_BASE_FEE;
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.CONTRACT_GET_BYTECODE_INCLUDED_PROCESSING_BYTES;
@@ -23,8 +25,10 @@ import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleCon
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.PROCESSING_BYTES_FEE_USD;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INSUFFICIENT_GAS;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_CONTRACT_ID;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.protobuf.ByteString;
 import com.hedera.services.bdd.junit.HapiTest;
 import com.hedera.services.bdd.junit.HapiTestLifecycle;
 import com.hedera.services.bdd.junit.support.TestLifecycle;
@@ -33,6 +37,7 @@ import com.hedera.services.bdd.spec.dsl.annotations.Account;
 import com.hedera.services.bdd.spec.dsl.annotations.Contract;
 import com.hedera.services.bdd.spec.dsl.entities.SpecAccount;
 import com.hedera.services.bdd.spec.dsl.entities.SpecContract;
+import java.util.HexFormat;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
@@ -109,6 +114,47 @@ public class ContractServiceQueriesSimpleFeesTest {
                         record,
                         CONTRACT_GET_BYTECODE_BASE_FEE
                                 + Math.max(0, bytecodeLen.get() - CONTRACT_GET_BYTECODE_INCLUDED_PROCESSING_BYTES)
+                                        * PROCESSING_BYTES_FEE_USD,
+                        0.1)));
+    }
+
+    @HapiTest
+    @DisplayName("Validate getContractBytecode by EVM address follows processing-bytes pricing")
+    final Stream<DynamicTest> getContractBytecodeByEvmAddressWithProcessingBytesPricing() {
+        final var codeAboveIncludedBytes = "codeAboveIncludedBytes";
+        final var record = "getBytecodeByEvmAddress";
+        final var numericIdNodePayment = new AtomicLong(0);
+        final var evmAddressNodePayment = new AtomicLong(0);
+        final var bytecodeLen = new AtomicLong(0);
+        return hapiTest(
+                // PUSH2 0x5a00 PUSH1 0 RETURN: deploys 23,040 zero bytes of runtime code
+                contractCreate(codeAboveIncludedBytes)
+                        .inlineInitCode(ByteString.fromHex("615a006000f3"))
+                        .gas(6_000_000L),
+                getContractBytecode(codeAboveIncludedBytes).exposingNodePaymentTo(numericIdNodePayment::set),
+                withOpContext((spec, opLog) -> allRunFor(
+                        spec,
+                        getContractBytecode(HexFormat.of()
+                                        .formatHex(asSolidityAddress(
+                                                spec.registry().getContractId(codeAboveIncludedBytes))))
+                                .payingWith(civilian.name())
+                                .signedBy(civilian.name())
+                                .exposingNodePaymentTo(evmAddressNodePayment::set)
+                                .exposingBytecodeTo(bytes -> bytecodeLen.set(bytes.length))
+                                .via(record))),
+                withOpContext((spec, opLog) -> {
+                    assertTrue(
+                            bytecodeLen.get() > CONTRACT_GET_BYTECODE_INCLUDED_PROCESSING_BYTES,
+                            "Bytecode must be longer than the included processing bytes");
+                    assertEquals(
+                            numericIdNodePayment.get(),
+                            evmAddressNodePayment.get(),
+                            "Node payment must not depend on the form of the contract id");
+                }),
+                sourcing(() -> validateChargedUsdForQueries(
+                        record,
+                        CONTRACT_GET_BYTECODE_BASE_FEE
+                                + (bytecodeLen.get() - CONTRACT_GET_BYTECODE_INCLUDED_PROCESSING_BYTES)
                                         * PROCESSING_BYTES_FEE_USD,
                         0.1)));
     }

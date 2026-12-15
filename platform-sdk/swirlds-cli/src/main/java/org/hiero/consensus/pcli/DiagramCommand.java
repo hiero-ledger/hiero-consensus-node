@@ -199,8 +199,8 @@ public final class DiagramCommand extends AbstractCommand {
                 createNoOpGossipModule(model, configuration, metrics, time, stateLifecycleManager);
         final IssDetectionModule issDetectionModule =
                 createNoOpIssDetectionModule(model, configuration, fileSystemManager);
-        final TransactionHandlingModule transactionHandlingModule = createNoOpTransactionHandlingModule(
-                model, configuration, metrics, time, stateLifecycleManager, statusMonitorModule);
+        final TransactionHandlingModule transactionHandlingModule =
+                createNoOpTransactionHandlingModule(model, configuration, metrics, time, stateLifecycleManager, null);
         final StateModule statemanagementModule = createNoOpStateManagementModule(
                 model, configuration, fileSystemManager, metrics, time, stateLifecycleManager);
 
@@ -230,6 +230,8 @@ public final class DiagramCommand extends AbstractCommand {
                 runningEventHashOverrideWiring,
                 initialEventWindowDispatcher,
                 notifierWiring,
+                null,
+                null,
                 null,
                 NotificationEngine.buildEngine(getStaticThreadManager()),
                 null,

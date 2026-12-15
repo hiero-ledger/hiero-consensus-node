@@ -65,27 +65,31 @@ import org.openjdk.jmh.annotations.Warmup;
  * <p>{@link LatencyProfiler} reports the latencies and the bytes allocated per recorded event: run the benchmark with
  * {@code -prof} and the profiler's class name. JMH's primary score is the time of a replay, which the recording fixes.
  *
- * <p>Replaying one recording results in 100,000 latencies that p99.9 needs. The heap holds what a replay allocates in
- * the young generation, so that no garbage collection occurs during the measurement; the calibration discarded none.
+ * <p>Replaying one recording results in 100,000 latencies that p99.9 needs. The young generation holds what a replay
+ * allocates, so that no garbage collection occurs during the measurement. A replay allocates about 2.4 GiB, so
+ * {@code -Xmn4g} pins the young generation to 4 GiB; without it, G1 sizes the young generation by its own heuristics,
+ * up to 60% of the heap, and a heap of 4 GB discarded every invocation in a local heap sweep. The old generation holds
+ * the recording and the node, 684 MiB after the {@code System.gc()} of every invocation's setup, measured locally with
+ * a GC log. The calibration on the benchmark machine discarded none.
  *
  * <h2>Calibration</h2>
  * <ul>
- *   <li>Date / commit: 2026-11-28, 82c6728188</li>
- *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms8g -Xmx8g -XX:+AlwaysPreTouch</li>
+ *   <li>Date / commit: 2026-12-14, 40c63211b4</li>
+ *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms6g -Xmx6g -Xmn4g -XX:+AlwaysPreTouch</li>
  *   <li>Parameter sets: IntakePipelineBenchmark.intake</li>
  *   <li>Steady state after: 0 s</li>
- *   <li>Noise (latency.mean, CV): 0.61% per 1 s iteration, 0.06% between forks, - between runs (1 of 1 runs quiet)</li>
- *   <li>Expected detectable regression: 0.60% (95 % CI half-width of one run)</li>
- *   <li>Samples per iteration: 105 k; expected stable: mean, p50, p90, p99, p99.9, max; unmeasured: p99.99</li>
- *   <li>Runtime: 34.0 min per parameter set</li>
- *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46186649884, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/46200129975</li>
+ *   <li>Noise (latency.mean, CV): 0.86% per 1 s iteration, 0.24% between forks, - between runs (1 of 1 runs quiet)</li>
+ *   <li>Expected detectable regression: 0.58% (95 % CI half-width of one run)</li>
+ *   <li>Samples per iteration: 106 k; expected stable: mean, p50, p90, p99, p99.9, max; unmeasured: p99.99</li>
+ *   <li>Runtime: 61.6 min per parameter set</li>
+ *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48971347946, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/49359383868</li>
  * </ul>
  */
 @State(Scope.Thread)
 @Fork(
-        value = 2,
-        jvmArgsAppend = {"-Xms8g", "-Xmx8g", "-XX:+AlwaysPreTouch"})
-@Warmup(iterations = 1, time = 1)
+        value = 5,
+        jvmArgsAppend = {"-Xms6g", "-Xmx6g", "-Xmn4g", "-XX:+AlwaysPreTouch"})
+@Warmup(iterations = 0)
 @Measurement(iterations = 2, time = 1)
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
@@ -101,7 +105,7 @@ public class IntakePipelineBenchmark {
     private static final int NUMBER_OF_EVENTS = 115_000;
 
     /** The number of received events whose latencies a replay records. */
-    private static final int EXPECTED_ARRIVALS = 104_902;
+    private static final int EXPECTED_ARRIVALS = 105_556;
 
     /** The ancient threshold of the genesis event window; the first window above it starts the measurement. */
     private static final long GENESIS_ANCIENT_THRESHOLD =
@@ -192,11 +196,9 @@ public class IntakePipelineBenchmark {
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
         context.exceptions().throwIfAny();
-        // disabled for now (2026-12-01), as it requires re-pinning after major network changes are done
-        //        if (timer.arrivals() != EXPECTED_ARRIVALS) {
-        //            throw new IllegalStateException("Expected " + EXPECTED_ARRIVALS + " arrivals, but got " +
-        // timer.arrivals());
-        //        }
+        if (timer.arrivals() != EXPECTED_ARRIVALS) {
+            throw new IllegalStateException("Expected " + EXPECTED_ARRIVALS + " arrivals, but got " + timer.arrivals());
+        }
         context.stop();
     }
 }

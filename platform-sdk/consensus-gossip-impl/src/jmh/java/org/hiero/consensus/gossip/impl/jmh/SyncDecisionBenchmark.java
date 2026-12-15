@@ -91,7 +91,8 @@ import org.openjdk.jmh.annotations.Warmup;
  * configured {@code sync.*FilterThreshold}.
  *
  * <p>The simulation delivers every event to every node within one latency, so the filter holds back everything the peer
- * lacks, and every send list is empty. On mainnet, a sync sends 1 to 5 events on average ({@code ev_per_syncS},
+ * lacks, and every send list is empty. The output check expects this, so an event in a send list shows that the
+ * simulation or the filter changed. On mainnet, a sync sends 1 to 5 events on average ({@code ev_per_syncS},
  * November 2026). This hardly matters for the cost: in a local A/B, deciding as if broadcast were paused sent 13 to 17
  * events per sync and changed the latency by at most 0.2%.
  *
@@ -109,21 +110,21 @@ import org.openjdk.jmh.annotations.Warmup;
  *
  * <h2>Calibration</h2>
  * <ul>
- *   <li>Date / commit: 2026-11-09, f70c9b657d</li>
- *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms6g -Xmx6g -XX:+AlwaysPreTouch</li>
+ *   <li>Date / commit: 2026-12-14, 40c63211b4</li>
+ *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms2g -Xmx2g -XX:+AlwaysPreTouch</li>
  *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
- *   <li>Steady state after: 5 s / 0 s</li>
- *   <li>Noise (latency.mean, CV): 0.15% / 0.18% per 15 s iteration, 0.68% / 0.46% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
- *   <li>Expected detectable regression: 0.78% / 0.54% (95 % CI half-width of one run)</li>
- *   <li>Samples per iteration: 46 k / 14 k; expected stable: mean, p50, p90, p99 / mean, p50, p90, p99; unmeasured: p99.9, p99.99 / p99.9, p99.99</li>
- *   <li>Runtime: 2.9 / 6.5 min per parameter set</li>
- *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/42698268544, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/42706379582</li>
+ *   <li>Steady state after: 5 s / 5 s</li>
+ *   <li>Noise (latency.mean, CV): 0.26% / 0.29% per 15 s iteration, 1.72% / 1.41% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+ *   <li>Expected detectable regression: 1.96% / 1.61% (95 % CI half-width of one run)</li>
+ *   <li>Samples per iteration: 50 k / 14 k; expected stable: mean, p50, p90, p99 / mean, p50, p90, p99; unmeasured: p99.9, p99.99 / p99.9, p99.99</li>
+ *   <li>Runtime: 2.4 / 2.8 min per parameter set</li>
+ *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48971383590, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/49359332846</li>
  * </ul>
  */
 @State(Scope.Thread)
 @Fork(
         value = 3,
-        jvmArgsAppend = {"-Xms6g", "-Xmx6g", "-XX:+AlwaysPreTouch"})
+        jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
 @Warmup(iterations = 1, time = 10)
 @Measurement(iterations = 2, time = 15)
 public class SyncDecisionBenchmark {
@@ -223,9 +224,6 @@ public class SyncDecisionBenchmark {
 
     /** The number of events in the send lists of the invocation so far. */
     private long eventsSent;
-
-    /** A checksum over the hashes of the events in the send lists of the invocation so far, in order. */
-    private long checksum;
 
     /** The latency recorder of the invocation. */
     private LatencyHistogramRecorder recorder;
@@ -392,7 +390,6 @@ public class SyncDecisionBenchmark {
         decisions = 0;
         knownAncestors = 0;
         eventsSent = 0;
-        checksum = 0;
         recorder = LatencyProfiler.recorder();
 
         // Collect the garbage of the setup and of the previous invocation now, so that it is not collected during the
@@ -405,11 +402,10 @@ public class SyncDecisionBenchmark {
      */
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
-        // Disabled until the work on the simulated network is done, then pin the expected values again
-        //        final Result actual = new Result(decisions, knownAncestors, eventsSent, checksum);
-        //        if (!actual.equals(expected())) {
-        //            throw new IllegalStateException("Expected %s, but got %s".formatted(expected(), actual));
-        //        }
+        final Result actual = new Result(decisions, knownAncestors, eventsSent);
+        if (!actual.equals(expected())) {
+            throw new IllegalStateException("Expected %s, but got %s".formatted(expected(), actual));
+        }
         if (reservation != null) {
             throw new IllegalStateException("A sync is still in progress at the end of the replay");
         }
@@ -425,15 +421,14 @@ public class SyncDecisionBenchmark {
      * @param decisions the number of decisions
      * @param knownAncestors the sum of the sizes of their known sets
      * @param eventsSent the number of events in all send lists
-     * @param checksum the checksum over the hashes of these events, in order
      */
-    private record Result(int decisions, long knownAncestors, long eventsSent, long checksum) {}
+    private record Result(int decisions, long knownAncestors, long eventsSent) {}
 
     /** Returns the expected result of an invocation. */
     private Result expected() {
         return switch (numNodes) {
-            case 10 -> new Result(1593, 2_395_473, 0, 0);
-            case 28 -> new Result(551, 2_746_929, 0, 0);
+            case 10 -> new Result(1593, 2_387_411, 0);
+            case 28 -> new Result(555, 2_777_475, 0);
             default -> throw new IllegalArgumentException("No expected result for numNodes=" + numNodes);
         };
     }
@@ -490,9 +485,6 @@ public class SyncDecisionBenchmark {
         reservation = null;
         decisions++;
         eventsSent += sendList.size();
-        for (final PlatformEvent event : sendList) {
-            checksum = 31 * checksum + event.getHash().hashCode();
-        }
     }
 
     /**

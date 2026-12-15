@@ -736,12 +736,13 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                     appContractId,
                                     gasPayer);
                             final var result = context.dispatch(stepDispatch(
-                                    gasPayer,
-                                    syntheticBody,
-                                    HookDispatchStreamBuilder.class,
-                                    NOOP_SIGNED_TX_CUSTOMIZER,
-                                    callbackMetadata(gasUsage),
-                                    ON));
+                                            gasPayer,
+                                            syntheticBody,
+                                            HookDispatchStreamBuilder.class,
+                                            NOOP_SIGNED_TX_CUSTOMIZER,
+                                            callbackMetadata(gasUsage),
+                                            ON)
+                                    .withNoAuthorizedKeys());
                             childFinalized = true;
                             log.debug(
                                     "[ClprSubmitBundle] step10 DATA dispatch RETURNED conn={} receivedMsgId={} "
@@ -1015,12 +1016,13 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                         final var gasUsage = new ContractGasUsage();
                         try {
                             final var callbackResult = context.dispatch(stepDispatch(
-                                    callbackAccount.accountIdOrThrow(),
-                                    syntheticBody,
-                                    HookDispatchStreamBuilder.class,
-                                    NOOP_SIGNED_TX_CUSTOMIZER,
-                                    callbackMetadata(gasUsage),
-                                    ON));
+                                            callbackAccount.accountIdOrThrow(),
+                                            syntheticBody,
+                                            HookDispatchStreamBuilder.class,
+                                            NOOP_SIGNED_TX_CUSTOMIZER,
+                                            callbackMetadata(gasUsage),
+                                            ON)
+                                    .withNoAuthorizedKeys());
                             log.debug(
                                     "[ClprSubmitBundle] {} dispatch returned to sender={} replyTargetId={} status={}",
                                     callbackName,

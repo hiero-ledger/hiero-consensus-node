@@ -26,8 +26,10 @@ jmh {
 - A module that already applies the plugin only adds the benchmark to the list.
 - The smoke run runs every benchmark of the module, tracked or not. If another benchmark of the module fails or hangs
   in it, tell the developer before applying the plugin.
-- A benchmark with an expensive setup, or one that needs more than the plugin's default smoke heap, sets
-  `benchmarkTracking { smokeJvmArgs = "..."; smokeArgs = listOf("-p", "<one representative parameter set>") }`.
+- A benchmark that needs more than the plugin's default smoke heap sets `benchmarkTracking { smokeJvmArgs = "..." }`.
+- The smoke run runs every parameter set that pins its own expected value, so that every pull request checks each of
+  them; don't limit these with `smokeArgs` to save time
+  ([the smoke run](/platform-sdk/docs/consensus-layer/benchmarks/operations.md#the-smoke-run)).
 
 **Check:** the manifest names the benchmark, and the nightly driver runs every parameter set from it.
 
@@ -87,6 +89,8 @@ python3 .github/workflows/support/scripts/benchmarks/analyze_calibration.py "$OU
   measures. GitHub therefore lists the run under `main`; the measured commit is in its `run-info.properties`.
 - **The probe takes** about 5 to 10 minutes per parameter set, after the queue. The other inputs (`profilers`,
   `max-load`, `attempts`, `deadline-minutes`) rarely change.
+- **`params` limits a run to some parameter sets,** as `name=value` separated by spaces, for example
+  `-f params="numNodes=10"` to repeat a single set. A benchmark without the parameter runs all its sets.
 - **Its analysis ends with the configuration run:** the warmup and measurement for the annotations, the percentiles
   that its iterations report, its runtime, and its `jmh-args`.
 - **Choose the iteration length with the developer** if the printed one does not fit the nightly time:

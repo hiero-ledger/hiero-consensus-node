@@ -31,7 +31,7 @@ import static com.hedera.services.bdd.suites.HapiSuite.ONE_HBAR;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_MILLION_HBARS;
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.NODE_UPDATE_BASE_FEE_USD;
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.SIGNATURE_FEE_AFTER_MULTIPLIER;
-import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.generateX509Certificates;
+import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.uniqueGossipCertificate;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.ACCOUNT_DELETED;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.ACCOUNT_IS_LINKED_TO_A_NODE;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_NODE_ACCOUNT_ID;
@@ -51,8 +51,6 @@ import com.hedera.services.bdd.spec.keys.SigControl;
 import com.hederahashgraph.api.proto.java.AccountID;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.security.cert.CertificateEncodingException;
-import java.security.cert.X509Certificate;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -67,12 +65,9 @@ import org.junit.jupiter.api.Tag;
 @HapiTestLifecycle
 public class UpdateNodeAccountTestEmbedded {
 
-    private static List<X509Certificate> gossipCertificates;
-
     @BeforeAll
     static void beforeAll(@NonNull final TestLifecycle testLifecycle) {
         testLifecycle.overrideInClass(Map.of("nodes.updateAccountIdAllowed", "true"));
-        gossipCertificates = generateX509Certificates(1);
     }
 
     @Nested
@@ -81,7 +76,7 @@ public class UpdateNodeAccountTestEmbedded {
         final Stream<DynamicTest> updateAccountIdSuccessfullyHappyPath() throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -114,8 +109,7 @@ public class UpdateNodeAccountTestEmbedded {
                         try {
                             return nodeCreate("testNode", "initialNodeAccount")
                                     .adminKey("adminKey")
-                                    .gossipCaCertificate(
-                                            gossipCertificates.getFirst().getEncoded());
+                                    .gossipCaCertificate(uniqueGossipCertificate());
                         } catch (CertificateEncodingException e) {
                             throw new RuntimeException(e);
                         }
@@ -160,8 +154,7 @@ public class UpdateNodeAccountTestEmbedded {
                         try {
                             return nodeCreate("testNode", "initialNodeAccount")
                                     .adminKey("adminKey")
-                                    .gossipCaCertificate(
-                                            gossipCertificates.getFirst().getEncoded());
+                                    .gossipCaCertificate(uniqueGossipCertificate());
                         } catch (CertificateEncodingException e) {
                             throw new RuntimeException(e);
                         }
@@ -184,7 +177,7 @@ public class UpdateNodeAccountTestEmbedded {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
             final String PAYER = "payer";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -214,7 +207,7 @@ public class UpdateNodeAccountTestEmbedded {
                 throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -239,7 +232,7 @@ public class UpdateNodeAccountTestEmbedded {
                 throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -261,7 +254,7 @@ public class UpdateNodeAccountTestEmbedded {
         final Stream<DynamicTest> setUpNodeAdminAccountAsNewNodeAccount() throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final var adminAccount = "adminAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     cryptoCreate(initialNodeAccount),
@@ -282,7 +275,7 @@ public class UpdateNodeAccountTestEmbedded {
         final Stream<DynamicTest> updateNodeAccountAdminKeyAndNodeAccountId() throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -309,7 +302,7 @@ public class UpdateNodeAccountTestEmbedded {
                 throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -334,7 +327,7 @@ public class UpdateNodeAccountTestEmbedded {
                 throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             // Define a threshold submit key that requires two simple keys signatures
             KeyShape thresholdKey = threshOf(2, SIMPLE, SIMPLE, listOf(2));
@@ -367,7 +360,7 @@ public class UpdateNodeAccountTestEmbedded {
                 throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             // Define a threshold submit key that requires two simple keys signatures
             KeyShape thresholdKey = threshOf(2, SIMPLE, SIMPLE, listOf(2));
@@ -402,7 +395,7 @@ public class UpdateNodeAccountTestEmbedded {
                 throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             // Define a threshold submit key that requires two simple keys signatures
             KeyShape keyList3of3 = listOf(3);
@@ -438,7 +431,7 @@ public class UpdateNodeAccountTestEmbedded {
             final String initialNodeAccount = "initialNodeAccount";
             final String PAYER = "payer";
             final String contractWithAdminKey = "nonCryptoAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -473,7 +466,7 @@ public class UpdateNodeAccountTestEmbedded {
             final String initialNodeAccount = "initialNodeAccount";
             final String PAYER = "payer";
             final String contractWithoutAdminKey = "nonCryptoAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -506,7 +499,7 @@ public class UpdateNodeAccountTestEmbedded {
             final var account = "account";
             final var secondAccount = "secondAccount";
             final var node = "testNode";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             return hapiTest(
                     cryptoCreate(account),
                     cryptoCreate(secondAccount),
@@ -545,13 +538,14 @@ public class UpdateNodeAccountTestEmbedded {
             final var secondAccount = "secondAccount";
             final var node1 = "Node1";
             final var node2 = "Node2";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
             return hapiTest(
                     cryptoCreate(account),
                     cryptoCreate(secondAccount),
                     newKeyNamed(adminKey),
-                    nodeCreate(node1, account).adminKey("adminKey").gossipCaCertificate(certificateBytes),
-                    nodeCreate(node2, secondAccount).adminKey("adminKey").gossipCaCertificate(certificateBytes),
+                    nodeCreate(node1, account).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
+                    nodeCreate(node2, secondAccount)
+                            .adminKey("adminKey")
+                            .gossipCaCertificate(uniqueGossipCertificate()),
                     // Verify node 1 update with second account will fail
                     nodeUpdate(node1)
                             .accountId(secondAccount)
@@ -568,7 +562,7 @@ public class UpdateNodeAccountTestEmbedded {
             final var account = "account";
             final var zeroBalanceAccount = "zeroBalanceAccount";
             final var node = "testNode";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             return hapiTest(
                     cryptoCreate(account),
                     cryptoCreate(zeroBalanceAccount).balance(0L),
@@ -592,7 +586,7 @@ public class UpdateNodeAccountTestEmbedded {
             final var account = "account";
             final var deletedAccount = "deletedAccount";
             final var node = "testNode";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             return hapiTest(
                     cryptoCreate(account),
                     newKeyNamed(adminKey),
@@ -610,7 +604,7 @@ public class UpdateNodeAccountTestEmbedded {
         final Stream<DynamicTest> updateNodeAccountIdNotSignedByNewAccountFails() throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -635,7 +629,7 @@ public class UpdateNodeAccountTestEmbedded {
         final Stream<DynamicTest> updateNodeAccountIdSignedByNewAccountOnlyFails() throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -660,7 +654,7 @@ public class UpdateNodeAccountTestEmbedded {
         final Stream<DynamicTest> updateNodeAccountIdSignedByOldAccountOnlyFails() throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -686,7 +680,7 @@ public class UpdateNodeAccountTestEmbedded {
                 throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -714,7 +708,7 @@ public class UpdateNodeAccountTestEmbedded {
                 throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -742,7 +736,7 @@ public class UpdateNodeAccountTestEmbedded {
                 throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -770,7 +764,7 @@ public class UpdateNodeAccountTestEmbedded {
                 throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             // Define a threshold submit key that requires two simple keys signatures
             KeyShape thresholdKey = threshOf(2, SIMPLE, SIMPLE, listOf(2));
@@ -805,7 +799,7 @@ public class UpdateNodeAccountTestEmbedded {
                         throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             // Define a threshold submit key that requires two simple keys signatures
             KeyShape thresholdKey = threshOf(2, SIMPLE, SIMPLE, listOf(2));
@@ -841,7 +835,7 @@ public class UpdateNodeAccountTestEmbedded {
                 throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             // Define a threshold submit key that requires two simple keys signatures
             KeyShape keyList3of3 = listOf(3);
@@ -878,7 +872,7 @@ public class UpdateNodeAccountTestEmbedded {
             final String initialNodeAccount = "initialNodeAccount";
             final String PAYER = "payer";
             final String contractWithAdminKey = "nonCryptoAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -911,7 +905,7 @@ public class UpdateNodeAccountTestEmbedded {
         final Stream<DynamicTest> updateNodeAfterNodeIsDeletedFails() throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -939,7 +933,7 @@ public class UpdateNodeAccountTestEmbedded {
         final Stream<DynamicTest> updateNodeAccountAdminKeyToEmptyKeyListFails() throws CertificateEncodingException {
             final String initialNodeAccount = "initialNodeAccount";
             final String newNodeAccount = "newNodeAccount";
-            final var certificateBytes = gossipCertificates.getFirst().getEncoded();
+            final var certificateBytes = uniqueGossipCertificate();
             AtomicLong newAccountId = new AtomicLong();
             return hapiTest(
                     newKeyNamed("adminKey"),
@@ -977,7 +971,7 @@ public class UpdateNodeAccountTestEmbedded {
                     nodeCreate("testNode", "nodeAccount")
                             .adminKey("adminKey")
                             .signedBy(GENESIS, "adminKey")
-                            .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                            .gossipCaCertificate(uniqueGossipCertificate())
                             .hasKnownStatus(INVALID_SIGNATURE));
         }
 
@@ -991,7 +985,7 @@ public class UpdateNodeAccountTestEmbedded {
                     nodeCreate("testNode", "nodeAccount")
                             .adminKey("adminKey")
                             .signedByPayerAnd("adminKey", "nodeAccount")
-                            .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                            .gossipCaCertificate(uniqueGossipCertificate()),
                     viewNode(
                             "testNode",
                             node -> assertEquals(
@@ -1008,7 +1002,7 @@ public class UpdateNodeAccountTestEmbedded {
                     nodeCreate("testNode", "nodeAccount")
                             .adminKey("adminKey")
                             .signedBy(GENESIS, "nodeAccount")
-                            .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                            .gossipCaCertificate(uniqueGossipCertificate())
                             .hasKnownStatus(INVALID_SIGNATURE));
         }
     }
@@ -1028,8 +1022,7 @@ public class UpdateNodeAccountTestEmbedded {
                         try {
                             return nodeCreate("testNode", "initialNodeAccount")
                                     .adminKey("adminKey")
-                                    .gossipCaCertificate(
-                                            gossipCertificates.getFirst().getEncoded());
+                                    .gossipCaCertificate(uniqueGossipCertificate());
                         } catch (CertificateEncodingException e) {
                             throw new RuntimeException(e);
                         }
@@ -1059,8 +1052,7 @@ public class UpdateNodeAccountTestEmbedded {
                         try {
                             return nodeCreate("testNode", "initialNodeAccount")
                                     .adminKey("adminKey")
-                                    .gossipCaCertificate(
-                                            gossipCertificates.getFirst().getEncoded());
+                                    .gossipCaCertificate(uniqueGossipCertificate());
                         } catch (CertificateEncodingException e) {
                             throw new RuntimeException(e);
                         }

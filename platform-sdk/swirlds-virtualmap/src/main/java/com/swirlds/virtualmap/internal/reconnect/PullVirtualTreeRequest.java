@@ -2,10 +2,10 @@
 package com.swirlds.virtualmap.internal.reconnect;
 
 import static com.hedera.pbj.runtime.ProtoParserTools.readBytes;
-import static com.hedera.pbj.runtime.ProtoParserTools.readFixed64;
 import static com.hedera.pbj.runtime.ProtoParserTools.readInt32;
+import static com.hedera.pbj.runtime.ProtoParserTools.readUint64;
 import static com.hedera.pbj.runtime.ProtoWriterTools.sizeOfDelimited;
-import static com.hedera.pbj.runtime.ProtoWriterTools.sizeOfTag;
+import static com.hedera.pbj.runtime.ProtoWriterTools.sizeOfLong;
 import static com.hedera.pbj.runtime.ProtoWriterTools.writeLong;
 import static com.hedera.pbj.runtime.ProtoWriterTools.writeTag;
 
@@ -39,7 +39,7 @@ import org.hiero.base.crypto.Hash;
  *
  * <pre>
  * message PullVirtualTreeRequest {
- *     fixed64 path = 1;
+ *     uint64 path = 1;
  *     bytes hashPrefix = 2;
  * }
  * </pre>
@@ -52,7 +52,7 @@ import org.hiero.base.crypto.Hash;
  */
 public record PullVirtualTreeRequest(long path, @NonNull Bytes hashBytes, int hashPrefixLength) {
 
-    static final FieldDefinition FIELD_PULLREQUEST_PATH = new FieldDefinition("path", FieldType.FIXED64, false, 1);
+    static final FieldDefinition FIELD_PULLREQUEST_PATH = new FieldDefinition("path", FieldType.UINT64, false, 1);
     static final FieldDefinition FIELD_PULLREQUEST_HASH_PREFIX =
             new FieldDefinition("hashPrefix", FieldType.BYTES, false, 2);
 
@@ -120,12 +120,8 @@ public record PullVirtualTreeRequest(long path, @NonNull Bytes hashBytes, int ha
      * @return the number of bytes this message will occupy when serialized
      */
     public int getSizeInBytes() {
-        int size = 0;
-        if (path != 0) {
-            size += sizeOfTag(FIELD_PULLREQUEST_PATH) + Long.BYTES;
-        }
-        size += sizeOfDelimited(FIELD_PULLREQUEST_HASH_PREFIX, hashPrefixLength);
-        return size;
+        return sizeOfLong(FIELD_PULLREQUEST_PATH, path)
+                + sizeOfDelimited(FIELD_PULLREQUEST_HASH_PREFIX, hashPrefixLength);
     }
 
     /**
@@ -134,9 +130,7 @@ public record PullVirtualTreeRequest(long path, @NonNull Bytes hashBytes, int ha
      * @param out the sequential data to write to
      */
     public void writeTo(@NonNull final WritableSequentialData out) {
-        if (path != 0) {
-            writeLong(out, FIELD_PULLREQUEST_PATH, path);
-        }
+        writeLong(out, FIELD_PULLREQUEST_PATH, path);
         // Write the hash prefix field by hand, since only a part of hashBytes is written
         writeTag(out, FIELD_PULLREQUEST_HASH_PREFIX);
         out.writeVarInt(hashPrefixLength, false);
@@ -159,10 +153,11 @@ public record PullVirtualTreeRequest(long path, @NonNull Bytes hashBytes, int ha
             final int field = readInt32(in);
             final int tag = field >> ProtoParserTools.TAG_FIELD_OFFSET;
             if (tag == FIELD_PULLREQUEST_PATH.number()) {
-                if ((field & ProtoConstants.TAG_WIRE_TYPE_MASK) != ProtoConstants.WIRE_TYPE_FIXED_64_BIT.ordinal()) {
+                if ((field & ProtoConstants.TAG_WIRE_TYPE_MASK)
+                        != ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG.ordinal()) {
                     throw new IllegalArgumentException("Wrong wire type for path field: " + field);
                 }
-                path = readFixed64(in);
+                path = readUint64(in);
             } else if (tag == FIELD_PULLREQUEST_HASH_PREFIX.number()) {
                 if ((field & ProtoConstants.TAG_WIRE_TYPE_MASK) != ProtoConstants.WIRE_TYPE_DELIMITED.ordinal()) {
                     throw new IllegalArgumentException("Wrong wire type for hash prefix field: " + field);

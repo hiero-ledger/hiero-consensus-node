@@ -78,28 +78,29 @@ import org.openjdk.jmh.infra.Blackhole;
  * <p>Each invocation's setup ends with {@code System.gc()}, so usually no garbage collection falls into the measured
  * part. An invocation during whose measured part one does is discarded and replaced by the next invocation, so the
  * latency results and {@code latency.mean} exclude garbage collection. JMH's primary score, measured by JMH itself,
- * still includes discarded invocations. As in {@link ConsensusImplBenchmark}, the heap is sized for the recording of 28
- * nodes. The calibration on the benchmark machine discarded no invocation.
+ * still includes discarded invocations. The heap of 2 GB is the default for the consensus-layer benchmarks: in a local
+ * heap sweep with the recording of 28 nodes, no invocation was discarded down to 1 GB. The calibration on the benchmark
+ * machine discarded no invocation.
  *
  * <p>Run with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}.
  *
  * <h2>Calibration</h2>
  * <ul>
- *   <li>Date / commit: 2026-11-03, b75af7793f</li>
- *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms6g -Xmx6g -XX:+AlwaysPreTouch</li>
+ *   <li>Date / commit: 2026-12-14, 40c63211b4</li>
+ *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms2g -Xmx2g -XX:+AlwaysPreTouch</li>
  *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
  *   <li>Steady state after: 5 s / 0 s</li>
- *   <li>Noise (latency.mean, CV): 0.15% / 0.16% per 40 s iteration, 0.55% / 0.38% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
- *   <li>Expected detectable regression: 0.64% / 0.45% (95 % CI half-width of one run)</li>
- *   <li>Samples per iteration: 3.4 M / 1.3 M; expected stable: mean, p50, p90, p99, p99.9, p99.99 / mean, p50, p90, p99, p99.9, p99.99, max</li>
- *   <li>Runtime: 5.4 / 9.7 min per parameter set</li>
- *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/41653565379, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/41663394283</li>
+ *   <li>Noise (latency.mean, CV): 0.13% / 0.10% per 40 s iteration, 0.36% / 0.53% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+ *   <li>Expected detectable regression: 0.42% / 0.60% (95 % CI half-width of one run)</li>
+ *   <li>Samples per iteration: 3.6 M / 1.3 M; expected stable: mean, p50, p90, p99, p99.9, p99.99 / mean, p50, p90, p99, p99.9, p99.99, max</li>
+ *   <li>Runtime: 4.9 / 5.4 min per parameter set</li>
+ *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48971355220, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/49359232418</li>
  * </ul>
  */
 @State(Scope.Thread)
 @Fork(
         value = 3,
-        jvmArgsAppend = {"-Xms6g", "-Xmx6g", "-XX:+AlwaysPreTouch"})
+        jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
 @Warmup(iterations = 1, time = 10)
 @Measurement(iterations = 2, time = 40)
 public class ConsensusEngineBenchmark {
@@ -172,11 +173,11 @@ public class ConsensusEngineBenchmark {
         }
         switch (numNodes) {
             case 10 -> {
-                expectedRounds = 1934;
+                expectedRounds = 1881;
                 expectedStaleEvents = 0;
             }
             case 28 -> {
-                expectedRounds = 601;
+                expectedRounds = 585;
                 expectedStaleEvents = 0;
             }
             default -> throw new IllegalArgumentException("No expected output for numNodes=" + numNodes);
@@ -233,13 +234,10 @@ public class ConsensusEngineBenchmark {
             throw new IllegalStateException(
                     "Expected %d pre-consensus events, but got %d".formatted(NUMBER_OF_EVENTS, preConsensusEvents));
         }
-        // Disabled until the work on the simulated network is done, then pin the expected values again
-        /*
         if (decidedRounds != expectedRounds || staleEvents != expectedStaleEvents) {
             throw new IllegalStateException("Expected %d consensus rounds and %d stale events, but got %d and %d"
                     .formatted(expectedRounds, expectedStaleEvents, decidedRounds, staleEvents));
         }
-         */
         events = null;
         engine = null;
         recorder = null;

@@ -16,8 +16,6 @@ module org.hiero.consensus.utility {
     exports org.hiero.consensus.node;
     exports org.hiero.consensus.orphan;
     exports org.hiero.consensus.round;
-    exports org.hiero.consensus.scratchpad;
-    exports org.hiero.consensus.system;
 
     requires transitive com.hedera.node.hapi;
     requires transitive com.hedera.pbj.runtime;

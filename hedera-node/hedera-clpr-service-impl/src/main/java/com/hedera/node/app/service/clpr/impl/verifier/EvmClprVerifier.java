@@ -389,13 +389,14 @@ public class EvmClprVerifier implements ClprVerifier {
         dispatchMetadata.putMetadata(CONTRACT_GAS_USAGE, gasUsage);
         try {
             final var result = context.dispatch(stepDispatch(
-                    context.payer(),
-                    syntheticBody,
-                    HookDispatchStreamBuilder.class,
-                    NOOP_SIGNED_TX_CUSTOMIZER,
-                    REMOVABLE,
-                    dispatchMetadata,
-                    DISPATCH_ONLY_NOOP_FEE_CHARGING));
+                            context.payer(),
+                            syntheticBody,
+                            HookDispatchStreamBuilder.class,
+                            NOOP_SIGNED_TX_CUSTOMIZER,
+                            REMOVABLE,
+                            dispatchMetadata,
+                            DISPATCH_ONLY_NOOP_FEE_CHARGING)
+                    .withNoAuthorizedKeys());
             if (result == null) {
                 throw new HandleException(failureCode);
             }
