@@ -357,10 +357,11 @@ transaction's original payer reserves the network gas fee. Early validation fail
 not create an escrow. Bundles reserve before processing DATA or response payloads,
 including before reversible connector compensation or slashing payouts. This prevents
 those transfers from backing the parent's gas payment, even when a callback is later
-skipped. A bundle reserves `contracts.maxGasPerTransaction` gas because
+skipped. A bundle reserves the effective gas limit per transaction (`contracts.maxGasPerTransaction`,
+lowered to `contracts.maxGasPerSec` while the gas throttle is on) because
 its shared allowance covers both verification and callbacks; completion reserves only
 its verifier allowance, with its billable reservation capped at 300,000 gas units.
-The configured transaction maximum therefore determines a bundle payer's worst-case
+The effective transaction maximum therefore determines a bundle payer's worst-case
 required balance, so CLPR execution profiles must choose it deliberately. The signed
 `transactionFee` must cover already charged base/byte fees plus the gas reservation.
 Node-submitted bundles sign `clpr.nodeSubmitBundleMaxFee`, which defaults to 1,000 HBAR.

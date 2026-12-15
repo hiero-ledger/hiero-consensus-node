@@ -57,8 +57,6 @@ import java.time.Duration;
  *                                             directories every time we take a state snapshot. The files copied are
  *                                             guaranteed to contain all non-ancient events w.r.t. the state snapshot.
  * @param compactLastFileOnStartup             if true, then compact the last file's span on startup.
- * @param forceIgnorePcesSignatures            if true, then ignore the signatures on preconsensus events. Note: This is
- *                                             a TEST ONLY setting. It must never be enabled in production.
  * @param replayHealthThreshold                if the system is unhealthy (i.e. overloaded) for more than this amount of
  *                                             time, pause PCES replay until the system is able to catch up.
  * @param limitReplayFrequency                 if true, then directly limit the replay frequency of preconsensus events
@@ -84,7 +82,6 @@ public record PcesConfig(
 
         @ConfigProperty(defaultValue = "true") boolean copyRecentStreamToStateSnapshots,
         @ConfigProperty(defaultValue = "true") boolean compactLastFileOnStartup,
-        @ConfigProperty(defaultValue = "false") boolean forceIgnorePcesSignatures,
         @ConfigProperty(defaultValue = "1ms") Duration replayHealthThreshold,
         @ConfigProperty(defaultValue = "true") boolean limitReplayFrequency,
         @ConfigProperty(defaultValue = "5000") int maxEventReplayFrequency,

@@ -6,6 +6,8 @@ plugins {
 
 description = "The adapter layer between the Execution and Consensus layers"
 
+mainModuleInfo { annotationProcessor("com.swirlds.config.processor") }
+
 testModuleInfo {
     requires("com.swirlds.base.test.fixtures")
     requires("org.hiero.consensus.fakes")

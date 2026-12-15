@@ -358,8 +358,8 @@ public class EvmClprVerifier implements ClprVerifier {
         if (gasLimit <= 0) {
             throw new HandleException(INSUFFICIENT_GAS);
         }
-        if (gasLimit
-                > context.configuration().getConfigData(ContractsConfig.class).maxGasPerTransaction()) {
+        final ContractsConfig contractsConfig = context.configuration().getConfigData(ContractsConfig.class);
+        if (gasLimit > contractsConfig.effectiveMaxGasPerTransaction()) {
             throw new HandleException(MAX_GAS_LIMIT_EXCEEDED);
         }
         final var functionParameters = Bytes.wrap(callData);
@@ -389,13 +389,14 @@ public class EvmClprVerifier implements ClprVerifier {
         dispatchMetadata.putMetadata(CONTRACT_GAS_USAGE, gasUsage);
         try {
             final var result = context.dispatch(stepDispatch(
-                    context.payer(),
-                    syntheticBody,
-                    HookDispatchStreamBuilder.class,
-                    NOOP_SIGNED_TX_CUSTOMIZER,
-                    REMOVABLE,
-                    dispatchMetadata,
-                    DISPATCH_ONLY_NOOP_FEE_CHARGING));
+                            context.payer(),
+                            syntheticBody,
+                            HookDispatchStreamBuilder.class,
+                            NOOP_SIGNED_TX_CUSTOMIZER,
+                            REMOVABLE,
+                            dispatchMetadata,
+                            DISPATCH_ONLY_NOOP_FEE_CHARGING)
+                    .withNoAuthorizedKeys());
             if (result == null) {
                 throw new HandleException(failureCode);
             }
