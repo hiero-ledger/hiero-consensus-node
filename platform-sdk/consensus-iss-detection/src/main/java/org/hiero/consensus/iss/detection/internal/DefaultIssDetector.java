@@ -30,11 +30,11 @@ import org.hiero.base.sequence.map.SequenceMap;
 import org.hiero.base.sequence.map.StandardSequenceMap;
 import org.hiero.base.sequence.set.SequenceSet;
 import org.hiero.base.sequence.set.StandardSequenceSet;
+import org.hiero.consensus.adapter.IssNotification;
+import org.hiero.consensus.adapter.IssNotification.IssType;
 import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
-import org.hiero.consensus.hashgraph.config.ConsensusConfig;
+import org.hiero.consensus.main.model.ConsensusLayerConfig;
 import org.hiero.consensus.main.model.NodeId;
-import org.hiero.consensus.model.notification.IssNotification;
-import org.hiero.consensus.model.notification.IssNotification.IssType;
 import org.hiero.consensus.roster.RosterUtils;
 import org.hiero.consensus.state.config.StateConfig;
 import org.hiero.consensus.state.signed.ReservedSignedState;
@@ -112,7 +112,7 @@ public class DefaultIssDetector implements IssDetector {
             final boolean ignorePreconsensusSignatures,
             final long latestFreezeRound) {
 
-        final ConsensusConfig consensusConfig = configuration.getConfigData(ConsensusConfig.class);
+        final ConsensusLayerConfig consensusConfig = configuration.getConfigData(ConsensusLayerConfig.class);
         final StateConfig stateConfig = configuration.getConfigData(StateConfig.class);
 
         final Duration timeBetweenIssLogs = Duration.ofSeconds(stateConfig.secondsBetweenIssLogs());

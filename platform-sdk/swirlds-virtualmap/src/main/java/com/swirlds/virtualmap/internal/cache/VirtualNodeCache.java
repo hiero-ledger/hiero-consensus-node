@@ -555,12 +555,29 @@ public final class VirtualNodeCache {
         assert key != Bytes.EMPTY : "Keys cannot be empty";
         assert key.length() > 0 : "Keys cannot be empty";
 
-        // Update the path index to point to this node at this path
-        updateKeyAtPath(key, leaf.path());
+        final long path = leaf.path();
+        final long version = fastCopyVersion.get();
 
-        // Get the first data element (mutation) in the list based on the key,
-        // and then create or update the associated mutation.
-        keyToDirtyLeafIndex.compute(key, (k, mutations) -> mutate(leaf, mutations));
+        // Fast path: check if the leaf has been already updated in the current cache version
+        // (a hot key written again) at the same path. If so, updateKeyAtPath() below would do
+        // nothing, and expensive keyToDirtyLeafIndex.compute() can be replaced with cheaper
+        // mutate() over the latest key to leaf mutation
+        final Mutation<Long, Bytes> pathMutation = pathToDirtyKeyIndex.get(path);
+        if ((pathMutation != null) && (pathMutation.version == version) && (pathMutation.value == key)) {
+            final Mutation<Bytes, VirtualLeafBytes> keyMutation = keyToDirtyLeafIndex.get(key);
+            // There is a path to key mutation in the current cache version. There must be the
+            // corresponding key to leaf mutation in the current version, too
+            assert keyMutation != null;
+            assert keyMutation.version == version;
+            mutate(leaf, keyMutation);
+            // No need to put the updated mutation to keyToDirtyLeafIndex, it's already
+            // the latest mutation in the index
+        } else {
+            // Update the path index to point to this node at this path
+            updateKeyAtPath(key, path);
+            // Create or update the leaf mutation for the key
+            keyToDirtyLeafIndex.compute(key, (_, keyMutation) -> mutate(leaf, keyMutation));
+        }
     }
 
     /**
