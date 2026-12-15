@@ -27,11 +27,13 @@ on:
         type: string
         required: false
         default: "Deploy Preview"
+      bucket-name:
+        description: "The bucket the node build archive is read from."
+        type: string
+        required: true
 
     secrets:
       access-token:
-        required: true
-      bucket-name:
         required: true
       jenkins-preview-url:
         required: true
@@ -105,8 +107,8 @@ jobs:
         uses: step-security/google-github-auth@40f6deebd366f16c782d7a0ad0844e3b96a032a6 # v2.1.10
         if: ${{ inputs.dry-run-enabled != true && !cancelled() && !failure() }}
         with:
-          workload_identity_provider: "projects/235822363393/locations/global/workloadIdentityPools/hedera-builds-pool/providers/hedera-builds-gh-actions"
-          service_account: "hedera-artifact-builds@devops-1-254919.iam.gserviceaccount.com"
+          workload_identity_provider: ${{ vars.RELEASE_ARTIFACT_READER_WIF_PROVIDER }}
+          service_account: ${{ vars.RELEASE_ARTIFACT_READER_SERVICE_ACCOUNT }}
 
       - name: Setup Google Cloud SDK
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
@@ -114,10 +116,14 @@ jobs:
 
       - name: Validate Release Artifact Exist
         if: ${{ inputs.dry-run-enabled != true && !cancelled() && !failure() }}
+        env:
+          NEW_VERSION: ${{ inputs.new-version }}
+          BUCKET_NAME: ${{ inputs.bucket-name }}
         run: |
-          ARTIFACT_NAME="build-v${{ inputs.new-version }}"
+          ARTIFACT_NAME="build-v${NEW_VERSION}"
           echo "ARTIFACT_NAME=${ARTIFACT_NAME}"
-          gsutil ls "gs://${{ secrets.bucket-name }}/${ARTIFACT_NAME}.zip"
+          VERSION_PREFIX="$(cut -d. -f1,2 <<<"${NEW_VERSION}")"
+          gsutil ls "gs://${BUCKET_NAME}/node/software/v${VERSION_PREFIX}/${ARTIFACT_NAME}.zip"
 
       - name: Prepare Jenkins Notification Request
         id: jenkins-preview-request

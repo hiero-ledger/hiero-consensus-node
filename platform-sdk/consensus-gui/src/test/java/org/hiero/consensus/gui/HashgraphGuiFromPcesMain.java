@@ -14,8 +14,8 @@ import java.nio.file.Path;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.fakes.noop.NoOpRecycleBin;
 import org.hiero.consensus.gui.api.TestGuiSource;
-import org.hiero.consensus.hashgraph.config.ConsensusConfig;
 import org.hiero.consensus.io.RecycleBin;
+import org.hiero.consensus.main.model.ConsensusLayerConfig;
 import org.hiero.consensus.model.hashgraph.GenesisSnapshotFactory;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.pcli.graph.PcesEventGraphSource;
@@ -88,7 +88,7 @@ public class HashgraphGuiFromPcesMain {
                     new ReadableStreamingData(new FileInputStream(consensusSnapshotPath.toFile())));
             startingRound = consensusSnapshot.round();
             final int roundsNonAncient =
-                    configuration.getConfigData(ConsensusConfig.class).roundsNonAncient();
+                    configuration.getConfigData(ConsensusLayerConfig.class).roundsNonAncient();
             minimumNonAncientRound = EventWindowUtils.createEventWindow(consensusSnapshot, roundsNonAncient)
                     .ancientThreshold();
         } else {

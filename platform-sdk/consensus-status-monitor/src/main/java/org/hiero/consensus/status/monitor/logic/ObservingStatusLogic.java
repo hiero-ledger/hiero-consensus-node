@@ -28,7 +28,7 @@ public class ObservingStatusLogic extends AbstractStatusLogic {
     /**
      * The round number of the freeze period if one has been entered, otherwise null
      */
-    private Long freezeRound = null;
+    private boolean freezeRoundReceived = false;
 
     /**
      * Constructor
@@ -60,8 +60,8 @@ public class ObservingStatusLogic extends AbstractStatusLogic {
     @NonNull
     @Override
     protected PlatformStatusLogic onFreezePeriodEntered(@NonNull final FreezePeriodEnteredAction action) {
-        validateFreezeRound(freezeRound, action);
-        freezeRound = action.freezeRound();
+        validateFreezeRound(freezeRoundReceived);
+        freezeRoundReceived = true;
         return this;
     }
 
@@ -80,8 +80,8 @@ public class ObservingStatusLogic extends AbstractStatusLogic {
             return this;
         }
 
-        if (freezeRound != null) {
-            return new FreezingStatusLogic(freezeRound);
+        if (freezeRoundReceived) {
+            return new FreezingStatusLogic();
         } else {
             return new CheckingStatusLogic(config);
         }

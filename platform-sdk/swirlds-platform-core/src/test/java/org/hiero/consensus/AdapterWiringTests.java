@@ -45,6 +45,7 @@ import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 import org.hiero.base.crypto.KeyGeneratingException;
 import org.hiero.base.utility.test.fixtures.file.TestFileSystemManager;
+import org.hiero.consensus.adapter.NodeStatusProxy;
 import org.hiero.consensus.event.creator.EventCreatorModule;
 import org.hiero.consensus.event.intake.EventIntakeModule;
 import org.hiero.consensus.event.stream.ConsensusEventStream;
@@ -155,11 +156,12 @@ class AdapterWiringTests {
                 createNoOpGossipModule(model, configuration, metrics, time, stateLifecycleManager);
         final IssDetectionModule issDetectionModule =
                 createNoOpIssDetectionModule(model, configuration, fileSystemManager);
+        final ConsensusLayer consensusLayer = mock(ConsensusLayer.class);
+        final NodeStatusProxy nodeStatusProxy = new NodeStatusProxy(consensusLayer);
         final TransactionHandlingModule transactionHandlingModule = createNoOpTransactionHandlingModule(
-                model, configuration, metrics, time, stateLifecycleManager, statusMonitorModule);
+                model, configuration, metrics, time, stateLifecycleManager, nodeStatusProxy);
         final StateModule stateModule = createNoOpStateManagementModule(
                 model, configuration, fileSystemManager, metrics, time, stateLifecycleManager);
-        final ConsensusLayer consensusLayer = mock(ConsensusLayer.class);
         when(consensusLayer.getStatusMonitorModule()).thenReturn(statusMonitorModule);
 
         final AdapterBuildingBlocks buildingBlocks = new AdapterBuildingBlocks(
@@ -178,6 +180,8 @@ class AdapterWiringTests {
                 runningEventHashOverrideWiring,
                 initialEventWindowDispatcher,
                 notifierWiring,
+                null,
+                null,
                 consensusLayer,
                 NotificationEngine.buildEngine(getStaticThreadManager()),
                 null,
