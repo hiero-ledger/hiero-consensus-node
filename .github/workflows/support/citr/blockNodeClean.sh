@@ -14,7 +14,7 @@ do
 
   wait
 
-  if [[ "${MODE}" == "once" ]]
+  if [ "${MODE}" = "once" ]
   then
     break
   fi
