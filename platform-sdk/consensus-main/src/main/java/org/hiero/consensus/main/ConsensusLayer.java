@@ -123,7 +123,11 @@ public interface ConsensusLayer {
          * The node has encountered a failure, and is unable to continue. The consensus layer is idle. This is a
          * terminal status.
          */
-        CATASTROPHIC_FAILURE;
+        CATASTROPHIC_FAILURE,
+        /**
+         * This status is temporary. It will be removed when the overall node status state machine incorporates it.
+         */
+        FREEZING
     }
 
     /**

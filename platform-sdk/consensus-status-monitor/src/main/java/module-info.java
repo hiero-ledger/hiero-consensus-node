@@ -10,7 +10,6 @@ module org.hiero.consensus.status.monitor {
     requires transitive com.swirlds.base;
     requires transitive com.swirlds.config.api;
     requires transitive com.swirlds.metrics.api;
-    requires transitive org.hiero.consensus.adapter;
     requires transitive org.hiero.consensus.main.model;
     requires transitive org.hiero.consensus.model;
     requires transitive org.hiero.consensus.wiring.framework;

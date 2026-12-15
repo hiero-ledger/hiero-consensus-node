@@ -138,7 +138,9 @@ public class AdapterWiring {
         // pre-handle gets pre-consensus events from the consensus engine
         // the consensus engine ensures that all pre-consensus events either reach consensus of become stale
         preconsensusEventOutputWire.solderTo(
-                buildingBlocks.transactionHandlingModule().preHandleEventInputWire());
+                "preHandleEvent",
+                "onPreHandle",
+                e -> buildingBlocks.executionLayerCallbacks().onPreHandle(e));
 
         final OutputWire<ConsensusRound> consensusRoundOutputWire = hashgraph.consensusRoundOutputWire();
 
@@ -149,7 +151,9 @@ public class AdapterWiring {
         consensusRoundOutputWire.solderTo(buildingBlocks.stateModule().roundInputWire(), INJECT);
 
         consensusRoundOutputWire.solderTo(
-                buildingBlocks.transactionHandlingModule().handleConsensusRoundInputWire());
+                "handleRound",
+                "consensusRound",
+                r -> buildingBlocks.executionLayerCallbacks().onRound(r));
 
         consensusRoundOutputWire
                 .buildTransformer("RoundsToCesEvents", "consensus rounds", ConsensusRound::getStreamedEvents)
@@ -252,7 +256,9 @@ public class AdapterWiring {
                 buildingBlocks.issDetectionModule().issNotificationOutputWire();
 
         issNotification.solderTo(
-                buildingBlocks.consensusLayer().getStatusMonitorModule().issNotificationInputWire());
+                "nodeStatusProxy",
+                "issNotification",
+                (n) -> buildingBlocks.nodeStatusProxy().issDetected(n));
         issNotification.solderTo(buildingBlocks.notifierWiring().getInputWire(AppNotifier::sendIssNotification));
     }
 
@@ -298,6 +304,10 @@ public class AdapterWiring {
     private static void wireInfrastructure(
             @NonNull final AdapterInputs inputs, @NonNull final AdapterBuildingBlocks buildingBlocks) {
         final OutputWire<Duration> healthMonitor = buildingBlocks.wiringModel().getHealthMonitorWire();
+        if (healthMonitor == null) {
+            // HM is not enabled - nothing to wire
+            return;
+        }
         healthMonitor.solderTo(buildingBlocks.eventCreatorModule().healthStatusInputWire());
         healthMonitor.solderTo(buildingBlocks.gossipModule().healthStatusInputWire());
         healthMonitor.solderTo(

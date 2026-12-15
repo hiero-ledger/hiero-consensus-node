@@ -4,6 +4,7 @@ package com.hedera.node.app.state.logging;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.FileID;
 import com.hedera.hapi.node.base.ScheduleID;
+import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.base.TokenID;
 import com.hedera.hapi.node.base.TopicID;
 import com.hedera.hapi.node.base.TransactionID;
@@ -13,6 +14,7 @@ import com.hedera.node.app.spi.info.NodeInfo;
 import com.hedera.node.app.workflows.prehandle.PreHandleResult;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
+import java.time.DateTimeException;
 import java.time.Instant;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -199,19 +201,34 @@ public final class TransactionStateLogger {
     }
 
     /**
+     * Formats a valid start as an {@link Instant} when it is in range, or as its raw fields otherwise. The valid start
+     * is not yet validated when it is logged, and logging must never change how a transaction is handled.
+     *
+     * @param validStart The valid start to format
+     * @return The formatted valid start
+     */
+    private static String formatValidStart(@NonNull final Timestamp validStart) {
+        try {
+            return Instant.ofEpochSecond(validStart.seconds(), validStart.nanos())
+                    .toString();
+        } catch (final DateTimeException | ArithmeticException e) {
+            return "Timestamp[seconds=" + validStart.seconds() + ", nanos=" + validStart.nanos() + "]";
+        }
+    }
+
+    /**
      * Nicer formatting for transaction IDs.
      *
      * @param transactionID The transaction ID to format
      * @return The formatted transaction ID
      */
-    private static String formatTransactionId(@Nullable final TransactionID transactionID) {
+    // Package-private for testing
+    static String formatTransactionId(@Nullable final TransactionID transactionID) {
         if (transactionID == null || transactionID.transactionValidStart() == null) {
             return "null";
         }
         return "TransactionID[transactionValidStart="
-                + Instant.ofEpochSecond(
-                        transactionID.transactionValidStart().seconds(),
-                        transactionID.transactionValidStart().nanos())
+                + formatValidStart(transactionID.transactionValidStart())
                 + ", accountID="
                 + formatKey(transactionID.accountID()) + ", scheduled="
                 + transactionID.scheduled() + ", nonce=" + transactionID.nonce() + "]";

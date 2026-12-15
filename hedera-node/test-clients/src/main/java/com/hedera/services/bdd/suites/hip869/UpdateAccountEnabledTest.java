@@ -17,7 +17,7 @@ import static com.hedera.services.bdd.spec.utilops.UtilVerbs.validateChargedUsdW
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HBAR;
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.NODE_UPDATE_BASE_FEE_USD;
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.SIGNATURE_FEE_AFTER_MULTIPLIER;
-import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.generateX509Certificates;
+import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.uniqueGossipCertificate;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_NODE_ACCOUNT_ID;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_SIGNATURE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -31,8 +31,6 @@ import com.hedera.services.bdd.junit.support.TestLifecycle;
 import com.hederahashgraph.api.proto.java.AccountID;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.security.cert.CertificateEncodingException;
-import java.security.cert.X509Certificate;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
@@ -46,12 +44,10 @@ import org.junit.jupiter.api.DynamicTest;
 // nodes.updateAccountIdAllowed is true by default so it is safe to run this concurrently
 @HapiTestLifecycle
 public class UpdateAccountEnabledTest {
-    private static List<X509Certificate> gossipCertificates;
 
     @BeforeAll
     static void beforeAll(@NonNull final TestLifecycle testLifecycle) {
         testLifecycle.overrideInClass(Map.of("nodes.updateAccountIdAllowed", "true"));
-        gossipCertificates = generateX509Certificates(1);
     }
 
     @HapiTest
@@ -60,9 +56,7 @@ public class UpdateAccountEnabledTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeUpdate("testNode").accountId("").hasKnownStatus(INVALID_NODE_ACCOUNT_ID));
     }
 
@@ -72,9 +66,7 @@ public class UpdateAccountEnabledTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeUpdate("testNode").aliasAccountId("alias").hasKnownStatus(INVALID_NODE_ACCOUNT_ID));
     }
 
@@ -96,7 +88,7 @@ public class UpdateAccountEnabledTest {
                         .adminKey("testKey")
                         .description(description)
                         .fee(ONE_HBAR)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                        .gossipCaCertificate(uniqueGossipCertificate()),
                 // Submit to a different node so ingest check is skipped
                 nodeUpdate("node100")
                         .setNode(5)
@@ -144,8 +136,7 @@ public class UpdateAccountEnabledTest {
                     try {
                         return nodeCreate("testNode", "initialNodeAccount")
                                 .adminKey("adminKey")
-                                .gossipCaCertificate(
-                                        gossipCertificates.getFirst().getEncoded());
+                                .gossipCaCertificate(uniqueGossipCertificate());
                     } catch (CertificateEncodingException e) {
                         throw new RuntimeException(e);
                     }

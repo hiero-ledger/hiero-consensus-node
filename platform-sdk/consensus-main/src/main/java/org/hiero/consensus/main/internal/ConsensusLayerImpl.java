@@ -18,6 +18,7 @@ import org.hiero.consensus.pces.PcesModule;
 import org.hiero.consensus.status.monitor.StatusMonitorModule;
 import org.hiero.consensus.status.monitor.actions.CatastrophicFailureAction;
 import org.hiero.consensus.status.monitor.actions.FreezeCompleteAction;
+import org.hiero.consensus.status.monitor.actions.FreezePeriodEnteredAction;
 import org.hiero.consensus.status.monitor.actions.StateWrittenToDiskAction;
 
 public class ConsensusLayerImpl implements ConsensusLayer {
@@ -57,11 +58,12 @@ public class ConsensusLayerImpl implements ConsensusLayer {
     @Override
     public void onStatusUpdate(@NonNull final StatusUpdate status) {
         switch (status) {
+            case FREEZING ->
+                statusMonitorModule.platformStatusActionInputWire().inject(new FreezePeriodEnteredAction());
             case FREEZE_COMPLETE ->
                 statusMonitorModule.platformStatusActionInputWire().inject(new FreezeCompleteAction());
             case CATASTROPHIC_FAILURE ->
                 statusMonitorModule.platformStatusActionInputWire().inject(new CatastrophicFailureAction());
-            default -> throw new IllegalArgumentException("Unknown status: " + status);
         }
     }
 

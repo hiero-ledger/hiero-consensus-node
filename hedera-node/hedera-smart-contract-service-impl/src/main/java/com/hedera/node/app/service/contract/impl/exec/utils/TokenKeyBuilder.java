@@ -28,6 +28,16 @@ public interface TokenKeyBuilder {
     void metadataKey(@NonNull Key key);
 
     /**
+     * Whether a key entry may ask to inherit the caller's account key. Only a token create resolves that key (see
+     * {@link TokenCreateWrapper}); an update has no key to inherit.
+     *
+     * @return true if inheriting the account key is allowed
+     */
+    default boolean allowsInheritedAccountKey() {
+        return true;
+    }
+
+    /**
      * Wraps the builder of a token update body.
      *
      * @param builder the builder to set the keys on
@@ -53,6 +63,11 @@ public interface TokenKeyBuilder {
      * @param builder the wrapped builder
      */
     record ForUpdate(@NonNull TokenUpdateTransactionBody.Builder builder) implements TokenKeyBuilder {
+        @Override
+        public boolean allowsInheritedAccountKey() {
+            return false;
+        }
+
         @Override
         public void adminKey(@NonNull final Key key) {
             builder.adminKey(key);

@@ -2,7 +2,6 @@
 package org.hiero.consensus.status.monitor.logic;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
-import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Objects;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.status.monitor.IllegalPlatformStatusException;
@@ -121,16 +120,12 @@ public abstract class AbstractStatusLogic implements PlatformStatusLogic {
      * Validate a freeze round for a status that notes the freeze boundary without transitioning, throwing if a freeze
      * round was already recorded.
      *
-     * @param existingFreezeRound the freeze round already recorded, or {@code null} if none
-     * @param action              the freeze period action being processed
+     * @param freezeRoundReceived {@code true} if a freeze round has already been received
      */
-    protected void validateFreezeRound(
-            @Nullable final Long existingFreezeRound, @NonNull final FreezePeriodEnteredAction action) {
-
-        if (existingFreezeRound != null) {
-            throw new IllegalPlatformStatusException("Received duplicate freeze period notification in " + status
-                    + " status. Previous notification was for round " + existingFreezeRound
-                    + ", new notification is for round " + action.freezeRound());
+    protected void validateFreezeRound(final boolean freezeRoundReceived) {
+        if (freezeRoundReceived) {
+            throw new IllegalPlatformStatusException(
+                    "Received duplicate freeze period notification in " + status + " status.");
         }
     }
 

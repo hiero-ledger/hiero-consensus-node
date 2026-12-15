@@ -32,8 +32,8 @@ import org.hiero.consensus.AdapterBuildingBlocks;
 import org.hiero.consensus.AdapterFactory;
 import org.hiero.consensus.AdapterInputs;
 import org.hiero.consensus.AdapterWiring;
+import org.hiero.consensus.adapter.BasicConfig;
 import org.hiero.consensus.crypto.PlatformSigner;
-import org.hiero.consensus.event.stream.config.EventConfig;
 import org.hiero.consensus.io.RecycleBin;
 import org.hiero.consensus.main.model.ConsensusLayerRosterInputs;
 import org.hiero.consensus.main.model.KeysAndCerts;
@@ -205,7 +205,7 @@ public class PlatformBuilder<T extends PlatformBuilder<T>> {
                                 softwareVersion)
                         != 0;
         final boolean eventCutoverActive =
-                configuration.getConfigData(EventConfig.class).enableEventCutover();
+                configuration.getConfigData(BasicConfig.class).enableEventCutover();
 
         // The event hash factory must be initialized before the consensus layer is created, because creating the
         // consensus layer reads events from the PCES files.
