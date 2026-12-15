@@ -16,7 +16,6 @@ module com.hedera.node.app.service.util.impl {
     requires com.hedera.node.app.hapi.fees;
     requires com.hedera.node.config;
     requires org.hiero.base.crypto;
-    requires com.github.benmanes.caffeine;
     requires org.apache.logging.log4j;
     requires static transitive com.github.spotbugs.annotations;
 }

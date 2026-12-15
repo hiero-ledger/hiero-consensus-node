@@ -134,7 +134,6 @@ module com.hedera.node.app {
     requires org.hiero.consensus.roster;
     requires org.hiero.consensus.state;
     requires org.hiero.consensus.utility;
-    requires com.github.benmanes.caffeine;
     requires com.google.common;
     requires com.google.errorprone.annotations;
     requires io.grpc.netty;

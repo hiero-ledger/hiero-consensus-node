@@ -7,8 +7,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.github.benmanes.caffeine.cache.Cache;
 import com.hedera.node.app.grpc.impl.usage.GrpcUsageTracker.UsageBucket;
+import com.hedera.node.app.hapi.utils.cache.LocalCache;
 import com.hedera.node.app.spi.fixtures.util.LogCaptor;
 import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.VersionedConfiguration;
@@ -26,7 +26,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
-import java.util.Map.Entry;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
@@ -52,7 +51,7 @@ class GrpcUsageTrackerTest {
             usageBucketRefHandle = MethodHandles.privateLookupIn(GrpcUsageTracker.class, MethodHandles.lookup())
                     .findVarHandle(GrpcUsageTracker.class, "bucketRef", AtomicReference.class);
             userAgentCacheHandle = MethodHandles.privateLookupIn(GrpcUsageTracker.class, MethodHandles.lookup())
-                    .findVarHandle(GrpcUsageTracker.class, "userAgentCache", Cache.class);
+                    .findVarHandle(GrpcUsageTracker.class, "userAgentCache", LocalCache.class);
         } catch (final Exception e) {
             throw new RuntimeException(e);
         }
@@ -292,13 +291,12 @@ class GrpcUsageTrackerTest {
 
         // make sure the cached value is the trimmed variant and not the full user-agent string
         final String expectedUaString = userAgentString.substring(0, 250);
-        final Cache<String, UserAgent> cache = (Cache<String, UserAgent>) userAgentCacheHandle.get(usageTracker);
-        final ConcurrentMap<String, UserAgent> map = cache.asMap();
-        assertThat(map).hasSize(1);
-        final Entry<String, UserAgent> entry = map.entrySet().iterator().next();
-        assertThat(entry.getKey()).hasSize(250);
-        assertThat(entry.getKey()).isEqualTo(expectedUaString);
-        assertThat(entry.getValue()).isEqualTo(new UserAgent(UserAgentType.HIERO_SDK_JAVA, "2.3.1"));
+        final LocalCache<String, UserAgent> cache =
+                (LocalCache<String, UserAgent>) userAgentCacheHandle.get(usageTracker);
+        assertThat(cache.estimatedSize()).isEqualTo(1);
+        assertThat(expectedUaString).hasSize(250);
+        assertThat(cache.getIfPresent(expectedUaString))
+                .isEqualTo(new UserAgent(UserAgentType.HIERO_SDK_JAVA, "2.3.1"));
     }
 
     @Test

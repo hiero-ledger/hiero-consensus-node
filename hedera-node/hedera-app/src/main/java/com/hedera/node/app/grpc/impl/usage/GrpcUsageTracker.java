@@ -3,9 +3,8 @@ package com.hedera.node.app.grpc.impl.usage;
 
 import static java.util.Objects.requireNonNull;
 
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.annotations.VisibleForTesting;
+import com.hedera.node.app.hapi.utils.cache.LocalCache;
 import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.data.GrpcUsageTrackerConfig;
 import edu.umd.cs.findbugs.annotations.NonNull;
@@ -78,7 +77,7 @@ public class GrpcUsageTracker implements ServerInterceptor {
      * <p>For example, a mapping may be:
      * {@code "hiero-sdk-java/2.1.3 foo-bar/16 baz" -> UserAgent(UserAgentType.HIERO_SDK_JAVA, "2.1.3")}
      */
-    private final Cache<String, UserAgent> userAgentCache;
+    private final LocalCache<String, UserAgent> userAgentCache;
 
     /**
      * Reference to the active bucket that contains usage data.
@@ -130,8 +129,9 @@ public class GrpcUsageTracker implements ServerInterceptor {
         final GrpcUsageTrackerConfig config =
                 configProvider.getConfiguration().getConfigData(GrpcUsageTrackerConfig.class);
 
-        userAgentCache =
-                Caffeine.newBuilder().maximumSize(config.userAgentCacheSize()).build();
+        userAgentCache = LocalCache.<String, UserAgent>newBuilder()
+                .maximumSize(config.userAgentCacheSize())
+                .build();
 
         scheduleNext();
 

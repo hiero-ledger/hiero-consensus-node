@@ -4,10 +4,9 @@ package com.hedera.node.app.history.handlers;
 import static com.hedera.hapi.util.HapiUtils.asInstant;
 import static java.util.Objects.requireNonNull;
 
-import com.github.benmanes.caffeine.cache.Caffeine;
-import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.hedera.hapi.node.state.history.HintsKeyWitness;
 import com.hedera.hapi.node.state.history.HintsKeyWitnessRecord;
+import com.hedera.node.app.hapi.utils.cache.LocalCache;
 import com.hedera.node.app.history.ReadableHistoryStore;
 import com.hedera.node.app.history.ReadableHistoryStore.ProofKeyPublication;
 import com.hedera.node.app.history.ReadableHistoryStore.WrapsMessagePublication;
@@ -34,7 +33,7 @@ import org.apache.logging.log4j.Logger;
 public class HistoryProofKeyPublicationHandler implements TransactionHandler {
     private static final Logger log = LogManager.getLogger(HistoryProofKeyPublicationHandler.class);
     private final ProofControllers controllers;
-    private final LoadingCache<WitnessVerification, Boolean> witnessVerifications;
+    private final LocalCache<WitnessVerification, Boolean> witnessVerifications;
 
     /** Only pure cryptography is cached; consensus admission is always checked again against current state. */
     private record WitnessVerification(Bytes verificationKey, HintsKeyWitness witness) {}
@@ -44,7 +43,7 @@ public class HistoryProofKeyPublicationHandler implements TransactionHandler {
             @NonNull final ProofControllers controllers, @NonNull final HintsKeyWitnessVerifier witnessVerifier) {
         this.controllers = requireNonNull(controllers);
         requireNonNull(witnessVerifier);
-        witnessVerifications = Caffeine.newBuilder()
+        witnessVerifications = LocalCache.<WitnessVerification, Boolean>newBuilder()
                 .maximumSize(2048)
                 .expireAfterAccess(Duration.ofMinutes(10))
                 .build(input -> witnessVerifier.verify(input.witness(), input.verificationKey()));
