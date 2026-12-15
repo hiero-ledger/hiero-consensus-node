@@ -26,6 +26,9 @@ public class BridgedSwirldsLogConfig implements LoggingBenchmarkConfig<LoggingSy
     /**
      * Returns the log4j logger with the given name. The logging system of the benchmark must be configured first,
      * because the bridge binds a logger to the logging system that is installed when the logger is created.
+     * <p>
+     * The check of the class does not tell which logging system the logger is bound to. The methods that configure the
+     * logging system make sure that it is the one of the benchmark.
      *
      * @param name the name of the logger
      * @return the logger of the bridge
@@ -108,10 +111,21 @@ public class BridgedSwirldsLogConfig implements LoggingBenchmarkConfig<LoggingSy
         return configure(configuration);
     }
 
+    /**
+     * Creates the logging system of the benchmark and installs it into the bridge.
+     * <p>
+     * The first use of log4j starts the default logging system. If its {@code log.properties} enables the bridge, the
+     * default logging system installs itself into the bridge. So log4j is started before the logging system of the
+     * benchmark is installed, and the bridge keeps the logging system of the benchmark.
+     *
+     * @param configuration the configuration of the logging system
+     * @return the logging system of the benchmark
+     */
     @NonNull
     private LoggingSystem configure(@NonNull final Configuration configuration) {
         LoggingSystem loggingSystem = new LoggingSystem(configuration);
         loggingSystem.installHandlers();
+        LogManager.getFactory();
         loggingSystem.installProviders();
         return loggingSystem;
     }
