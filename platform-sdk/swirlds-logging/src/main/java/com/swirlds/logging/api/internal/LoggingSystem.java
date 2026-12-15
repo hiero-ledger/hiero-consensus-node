@@ -20,6 +20,7 @@ import com.swirlds.logging.api.internal.level.HandlerLoggingLevelConfig;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -185,15 +186,18 @@ public class LoggingSystem implements LogEventConsumer {
             EMERGENCY_LOGGER.logNPE("level");
             return true;
         }
-        if (handlers.isEmpty()) {
+        // One iterator for the check and the loop. It is a snapshot, so both see the same handlers, even if a handler
+        // is added or removed in between.
+        final Iterator<LogHandler> iterator = handlers.iterator();
+        if (!iterator.hasNext()) {
             if (marker == null) { // favor inlining
                 return levelConfig.get().isEnabled(name, level);
             } else {
                 return levelConfig.get().isEnabled(name, level, marker);
             }
         }
-        for (final LogHandler handler : handlers) {
-            if (handler.isEnabled(name, level, marker)) {
+        while (iterator.hasNext()) {
+            if (iterator.next().isEnabled(name, level, marker)) {
                 return true;
             }
         }
@@ -215,8 +219,11 @@ public class LoggingSystem implements LogEventConsumer {
         }
         try {
             boolean handled = false;
-            boolean useEmergencyLogger = handlers.isEmpty();
-            for (LogHandler logHandler : handlers) {
+            // One iterator for the check and the loop, as in isEnabled
+            final Iterator<LogHandler> iterator = handlers.iterator();
+            boolean useEmergencyLogger = !iterator.hasNext();
+            while (iterator.hasNext()) {
+                final LogHandler logHandler = iterator.next();
                 if (logHandler.isEnabled(event.loggerName(), event.level(), event.marker())) {
                     try {
                         logHandler.handle(event);

@@ -44,6 +44,8 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -430,6 +432,9 @@ public class LoggingSystemTest {
         // when
         logger.info("info-message"); // allowed by the global level, filtered out by the handler
         logger.error("error-message");
+        // the logger does not pass a filtered event on, so the logging system gets one directly as well
+        loggingSystem.accept(
+                loggingSystem.getLogEventFactory().createLogEvent(Level.INFO, "test.Class", "info-message"));
 
         // then
         assertThat(handler.getEvents())
@@ -438,6 +443,53 @@ public class LoggingSystemTest {
         assertThat(EmergencyLoggerImpl.getInstance().publishLoggedEvents()).isEmpty();
         assertThat(provider.getLines()).noneMatch(line -> line.contains("info-message"));
         assertFalse(logger.isInfoEnabled());
+    }
+
+    @Test
+    @DisplayName("Test that isEnabled answers correctly while the only handler is added and removed")
+    void testIsEnabledWhileHandlerIsAddedAndRemoved() throws InterruptedException {
+        // given
+        final Configuration configuration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.level", "INFO")
+                .getOrCreateConfig();
+        final LoggingSystem loggingSystem = new LoggingSystem(configuration);
+        final LogHandler handler = new LogHandler() {
+            @Override
+            public boolean isEnabled(final String name, final Level level, final Marker marker) {
+                return true;
+            }
+
+            @Override
+            public void handle(final LogEvent event) {}
+        };
+        final AtomicBoolean stop = new AtomicBoolean(false);
+        final CountDownLatch started = new CountDownLatch(1);
+        final Thread toggler = new Thread(() -> {
+            while (!stop.get()) {
+                loggingSystem.addHandler(handler);
+                loggingSystem.removeHandler(handler);
+                started.countDown();
+            }
+        });
+
+        // when
+        // INFO is enabled with the handler and without it, so every "false" is a wrong answer
+        int wrongAnswers = 0;
+        toggler.start();
+        try {
+            started.await();
+            for (int i = 0; i < 5_000_000; i++) {
+                if (!loggingSystem.isEnabled("test.Class", Level.INFO, null)) {
+                    wrongAnswers++;
+                }
+            }
+        } finally {
+            stop.set(true);
+            toggler.join();
+        }
+
+        // then
+        assertEquals(0, wrongAnswers);
     }
 
     @Test
