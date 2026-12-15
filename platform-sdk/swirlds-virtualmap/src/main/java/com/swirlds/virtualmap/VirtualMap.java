@@ -985,14 +985,17 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
                 }
             }
         } catch (final Exception | Error e) {
-            // The cache is already flushed, only the snapshot failed. Errors from the snapshot, like an
-            // OutOfMemoryError, must not reach the pipeline thread: it would shut down the live map. The
-            // snapshot's waiter gets the failure instead
-            logger.error(EXCEPTION.getMarker(), "Failed to write snapshot to target path", e);
+            // The cache is already flushed, only the snapshot failed. A failed snapshot is handled like a
+            // failed flush: the snapshot's waiter gets the failure, and the pipeline thread, which logs it,
+            // shuts down the map. The snapshot may have changed the data source before it failed
             final CompletableFuture<Void> future = snapshotFuture.get();
             if (future != null) {
                 future.completeExceptionally(e);
             }
+            if (e instanceof Error error) {
+                throw error;
+            }
+            throw new IllegalStateException("Failed to write snapshot to " + snapshotTargetPath.get(), e);
         } finally {
             snapshotTargetPath.set(null);
             snapshotFuture.set(null);
@@ -1460,7 +1463,8 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
      * this method does not block and instead returns a future that completes when the snapshot is written.
      *
      * <p>The snapshot will be created during the next flush operation. This method enables flushing
-     * via {@link #enableFlush()} to ensure the snapshot is written.
+     * via {@link #enableFlush()} to ensure the snapshot is written. If the snapshot fails, the future is
+     * completed exceptionally, and the failure is handled like a failed flush: the map is shut down.
      *
      * @param outputDirectory the target directory where the snapshot will be written
      * @return a {@link CompletableFuture} that completes when the snapshot has been successfully written
