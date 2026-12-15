@@ -210,21 +210,17 @@ class ClprBundleValidatorTest {
     }
 
     @Test
-    void enforcesMessageCountBeforeTrimmingReplayPrefix() {
-        final var channel = CHANNEL.copyBuilder().receivedMessageId(2).build();
+    void acceptsMoreMessagesThanMaxMessagesPerBundle() throws PreCheckException {
+        // A peer that has not yet received a lowered limit can send more messages than it allows
         final var messages = List.of(dataPayload(1), dataPayload(1), dataPayload(1));
-        final var content = bundle(channel, List.of(messages.getLast()))
-                .copyBuilder()
-                .messages(messages)
-                .build();
         final var config = LEDGER_CONFIG
                 .copyBuilder()
                 .throttles(THROTTLES.copyBuilder().maxMessagesPerBundle(2))
                 .build();
 
-        assertThatThrownBy(() -> subject.validate(channel, content, config))
-                .isInstanceOf(PreCheckException.class)
-                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+        // The handler, not the validator, leaves the new messages past the limit for a later bundle
+        assertThat(subject.validate(CHANNEL, bundle(CHANNEL, messages), config).newMessages())
+                .isEqualTo(messages);
     }
 
     @Test
@@ -528,13 +524,26 @@ class ClprBundleValidatorTest {
     }
 
     @Test
-    void acceptsOptionalTrailingRepliesForOneWaySlots() throws PreCheckException {
+    void rejectsRepliesForOneWaySlots() throws PreCheckException {
         final var channel = CHANNEL.copyBuilder().nextMessageId(3).build();
         final var validated =
                 subject.validate(channel, bundle(channel, List.of(replyPayload(1), replyPayload(2))), LEDGER_CONFIG);
         final var queue = queue(Map.of(1L, configPayload(timestamp(11, 0)), 2L, replyPayload(10)));
 
-        assertThat(subject.validateReplies(channel, validated, queue)).isEqualTo(new ReplyValidation.AckedThrough(0));
+        assertThat(subject.validateReplies(channel, validated, queue))
+                .isEqualTo(new ReplyValidation.OrderingViolated(1, 1));
+    }
+
+    @Test
+    void rejectsReplyForReceivedOneWaySlotAfterDataReplies() throws PreCheckException {
+        final var channel = CHANNEL.copyBuilder().nextMessageId(3).build();
+        // The peer has received both slots, answers DATA 2, then sends a reply for CONTROL 1
+        final var validated = subject.validate(
+                channel, withPeerAck(bundle(channel, List.of(replyPayload(2), replyPayload(1))), 2), LEDGER_CONFIG);
+        final var queue = queue(Map.of(1L, configPayload(timestamp(11, 0)), 2L, dataPayload(1)));
+
+        assertThat(subject.validateReplies(channel, validated, queue))
+                .isEqualTo(new ReplyValidation.OrderingViolated(3, 1));
     }
 
     @Test
@@ -727,10 +736,10 @@ class ClprBundleValidatorTest {
     }
 
     @Test
-    void prevalidationRejectsMoreMessagesThanMaxMessagesPerBundle() {
+    void prevalidationAcceptsMoreMessagesThanMaxMessagesPerBundle() throws PreCheckException {
         final var messages = Collections.nCopies(THROTTLES.maxMessagesPerBundle() + 1, dataPayload(1));
 
-        assertPrevalidationRejected(CHANNEL, bundle(CHANNEL, messages), CLPR_BUNDLE_VERIFICATION_FAILED);
+        subject.prevalidate(CHANNEL, bundle(CHANNEL, messages), LEDGER_CONFIG);
     }
 
     @Test

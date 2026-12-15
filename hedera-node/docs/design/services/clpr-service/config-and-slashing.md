@@ -113,11 +113,12 @@ of them is rejected:
 ```json
 {
   "throttles": {
-    "maxMessagesPerBundle": 1000,
+    "maxMessagesPerBundle": 17,
     "maxMessagePayloadBytes": 65536,
     "maxGasPerMessage": 15000000,
     "maxQueueDepth": 10000,
-    "maxSyncBytes": 4194304
+    "maxSyncBytes": 4194304,
+    "maxPeerEndpoints": 100
   }
 }
 ```

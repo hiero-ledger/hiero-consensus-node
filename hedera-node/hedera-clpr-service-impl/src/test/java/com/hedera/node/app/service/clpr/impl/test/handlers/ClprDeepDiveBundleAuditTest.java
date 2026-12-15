@@ -2419,26 +2419,25 @@ class ClprDeepDiveBundleAuditTest {
     // ========== Section 7 / bundle-level limit tests ==========
 
     /**
-     * Spec 3.10.1: bundle exceeding max_messages_per_bundle is rejected.
-     * Channel state must not advance on rejection.
+     * Spec 3.10.1: a bundle with more new messages than max_messages_per_bundle is not rejected. The first
+     * max_messages_per_bundle new messages are handled and the rest are left for a later bundle.
      */
     @Test
-    @DisplayName("3.10.1 — bundle exceeding max_messages_per_bundle is rejected with CLPR_BUNDLE_VERIFICATION_FAILED")
+    @DisplayName("3.10.1 — bundle exceeding max_messages_per_bundle handles that many messages and leaves the rest")
     void spec3_10_1_maxMessagesPerBundleExceeded() {
-        // Config allows max 2 messages; bundle has 3.
+        // Config allows max 2 messages; bundle has 3. Without a connector, each handled message gets a reply.
         putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
         final var messages = List.of(dataPayload(), dataPayload(), dataPayload());
         final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, messages);
         setupHandleContext(bundle, true, 2, 65536, 1_048_576L);
 
-        assertThatThrownBy(() -> subject.handle(handleContext))
-                .isInstanceOf(HandleException.class)
-                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+        subject.handle(handleContext);
 
-        // Channel state must not advance
         final var conn = channelStore.getChannel(CHANNEL_ID);
-        assertThat(conn.receivedMessageId()).isEqualTo(0L);
+        assertThat(conn.receivedMessageId()).isEqualTo(2L);
+        assertThat(conn.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, messages.subList(0, 2)));
         assertThat(conn.status()).isEqualTo(ClprChannelStatus.ACTIVE);
+        assertThat(writableMessages.size()).isEqualTo(2);
     }
 
     /**
@@ -3116,6 +3115,8 @@ class ClprDeepDiveBundleAuditTest {
                 .thenReturn(org.mockito.Mockito.mock(StreamBuilder.class));
         lenient().when(handleContext.configuration()).thenReturn(config);
         lenient().when(handleContext.storeFactory()).thenReturn(storeFactory);
+        // The default consensus.handle.maxClprSubmitBundleFollowingRecords
+        lenient().when(feeStack.childRecordCapacity()).thenReturn(890);
         lenient().when(handleContext.creatorInfo()).thenReturn(creatorInfo);
         // Default to self-submitted (creatorNodeId == endpointNodeId): the handler skips
         // endpoint-signature verification for self-submitted bundles. Tests that need to
