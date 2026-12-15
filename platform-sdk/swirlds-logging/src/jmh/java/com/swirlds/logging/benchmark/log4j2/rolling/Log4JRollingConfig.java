@@ -24,8 +24,8 @@ public class Log4JRollingConfig extends Log4JBaseConfig {
                 .addAttribute("filePattern", path.replace(".log", "") + ".%i.log")
                 .addAttribute("append", true)
                 .add(layoutBuilder)
-                .addComponent(builder.newComponent("SizeBasedTriggeringPolicy"))
-                .addComponent(builder.newComponent("DefaultRolloverStrategy").addAttribute("max", 1))
-                .addAttribute("size", "30MB");
+                // The size belongs to the policy. On the appender, log4j ignores it and rolls at its default of 10 MB.
+                .addComponent(builder.newComponent("SizeBasedTriggeringPolicy").addAttribute("size", "30MB"))
+                .addComponent(builder.newComponent("DefaultRolloverStrategy").addAttribute("max", 1));
     }
 }
