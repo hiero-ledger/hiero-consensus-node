@@ -64,6 +64,6 @@ class ConsensusRoundTests {
                 Instant.now());
 
         assertEquals(
-                numActualTransactions, round.getNumAppTransactions(), "Incorrect number of application transactions.");
+                numActualTransactions, round.getNumTransactions(), "Incorrect number of application transactions.");
     }
 }

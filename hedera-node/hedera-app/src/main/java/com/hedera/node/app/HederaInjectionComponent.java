@@ -169,6 +169,9 @@ public interface HederaInjectionComponent {
 
     ClprRuntime clprRuntime();
 
+    @Nullable
+    BlockProvenStateAccessor blockProvenStateAccessor();
+
     com.hedera.node.app.workflows.clpr.ClprSyncWorkflow clprSyncWorkflow();
 
     AsyncFatalIssListener fatalIssListener();

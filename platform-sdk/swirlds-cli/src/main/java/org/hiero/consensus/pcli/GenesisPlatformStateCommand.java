@@ -24,8 +24,8 @@ import org.hiero.base.file.FileSystemManager;
 import org.hiero.consensus.PathsConfig;
 import org.hiero.consensus.constructable.ConstructableRegistration;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.model.hashgraph.GenesisSnapshotFactory;
-import org.hiero.consensus.platformstate.PlatformStateAccessor;
 import org.hiero.consensus.roster.RosterStateId;
 import org.hiero.consensus.roster.WritableRosterStore;
 import org.hiero.consensus.state.SignedStateFileReader;
@@ -75,7 +75,7 @@ public class GenesisPlatformStateCommand extends AbstractCommand {
         final ReservedSignedState reservedSignedState = deserializedSignedState.reservedSignedState();
         bulkUpdateOf(reservedSignedState.get().getState(), v -> {
             System.out.printf("Replacing platform data %n");
-            v.setRound(PlatformStateAccessor.GENESIS_ROUND);
+            v.setRound(ConsensusLayerConstants.GENESIS_ROUND);
             v.setSnapshot(GenesisSnapshotFactory.newGenesisSnapshot());
         });
         System.out.printf("Resetting the RosterService state %n");
