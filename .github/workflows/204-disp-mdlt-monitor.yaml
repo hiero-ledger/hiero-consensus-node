@@ -271,11 +271,12 @@ jobs:
       # gone by the time this is dispatched, so pruning rides along with the monitor instead.
       - name: Prune block node live data
         if: ${{ inputs.prune-block-node-data && steps.check-status.outputs.state != 'cancelled' }}
+        timeout-minutes: 30
         env:
           NAMESPACE: ${{ steps.allocation.outputs.namespace }}
         run: |
           set +e
-          sh "${{ github.workspace }}"/.github/workflows/support/citr/blockNodeClean.sh "${NAMESPACE}" once
+          bash "${{ github.workspace }}"/.github/workflows/support/citr/blockNodeClean.sh "${NAMESPACE}" once
           echo "Pruned *.blk* older than 59 minutes from the live storage of each block node."
 
       - name: Build Slack Payload Message
