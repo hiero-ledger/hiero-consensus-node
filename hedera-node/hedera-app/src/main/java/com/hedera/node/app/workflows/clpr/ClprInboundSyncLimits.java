@@ -43,9 +43,8 @@ import org.hiero.base.concurrent.throttle.RateLimitedLogger;
  * {@code clpr.verifierGasLimit} gas, and bundles this node builds in reply. Each charge must fit a per-second budget
  * for the node, for the channel, and for the source address, or nothing is charged and the caller skips the work.
  *
- * <p>A verifier call is charged in full, never refunded by the gas it reports: the EVM reports at least
- * {@code 100 - contracts.maxRefundPercentOfGasLimit} percent of the gas limit as used, so a refund could return little,
- * and reported gas does not track the CPU that system contracts cost.
+ * <p>A verifier call is charged in full, never refunded by the gas it reports, since reported gas does not track the
+ * CPU that system contracts cost.
  *
  * <p>A source address is the caller's IPv4 address or IPv6 /64 as the transport reports it ({@link #sourceAddressOf}),
  * so callers behind one proxy or NAT share one. No header a caller sends is used in its place. Per-source-address

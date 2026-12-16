@@ -197,7 +197,7 @@ class ClprBundlePrevalidatorTest {
                 .when(configuration.getConfigData(JumboTransactionsConfig.class))
                 .thenReturn(com.hedera.node.config.testfixtures.HederaTestConfigBuilder.createConfig()
                         .getConfigData(JumboTransactionsConfig.class));
-        when(configuration.getConfigData(ClprConfig.class)).thenReturn(config);
+        lenient().when(configuration.getConfigData(ClprConfig.class)).thenReturn(config);
         lenient().when(config.enabled()).thenReturn(true);
         lenient().when(config.verifierGasLimit()).thenReturn(VERIFIER_GAS);
         lenient().when(stateAccessor.get()).thenAnswer(ignored -> new AutoCloseableWrapper<>(state, releaseState));
@@ -514,6 +514,19 @@ class ClprBundlePrevalidatorTest {
 
         verify(releaseState).run();
         verifyNoInteractions(verifierFactory, handlersSupplier);
+    }
+
+    @Test
+    void aPayloadFitsTheCallDataLimitUpToItsLastByteWithoutReadingState() {
+        final var jumbo = mock(JumboTransactionsConfig.class);
+        when(configuration.getConfigData(JumboTransactionsConfig.class)).thenReturn(jumbo);
+        final int length = Math.toIntExact(PROOF.length());
+        when(jumbo.ethereumMaxCallDataSize()).thenReturn(length, length - 1);
+
+        assertThat(subject.payloadFitsCallData(PAYLOAD, configuration)).isTrue();
+        assertThat(subject.payloadFitsCallData(PAYLOAD, configuration)).isFalse();
+
+        verifyNoInteractions(stateAccessor, verifierFactory, handlersSupplier);
     }
 
     @Test

@@ -198,11 +198,8 @@ public class ClprBundlePrevalidator {
             final var ledgerConfig =
                     stores.readableStore(ReadableLedgerConfigurationStore.class).getConfiguration();
             bundleValidator.validatePayloadSize(payload.bundlePayload(), ledgerConfig.throttlesOrThrow());
-            // The verifier's call data holds the whole payload, so a payload over the call data limit cannot verify.
-            // Rejecting it here spares encoding it, with the code the verifier call would report.
-            validateTruePreCheck(
-                    fitsCallData(payload.channelId(), "raw payload", payload.bundlePayload(), configuration),
-                    CLPR_BUNDLE_VERIFICATION_FAILED);
+            // Spares encoding a payload that cannot verify; the submitter checks this before it hashes a payload.
+            validateTruePreCheck(payloadFitsCallData(payload, configuration), CLPR_BUNDLE_VERIFICATION_FAILED);
             final var verifier = verifierFactory.getVerifier(channel.verifierContractOrThrow());
             final var content = verifier.verifyBundleLocally(
                     payload.bundlePayload(),
@@ -422,6 +419,23 @@ public class ClprBundlePrevalidator {
             throw new HandleException(CLPR_BUNDLE_VERIFICATION_FAILED);
         }
         return response.functionResultOrThrow().contractCallResult();
+    }
+
+    /**
+     * Whether a sync payload fits the verifier's call data limit. The call data holds the whole payload, so a payload
+     * over the limit cannot verify, and {@link #validate} rejects it with {@code CLPR_BUNDLE_VERIFICATION_FAILED}, the
+     * code the verifier call would report. This reads no state, so a caller can check it before any other work on the
+     * payload; a payload that does not fit is reported in the same rate-limited diagnostic.
+     *
+     * @param payload the sync payload
+     * @param configuration the node configuration
+     * @return whether the payload fits the verifier's call data limit
+     */
+    public boolean payloadFitsCallData(
+            @NonNull final ClprSyncPayload payload, @NonNull final Configuration configuration) {
+        requireNonNull(payload);
+        requireNonNull(configuration);
+        return fitsCallData(payload.channelId(), "raw payload", payload.bundlePayload(), configuration);
     }
 
     /**

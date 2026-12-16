@@ -147,6 +147,7 @@ class ClprBundleSubmitterTest {
         lenient().when(clprConfig.bundleSubmissionInFlightWindow()).thenReturn(IN_FLIGHT_WINDOW);
         lenient().when(platformStatus.get()).thenReturn(PlatformStatus.ACTIVE);
         lenient().when(prevalidator.validate(any(), any(), any())).thenReturn(delivering(1));
+        lenient().when(prevalidator.payloadFitsCallData(any(), any())).thenReturn(true);
         lenient()
                 .when(metrics.getOrCreate(any(Counter.Config.class)))
                 .thenAnswer(inv -> counters.computeIfAbsent(
@@ -307,6 +308,24 @@ class ClprBundleSubmitterTest {
         assertThat(subject.submitBundle(payload)).isFalse();
 
         verify(prevalidator, times(1)).validate(any(), any(), any());
+    }
+
+    @Test
+    void rejectsAPayloadTooLargeToVerifyBeforeHashingIt() throws PreCheckException {
+        final var payload = payload(BUNDLE_PAYLOAD);
+        when(prevalidator.payloadFitsCallData(payload, versionedConfig)).thenReturn(false, true);
+
+        try (final var replayCache = mockStatic(ClprBundleReplayCache.class, CALLS_REAL_METHODS)) {
+            assertThat(subject.submitBundle(payload)).isFalse();
+            replayCache.verify(() -> ClprBundleReplayCache.digestOf(any()), never());
+            verify(prevalidator, never()).validate(any(), any(), any());
+
+            // Once the limit is raised, the same bytes are hashed and verified: the rejection was not remembered
+            assertThat(subject.submitBundle(payload)).isTrue();
+            replayCache.verify(() -> ClprBundleReplayCache.digestOf(payload));
+        }
+        verify(prevalidator).validate(payload, versionedConfig, null);
+        verify(gossip, times(1)).submit(any());
     }
 
     @Test

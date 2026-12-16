@@ -2,6 +2,7 @@
 package com.hedera.node.app.workflows.clpr;
 
 import static com.hedera.hapi.node.base.ResponseCodeEnum.BUSY;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_VERIFICATION_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CHANNEL_NOT_FOUND;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INVALID_CHANNEL_STATUS;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_NOT_ENABLED;
@@ -195,13 +196,13 @@ public class ClprBundleSubmitter {
      * Prevalidates a received sync payload and, if it is worth submitting, submits it as a {@code ClprSubmitBundle}
      * HAPI transaction paid by this node.
      *
-     * <p>Nothing is submitted when CLPR is disabled, the payload is empty, gossip is unavailable, the platform is
-     * freezing, {@link ClprBundlePrevalidator#validate} rejects the bundle, or the bundle would not move its channel
-     * forward. A bundle that needs no transaction on this sync counts as a successful exchange: a verified bundle that
-     * returns {@code CLPR_NO_PROGRESS} or {@code CLPR_QUEUE_FULL}, a bundle ahead of this node's view, one that does
-     * not go beyond the submissions in flight, and any bundle while the platform is freezing. A replay of a recently
-     * verified bundle gets the answer the original got. Prevalidation fails closed: an unexpected error while
-     * validating is reported as a failure, and nothing is submitted.
+     * <p>Nothing is submitted when CLPR is disabled, the payload is empty or too large to verify, gossip is
+     * unavailable, the platform is freezing, {@link ClprBundlePrevalidator#validate} rejects the bundle, or the bundle
+     * would not move its channel forward. A bundle that needs no transaction on this sync counts as a successful
+     * exchange: a verified bundle that returns {@code CLPR_NO_PROGRESS} or {@code CLPR_QUEUE_FULL}, a bundle ahead of
+     * this node's view, one that does not go beyond the submissions in flight, and any bundle while the platform is
+     * freezing. A replay of a recently verified bundle gets the answer the original got. Prevalidation fails closed: an
+     * unexpected error while validating is reported as a failure, and nothing is submitted.
      *
      * @param payload the received sync payload from the peer
      * @return {@code true} if the bundle was submitted, or needs no transaction on this sync; {@code false} otherwise
@@ -251,6 +252,10 @@ public class ClprBundleSubmitter {
             return true;
         }
 
+        // Checked before the payload is hashed for the replay cache, so a payload too large to verify is never hashed
+        if (!prevalidator.payloadFitsCallData(payload, configuration)) {
+            return onRejection(payload, CLPR_BUNDLE_VERIFICATION_FAILED);
+        }
         final var digest = ClprBundleReplayCache.digestOf(payload);
         final long now = nanoTime.getAsLong();
         final var recent = replayCache.getOrClaimVerification(digest, now);

@@ -222,12 +222,13 @@ its channel forward:
 - Nothing is submitted while the platform is `FREEZING`; the status is checked before and after verification.
 - A bundle received on an inbound stream is verified only if the stream's permit allows the verifier call. If not,
   it is skipped with `BUSY` and not remembered, so the same bytes are verified when the peer resends them.
-- A payload, or the verifier call data it encodes to, over `jumboTransactions.ethereumMaxCallDataSize` is rejected
-  before the verifier runs. The rejection is summarized at INFO at most once a minute with the byte count, the limit,
-  and whether the raw payload or the encoded call data was over it.
+- A payload over `jumboTransactions.ethereumMaxCallDataSize` is rejected before it is hashed to look up an earlier
+  answer. Since encoding adds to the payload, the verifier call data is checked against the same limit before the
+  verifier runs. Either rejection is summarized at INFO at most once a minute with the byte count, the limit, and
+  whether the raw payload or the encoded call data was over it.
 
-The minute and the window are measured on a monotonic clock, so a step of the wall clock neither stretches nor ends
-them.
+The minute an answer is kept and the in-flight window are measured on a monotonic clock, so a step of the wall clock
+neither stretches nor ends them.
 
 Skipped bundles are counted per reason as `clpr` metrics (`bundleSubmissionsSkipped_<reason>`), next to
 `bundleSubmissions`.
