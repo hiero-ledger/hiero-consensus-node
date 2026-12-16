@@ -15,6 +15,7 @@ jmhModuleInfo {
     requires("org.hiero.consensus.gossip.impl")
     requires("org.hiero.consensus.metrics")
     requires("org.hiero.consensus.model.test.fixtures")
+    requires("org.hiero.consensus.utility.test.fixtures")
     requires("org.hiero.otter.fixtures")
     requires("jmh.core")
 }
@@ -40,7 +41,6 @@ testModuleInfo {
     requires("org.hiero.consensus.gossip.impl.test.fixtures")
     requires("org.hiero.consensus.hashgraph.impl.test.fixtures")
     requires("org.hiero.consensus.model.test.fixtures")
-    requires("org.hiero.consensus.utility.test.fixtures")
     requires("awaitility")
     requires("java.management")
     requires("org.assertj.core")
