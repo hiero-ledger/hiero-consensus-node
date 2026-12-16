@@ -32,6 +32,7 @@ testModuleInfo {
     requires("org.hiero.base.crypto.test.fixtures")
     requires("org.hiero.base.utility.test.fixtures")
     requires("org.hiero.consensus.fakes")
+    requires("org.hiero.consensus.main.model.test.fixtures")
     requires("org.hiero.consensus.model.test.fixtures")
     requires("org.hiero.junit.extensions")
     requires("org.assertj.core")

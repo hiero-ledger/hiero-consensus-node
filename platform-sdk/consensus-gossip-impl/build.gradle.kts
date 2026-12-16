@@ -40,6 +40,7 @@ testModuleInfo {
     requires("org.hiero.consensus.fakes")
     requires("org.hiero.consensus.gossip.impl.test.fixtures")
     requires("org.hiero.consensus.hashgraph.impl.test.fixtures")
+    requires("org.hiero.consensus.main.model.test.fixtures")
     requires("org.hiero.consensus.model.test.fixtures")
     requires("awaitility")
     requires("java.management")

@@ -18,6 +18,7 @@ testModuleInfo {
     requires("org.hiero.consensus.fakes")
     requires("org.hiero.consensus.gui")
     requires("org.hiero.consensus.hashgraph.impl.test.fixtures")
+    requires("org.hiero.consensus.main.model.test.fixtures")
     requires("org.hiero.consensus.model.test.fixtures")
     requires("org.hiero.consensus.pces.impl.test.fixtures")
     requires("org.assertj.core")
