@@ -32,8 +32,3 @@ jmh {
     // the benchmarks that are tracked; -PjmhTests=<pattern> runs others instead
     includes.convention(listOf("SequenceMapBenchmark"))
 }
-
-benchmarkTracking {
-    // the recording of 28 nodes needs more than the default heap of 2 GB
-    smokeJvmArgs = "-Xms3g -Xmx3g"
-}

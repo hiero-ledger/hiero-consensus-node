@@ -9,6 +9,7 @@ import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
 import com.hedera.hapi.node.state.clpr.ClprThrottles;
 import com.hedera.node.app.service.clpr.impl.ClprLedgerConfigurationFile;
+import com.hedera.node.app.service.clpr.impl.ClprThrottlesValidator;
 import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.swirlds.config.api.Configuration;
 import java.io.ByteArrayInputStream;
@@ -24,12 +25,18 @@ import org.junit.jupiter.params.provider.ValueSource;
 class ClprLedgerConfigurationFileTest {
     /** The current throttles in the bundled resource. */
     private static final ClprThrottles BUNDLED_THROTTLES = ClprThrottles.newBuilder()
-            .maxMessagesPerBundle(1_000)
+            .maxMessagesPerBundle(17)
             .maxMessagePayloadBytes(65_536)
             .maxGasPerMessage(15_000_000L)
             .maxQueueDepth(10_000)
             .maxSyncBytes(4_194_304L)
             .maxPeerEndpoints(100)
+            .build();
+
+    /** The bundled throttles with every delivery limit at its hard cap. */
+    private static final ClprThrottles CAPPED_THROTTLES = BUNDLED_THROTTLES
+            .copyBuilder()
+            .maxMessagesPerBundle(ClprThrottlesValidator.MAX_MESSAGES_PER_BUNDLE)
             .build();
 
     private static final ClprThrottles CUSTOM_THROTTLES = BUNDLED_THROTTLES
@@ -118,6 +125,17 @@ class ClprLedgerConfigurationFileTest {
                 .hasMessageContaining("Invalid CLPR throttles");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"mainnet", "testnet", "previewnet"})
+    void networkUpgradeFileAppliesTheBundledThrottles(final String network) throws IOException {
+        // Networks with CLPR state keep their stored throttles until an upgrade applies this file, which must match
+        // what genesis seeds
+        try (final var in = Files.newInputStream(
+                Path.of("..", "configuration", network, "upgrade", "clprLedgerConfiguration.json"))) {
+            assertThat(ClprLedgerConfigurationFile.parse(in)).isEqualTo(BUNDLED_THROTTLES);
+        }
+    }
+
     @Test
     void initialThrottlesUseBundledResourceWithoutFile() {
         final var config = configWithFile(tempDir.resolve("missing.json"), 15_000_000L);
@@ -135,14 +153,14 @@ class ClprLedgerConfigurationFileTest {
 
     @Test
     void genesisCapsAllThreeDeliveryLimitsBeforeAdvertisingThem() throws IOException {
-        final var large = BUNDLED_THROTTLES
+        final var large = CAPPED_THROTTLES
                 .copyBuilder()
                 .maxMessagePayloadBytes(131_072)
                 .maxSyncBytes(8_388_608L)
                 .maxMessagesPerBundle(2000)
                 .build();
         final var config = configWithFile(writeFile(jsonOf(large)), 15_000_000L);
-        assertThat(ClprLedgerConfigurationFile.initialThrottles(config)).isEqualTo(BUNDLED_THROTTLES);
+        assertThat(ClprLedgerConfigurationFile.initialThrottles(config)).isEqualTo(CAPPED_THROTTLES);
     }
 
     @Test
@@ -230,14 +248,14 @@ class ClprLedgerConfigurationFileTest {
 
     @Test
     void upgradeConfigurationHasOnlyChangedThrottles() {
-        final var existing = existingWith(BUNDLED_THROTTLES);
+        final var existing = existingWith(CAPPED_THROTTLES);
 
         assertThat(ClprLedgerConfigurationFile.upgradeConfiguration(
                         existing, CUSTOM_THROTTLES, configWithFile(tempDir, 15_000_000L)))
                 .contains(ClprLedgerConfiguration.newBuilder()
                         .throttles(CUSTOM_THROTTLES
                                 .copyBuilder()
-                                .maxMessagesPerBundle(BUNDLED_THROTTLES.maxMessagesPerBundle()))
+                                .maxMessagesPerBundle(CAPPED_THROTTLES.maxMessagesPerBundle()))
                         .build());
     }
 
@@ -301,10 +319,10 @@ class ClprLedgerConfigurationFileTest {
                 .maxGasPerMessage(3_000_000L)
                 .build();
         final var result = ClprLedgerConfigurationFile.upgradeConfiguration(
-                existingWith(BUNDLED_THROTTLES), requested, configWithFile(tempDir, 15_000_000L, 100));
+                existingWith(CAPPED_THROTTLES), requested, configWithFile(tempDir, 15_000_000L, 100));
         assertThat(result)
                 .contains(ClprLedgerConfiguration.newBuilder()
-                        .throttles(BUNDLED_THROTTLES
+                        .throttles(CAPPED_THROTTLES
                                 .copyBuilder()
                                 .maxGasPerMessage(requested.maxGasPerMessage())
                                 .maxPeerEndpoints(requested.maxPeerEndpoints()))
@@ -326,18 +344,18 @@ class ClprLedgerConfigurationFileTest {
 
     @Test
     void capsNewAdvertisementsButRetainsPreviouslyAdvertisedLimits() {
-        final var oversized = BUNDLED_THROTTLES
+        final var oversized = CAPPED_THROTTLES
                 .copyBuilder()
                 .maxMessagePayloadBytes(131_072)
                 .maxSyncBytes(8_388_608L)
                 .maxMessagesPerBundle(2000)
                 .build();
         final var config = configWithFile(tempDir, 15_000_000L);
-        assertThat(ClprLedgerConfigurationFile.upgradeConfiguration(existingWith(BUNDLED_THROTTLES), oversized, config))
+        assertThat(ClprLedgerConfigurationFile.upgradeConfiguration(existingWith(CAPPED_THROTTLES), oversized, config))
                 .isEmpty();
-        assertThat(ClprLedgerConfigurationFile.upgradeConfiguration(existingWith(oversized), BUNDLED_THROTTLES, config))
+        assertThat(ClprLedgerConfigurationFile.upgradeConfiguration(existingWith(oversized), CAPPED_THROTTLES, config))
                 .isEmpty();
-        final var smaller = BUNDLED_THROTTLES
+        final var smaller = CAPPED_THROTTLES
                 .copyBuilder()
                 .maxMessagePayloadBytes(1024)
                 .maxSyncBytes(131_072)
@@ -347,7 +365,7 @@ class ClprLedgerConfigurationFileTest {
                         oversized.copyBuilder().maxMessagesPerBundle(2).build(),
                         config))
                 .contains(ClprLedgerConfiguration.newBuilder()
-                        .throttles(BUNDLED_THROTTLES)
+                        .throttles(CAPPED_THROTTLES)
                         .build());
     }
 

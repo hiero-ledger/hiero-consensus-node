@@ -384,7 +384,7 @@ public class BaseLogger extends AbstractLogger {
      */
     @Override
     public LogBuilder atFatal() {
-        return atLevel(Level.TRACE);
+        return atLevel(Level.FATAL);
     }
 
     /**
@@ -440,7 +440,8 @@ public class BaseLogger extends AbstractLogger {
     }
 
     /**
-     * Converts the log4j level to the base logging level.
+     * Converts the log4j level to the base logging level. The base logging API has no FATAL level, so FATAL is
+     * converted to ERROR.
      *
      * @param level the log4j level
      *
@@ -453,7 +454,7 @@ public class BaseLogger extends AbstractLogger {
             case DEBUG -> com.swirlds.logging.api.Level.DEBUG;
             case TRACE -> com.swirlds.logging.api.Level.TRACE;
             case WARN -> com.swirlds.logging.api.Level.WARN;
-            case ERROR -> com.swirlds.logging.api.Level.ERROR;
+            case ERROR, FATAL -> com.swirlds.logging.api.Level.ERROR;
             default -> com.swirlds.logging.api.Level.INFO;
         };
     }
