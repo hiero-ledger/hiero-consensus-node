@@ -3,9 +3,17 @@ relay:
   nodeSelector:
     chewie-group: aux
   config:
+    ENABLE_NONCE_ORDERING: false
+    ENABLE_TX_POOL: false
     DISABLE_MN_PRECHECKS_ON_TX_SENDING: true
     USE_ASYNC_TX_PROCESSING: true
     WORKERS_POOL_ENABLED: false
+    RATE_LIMIT_DISABLED: true
+    HBAR_RATE_LIMIT_TINYBAR: 0
+    REDIS_ENABLED: false
+    PRETTY_LOGS_ENABLED: false
+    MIRROR_NODE_HTTP_KEEP_ALIVE: true
+    GET_RECORD_DEFAULT_TO_CONSENSUS_NODE: false
     NODE_OPTIONS: --max-old-space-size=192
     LOG_LEVEL: error
     PRETTY_LOGS_ENABLED: false
