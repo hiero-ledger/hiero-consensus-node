@@ -10,6 +10,7 @@ import static org.mockito.Mockito.*;
 
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
+import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.state.clpr.ClprBundleContent;
 import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
@@ -41,6 +42,7 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import org.hiero.consensus.model.status.PlatformStatus;
@@ -73,6 +75,12 @@ class ClprBundleSubmitterTest {
     private static final Bytes ANCHOR_1 = Bytes.wrap(new byte[] {11});
     private static final Bytes ANCHOR_2 = Bytes.wrap(new byte[] {12});
     private static final Bytes ANCHOR_3 = Bytes.wrap(new byte[] {13});
+    private static final Timestamp CONFIG_0 =
+            Timestamp.newBuilder().seconds(100).build();
+    private static final Timestamp CONFIG_1 =
+            Timestamp.newBuilder().seconds(200).build();
+    private static final Timestamp CONFIG_2 =
+            Timestamp.newBuilder().seconds(300).build();
 
     @Mock
     private AppContext appContext;
@@ -112,6 +120,8 @@ class ClprBundleSubmitterTest {
 
     private final Map<String, Counter> counters = new HashMap<>();
     private final AtomicReference<Instant> clock = new AtomicReference<>(Instant.parse("2026-01-01T00:00:00Z"));
+    /** The monotonic clock the submitter measures its replay memory and in-flight window with. */
+    private final AtomicLong nanos = new AtomicLong(1_000_000_000L);
 
     private ClprBundleSubmitter subject;
 
@@ -138,7 +148,8 @@ class ClprBundleSubmitterTest {
                 .when(metrics.getOrCreate(any(Counter.Config.class)))
                 .thenAnswer(inv -> counters.computeIfAbsent(
                         inv.<Counter.Config>getArgument(0).getName(), _ -> mock(Counter.class)));
-        subject = new ClprBundleSubmitter(appContext, configProvider, prevalidator, platformStatus, metrics);
+        subject =
+                new ClprBundleSubmitter(appContext, configProvider, prevalidator, platformStatus, metrics, nanos::get);
     }
 
     @Test
@@ -300,11 +311,27 @@ class ClprBundleSubmitterTest {
         final var payload = payload(BUNDLE_PAYLOAD);
 
         assertThat(subject.submitBundle(payload)).isTrue();
-        clock.set(clock.get().plus(ClprBundleReplayCache.REPLAY_MEMORY_DURATION));
+        nanos.addAndGet(ClprBundleReplayCache.REPLAY_MEMORY_DURATION.toNanos());
         assertThat(subject.submitBundle(payload)).isTrue();
 
         verify(prevalidator, times(2)).validate(any(), any());
         verify(gossip, times(2)).submit(any());
+    }
+
+    @Test
+    void aStepOfTheWallClockNeitherEndsNorStretchesTheReplayMemory() throws PreCheckException {
+        final var payload = payload(BUNDLE_PAYLOAD);
+
+        assertThat(subject.submitBundle(payload)).isTrue();
+        clock.set(clock.get().plus(Duration.ofHours(1)));
+        assertThat(subject.submitBundle(payload)).isTrue();
+        verify(prevalidator, times(1)).validate(any(), any());
+
+        // The wall clock steps back to before the first copy; the memory ends on the monotonic clock alone.
+        clock.set(clock.get().minus(Duration.ofHours(2)));
+        nanos.addAndGet(ClprBundleReplayCache.REPLAY_MEMORY_DURATION.toNanos());
+        assertThat(subject.submitBundle(payload)).isTrue();
+        verify(prevalidator, times(2)).validate(any(), any());
     }
 
     @ParameterizedTest
@@ -370,7 +397,7 @@ class ClprBundleSubmitterTest {
     }
 
     @Test
-    void doesNotSubmitABundleThatChangesNothing() throws PreCheckException {
+    void doesNotSubmitABundleThatLeavesItsChannelAsItIs() throws PreCheckException {
         final var payload = payload(BUNDLE_PAYLOAD);
         when(prevalidator.validate(any(), any())).thenReturn(repeatingLastApplied());
 
@@ -401,9 +428,66 @@ class ClprBundleSubmitterTest {
         verify(counter("bundleSubmissionsSkipped_in_flight"), times(2)).increment();
 
         // Once the window passes, the submission in flight no longer holds anything back.
-        clock.set(clock.get().plus(IN_FLIGHT_WINDOW));
+        nanos.addAndGet(IN_FLIGHT_WINDOW.toNanos());
         assertThat(subject.submitBundle(sameAsLonger)).isTrue();
         verify(gossip, times(3)).submit(any());
+    }
+
+    @Test
+    void aStepOfTheWallClockNeitherEndsNorStretchesTheHold() throws PreCheckException {
+        when(prevalidator.validate(any(), any())).thenReturn(delivering(3));
+
+        assertThat(subject.submitBundle(payload(Bytes.wrap(new byte[] {1})))).isTrue();
+        clock.set(clock.get().plus(Duration.ofHours(1)));
+        assertThat(subject.submitBundle(payload(Bytes.wrap(new byte[] {2})))).isTrue();
+        // The wall clock steps back to before the submission, and the window has not yet passed.
+        clock.set(clock.get().minus(Duration.ofHours(2)));
+        nanos.addAndGet(IN_FLIGHT_WINDOW.toNanos() - 1);
+        assertThat(subject.submitBundle(payload(Bytes.wrap(new byte[] {3})))).isTrue();
+        verify(gossip, times(1)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight"), times(2)).increment();
+
+        nanos.incrementAndGet();
+        assertThat(subject.submitBundle(payload(Bytes.wrap(new byte[] {4})))).isTrue();
+        verify(gossip, times(2)).submit(any());
+    }
+
+    @Test
+    void holdsBackWhileTheWindowEndsPastTheMonotonicClocksOverflow() throws PreCheckException {
+        // A monotonic clock may start anywhere, so the end of a window can wrap past Long.MAX_VALUE.
+        nanos.set(Long.MAX_VALUE - IN_FLIGHT_WINDOW.toNanos() / 2);
+        when(prevalidator.validate(any(), any())).thenReturn(delivering(3));
+
+        assertThat(subject.submitBundle(payload(Bytes.wrap(new byte[] {1})))).isTrue();
+        nanos.incrementAndGet();
+        assertThat(subject.submitBundle(payload(Bytes.wrap(new byte[] {2})))).isTrue();
+        verify(gossip, times(1)).submit(any());
+
+        nanos.addAndGet(IN_FLIGHT_WINDOW.toNanos());
+        assertThat(subject.submitBundle(payload(Bytes.wrap(new byte[] {3})))).isTrue();
+        verify(gossip, times(2)).submit(any());
+    }
+
+    @Test
+    void submitsACopyOfTheLastAppliedBundleOnceWhileAConfigurationUpdateIsPending() throws PreCheckException {
+        // Consensus accepts such a copy, and sends this ledger's newer configuration to the peer when it does.
+        when(prevalidator.validate(any(), any())).thenReturn(allReceivedWithConfiguration(CONFIG_0, CONFIG_1));
+
+        assertThat(subject.submitBundle(payload(Bytes.wrap(new byte[] {1})))).isTrue();
+        assertThat(subject.submitBundle(payload(Bytes.wrap(new byte[] {2})))).isTrue();
+
+        verify(gossip, times(1)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+        verify(counter("bundleSubmissionsSkipped_not_advancing"), never()).increment();
+    }
+
+    @Test
+    void submitsTheNextConfigurationUpdateOnceThePreviousOneHasLanded() throws PreCheckException {
+        assertNextUpdateWaitsOnlyUntilThePreviousLands(
+                allReceivedWithConfiguration(CONFIG_0, CONFIG_1),
+                // The configuration changed again before committed state showed the first update sent.
+                allReceivedWithConfiguration(CONFIG_0, CONFIG_2),
+                allReceivedWithConfiguration(CONFIG_1, CONFIG_2));
     }
 
     @Test
@@ -545,7 +629,7 @@ class ClprBundleSubmitterTest {
         when(prevalidator.validate(eq(sameAsFirst), any())).thenReturn(delivering(1));
 
         // Only the first submission would still hold, but the limit made room by forgetting it.
-        clock.set(clock.get().plus(IN_FLIGHT_WINDOW));
+        nanos.addAndGet(IN_FLIGHT_WINDOW.toNanos());
         assertThat(subject.submitBundle(sameAsFirst)).isTrue();
 
         verify(gossip, times(ClprBundleSubmitter.MAX_IN_FLIGHT_PER_CHANNEL + 2)).submit(any());
@@ -653,7 +737,7 @@ class ClprBundleSubmitterTest {
 
     @Test
     void stateProgressThatCommittedStateCannotShowNeverCountsAsLanded() {
-        final var progress = new ClprBundleSubmitter.Progress(0L, 0L, true, null, 0L, false, null);
+        final var progress = new ClprBundleSubmitter.Progress(0L, 0L, true, null, 0L, false, null, null);
 
         assertThat(progress.landedIn(CHANNEL)).isFalse();
     }
@@ -732,7 +816,7 @@ class ClprBundleSubmitterTest {
 
         assertThat(subject.submitBundle(first)).isTrue();
         assertThat(subject.channelsWithSubmissionsInFlight()).isOne();
-        clock.set(clock.get().plus(IN_FLIGHT_WINDOW));
+        nanos.addAndGet(IN_FLIGHT_WINDOW.toNanos());
         assertThat(subject.submitBundle(waiting)).isTrue();
 
         verify(gossip, times(1)).submit(any());
@@ -977,6 +1061,28 @@ class ClprBundleSubmitterTest {
                         .nextMessageId(1L)
                         .receivedMessageId(0L)
                         .build());
+    }
+
+    /**
+     * A bundle whose one message an active channel has received, while the channel was last sent this ledger's
+     * configuration of {@code lastSent} and the current one is of {@code current}.
+     */
+    private static Prevalidation allReceivedWithConfiguration(final Timestamp lastSent, final Timestamp current) {
+        final var channel = CHANNEL.copyBuilder()
+                .status(ClprChannelStatus.ACTIVE)
+                .receivedMessageId(1L)
+                .lastConfigTimestamp(lastSent)
+                .build();
+        final var content = ClprBundleContent.newBuilder()
+                .messages(List.of(ClprMessagePayload.DEFAULT))
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(2L)
+                        .receivedMessageId(0L)
+                        .status(ClprChannelStatus.ACTIVE)
+                        .build())
+                .build();
+        return new Prevalidation(
+                channel, new ValidatedBundle(content, List.of(), Bytes.EMPTY, false, false), false, current);
     }
 
     /** A bundle aligned with {@link #CHANNEL} that carries nothing new, as a copy of the last applied bundle does. */

@@ -175,14 +175,18 @@ its channel forward:
   that repeats the last applied bundle to an active channel, is skipped. An acknowledgement does not count when the
   next message to acknowledge is a DATA message and the bundle carries no reply, since consensus acknowledges a DATA
   message only with its reply. On a `PAUSED` channel, any bundle with messages advances it, since consensus resumes
-  the channel.
+  the channel. So does a bundle with messages while this ledger's configuration is newer than the one last sent on the
+  channel and the outbound queue has room for it, since consensus then sends the configuration to the peer.
 - For `clpr.bundleSubmissionInFlightWindow` after a submission, a bundle for the same channel is submitted only if it
   goes beyond what committed state and every submission still in flight carry together: a message delivered or
   acknowledged past all of them, or a change to the channel's state while none of them makes one. The hold ends sooner
   once committed state shows the submission landed: its messages and the acknowledgement consensus applies reached,
-  and every trust anchor, manifest or status change it carried applied. A submission whose gossip fails holds nothing
-  back.
+  and every trust anchor, manifest, status or configuration update it carried applied. A submission whose gossip fails
+  holds nothing back.
 - Nothing is submitted while the platform is `FREEZING`; the status is checked before and after verification.
+
+The minute and the window are measured on a monotonic clock, so a step of the wall clock neither stretches nor ends
+them.
 
 Skipped bundles are counted per reason as `clpr` metrics (`bundleSubmissionsSkipped_<reason>`), next to
 `bundleSubmissions`.

@@ -221,8 +221,29 @@ class ClprConfigTest {
 
     @Test
     void negativeBundleSubmissionInFlightWindowIsRefused() {
-        // As for the inbound deadlines, the duration converter refuses a negative value
+        // As for the inbound deadlines, the duration converter refuses this form of a negative value
         final var builder = HederaTestConfigBuilder.create().withValue("clpr.bundleSubmissionInFlightWindow", "-1s");
         assertThatThrownBy(builder::getOrCreateConfig).isInstanceOf(RuntimeException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PT-1S", "-PT0.000000001S", "106752d", "9223372037s"})
+    void bundleSubmissionInFlightWindowOutOfRangeIsRejected(final String value) {
+        // The converter falls back to ISO-8601, which allows a negative value; the others exceed Long.MAX_VALUE ns
+        final var builder = HederaTestConfigBuilder.create().withValue("clpr.bundleSubmissionInFlightWindow", value);
+        assertThatThrownBy(builder::getOrCreateConfig)
+                .isInstanceOf(ConfigViolationException.class)
+                .satisfies(e -> assertThat(((ConfigViolationException) e).getViolations())
+                        .extracting(ConfigViolation::getPropertyName)
+                        .containsExactly("clpr.bundleSubmissionInFlightWindow"));
+    }
+
+    @Test
+    void bundleSubmissionInFlightWindowUpToLongMaxValueNanosecondsIsAccepted() {
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("clpr.bundleSubmissionInFlightWindow", "9223372036854775807ns")
+                .getOrCreateConfig()
+                .getConfigData(ClprConfig.class);
+        assertThat(config.bundleSubmissionInFlightWindow().toNanos()).isEqualTo(Long.MAX_VALUE);
     }
 }

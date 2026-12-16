@@ -10,7 +10,6 @@ import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -22,6 +21,9 @@ import java.util.Map;
  * <p>At most {@link #MAX_TRACKED_BUNDLE_HASHES} digests are kept, and the least recently used is dropped first. A
  * dropped digest only means its bytes are verified again.
  *
+ * <p>Times are readings of a monotonic clock in nanoseconds, such as {@link System#nanoTime()}, and are compared only by
+ * their difference, so a step of the wall clock neither stretches nor ends the memory.
+ *
  * <p>Thread-safe. One lock guards the map, and verification runs outside it. Looking up a digest and claiming its
  * verification must be one step, so that two callers with the same bytes do not both verify them. The map is ordered
  * by access, so even a lookup changes it, and that order is what picks the digest to drop; a concurrent map keeps no
@@ -30,6 +32,8 @@ import java.util.Map;
 final class ClprBundleReplayCache {
     /** How long a verified bundle's answer is reused for the same bytes. */
     static final Duration REPLAY_MEMORY_DURATION = Duration.ofMinutes(1);
+
+    private static final long REPLAY_MEMORY_NANOS = REPLAY_MEMORY_DURATION.toNanos();
 
     /** Most digests kept; the least recently used is dropped first. */
     static final int MAX_TRACKED_BUNDLE_HASHES = 1024;
@@ -52,19 +56,18 @@ final class ClprBundleReplayCache {
      * gets {@code null} must verify the bytes, then call {@link #remember} or {@link #forget}.
      *
      * @param digest the bundle's {@link #digestOf digest}
-     * @param now the current time
+     * @param now the monotonic clock's current reading, in nanoseconds
      * @return the entry whose outcome to reuse, or {@code null} if the caller claimed the verification
      */
     @Nullable
-    Recent getOrClaimVerification(@NonNull final Bytes digest, @NonNull final Instant now) {
+    Recent getOrClaimVerification(@NonNull final Bytes digest, final long now) {
         requireNonNull(digest);
-        requireNonNull(now);
         synchronized (recent) {
             final var existing = recent.get(digest);
-            if (existing != null && now.isBefore(existing.until())) {
+            if (existing != null && existing.until() - now > 0) {
                 return existing;
             }
-            recent.put(digest, new Recent(now.plus(REPLAY_MEMORY_DURATION), true));
+            recent.put(digest, new Recent(now + REPLAY_MEMORY_NANOS, true));
             return null;
         }
     }
@@ -75,13 +78,12 @@ final class ClprBundleReplayCache {
      *
      * @param digest the bundle's digest
      * @param outcome the answer the same bytes get again
-     * @param since when the answer's memory starts
+     * @param since the monotonic clock's reading, in nanoseconds, when the answer's memory starts
      */
-    void remember(@NonNull final Bytes digest, final boolean outcome, @NonNull final Instant since) {
+    void remember(@NonNull final Bytes digest, final boolean outcome, final long since) {
         requireNonNull(digest);
-        requireNonNull(since);
         synchronized (recent) {
-            recent.put(digest, new Recent(since.plus(REPLAY_MEMORY_DURATION), outcome));
+            recent.put(digest, new Recent(since + REPLAY_MEMORY_NANOS, outcome));
         }
     }
 
@@ -123,12 +125,9 @@ final class ClprBundleReplayCache {
     /**
      * A digest being verified or verified recently.
      *
-     * @param until when the entry expires, after which the same bytes are verified again
+     * @param until the monotonic clock's reading, in nanoseconds, at which the entry expires, after which the same
+     *     bytes are verified again
      * @param outcome the answer to reuse; {@code true} while the verification is still running
      */
-    record Recent(@NonNull Instant until, boolean outcome) {
-        Recent {
-            requireNonNull(until);
-        }
-    }
+    record Recent(long until, boolean outcome) {}
 }

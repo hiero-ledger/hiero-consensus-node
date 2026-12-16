@@ -757,7 +757,7 @@ public class ClprBundleValidator {
      * @param b the later timestamp, or {@code null}
      * @return {@code true} if {@code a} is strictly before {@code b}
      */
-    private static boolean isTimestampBefore(@Nullable final Timestamp a, @Nullable final Timestamp b) {
+    public static boolean isTimestampBefore(@Nullable final Timestamp a, @Nullable final Timestamp b) {
         if (a == null || b == null) {
             return a == null && b != null;
         }

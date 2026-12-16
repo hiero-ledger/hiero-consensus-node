@@ -106,8 +106,9 @@ public record ClprConfig(
         // --- Bundle submission (node-local) ---
         // Longest a bundle this node submitted holds back further submissions for its channel that do not go beyond
         // it, described in sync-workflow.md; the hold ends sooner once committed state shows the submission landed.
-        // Zero turns the hold off.
-        @ConfigProperty(defaultValue = "10s") Duration bundleSubmissionInFlightWindow,
+        // Zero turns the hold off; must not be negative, and at most Long.MAX_VALUE nanoseconds.
+        @ConfigProperty(defaultValue = "10s") @ConstraintMethod("bundleSubmissionInFlightWindowIsInRange")
+        Duration bundleSubmissionInFlightWindow,
         // --- Queue monopolization protection (CLPR-3.5) ---
         @ConfigProperty(defaultValue = "50") @NetworkProperty
         int connectorQueueQuotaPct,
@@ -160,6 +161,9 @@ public record ClprConfig(
     /** The longest delay the inbound sync deadline timer can take: its delay in nanoseconds must fit in a long. */
     private static final Duration MAX_DEADLINE = Duration.ofNanos(Long.MAX_VALUE);
 
+    /** The longest in-flight window the submitter can measure: in nanoseconds, it must fit in a long. */
+    private static final Duration MAX_IN_FLIGHT_WINDOW = Duration.ofNanos(Long.MAX_VALUE);
+
     /**
      * A deadline of zero or less would close every inbound stream as soon as it was admitted, and one longer than
      * {@code Long.MAX_VALUE} nanoseconds could not be scheduled, so no stream could start.
@@ -175,6 +179,25 @@ public record ClprConfig(
      */
     public @Nullable ConfigViolation inboundSyncIdleTimeoutIsSchedulable(@NonNull final Configuration configuration) {
         return schedulable("clpr.inboundSyncIdleTimeout", inboundSyncIdleTimeout);
+    }
+
+    /**
+     * A negative window has no meaning; zero turns the hold off. The submitter measures the window in nanoseconds of a
+     * monotonic clock, so a window longer than {@code Long.MAX_VALUE} nanoseconds could not be measured. The duration
+     * converter refuses a value such as {@code -1s}, but an ISO-8601 value such as {@code PT-1S} would get through.
+     */
+    public @Nullable ConfigViolation bundleSubmissionInFlightWindowIsInRange(
+            @NonNull final Configuration configuration) {
+        final var name = "clpr.bundleSubmissionInFlightWindow";
+        final var value = bundleSubmissionInFlightWindow;
+        if (value == null || value.isNegative()) {
+            return new DefaultConfigViolation(name, String.valueOf(value), true, name + " must not be negative");
+        }
+        if (value.compareTo(MAX_IN_FLIGHT_WINDOW) > 0) {
+            return new DefaultConfigViolation(
+                    name, String.valueOf(value), true, name + " must be at most Long.MAX_VALUE nanoseconds");
+        }
+        return null;
     }
 
     private static @Nullable ConfigViolation schedulable(@NonNull final String name, @Nullable final Duration value) {

@@ -13,10 +13,12 @@ import static com.hedera.node.app.spi.workflows.PreCheckException.validateTruePr
 import static java.util.Objects.requireNonNull;
 
 import com.hedera.hapi.node.base.ResponseHeader;
+import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.contract.ContractCallLocalQuery;
 import com.hedera.hapi.node.state.clpr.ClprBundleContent;
 import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
+import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
 import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprSyncPayload;
 import com.hedera.hapi.node.transaction.Query;
@@ -137,8 +139,8 @@ public class ClprBundlePrevalidator {
      * @param configuration the node configuration
      * @return what validation established, for the caller to decide whether the bundle is worth submitting
      * @throws PreCheckException with the response code consensus handling reports for the same failure, including
-     *     {@code CLPR_NO_PROGRESS} for a bundle that is valid but changes nothing. Other unexpected failures propagate
-     *     as runtime exceptions, which callers must treat as a rejection.
+     *     {@code CLPR_NO_PROGRESS} for a valid bundle that consensus rejects as no progress. Other unexpected failures
+     *     propagate as runtime exceptions, which callers must treat as a rejection.
      */
     @NonNull
     public Prevalidation validate(@NonNull final ClprSyncPayload payload, @NonNull final Configuration configuration)
@@ -189,10 +191,41 @@ public class ClprBundlePrevalidator {
                     && metadata.receivedMessageId() > channel.ackedMessageId()
                     && aligned.newMessages().stream().noneMatch(ClprMessagePayload::hasMessageReply)
                     && ClprBundleValidator.acknowledgementNeedsReply(channel, queue);
-            return new Prevalidation(channel, aligned, ackWaitsForReply);
+            // Consensus stops before sending a configuration update for a bundle without queue metadata
+            final var pendingConfigTimestamp = metadata == null
+                    ? null
+                    : pendingConfigTimestamp(
+                            channel,
+                            ledgerConfig,
+                            ackWaitsForReply ? channel.ackedMessageId() : metadata.receivedMessageId());
+            return new Prevalidation(channel, aligned, ackWaitsForReply, pendingConfigTimestamp);
         } catch (final HandleException e) {
             throw new PreCheckException(e.getStatus());
         }
+    }
+
+    /**
+     * The timestamp of this ledger's configuration if consensus, on accepting a bundle with queue metadata for
+     * {@code channel}, would also send the configuration to the peer, as {@code ClprSubmitBundleHandler} does lazily:
+     * the configuration is newer than the one last sent on the channel, and the outbound queue has room for it once the
+     * bundle's acknowledgement applies.
+     *
+     * @param channel the channel as read for validation
+     * @param ledgerConfig this ledger's configuration, read from the same state
+     * @param acknowledgedThrough the last of this ledger's messages acknowledged once consensus applies the bundle
+     * @return the configuration's timestamp, or {@code null} if consensus would not send it
+     */
+    @Nullable
+    private static Timestamp pendingConfigTimestamp(
+            @NonNull final ClprChannel channel,
+            @NonNull final ClprLedgerConfiguration ledgerConfig,
+            final long acknowledgedThrough) {
+        final var configTimestamp = ledgerConfig.timestamp();
+        final long queued = channel.nextMessageId() - acknowledgedThrough - 1;
+        return ClprBundleValidator.isTimestampBefore(channel.lastConfigTimestamp(), configTimestamp)
+                        && queued < ledgerConfig.throttlesOrThrow().maxQueueDepth()
+                ? configTimestamp
+                : null;
     }
 
     /**
@@ -204,25 +237,40 @@ public class ClprBundlePrevalidator {
      * @param ackWaitsForReply whether the bundle acknowledges past {@code acked_message_id} while the next message to
      *     acknowledge is a DATA message and none of the bundle's new messages is a reply, so consensus keeps the
      *     acknowledgement where it is ({@link ClprBundleValidator#acknowledgementNeedsReply})
+     * @param pendingConfigTimestamp the timestamp of this ledger's configuration if consensus would send it to the
+     *     peer on accepting the bundle: the bundle has queue metadata, the configuration is newer than the one last
+     *     sent on {@code channel}, and the outbound queue has room for it; {@code null} otherwise
      */
     public record Prevalidation(
-            @NonNull ClprChannel channel, @Nullable ValidatedBundle aligned, boolean ackWaitsForReply) {
+            @NonNull ClprChannel channel,
+            @Nullable ValidatedBundle aligned,
+            boolean ackWaitsForReply,
+            @Nullable Timestamp pendingConfigTimestamp) {
         public Prevalidation {
             requireNonNull(channel);
         }
 
-        /** A result whose acknowledgement, if it has one, does not wait for a reply. */
+        /** A result whose acknowledgement, if it has one, does not wait for a reply, with no configuration to send. */
         public Prevalidation(@NonNull final ClprChannel channel, @Nullable final ValidatedBundle aligned) {
-            this(channel, aligned, false);
+            this(channel, aligned, false, null);
+        }
+
+        /** A result with no configuration to send. */
+        public Prevalidation(
+                @NonNull final ClprChannel channel,
+                @Nullable final ValidatedBundle aligned,
+                final boolean ackWaitsForReply) {
+            this(channel, aligned, ackWaitsForReply, null);
         }
 
         /**
          * Whether the bundle moves {@link #channel()} forward at consensus: new messages, an acknowledgement past
-         * {@code acked_message_id} that does not wait for a reply, a new trust anchor, a newer endpoint manifest, a
-         * status transition, or, for a {@code PAUSED} channel, any messages at all. Consensus resumes a paused channel
-         * with every bundle it accepts, including one whose messages the channel has all received. A bundle that passes
-         * validation without any of these, such as a copy of the bundle last applied to an active channel, changes
-         * nothing at consensus.
+         * {@code acked_message_id} that does not wait for a reply, a new trust anchor, a newer endpoint manifest, or a
+         * status transition. Consensus also accepts a bundle whose messages the channel has all received; it then
+         * resumes a {@code PAUSED} channel, and sends this ledger's configuration to the peer if an update is pending
+         * ({@link #pendingConfigTimestamp()}). Such a bundle moves the channel forward in either case. Any other bundle
+         * that passes validation, such as a copy of the bundle last applied to an active channel with no configuration
+         * update pending, leaves the channel as it is, even if consensus accepts it and charges for it.
          *
          * @return whether the bundle is aligned with the channel and moves it forward
          */
@@ -238,8 +286,8 @@ public class ClprBundlePrevalidator {
             return !aligned.newMessages().isEmpty()
                     || acknowledgedThrough() > channel.ackedMessageId()
                     || aligned.hasStateProgress()
-                    || (channel.status() == ClprChannelStatus.PAUSED
-                            && !content.messages().isEmpty());
+                    || (!content.messages().isEmpty()
+                            && (channel.status() == ClprChannelStatus.PAUSED || pendingConfigTimestamp != null));
         }
 
         /**

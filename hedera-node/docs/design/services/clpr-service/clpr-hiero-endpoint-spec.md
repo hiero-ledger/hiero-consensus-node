@@ -704,8 +704,9 @@ the standard Hiero configuration system. Parameters prefixed with `clpr.` in pro
 | `clpr.bundleSubmissionInFlightWindow` | `Duration`  | `10s`   | Node-local. Longest a submitted bundle holds back bundles for its channel that do not go beyond it; `0s` turns the hold off. |
 
 `clpr.syncTimeoutSeconds` must be positive too, and each inbound sync timeout must be at most `Long.MAX_VALUE`
-nanoseconds (about 292 years), the longest delay the node's deadline timer accepts. A value outside these bounds fails
-configuration validation.
+nanoseconds (about 292 years), the longest delay the node's deadline timer accepts. `clpr.bundleSubmissionInFlightWindow`
+must not be negative and has the same upper bound, since the node measures it in nanoseconds. A value outside these
+bounds fails configuration validation.
 
 ## 9.3 Peer Selection Parameters
 

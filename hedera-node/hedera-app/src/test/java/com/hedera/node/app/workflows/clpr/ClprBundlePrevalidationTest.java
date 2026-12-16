@@ -3,6 +3,7 @@ package com.hedera.node.app.workflows.clpr;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.state.clpr.ClprBundleContent;
 import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
@@ -17,6 +18,8 @@ import org.junit.jupiter.api.Test;
 /** Which validated bundles {@link ClprBundlePrevalidator.Prevalidation#advancesChannel()} counts as moving a channel. */
 class ClprBundlePrevalidationTest {
     private static final Bytes ZERO_HASH = Bytes.wrap(new byte[32]);
+    private static final Timestamp NEWER_CONFIG =
+            Timestamp.newBuilder().seconds(200).build();
 
     private static final ClprChannel AT_FIVE = ClprChannel.newBuilder()
             .channelId(Bytes.wrap(new byte[32]))
@@ -57,7 +60,7 @@ class ClprBundlePrevalidationTest {
     }
 
     @Test
-    void messagesTheChannelHasAllReceivedAdvanceOnlyAPausedChannel() {
+    void messagesTheChannelHasAllReceivedAdvanceAPausedChannelButNotAnActiveOne() {
         // Consensus accepts such a bundle, and resumes a paused channel with every bundle it accepts.
         assertThat(allReceived(AT_FIVE.copyBuilder()
                                 .status(ClprChannelStatus.PAUSED)
@@ -68,6 +71,40 @@ class ClprBundlePrevalidationTest {
                                 .status(ClprChannelStatus.ACTIVE)
                                 .build())
                         .advancesChannel())
+                .isFalse();
+    }
+
+    @Test
+    void messagesTheChannelHasAllReceivedAdvanceAnActiveChannelWhileAConfigurationUpdateIsPending() {
+        // Consensus accepts such a bundle, and sends this ledger's newer configuration to the peer when it does.
+        final var active =
+                AT_FIVE.copyBuilder().status(ClprChannelStatus.ACTIVE).build();
+        final var copy = allReceived(active);
+
+        assertThat(withPendingConfig(copy).advancesChannel()).isTrue();
+        assertThat(copy.advancesChannel()).isFalse();
+    }
+
+    @Test
+    void aPendingConfigurationUpdateDoesNotAdvanceABundleConsensusRejectsAsNoProgress() {
+        // Without messages, a bundle whose acknowledgement waits for a reply is rejected, so nothing is sent.
+        final var pureAck = withMetadata(List.of(), 3, false);
+        final var waiting = new ClprBundlePrevalidator.Prevalidation(AT_FIVE, pureAck.aligned(), true, NEWER_CONFIG);
+
+        assertThat(waiting.advancesChannel()).isFalse();
+        assertThat(withPendingConfig(withMetadata(List.of(), 2, false)).advancesChannel())
+                .isFalse();
+    }
+
+    @Test
+    void aPendingConfigurationUpdateDoesNotAdvanceABundleWithoutMetadata() {
+        // Consensus applies such a bundle's trust anchor or manifest, and stops before sending a configuration.
+        final var content = ClprBundleContent.newBuilder()
+                .newTrustAnchor(Bytes.fromHex("01"))
+                .newTrustAnchorId(Bytes.fromHex("aa"))
+                .build();
+
+        assertThat(withPendingConfig(withoutMetadata(content, false)).advancesChannel())
                 .isFalse();
     }
 
@@ -134,6 +171,12 @@ class ClprBundlePrevalidationTest {
                 .build();
         return new ClprBundlePrevalidator.Prevalidation(
                 channel, new ValidatedBundle(content, List.of(), ZERO_HASH, false, false));
+    }
+
+    private static ClprBundlePrevalidator.Prevalidation withPendingConfig(
+            final ClprBundlePrevalidator.Prevalidation result) {
+        return new ClprBundlePrevalidator.Prevalidation(
+                result.channel(), result.aligned(), result.ackWaitsForReply(), NEWER_CONFIG);
     }
 
     private static ClprBundlePrevalidator.Prevalidation withoutMetadata(

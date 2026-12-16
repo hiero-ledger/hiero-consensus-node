@@ -38,6 +38,7 @@ import com.esaulpaugh.headlong.abi.Tuple;
 import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.base.ResponseHeader;
+import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.contract.ContractCallLocalResponse;
 import com.hedera.hapi.node.contract.ContractFunctionResult;
 import com.hedera.hapi.node.state.clpr.ClprBundleContent;
@@ -88,6 +89,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
@@ -119,6 +121,10 @@ class ClprBundlePrevalidatorTest {
                     .maxMessagesPerBundle(10)
                     .maxMessagePayloadBytes(1024))
             .build();
+    private static final Timestamp EARLIER_CONFIG =
+            Timestamp.newBuilder().seconds(100).nanos(1).build();
+    private static final Timestamp LATER_CONFIG =
+            Timestamp.newBuilder().seconds(100).nanos(2).build();
     private static final ClprSyncPayload PAYLOAD = ClprSyncPayload.newBuilder()
             .channelId(CHANNEL_ID)
             .bundlePayload(PROOF)
@@ -582,6 +588,107 @@ class ClprBundlePrevalidatorTest {
         assertThat(result.aligned()).isNull();
         assertThat(result.advancesChannel()).isFalse();
         verify(validator, never()).prevalidateCapacity(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void reportsAConfigurationNewerThanTheOneLastSentOnTheChannel() throws PreCheckException {
+        givenConfigurations(EARLIER_CONFIG, LATER_CONFIG, 10);
+        givenLocalReturn(bundle(List.of(dataPayload())));
+
+        assertThat(subject.validate(PAYLOAD, configuration).pendingConfigTimestamp())
+                .isEqualTo(LATER_CONFIG);
+    }
+
+    @Test
+    void reportsTheConfigurationToAChannelNeverSentOne() throws PreCheckException {
+        givenConfigurations(null, LATER_CONFIG, 10);
+        givenLocalReturn(bundle(List.of(dataPayload())));
+
+        assertThat(subject.validate(PAYLOAD, configuration).pendingConfigTimestamp())
+                .isEqualTo(LATER_CONFIG);
+    }
+
+    @Test
+    void reportsNoConfigurationTheChannelWasAlreadySent() throws PreCheckException {
+        givenConfigurations(LATER_CONFIG, LATER_CONFIG, 10);
+        givenLocalReturn(bundle(List.of(dataPayload())));
+
+        assertThat(subject.validate(PAYLOAD, configuration).pendingConfigTimestamp())
+                .isNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2,false", "3,true"})
+    void reportsAConfigurationOnlyWhileTheOutboundQueueHasRoomForIt(final int maxQueueDepth, final boolean reported)
+            throws PreCheckException {
+        // Messages 1 and 2 are queued, and the bundle acknowledges neither
+        givenConfigurations(EARLIER_CONFIG, LATER_CONFIG, maxQueueDepth);
+        givenLocalReturn(bundle(List.of(dataPayload())));
+
+        assertThat(subject.validate(PAYLOAD, configuration).pendingConfigTimestamp())
+                .isEqualTo(reported ? LATER_CONFIG : null);
+    }
+
+    @Test
+    void theBundlesAcknowledgementMakesRoomForTheConfiguration() throws PreCheckException {
+        // Messages 1 and 2 fill a queue of depth one until the bundle acknowledges them
+        givenConfigurations(EARLIER_CONFIG, LATER_CONFIG, 1);
+        givenLocalReturn(acknowledgingThrough(2));
+        final var oneWay = ClprMessagePayload.newBuilder()
+                .messageReply(ClprMessageReply.DEFAULT)
+                .build();
+        when(queue.get(new ClprMessageKey(CHANNEL_ID, 1)))
+                .thenReturn(ClprMessageValue.newBuilder().payload(oneWay).build());
+
+        assertThat(subject.validate(PAYLOAD, configuration).pendingConfigTimestamp())
+                .isEqualTo(LATER_CONFIG);
+    }
+
+    @Test
+    void anAcknowledgementThatWaitsForAReplyMakesNoRoomForTheConfiguration() throws PreCheckException {
+        givenConfigurations(EARLIER_CONFIG, LATER_CONFIG, 1);
+        givenLocalReturn(acknowledgingThrough(2));
+        when(queue.get(new ClprMessageKey(CHANNEL_ID, 1)))
+                .thenReturn(ClprMessageValue.newBuilder().payload(dataPayload()).build());
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.ackWaitsForReply()).isTrue();
+        assertThat(result.pendingConfigTimestamp()).isNull();
+    }
+
+    @Test
+    void reportsNoConfigurationForABundleWithoutQueueMetadata() throws PreCheckException {
+        // Consensus stops after such a bundle's trust anchor or manifest, before sending a configuration
+        givenConfigurations(EARLIER_CONFIG, LATER_CONFIG, 10);
+        givenLocalReturn(ClprBundleContent.newBuilder()
+                .newTrustAnchor(Bytes.fromHex("0102"))
+                .newTrustAnchorId(Bytes.fromHex("02"))
+                .build());
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.advancesChannel()).isTrue();
+        assertThat(result.pendingConfigTimestamp()).isNull();
+    }
+
+    /**
+     * Has this ledger's configuration of {@code current}, with outbound queues of {@code maxQueueDepth}, and the channel
+     * last sent the one of {@code lastSent}, if any.
+     */
+    private void givenConfigurations(final Timestamp lastSent, final Timestamp current, final int maxQueueDepth) {
+        final var channel = CHANNEL.copyBuilder();
+        if (lastSent != null) {
+            channel.lastConfigTimestamp(lastSent);
+        }
+        when(channels.get(new ProtoBytes(CHANNEL_ID))).thenReturn(channel.build());
+        when(ledgerConfig.get())
+                .thenReturn(LEDGER_CONFIG
+                        .copyBuilder()
+                        .timestamp(current)
+                        .throttles(
+                                LEDGER_CONFIG.throttlesOrThrow().copyBuilder().maxQueueDepth(maxQueueDepth))
+                        .build());
     }
 
     private void assertRejected(final ClprSyncPayload payload, final ResponseCodeEnum code) {

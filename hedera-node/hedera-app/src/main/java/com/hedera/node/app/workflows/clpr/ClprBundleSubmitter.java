@@ -41,6 +41,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import org.apache.logging.log4j.LogManager;
@@ -78,12 +79,15 @@ import org.hiero.consensus.model.status.PlatformStatus;
  *   submitted only if it goes beyond what this node's committed state and every submission still in flight carry
  *   together: a message delivered or acknowledged past all of them, or a change to the channel's state while none of
  *   them makes one. The hold ends sooner once committed state shows the submission landed: its messages and the
- *   acknowledgement consensus applies reached, and every trust anchor, manifest or status change it carried applied.
- *   A submission whose gossip fails holds nothing back.</li>
+ *   acknowledgement consensus applies reached, and every trust anchor, manifest, status or configuration update it
+ *   carried applied. A submission whose gossip fails holds nothing back.</li>
  *   <li>Nothing is submitted while the platform is {@code FREEZING}. Gossip stays available then, for the node
  *   transactions a freeze depends on; a bundle is not one of them. The status is checked again after verification,
  *   since a freeze can begin meanwhile.</li>
  * </ol>
+ *
+ * <p>The replay memory and the in-flight window are measured on a monotonic clock, so a step of the wall clock
+ * neither stretches nor ends them. Only a transaction's valid start comes from the wall clock.
  */
 @Singleton
 public class ClprBundleSubmitter {
@@ -110,7 +114,7 @@ public class ClprBundleSubmitter {
         REPLAY,
         /** The bundle is ahead of this node's view of its channel. */
         AHEAD_OF_LOCAL_STATE,
-        /** The bundle would change nothing at consensus. */
+        /** The bundle would leave its channel as it is, even if consensus accepted it. */
         NOT_ADVANCING,
         /** Submissions for the channel are in flight, and the bundle does not go beyond them. */
         IN_FLIGHT,
@@ -122,6 +126,9 @@ public class ClprBundleSubmitter {
     private final ConfigProvider configProvider;
     private final ClprBundlePrevalidator prevalidator;
     private final CurrentPlatformStatus platformStatus;
+    /** The monotonic clock, in nanoseconds, for the replay memory and the in-flight window. */
+    private final LongSupplier nanoTime;
+
     private final AtomicReference<Instant> lastUsedInstant = new AtomicReference<>(Instant.MIN);
 
     /** The bundles verified recently or being verified now, and the answers they got. */
@@ -154,10 +161,22 @@ public class ClprBundleSubmitter {
             @NonNull final ClprBundlePrevalidator prevalidator,
             @NonNull final CurrentPlatformStatus platformStatus,
             @NonNull final Metrics metrics) {
+        this(appContext, configProvider, prevalidator, platformStatus, metrics, System::nanoTime);
+    }
+
+    @VisibleForTesting
+    ClprBundleSubmitter(
+            @NonNull final AppContext appContext,
+            @NonNull final ConfigProvider configProvider,
+            @NonNull final ClprBundlePrevalidator prevalidator,
+            @NonNull final CurrentPlatformStatus platformStatus,
+            @NonNull final Metrics metrics,
+            @NonNull final LongSupplier nanoTime) {
         this.appContext = requireNonNull(appContext);
         this.configProvider = requireNonNull(configProvider);
         this.prevalidator = requireNonNull(prevalidator);
         this.platformStatus = requireNonNull(platformStatus);
+        this.nanoTime = requireNonNull(nanoTime);
         requireNonNull(metrics);
         submissions = metrics.getOrCreate(new Counter.Config("clpr", "bundleSubmissions")
                 .withDescription("ClprSubmitBundle transactions this node submitted"));
@@ -215,7 +234,7 @@ public class ClprBundleSubmitter {
         }
 
         final var digest = ClprBundleReplayCache.digestOf(payload);
-        final var now = appContext.instantSource().instant();
+        final long now = nanoTime.getAsLong();
         final var recent = replayCache.getOrClaimVerification(digest, now);
         if (recent != null) {
             skip(Skip.REPLAY, payload);
@@ -243,7 +262,7 @@ public class ClprBundleSubmitter {
             @NonNull final ClprSyncPayload payload,
             @NonNull final Configuration configuration,
             @NonNull final ClprConfig clprConfig,
-            @NonNull final Instant now) {
+            final long now) {
         final Prevalidation result;
         try {
             result = prevalidator.validate(payload, configuration);
@@ -394,6 +413,7 @@ public class ClprBundleSubmitter {
      * {@code channel} shows that it landed. A channel's entry is created with its first reservation, and removed
      * once pruning or a failed gossip leaves it empty.
      *
+     * @param now the monotonic clock's reading, in nanoseconds; readings are compared only by their difference
      * @return the submission now in flight, or {@code null} if the bundle should wait
      */
     @Nullable
@@ -401,12 +421,12 @@ public class ClprBundleSubmitter {
             @NonNull final Bytes channelId,
             @NonNull final Progress progress,
             @NonNull final ClprChannel channel,
-            @NonNull final Instant now,
+            final long now,
             @NonNull final ClprConfig clprConfig) {
         synchronized (inFlight) {
             var held = inFlight.get(channelId);
             if (held != null) {
-                held.removeIf(f -> !now.isBefore(f.until()) || f.progress().landedIn(channel));
+                held.removeIf(f -> now - f.until() >= 0 || f.progress().landedIn(channel));
             }
             // What committed state and every submission in flight carry together, in whatever order they land. A
             // submission checked against older state adds nothing that committed state already shows.
@@ -433,7 +453,9 @@ public class ClprBundleSubmitter {
             } else if (held.size() == MAX_IN_FLIGHT_PER_CHANNEL) {
                 held.removeFirst();
             }
-            final var mine = new InFlight(progress, now.plus(clprConfig.bundleSubmissionInFlightWindow()));
+            // The configuration bounds the window by Long.MAX_VALUE nanoseconds, so the difference stays exact
+            final var mine = new InFlight(
+                    progress, now + clprConfig.bundleSubmissionInFlightWindow().toNanos());
             held.addLast(mine);
             return mine;
         }
@@ -481,6 +503,8 @@ public class ClprBundleSubmitter {
      * @param manifestVersion the version of the endpoint manifest the bundle installs, or {@code 0}
      * @param resumes whether the bundle resumes a {@code PAUSED} channel, as every bundle consensus accepts for one does
      * @param closesFrom the status a closing transition the bundle makes starts from, or {@code null}
+     * @param configTimestamp the timestamp of this ledger's configuration that consensus sends to the peer when it
+     *     applies the bundle ({@link Prevalidation#pendingConfigTimestamp()}), or {@code null}
      */
     @VisibleForTesting
     record Progress(
@@ -490,7 +514,8 @@ public class ClprBundleSubmitter {
             @Nullable Bytes trustAnchorId,
             long manifestVersion,
             boolean resumes,
-            @Nullable ClprChannelStatus closesFrom) {
+            @Nullable ClprChannelStatus closesFrom,
+            @Nullable Timestamp configTimestamp) {
         @NonNull
         static Progress of(@NonNull final Prevalidation result) {
             final var aligned = requireNonNull(result.aligned());
@@ -512,20 +537,23 @@ public class ClprBundleSubmitter {
                         trustAnchorId,
                         manifestVersion,
                         false,
+                        null,
                         null);
             }
             final var status = channel.status();
             final boolean resumes = status == ClprChannelStatus.PAUSED;
             final var closesFrom =
                     ClprBundleValidator.isStateTransitionProgress(metadata.status(), status) ? status : null;
+            final var configTimestamp = result.pendingConfigTimestamp();
             return new Progress(
                     metadata.nextMessageId() - 1,
                     result.acknowledgedThrough(),
-                    aligned.hasStateProgress() || resumes,
+                    aligned.hasStateProgress() || resumes || configTimestamp != null,
                     trustAnchorId,
                     manifestVersion,
                     resumes,
-                    closesFrom);
+                    closesFrom,
+                    configTimestamp);
         }
 
         /**
@@ -548,24 +576,32 @@ public class ClprBundleSubmitter {
 
         /**
          * Whether {@code channel}, read from committed state, shows everything a submission of this progress applies:
-         * its messages and acknowledgement, and every trust anchor, manifest or status change it carries. If so, the
-         * submission has landed, or other submissions applied the same, and it need not hold anything back. A read
-         * older than the submission's own cannot show this unless a trust anchor or manifest went back to an earlier
-         * value, or the read predates the pause a resuming submission ends, since message ids only grow and a channel
-         * never leaves the closing statuses.
+         * its messages and acknowledgement, and every trust anchor, manifest, status or configuration update it
+         * carries. If so, the submission has landed, or other submissions applied the same, and it need not hold
+         * anything back. A read older than the submission's own cannot show this unless a trust anchor or manifest
+         * went back to an earlier value, or the read predates the pause a resuming submission ends, since message ids
+         * and the configuration timestamp last sent on a channel only grow, and a channel never leaves the closing
+         * statuses.
          */
         boolean landedIn(@NonNull final ClprChannel channel) {
             if (channel.receivedMessageId() < receivedThrough || channel.ackedMessageId() < ackedThrough) {
                 return false;
             }
-            if (stateProgress && trustAnchorId == null && manifestVersion == 0L && !resumes && closesFrom == null) {
+            if (stateProgress
+                    && trustAnchorId == null
+                    && manifestVersion == 0L
+                    && !resumes
+                    && closesFrom == null
+                    && configTimestamp == null) {
                 // Committed state would not show this change.
                 return false;
             }
             return (trustAnchorId == null || trustAnchorId.equals(channel.trustAnchorId()))
                     && (manifestVersion == 0L || channel.endpointManifestVersion() >= manifestVersion)
                     && (!resumes || channel.status() != ClprChannelStatus.PAUSED)
-                    && (closesFrom == null || closedPast(closesFrom, channel.status()));
+                    && (closesFrom == null || closedPast(closesFrom, channel.status()))
+                    && (configTimestamp == null
+                            || !ClprBundleValidator.isTimestampBefore(channel.lastConfigTimestamp(), configTimestamp));
         }
 
         /** Whether {@code status} is a closing status that comes after {@code before}. */
@@ -576,7 +612,11 @@ public class ClprBundleSubmitter {
         }
     }
 
-    /** A submission in flight, and until when later bundles for its channel must go beyond it to be submitted. */
-    private record InFlight(
-            @NonNull Progress progress, @NonNull Instant until) {}
+    /**
+     * A submission in flight, and until when later bundles for its channel must go beyond it to be submitted.
+     *
+     * @param progress what the submission carries
+     * @param until the monotonic clock's reading, in nanoseconds, at which the submission stops holding anything back
+     */
+    private record InFlight(@NonNull Progress progress, long until) {}
 }

@@ -8,7 +8,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.hedera.hapi.node.state.clpr.ClprSyncPayload;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.security.MessageDigest;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -17,7 +16,10 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 class ClprBundleReplayCacheTest {
-    private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
+    /** A monotonic clock reading; only differences between readings mean anything. */
+    private static final long NOW = 1_000_000_000L;
+
+    private static final long MEMORY = REPLAY_MEMORY_DURATION.toNanos();
     private static final Bytes DIGEST = digest(0);
 
     private final ClprBundleReplayCache subject = new ClprBundleReplayCache();
@@ -27,10 +29,10 @@ class ClprBundleReplayCacheTest {
         assertThat(subject.getOrClaimVerification(DIGEST, NOW)).isNull();
 
         // While the claim is open, the answer to reuse is true: the exchange is not failed for bytes being verified.
-        final var whileVerifying = subject.getOrClaimVerification(DIGEST, NOW.plusSeconds(1));
+        final var whileVerifying = subject.getOrClaimVerification(DIGEST, NOW + 1_000_000_000L);
         assertThat(whileVerifying).isNotNull();
         assertThat(whileVerifying.outcome()).isTrue();
-        assertThat(whileVerifying.until()).isEqualTo(NOW.plus(REPLAY_MEMORY_DURATION));
+        assertThat(whileVerifying.until()).isEqualTo(NOW + MEMORY);
     }
 
     @Test
@@ -38,24 +40,23 @@ class ClprBundleReplayCacheTest {
         assertThat(subject.getOrClaimVerification(DIGEST, NOW)).isNull();
         subject.remember(DIGEST, false, NOW);
 
-        final var beforeExpiry = subject.getOrClaimVerification(DIGEST, NOW.plus(REPLAY_MEMORY_DURATION.minusNanos(1)));
+        final var beforeExpiry = subject.getOrClaimVerification(DIGEST, NOW + MEMORY - 1);
         assertThat(beforeExpiry).isNotNull();
         assertThat(beforeExpiry.outcome()).isFalse();
 
         // At expiry, the next caller claims the bytes again.
-        assertThat(subject.getOrClaimVerification(DIGEST, NOW.plus(REPLAY_MEMORY_DURATION)))
-                .isNull();
+        assertThat(subject.getOrClaimVerification(DIGEST, NOW + MEMORY)).isNull();
     }
 
     @Test
     void anAnswerIsRememberedFromTheGivenTime() {
         assertThat(subject.getOrClaimVerification(DIGEST, NOW)).isNull();
-        final var since = NOW.plusSeconds(5);
+        final long since = NOW + 5_000_000_000L;
         subject.remember(DIGEST, true, since);
 
-        final var remembered = subject.getOrClaimVerification(DIGEST, NOW.plus(REPLAY_MEMORY_DURATION));
+        final var remembered = subject.getOrClaimVerification(DIGEST, NOW + MEMORY);
         assertThat(remembered).isNotNull();
-        assertThat(remembered.until()).isEqualTo(since.plus(REPLAY_MEMORY_DURATION));
+        assertThat(remembered.until()).isEqualTo(since + MEMORY);
     }
 
     @Test
@@ -71,9 +72,26 @@ class ClprBundleReplayCacheTest {
     void aClaimThatIsNeverEndedExpiresLikeAnAnswer() {
         assertThat(subject.getOrClaimVerification(DIGEST, NOW)).isNull();
 
-        assertThat(subject.getOrClaimVerification(DIGEST, NOW.plus(REPLAY_MEMORY_DURATION)))
-                .isNull();
+        assertThat(subject.getOrClaimVerification(DIGEST, NOW + MEMORY)).isNull();
         assertThat(subject.size()).isOne();
+    }
+
+    @Test
+    void anAnswerIsReusedAcrossTheClocksOverflowUntilItExpires() {
+        // A monotonic clock may start anywhere, so its readings can pass Long.MAX_VALUE and wrap around.
+        final long nearOverflow = Long.MAX_VALUE - MEMORY / 2;
+        assertThat(subject.getOrClaimVerification(DIGEST, nearOverflow)).isNull();
+        subject.remember(DIGEST, false, nearOverflow);
+
+        // The answer's expiry has wrapped around, while the clock has not yet
+        final var beforeWrap = subject.getOrClaimVerification(DIGEST, nearOverflow + 1);
+        assertThat(beforeWrap).isNotNull();
+        assertThat(beforeWrap.outcome()).isFalse();
+        final var afterWrap = subject.getOrClaimVerification(DIGEST, nearOverflow + MEMORY - 1);
+        assertThat(afterWrap).isNotNull();
+        assertThat(afterWrap.outcome()).isFalse();
+        assertThat(subject.getOrClaimVerification(DIGEST, nearOverflow + MEMORY))
+                .isNull();
     }
 
     @Test
