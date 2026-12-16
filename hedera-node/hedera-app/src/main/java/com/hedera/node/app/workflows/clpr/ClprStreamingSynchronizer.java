@@ -18,12 +18,17 @@ import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.data.ClprConfig;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.base.time.Time;
+import com.swirlds.metrics.api.Counter;
+import com.swirlds.metrics.api.Metrics;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import io.grpc.Deadline;
 import io.grpc.Status;
 import java.time.Duration;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import javax.inject.Inject;
@@ -60,10 +65,13 @@ import org.hiero.base.concurrent.throttle.RateLimitedLogger;
  * <p><b>Failures.</b> A sync that fails counts against the peer's circuit breaker and reputation, except when the
  * peer does not have the channel yet ({@code NOT_FOUND}) or closed the stream for a {@link ClprSyncCloseReason}: it
  * was busy, or this node kept it waiting past one of its deadlines. Those syncs are retried on a later tick as usual.
- * A deadline this node reaches on its own still counts, since it also covers DNS lookup and connection setup.
+ * The peer names a close reason and this node cannot check it, so once a peer has closed more than
+ * {@code clpr.syncMaxDeferralsWithoutSuccess} syncs this way since its last successful one, each further one counts as
+ * a failure. A deadline this node reaches on its own still counts, since it also covers DNS lookup and connection
+ * setup.
  *
- * <p>Holds no mutable state of its own; the per-peer circuit breakers and reputations live in the thread-safe
- * {@link ClprPeerSelector}.
+ * <p>Holds no mutable state of its own besides its metrics; the per-peer circuit breakers, reputations and counts of
+ * closed syncs live in the thread-safe {@link ClprPeerSelector}.
  */
 @Singleton
 public final class ClprStreamingSynchronizer implements ClprSynchronizer {
@@ -71,7 +79,7 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
     private static final Logger logger = LogManager.getLogger(ClprStreamingSynchronizer.class);
     private static final Marker CLPR = MarkerManager.getMarker("CLPR");
 
-    /** Syncs a peer closed without fault, summarized at most once a minute; each one is logged at DEBUG. */
+    /** Syncs a peer closed for a close reason, summarized at most once a minute; each one is logged at DEBUG. */
     private static final RateLimitedLogger DEFERRAL_LOG =
             new RateLimitedLogger(logger, Time.getCurrent(), Duration.ofMinutes(1));
 
@@ -83,6 +91,18 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
     private final int maxBundlesPerCycle;
 
     /**
+     * Most messages read from the peer in one cycle: its answer to our request, one answer per bundle we send, and a
+     * terminal message. Every bundle the peer sends is verified locally, so this also bounds that work per stream.
+     */
+    private final int maxPeerMessages;
+
+    /** Syncs peers closed for each close reason. */
+    private final Map<ClprSyncCloseReason, Counter> deferrals = new EnumMap<>(ClprSyncCloseReason.class);
+
+    /** Syncs peers closed for a close reason after their allowance since their last successful sync. */
+    private final Counter deferralsCountedAsFailures;
+
+    /**
      * Creates the synchronizer with the production per-cycle bundle limit, {@link ClprBundleProducer#MAX_BUNDLE_EXCHANGES}.
      *
      * @param configProvider    source of the live {@link ClprConfig}
@@ -90,6 +110,7 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
      * @param stateProofManager builds this side's bundles
      * @param clientCache       vends the per-peer endpoint clients
      * @param peerSelector      picks the peer to dial and tracks its failures
+     * @param metrics           where the synchronizer counts the syncs peers close for a close reason
      */
     @Inject
     public ClprStreamingSynchronizer(
@@ -97,13 +118,15 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
             @NonNull final ClprBundleSubmitter bundleSubmitter,
             @NonNull final ClprStateProofManager stateProofManager,
             @NonNull final ClprEndpointClientCache clientCache,
-            @NonNull final ClprPeerSelector peerSelector) {
+            @NonNull final ClprPeerSelector peerSelector,
+            @NonNull final Metrics metrics) {
         this(
                 configProvider,
                 bundleSubmitter,
                 stateProofManager,
                 clientCache,
                 peerSelector,
+                metrics,
                 ClprBundleProducer.MAX_BUNDLE_EXCHANGES);
     }
 
@@ -117,6 +140,7 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
             @NonNull final ClprStateProofManager stateProofManager,
             @NonNull final ClprEndpointClientCache clientCache,
             @NonNull final ClprPeerSelector peerSelector,
+            @NonNull final Metrics metrics,
             final int maxBundlesPerCycle) {
         this.configProvider = requireNonNull(configProvider);
         this.bundleSubmitter = requireNonNull(bundleSubmitter);
@@ -124,6 +148,20 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
         this.clientCache = requireNonNull(clientCache);
         this.peerSelector = requireNonNull(peerSelector);
         this.maxBundlesPerCycle = maxBundlesPerCycle;
+        this.maxPeerMessages = maxBundlesPerCycle > Integer.MAX_VALUE - 2 ? Integer.MAX_VALUE : maxBundlesPerCycle + 2;
+        requireNonNull(metrics);
+        for (final var reason : ClprSyncCloseReason.values()) {
+            deferrals.put(
+                    reason,
+                    metrics.getOrCreate(new Counter.Config(
+                                    "clpr",
+                                    "outboundSyncsDeferred_" + reason.name().toLowerCase(Locale.ROOT))
+                            .withDescription("Outbound CLPR syncs the peer closed for this close reason")));
+        }
+        deferralsCountedAsFailures = metrics.getOrCreate(new Counter.Config(
+                        "clpr", "outboundSyncDeferralsCountedAsFailures")
+                .withDescription("Outbound CLPR syncs a peer closed for a close reason after more than "
+                        + "clpr.syncMaxDeferralsWithoutSuccess since its last successful sync, counted as failures"));
     }
 
     @Override
@@ -195,17 +233,27 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
             }
             final var closeReason = ClprSyncCloseReason.of(e);
             if (closeReason.isPresent()) {
-                // The peer is healthy: it was serving its limit of streams, or this node kept it waiting past one of
-                // its deadlines. Retry on a later tick without counting a peer failure.
-                final var reason = closeReason.get().wireName();
+                // The peer says it is healthy: it was serving its limit of streams, or this node kept it waiting past
+                // one of its deadlines. Retry on a later tick; the selector counts the sync as a failure only once the
+                // peer has closed too many this way since its last successful one.
+                final var reason = closeReason.get();
+                deferrals.get(reason).increment();
+                final boolean countedAsFailure = peerSelector.recordDeferral(peerId);
+                if (countedAsFailure) {
+                    deferralsCountedAsFailures.increment();
+                }
                 logger.debug(
-                        "[CLPR-SYNC-OUTBOUND] peer {} closed the sync for channel {}: {}", peerId, channelId, reason);
-                DEFERRAL_LOG.info(
-                        CLPR,
-                        "Deferred CLPR syncs that peers closed without fault (latest: peer {}, channel {}, {})",
+                        "[CLPR-SYNC-OUTBOUND] peer {} closed the sync for channel {}: {} countedAsFailure={}",
                         peerId,
                         channelId,
-                        reason);
+                        reason.wireName(),
+                        countedAsFailure);
+                DEFERRAL_LOG.info(
+                        CLPR,
+                        "Deferred CLPR syncs that peers closed for a close reason (latest: peer {}, channel {}, {})",
+                        peerId,
+                        channelId,
+                        reason.wireName());
                 return;
             }
             // ClprSyncException: stream failure. ClientException: destination validation or channel setup failed. Both
@@ -234,7 +282,7 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
         private final String peerId;
 
         /**
-         * Messages read from the peer so far, against {@link ClprStreamingSyncSession#MAX_INBOUND_MESSAGES}.
+         * Messages read from the peer so far, against {@link #maxPeerMessages}.
          */
         private int inboundMessages;
 
@@ -403,13 +451,13 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
                 return false;
             }
             inboundMessages++;
-            if (inboundMessages > ClprStreamingSyncSession.MAX_INBOUND_MESSAGES) {
+            if (inboundMessages > maxPeerMessages) {
                 logger.warn(
                         "[CLPR-SYNC-OUTBOUND] inbound message limit reached conn={} peer={} limit={}; "
                                 + "abandoning the stream",
                         channelId,
                         peerId,
-                        ClprStreamingSyncSession.MAX_INBOUND_MESSAGES);
+                        maxPeerMessages);
                 return false;
             }
             submitInbound(message);

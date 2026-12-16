@@ -20,6 +20,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import com.hedera.hapi.node.state.clpr.ClprStreamingSyncPayload;
 import com.hedera.node.app.spi.fixtures.util.LogCaptor;
 import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits;
+import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits.Admitted;
+import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits.Permit;
+import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits.Refused;
 import com.hedera.node.app.workflows.clpr.ClprStreamingSyncSession;
 import com.hedera.node.app.workflows.clpr.ClprSyncCloseReason;
 import com.hedera.node.app.workflows.clpr.ClprSyncWorkflow;
@@ -34,10 +37,14 @@ import com.swirlds.config.api.Configuration;
 import com.swirlds.metrics.api.Counter;
 import com.swirlds.metrics.api.IntegerGauge;
 import com.swirlds.metrics.api.Metrics;
+import edu.umd.cs.findbugs.annotations.Nullable;
+import io.grpc.Attributes;
+import io.grpc.Grpc;
 import io.grpc.Metadata;
 import io.grpc.ServerCall;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
+import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -62,6 +69,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
 
 /**
  * Drives {@link ClprStreamingSyncMethod} with an executor and a timer the test runs by hand, so the order of gRPC
@@ -129,7 +137,8 @@ class ClprStreamingSyncMethodTest {
                     return future;
                 });
         given(call.isReady()).willReturn(true);
-        given(workflow.openStreamingSync(anyString())).willReturn(session);
+        given(call.getAttributes()).willReturn(from("192.0.2.1"));
+        given(workflow.openStreamingSync(anyString(), any())).willReturn(session);
         given(session.onMessage(any())).willReturn(reply());
         withConfig("clpr.inboundSyncMaxStreams", "1");
     }
@@ -172,7 +181,7 @@ class ClprStreamingSyncMethodTest {
         fireIdleDeadline(0);
 
         thenClosedFor(ClprSyncCloseReason.FIRST_FRAME_DEADLINE);
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -185,7 +194,7 @@ class ClprStreamingSyncMethodTest {
         fireIdleDeadline(1);
 
         thenClosedFor(ClprSyncCloseReason.IDLE_DEADLINE);
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -259,7 +268,7 @@ class ClprStreamingSyncMethodTest {
         fireLifetimeDeadline();
 
         thenClosedFor(ClprSyncCloseReason.LIFETIME_DEADLINE);
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -270,22 +279,22 @@ class ClprStreamingSyncMethodTest {
 
         fireLifetimeDeadline();
         verify(call).close(argThat(status -> status.getCode() == Status.Code.DEADLINE_EXCEEDED), any());
-        assertThat(limits.tryAdmit()).isNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Refused.class);
 
         runWorkers();
         verifyNoInteractions(session);
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
     @DisplayName("a cancelled stream with no work in hand returns its slot at once")
     void cancelReleasesTheSlotAtOnce() {
         final var listener = subject.startCall(call, new Metadata());
-        assertThat(limits.tryAdmit()).isNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Refused.class);
 
         listener.onCancel();
 
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -295,11 +304,11 @@ class ClprStreamingSyncMethodTest {
         listener.onMessage(frame());
 
         listener.onCancel();
-        assertThat(limits.tryAdmit()).isNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Refused.class);
 
         runWorkers();
         verifyNoInteractions(session);
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -310,7 +319,7 @@ class ClprStreamingSyncMethodTest {
         final var slotFreeWhileWorking = new AtomicBoolean(true);
         given(session.onMessage(any())).willAnswer(inv -> {
             listener.onCancel();
-            slotFreeWhileWorking.set(limits.tryAdmit() != null);
+            slotFreeWhileWorking.set(limits.tryAdmit(null) instanceof Admitted);
             return reply();
         });
         listener.onMessage(frame());
@@ -320,7 +329,7 @@ class ClprStreamingSyncMethodTest {
         assertThat(slotFreeWhileWorking).isFalse();
         verify(call, never()).sendMessage(any());
         verify(call, never()).close(any(), any());
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -334,7 +343,7 @@ class ClprStreamingSyncMethodTest {
         verify(call).close(argThat(status -> status.getCode() == Status.Code.INTERNAL), any());
         runWorkers();
         verifyNoInteractions(session);
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -346,7 +355,7 @@ class ClprStreamingSyncMethodTest {
 
         verify(call).close(argThat(status -> status.getCode() == Status.Code.OK), any());
         assertThat(workerTasks).isEmpty();
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -362,7 +371,7 @@ class ClprStreamingSyncMethodTest {
         final var order = inOrder(call);
         order.verify(call).sendMessage(any());
         order.verify(call).close(argThat(status -> status.getCode() == Status.Code.OK), any());
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -378,13 +387,59 @@ class ClprStreamingSyncMethodTest {
     }
 
     @Test
+    @DisplayName("a stream past its source address's limit is closed as source-address-busy before a session is opened")
+    void sourceAddressOverItsLimitOpensNoSession() {
+        withConfig("clpr.inboundSyncMaxStreams", "3", "clpr.inboundSyncMaxStreamsPerSourceAddress", "1");
+        subject.startCall(call, new Metadata());
+        final var sameAddress = newCall("192.0.2.1");
+        final var otherAddress = newCall("192.0.2.2");
+
+        subject.startCall(sameAddress, new Metadata());
+        subject.startCall(otherAddress, new Metadata());
+
+        thenClosedFor(sameAddress, ClprSyncCloseReason.SOURCE_ADDRESS_BUSY);
+        verify(sameAddress, never()).request(1);
+        verify(otherAddress).request(1);
+        verify(workflow, times(2)).openStreamingSync(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("the session gets the stream's permit, which the call holds for its source address until it ends")
+    void theSessionGetsTheStreamsPermit() {
+        withConfig("clpr.inboundSyncMaxStreams", "3", "clpr.inboundSyncMaxStreamsPerSourceAddress", "1");
+        final var listener = subject.startCall(call, new Metadata());
+        final var permit = ArgumentCaptor.forClass(Permit.class);
+        verify(workflow).openStreamingSync(anyString(), permit.capture());
+        assertThat(permit.getValue().sourceAddress()).isEqualTo("192.0.2.1");
+        assertThat(limits.tryAdmit("192.0.2.1")).isInstanceOf(Refused.class);
+
+        listener.onHalfClose();
+
+        assertThat(limits.tryAdmit("192.0.2.1")).isInstanceOf(Admitted.class);
+    }
+
+    @Test
+    @DisplayName("a loopback caller is limited only node-wide, and a caller with no IP address as the unknown address")
+    void loopbackAndUnknownCallers() {
+        withConfig("clpr.inboundSyncMaxStreams", "3");
+        subject.startCall(newCall("127.0.0.1"), new Metadata());
+        subject.startCall(newCall(null), new Metadata());
+
+        final var permits = ArgumentCaptor.forClass(Permit.class);
+        verify(workflow, times(2)).openStreamingSync(anyString(), permits.capture());
+        assertThat(permits.getAllValues())
+                .extracting(Permit::sourceAddress)
+                .containsExactly(null, ClprInboundSyncLimits.UNKNOWN_SOURCE_ADDRESS);
+    }
+
+    @Test
     @DisplayName(
             "a refusal from the workflow goes back with its status and trailers, unlogged, and the slot is returned")
     void expectedRefusalOpeningTheSessionIsPassedBack() {
         final var trailers = new Metadata();
         final var key = Metadata.Key.of("why", Metadata.ASCII_STRING_MARSHALLER);
         trailers.put(key, "disabled");
-        given(workflow.openStreamingSync(anyString()))
+        given(workflow.openStreamingSync(anyString(), any()))
                 .willThrow(new StatusRuntimeException(
                         Status.UNAVAILABLE.withDescription("CLPR is not enabled"), trailers));
         final var logs = new LogCaptor(LogManager.getLogger(ClprStreamingSyncMethod.class));
@@ -401,13 +456,41 @@ class ClprStreamingSyncMethodTest {
             logs.stopCapture();
         }
         verify(call, never()).request(1);
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
+    }
+
+    @Test
+    @DisplayName(
+            "a session that goes over a receiver limit closes the call with its status and close reason, unlogged, "
+                    + "and the slot is returned")
+    void sessionLimitCloseIsPassedBack() {
+        final var reason = ClprSyncCloseReason.MESSAGE_LIMIT;
+        given(session.onMessage(any()))
+                .willThrow(new StatusRuntimeException(reason.status("limit 3, received 4"), reason.trailers()));
+        final var logs = new LogCaptor(LogManager.getLogger(ClprStreamingSyncMethod.class));
+        try {
+            final var listener = subject.startCall(call, new Metadata());
+            listener.onMessage(frame());
+            runWorkers();
+
+            verify(call)
+                    .close(
+                            argThat(status -> status.getCode() == Status.Code.RESOURCE_EXHAUSTED
+                                    && (reason.status().getDescription() + ": limit 3, received 4")
+                                            .equals(status.getDescription())),
+                            argThat(trailers -> reason.wireName().equals(trailers.get(ClprSyncCloseReason.TRAILER))));
+            assertThat(logs.errorLogs()).isEmpty();
+        } finally {
+            logs.stopCapture();
+        }
+        verify(call, never()).sendMessage(any());
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
     @DisplayName("an unexpected failure opening the session is logged with the call id, and the slot is returned")
     void unexpectedFailureOpeningTheSessionIsLogged() {
-        given(workflow.openStreamingSync(anyString())).willThrow(new IllegalStateException("no state yet"));
+        given(workflow.openStreamingSync(anyString(), any())).willThrow(new IllegalStateException("no state yet"));
         final var logs = new LogCaptor(LogManager.getLogger(ClprStreamingSyncMethod.class));
         try {
             subject.startCall(call, new Metadata());
@@ -423,20 +506,20 @@ class ClprStreamingSyncMethodTest {
             logs.stopCapture();
         }
         verify(call, never()).request(1);
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
     @DisplayName("an Error opening the session returns the slot and closes the call, and still propagates")
     void errorOpeningTheSessionReturnsTheSlot() {
         final var error = new InternalError("no session");
-        given(workflow.openStreamingSync(anyString())).willThrow(error);
+        given(workflow.openStreamingSync(anyString(), any())).willThrow(error);
 
         assertThatThrownBy(() -> subject.startCall(call, new Metadata())).isSameAs(error);
 
         verify(call).close(argThat(status -> status.getCode() == Status.Code.UNKNOWN), any());
         verify(call, never()).request(1);
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -470,7 +553,7 @@ class ClprStreamingSyncMethodTest {
         // The lifetime deadline was scheduled before the failure, and is cancelled with the stream
         verify(timerFutures.getFirst()).cancel(false);
         verify(call, never()).request(1);
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -483,7 +566,7 @@ class ClprStreamingSyncMethodTest {
 
         verify(call).close(argThat(status -> status.getCode() == Status.Code.UNAVAILABLE), any());
         verify(call, never()).request(1);
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -505,7 +588,7 @@ class ClprStreamingSyncMethodTest {
         } finally {
             logs.stopCapture();
         }
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -528,7 +611,7 @@ class ClprStreamingSyncMethodTest {
         } finally {
             logs.stopCapture();
         }
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -547,7 +630,7 @@ class ClprStreamingSyncMethodTest {
         assertThatThrownBy(this::runWorkers).isSameAs(error);
 
         verify(call).close(argThat(status -> status.getCode() == Status.Code.UNKNOWN), any());
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -565,7 +648,7 @@ class ClprStreamingSyncMethodTest {
         assertThatThrownBy(this::runWorkers).isSameAs(error);
 
         verify(call, never()).close(any(), any());
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @Test
@@ -585,7 +668,7 @@ class ClprStreamingSyncMethodTest {
         // gRPC closes a call whose send fails with an Error, so the stream only ends: its deadlines stop
         verify(call, never()).close(any(), any());
         verify(timerFutures.getFirst()).cancel(false);
-        assertThat(limits.tryAdmit()).isNotNull();
+        assertThat(limits.tryAdmit(null)).isInstanceOf(Admitted.class);
     }
 
     @ParameterizedTest
@@ -700,6 +783,11 @@ class ClprStreamingSyncMethodTest {
 
     /** Closes the call with {@code reason}'s status and names it in the trailers. */
     private void thenClosedFor(final ClprSyncCloseReason reason) {
+        thenClosedFor(call, reason);
+    }
+
+    private static void thenClosedFor(
+            final ServerCall<BufferedData, BufferedData> call, final ClprSyncCloseReason reason) {
         verify(call)
                 .close(
                         argThat(status -> status.getCode() == reason.status().getCode()
@@ -735,6 +823,24 @@ class ClprStreamingSyncMethodTest {
             default -> throw new IllegalArgumentException("Not a deadline: " + reason);
         };
         return counters.get(name);
+    }
+
+    /** A call from {@code remoteAddress}, or from a transport that reports no address when it is {@code null}. */
+    @SuppressWarnings("unchecked")
+    private static ServerCall<BufferedData, BufferedData> newCall(@Nullable final String remoteAddress) {
+        final ServerCall<BufferedData, BufferedData> call = mock(ServerCall.class);
+        given(call.isReady()).willReturn(true);
+        given(call.getAttributes()).willReturn(from(remoteAddress));
+        return call;
+    }
+
+    private static Attributes from(@Nullable final String remoteAddress) {
+        if (remoteAddress == null) {
+            return Attributes.EMPTY;
+        }
+        return Attributes.newBuilder()
+                .set(Grpc.TRANSPORT_ATTR_REMOTE_ADDR, new InetSocketAddress(remoteAddress, 50211))
+                .build();
     }
 
     private static BufferedData frame() {
