@@ -47,26 +47,24 @@ public class BridgedFineGrainBenchmark {
     public String loggingType;
 
     private Logger logger;
-    private BridgedLog4JConfiguration config;
     private LoggingBenchmarkConfig<LoggingSystem> swirldsConfig;
+    private LoggingSystem loggingSystem;
 
     private static final Marker MARKER = MarkerManager.getMarker("marker");
 
     @Setup(Level.Trial)
     public void init() {
-        config = new BridgedLog4JConfiguration();
         swirldsConfig = new BridgedSwirldsLogConfig();
         if (Objects.equals(loggingType, CONSOLE_TYPE)) {
-            swirldsConfig.configureConsoleLogging();
-            logger = config.configureBridgedLogging().getLogger(LOGGER_NAME);
+            loggingSystem = swirldsConfig.configureConsoleLogging();
         } else if (Objects.equals(loggingType, FILE_TYPE)) {
-            swirldsConfig.configureFileLogging(LogFiles.provideLogFilePath(Constants.LOG4J2, FILE_TYPE, ""));
-            logger = config.configureBridgedLogging().getLogger(LOGGER_NAME);
+            loggingSystem =
+                    swirldsConfig.configureFileLogging(LogFiles.provideLogFilePath(Constants.LOG4J2, FILE_TYPE, ""));
         } else if (Objects.equals(loggingType, CONSOLE_AND_FILE_TYPE)) {
-            swirldsConfig.configureFileAndConsoleLogging(
+            loggingSystem = swirldsConfig.configureFileAndConsoleLogging(
                     LogFiles.provideLogFilePath(Constants.LOG4J2, CONSOLE_AND_FILE_TYPE, ""));
-            logger = config.configureBridgedLogging().getLogger(LOGGER_NAME);
         }
+        logger = BridgedSwirldsLogConfig.getBridgedLogger(LOGGER_NAME);
     }
 
     @Benchmark
@@ -118,8 +116,7 @@ public class BridgedFineGrainBenchmark {
             timeUnit = TimeUnit.MILLISECONDS)
     public void logLargeStatement() {
 
-        String logMessage =
-                """
+        String logMessage = """
                 Lorem ipsum dolor sit amet, consectetur adipiscing elit. Vivamus aliquam dolor placerat, efficitur erat a, iaculis lectus. Vestibulum lectus diam, dapibus sed porta eget, posuere ac mauris. Suspendisse nec dolor vel purus dignissim dignissim sed sed magna. Sed eu dignissim leo, ut volutpat lacus. Donec gravida ultricies dolor. Suspendisse pharetra egestas tortor, sit amet mattis tellus elementum eget. Integer eget nisl massa. In feugiat nisl ut mi tristique vulputate. Donec bibendum purus gravida massa blandit maximus. In blandit sem a malesuada pharetra. Fusce lectus erat, vulputate et tristique ac, ultricies a ex.
 
                 Duis non nisi rutrum metus maximus fringilla. Cras nibh leo, convallis ut dignissim eget, aliquam sit amet justo. Vivamus condimentum aliquet aliquam. Nulla facilisi. Pellentesque malesuada felis mauris, sed convallis ex convallis vel. Mauris libero nibh, faucibus eget erat at, sagittis consectetur purus. Ut ac massa maximus, vulputate justo lacinia, accumsan dolor. Class aptent taciti sociosqu ad litora torquent per conubia nostra, per inceptos himenaeos. Mauris eget condimentum dolor. Nunc lacinia, lacus quis blandit aliquet, odio ex aliquet purus, et pretium urna ligula at ipsum.
@@ -245,8 +242,7 @@ public class BridgedFineGrainBenchmark {
             timeUnit = TimeUnit.MILLISECONDS)
     public void logWorstCase() {
 
-        String logMessage =
-                """
+        String logMessage = """
                 Lorem ipsum dolor sit amet, {} adipiscing elit. Vivamus aliquam dolor placerat, efficitur erat a, iaculis lectus. Vestibulum lectus diam, dapibus sed porta eget, posuere ac mauris. Suspendisse nec dolor vel purus dignissim dignissim sed sed magna. Sed eu dignissim leo, ut volutpat lacus. Donec gravida ultricies dolor. Suspendisse pharetra egestas tortor, sit amet mattis tellus elementum eget. Integer eget nisl massa. In feugiat nisl ut mi tristique vulputate. Donec bibendum purus gravida massa blandit maximus. In blandit sem a malesuada pharetra. Fusce lectus erat, vulputate et tristique ac, ultricies a ex.
 
                 Duis non nisi rutrum metus maximus fringilla. Cras nibh leo, {} ut dignissim eget, aliquam sit amet justo. Vivamus condimentum aliquet aliquam. Nulla facilisi. Pellentesque malesuada felis mauris, sed convallis ex convallis vel. Mauris libero nibh, faucibus eget erat at, sagittis consectetur purus. Ut ac massa maximus, vulputate justo lacinia, accumsan dolor. Class aptent taciti sociosqu ad litora torquent per conubia nostra, per inceptos himenaeos. Mauris eget condimentum dolor. Nunc lacinia, lacus quis blandit aliquet, odio ex aliquet purus, et pretium urna ligula at ipsum.
@@ -265,9 +261,9 @@ public class BridgedFineGrainBenchmark {
                 Throwables.DEEP_THROWABLE);
     }
 
-    @TearDown(Level.Iteration)
+    @TearDown(Level.Trial)
     public void tearDown() {
-        config.tearDown();
+        loggingSystem.stopAndFinalize();
         swirldsConfig.tearDown();
     }
 }
