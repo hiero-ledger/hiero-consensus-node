@@ -170,8 +170,8 @@ public class VirtualMapStateImpl implements VirtualMapState {
     public void registerCommitListener(@NonNull final StateChangeListener listener) {
         requireNonNull(listener);
         listeners.add(listener);
-        // Writable states created from now on get the listener when they are created; the ones that already exist
-        // must get it here, or their changes would not be reported until the next copy of this state
+        // Writable states created from now on get the listener when they are created.
+        // The ones that already exist must get it here
         writableStatesMap.values().forEach(states -> states.registerListener(listener));
     }
 
