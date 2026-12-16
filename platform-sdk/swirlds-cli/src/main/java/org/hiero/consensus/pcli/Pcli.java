@@ -2,14 +2,11 @@
 package org.hiero.consensus.pcli;
 
 import static org.hiero.consensus.pcli.utility.CommandBuilder.buildCommandLine;
-import static org.hiero.consensus.pcli.utility.CommandBuilder.whitelistCliPackage;
 
 import com.swirlds.base.formatting.TextEffect;
 import com.swirlds.common.startup.Log4jSetup;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.concurrent.CountDownLatch;
-import org.hiero.consensus.pcli.utility.CommandBuilder;
 import org.hiero.consensus.pcli.utility.PlatformCliLogo;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -41,13 +38,6 @@ public class Pcli extends AbstractCommand {
             description = "Path to log4j configuration file")
     private Path log4jPath;
 
-    @Option(
-            names = {"-C", "--cli"},
-            description =
-                    "Package prefix where CLI commands/subcommands can be found. "
-                            + "Commands annotated with '@SubcommandOf' in these packages are automatically integrated into pcli.")
-    private List<String> cliPackagePrefixes;
-
     /**
      * Custom execution strategy that handles setup before running commands.
      */
@@ -67,10 +57,6 @@ public class Pcli extends AbstractCommand {
 
             // Setup logging
             final CountDownLatch log4jLatch = Log4jSetup.startLoggingFramework(pcli.log4jPath);
-
-            if (pcli.cliPackagePrefixes != null) {
-                pcli.cliPackagePrefixes.forEach(CommandBuilder::whitelistCliPackage);
-            }
 
             // Wait for logging to be ready
             try {
@@ -92,9 +78,6 @@ public class Pcli extends AbstractCommand {
      */
     @SuppressWarnings("java:S106")
     public static void main(final String[] args) {
-        // Whitelist CLI packages
-        whitelistCliPackage("org.hiero.consensus.pcli");
-        whitelistCliPackage("com.swirlds.platform.state.editor");
         final CommandLine commandLine = buildCommandLine(Pcli.class);
         commandLine.setExecutionStrategy(new SetupExecutionStrategy());
         System.exit(commandLine.execute(args));

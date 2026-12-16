@@ -54,11 +54,12 @@ public class VirtualMapWritableQueueState<V> extends WritableQueueStateBase<V> {
     @Override
     protected void removeFromDataSource() {
         final QueueState state = requireNonNull(virtualMapQueueHelper.getState());
-        if (!VirtualMapQueueHelper.isEmpty(state)) {
-            virtualMapQueueHelper.removeFromStore(state.head());
-            // increment head and update state
-            virtualMapQueueHelper.updateState(state.elementRemoved());
+        if (VirtualMapQueueHelper.isEmpty(state)) {
+            throw new IllegalStateException("Queue state is empty: " + stateId);
         }
+        virtualMapQueueHelper.removeFromStore(state.head());
+        // increment head and update state
+        virtualMapQueueHelper.updateState(state.elementRemoved());
     }
 
     /** {@inheritDoc} */
@@ -67,7 +68,7 @@ public class VirtualMapWritableQueueState<V> extends WritableQueueStateBase<V> {
     protected Iterator<V> iterateOnDataSource() {
         final QueueState state = virtualMapQueueHelper.getState();
         if (state == null) {
-            // Empty iterator
+            // Empty iterator - see the comment in VirtualMapReadableQueueState.iterateOnDataSource()
             return virtualMapQueueHelper.iterateOnDataSource(0, 0);
         } else {
             return virtualMapQueueHelper.iterateOnDataSource(state.head(), state.tail());

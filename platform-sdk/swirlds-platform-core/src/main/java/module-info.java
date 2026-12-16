@@ -6,7 +6,6 @@ import org.hiero.consensus.event.creator.EventCreatorModule;
 import org.hiero.consensus.event.intake.EventIntakeModule;
 import org.hiero.consensus.gossip.GossipModule;
 import org.hiero.consensus.hashgraph.HashgraphModule;
-import org.hiero.consensus.pces.PcesModule;
 
 /**
  * The Swirlds public API module used by platform applications.
@@ -55,7 +54,7 @@ module com.swirlds.platform.core {
     requires transitive org.hiero.base.concurrent;
     requires transitive org.hiero.base.crypto;
     requires transitive org.hiero.base.utility;
-    requires transitive org.hiero.consensus.adapter;
+    requires transitive org.hiero.consensus.adapter.common;
     requires transitive org.hiero.consensus.event.creator;
     requires transitive org.hiero.consensus.event.intake;
     requires transitive org.hiero.consensus.event.stream;
@@ -90,7 +89,6 @@ module com.swirlds.platform.core {
     uses EventIntakeModule;
     uses GossipModule;
     uses HashgraphModule;
-    uses PcesModule;
     uses ReconnectModule;
 
     provides ConfigurationExtension with

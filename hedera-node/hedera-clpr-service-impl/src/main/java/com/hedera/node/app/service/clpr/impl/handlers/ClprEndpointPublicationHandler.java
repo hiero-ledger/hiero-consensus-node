@@ -6,6 +6,7 @@ import static com.hedera.node.app.service.clpr.impl.roster.ClprEndpointBuilder.h
 import static com.hedera.node.app.spi.workflows.PreCheckException.validateTruePreCheck;
 import static java.util.Objects.requireNonNull;
 
+import com.hedera.hapi.node.state.clpr.ClprEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifestConstruction;
 import com.hedera.hapi.node.state.clpr.ClprEndpointPublication;
 import com.hedera.hapi.node.state.clpr.ClprEndpointPublicationEntry;
@@ -47,6 +48,8 @@ import org.hiero.consensus.roster.ReadableRosterStore;
 @Singleton
 public class ClprEndpointPublicationHandler extends AbstractClprHandler {
     private static final Logger log = LogManager.getLogger(ClprEndpointPublicationHandler.class);
+    private static final long MIN_PORT = 1;
+    private static final long MAX_PORT = 65_535;
 
     @Inject
     public ClprEndpointPublicationHandler() {}
@@ -75,6 +78,11 @@ public class ClprEndpointPublicationHandler extends AbstractClprHandler {
         if (!ClprPeerManifestPolicy.hasValidHost(op.endpointOrThrow())) {
             // Peers reject a manifest carrying this host, so it must never reach a construction.
             log.info("[Clpr] dropped endpoint with a malformed host from node{}", publisherNodeId);
+            return;
+        }
+        if (!hasValidPort(op.endpointOrThrow())) {
+            // The manifest must only list TCP ports; peers could never dial this endpoint.
+            log.info("[Clpr] dropped endpoint with a port outside 1..65535 from node{}", publisherNodeId);
             return;
         }
         final var clprConfig = context.configuration().getConfigData(ClprConfig.class);
@@ -150,6 +158,23 @@ public class ClprEndpointPublicationHandler extends AbstractClprHandler {
                 .map(RosterEntry::nodeId)
                 .sorted()
                 .toList();
+    }
+
+    /**
+     * Whether an endpoint's port is a TCP port, 1 to 65535. The proto field is a {@code uint32}, so the
+     * value is compared unsigned. An endpoint without a service endpoint only initiates syncs and has
+     * no port to check.
+     *
+     * @param endpoint the published endpoint
+     * @return whether the endpoint has no service endpoint or its port is in range
+     */
+    private static boolean hasValidPort(@NonNull final ClprEndpoint endpoint) {
+        final var serviceEndpoint = endpoint.serviceEndpoint();
+        if (serviceEndpoint == null) {
+            return true;
+        }
+        final long port = Integer.toUnsignedLong(serviceEndpoint.port());
+        return port >= MIN_PORT && port <= MAX_PORT;
     }
 
     private static ClprEndpointPublication toStatePublication(

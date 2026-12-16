@@ -163,6 +163,31 @@ class ContractGetInfoHandlerTest {
         assertThat(response.contractGetInfoOrThrow().headerOrThrow()).isEqualTo(responseHeader);
     }
 
+    @Test
+    void findResponseAnswersInvalidContractIdWhenContractIsGoneAtAnswerTime() {
+        final var responseHeader = ResponseHeader.newBuilder()
+                .responseType(ANSWER_ONLY)
+                .nodeTransactionPrecheckCode(OK)
+                .build();
+        when(context.query()).thenReturn(query);
+        when(query.contractGetInfoOrThrow()).thenReturn(contractGetInfoQuery);
+        when(contractGetInfoQuery.contractIDOrElse(any()))
+                .thenReturn(ContractID.newBuilder().contractNum(1000).build());
+        when(context.createStore(ReadableAccountStore.class)).thenReturn(accountStore);
+        // validate() found the contract, but it no longer resolves when the answer is built
+        when(accountStore.getContractById(any(ContractID.class)))
+                .thenReturn(smartContractAccount)
+                .thenReturn(null);
+
+        assertThatCode(() -> handler.validate(context)).doesNotThrowAnyException();
+        final var response = handler.findResponse(context, responseHeader);
+
+        final var answer = response.contractGetInfoOrThrow();
+        assertThat(answer.headerOrThrow().nodeTransactionPrecheckCode()).isEqualTo(INVALID_CONTRACT_ID);
+        assertThat(answer.headerOrThrow().responseType()).isEqualTo(ANSWER_ONLY);
+        assertThat(answer.hasContractInfo()).isFalse();
+    }
+
     private void mockContract() {
         when(context.query()).thenReturn(query);
         when(query.contractGetInfoOrThrow()).thenReturn(contractGetInfoQuery);

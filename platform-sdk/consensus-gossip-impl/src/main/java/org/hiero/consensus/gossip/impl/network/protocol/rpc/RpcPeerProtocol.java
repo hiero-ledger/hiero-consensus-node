@@ -272,6 +272,17 @@ public class RpcPeerProtocol implements PeerProtocol, GossipRpcSender {
             return false;
         }
 
+        // Gossip may have been halted between the check above and acquiring the permit. RpcProtocol.pause() sets the
+        // halt flag and then waits for all permits to be released, so if that wait already observed zero used permits,
+        // it will not see this one. Re-checking after the acquire closes the window: either pause() sees this permit
+        // and waits for it, or this check sees the halt flag.
+        if (gossipHalted.get()) {
+            permitProvider.release();
+            syncMetrics.doNotSyncHalted();
+            syncMetrics.reportSyncPhase(remotePeerId, SyncPhase.GOSSIP_HALTED);
+            return false;
+        }
+
         return true;
     }
 
@@ -405,6 +416,13 @@ public class RpcPeerProtocol implements PeerProtocol, GossipRpcSender {
                     // reach the end of the queue and do explicit flush
                     output.flush();
                 }
+            }
+            // From now on the peer must answer with its own END_OF_CONVERSATION. Start the finish deadline that the
+            // read loop enforces, unless breakConversation() has already started it, so a peer that keeps sending
+            // data without ever ending the conversation cannot hold this connection (and its permit) forever. This
+            // matters most when gossip is halted, since pause() waits for that permit.
+            if (conversationFinishPending <= 0) {
+                conversationFinishPending = time.currentTimeMillis();
             }
             output.writeShort(END_OF_CONVERSATION);
             output.flush();
