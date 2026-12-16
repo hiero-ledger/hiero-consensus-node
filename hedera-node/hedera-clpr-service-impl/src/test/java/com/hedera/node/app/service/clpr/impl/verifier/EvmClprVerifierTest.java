@@ -23,6 +23,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -38,6 +39,7 @@ import com.hedera.hapi.block.stream.StateProof;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.FeeData;
+import com.hedera.hapi.node.base.Key;
 import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.transaction.ExchangeRate;
 import com.hedera.node.app.hapi.utils.blocks.HashUtils;
@@ -57,6 +59,7 @@ import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.config.api.Configuration;
 import java.math.BigInteger;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.stream.Stream;
 import org.hiero.base.crypto.DigestType;
@@ -97,6 +100,9 @@ class EvmClprVerifierTest {
     @Mock
     private HookDispatchStreamBuilder dispatchResult;
 
+    @Mock
+    private HandleContext.SavepointStack savepointStack;
+
     private final EvmClprVerifier subject = new EvmClprVerifier(VERIFIER);
 
     @Test
@@ -123,6 +129,18 @@ class EvmClprVerifierTest {
                 .isInstanceOf(HandleException.class);
     }
 
+    /** Verifies that a config return must consume the entire encoded response. */
+    @Test
+    void verifyConfigRejectsTrailingReturnData() {
+        givenConfig();
+        final var canonical = configWithManifestReturn("295", SERVICE_ADDR, 3L).toByteArray();
+        givenDispatchReturns(Bytes.wrap(Arrays.copyOf(canonical, canonical.length + 32)));
+
+        assertThatThrownBy(() -> subject.verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_VERIFIER_CONFIG_FAILED));
+    }
+
     @Test
     @DisplayName("Verifier dispatch suppresses its child fee but allows EVM gas collection")
     void verifierDispatchAllowsEvmGasCollection() {
@@ -142,6 +160,23 @@ class EvmClprVerifierTest {
                 .orElseThrow();
         assertThat(metadata.senderId()).isEqualTo(CLPR_SERVICE_ACCOUNT_ID);
         assertThat(metadata.senderAddress()).isEqualTo(CLPR_EVM_ADDRESS_BYTES);
+    }
+
+    @Test
+    @DisplayName("Verifier dispatch treats no key as signed")
+    void verifierDispatchTreatsNoKeyAsSigned() {
+        givenConfig();
+        givenDispatchReturns(configWithManifestReturn("295", SERVICE_ADDR, 1L));
+
+        subject.verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context);
+
+        final var optionsCaptor = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(context).dispatch(optionsCaptor.capture());
+        final var keyVerifier = optionsCaptor.getValue().effectiveKeyVerifier();
+        assertThat(keyVerifier).isNotNull();
+        assertThat(keyVerifier.test(
+                        Key.newBuilder().ed25519(Bytes.wrap(new byte[32])).build()))
+                .isFalse();
     }
 
     @Test
@@ -271,6 +306,72 @@ class EvmClprVerifierTest {
         verifyNoInteractions(context, dispatchResult);
     }
 
+    /** Verifies that message payloads must appear in ABI array order. */
+    @Test
+    void verifyBundleRejectsOutOfOrderMessageOffsets() {
+        final var manifest = Tuple.of(BigInteger.ZERO, SERVICE_ADDR, new Tuple[0]);
+        final var encoded = BUNDLE_RETURN.encode(Tuple.of(
+                ClprVerifierAbi.absentMetadataTuple(),
+                new byte[][] {new byte[0], new byte[0]},
+                new byte[0],
+                new byte[0],
+                manifest));
+        final int wordSize = 32;
+        // The six-word metadata tuple precedes the message array offset.
+        final int messageArray = encoded.getInt(7 * wordSize - Integer.BYTES);
+        final int firstOffset = messageArray + 2 * wordSize - Integer.BYTES;
+        final int secondOffset = firstOffset + wordSize;
+        final int first = encoded.getInt(firstOffset);
+        encoded.putInt(firstOffset, encoded.getInt(secondOffset));
+        encoded.putInt(secondOffset, first);
+
+        givenConfig();
+        givenDispatchReturns(Bytes.wrap(encoded.array()));
+
+        assertThatThrownBy(() -> subject.verifyBundle(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+    }
+
+    /**
+     * Verifies that message payload offsets cannot all point at one large payload. Plain Headlong decodes such a
+     * return into a copy of that payload per offset, so decoding work grows with the number of offsets rather than
+     * the return's size.
+     */
+    @Test
+    void verifyBundleRejectsMessageOffsetsAliasingOnePayload() {
+        final int aliases = 1_000;
+        final int payloadBytes = 8_192;
+        final var messages = new byte[aliases][];
+        messages[0] = new byte[payloadBytes];
+        Arrays.fill(messages, 1, aliases, new byte[0]);
+        final var manifest = Tuple.of(BigInteger.ZERO, SERVICE_ADDR, new Tuple[0]);
+        final var encoded = BUNDLE_RETURN.encode(
+                Tuple.of(ClprVerifierAbi.absentMetadataTuple(), messages, new byte[0], new byte[0], manifest));
+        final int wordSize = 32;
+        // The six-word metadata tuple precedes the message array offset; each element offset follows the length word
+        final int messageArray = encoded.getInt(7 * wordSize - Integer.BYTES);
+        final int firstOffset = encoded.getInt(messageArray + 2 * wordSize - Integer.BYTES);
+        for (int i = 1; i < aliases; i++) {
+            encoded.putInt(messageArray + (i + 2) * wordSize - Integer.BYTES, firstOffset);
+        }
+        final byte[] aliased = encoded.array();
+        // Plain Headlong turns this return of about 100 KB into about 8 MB of message payloads
+        final byte[][] lenientMessages = BUNDLE_RETURN.decode(aliased).get(1);
+        assertThat(aliased.length).isLessThan(128 * 1024);
+        assertThat(Arrays.stream(lenientMessages)
+                        .mapToLong(message -> message.length)
+                        .sum())
+                .isEqualTo((long) aliases * payloadBytes);
+
+        givenConfig();
+        givenDispatchReturns(Bytes.wrap(aliased));
+
+        assertThatThrownBy(() -> subject.verifyBundle(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+    }
+
     @ParameterizedTest
     @MethodSource("invalidLocalEvmResults")
     void verifyBundleLocallyRejectsMissingOrMalformedResults(final Bytes result) {
@@ -392,6 +493,33 @@ class EvmClprVerifierTest {
         final var failure = new HandleException(MAX_CHILD_RECORDS_EXCEEDED);
         assertThat(ClprGasAccounting.preservingChargesOnRollback(context, failure))
                 .isSameAs(failure);
+    }
+
+    @Test
+    void verifierDispatchCanCreateOnlyAStandaloneContractCallsRecords() {
+        givenConfig();
+        givenDispatchReturns(configWithManifestReturn("295", SERVICE_ADDR, 1L));
+
+        subject.verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context);
+
+        // Its own record and the default consensus.handle.maxFollowingRecords
+        final var order = inOrder(savepointStack, context);
+        order.verify(savepointStack).createSavepoint(1 + 50);
+        order.verify(context).dispatch(any(DispatchOptions.class));
+        order.verify(savepointStack).commit();
+        verify(savepointStack, never()).rollback();
+    }
+
+    @Test
+    void verifierDispatchFailureStillClosesItsSavepoint() {
+        givenPricedConfig(true);
+        given(context.dispatch(any(DispatchOptions.class))).willThrow(new HandleException(MAX_CHILD_RECORDS_EXCEEDED));
+
+        assertThatThrownBy(() -> subject.verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(MAX_CHILD_RECORDS_EXCEEDED));
+        verify(savepointStack).createSavepoint(1 + 50);
+        verify(savepointStack).commit();
     }
 
     @Test
@@ -527,12 +655,12 @@ class EvmClprVerifierTest {
         final Configuration cfg = HederaTestConfigBuilder.create().getOrCreateConfig();
         given(context.configuration()).willReturn(cfg);
         given(context.dispatchMetadata()).willReturn(new HandleContext.DispatchMetadata(new HashMap<>()));
+        lenient().when(context.savepointStack()).thenReturn(savepointStack);
     }
 
     private void givenBaseBuilder() {
-        final var stack = mock(HandleContext.SavepointStack.class);
-        given(context.savepointStack()).willReturn(stack);
-        given(stack.getBaseBuilder(StreamBuilder.class)).willReturn(mock(StreamBuilder.class));
+        given(context.savepointStack()).willReturn(savepointStack);
+        given(savepointStack.getBaseBuilder(StreamBuilder.class)).willReturn(mock(StreamBuilder.class));
     }
 
     private void givenDispatchReturns(final Bytes evmResult) {

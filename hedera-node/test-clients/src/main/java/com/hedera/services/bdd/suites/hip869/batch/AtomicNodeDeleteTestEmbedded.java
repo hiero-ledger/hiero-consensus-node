@@ -27,7 +27,7 @@ import static com.hedera.services.bdd.suites.HapiSuite.ONE_MILLION_HBARS;
 import static com.hedera.services.bdd.suites.HapiSuite.SYSTEM_ADMIN;
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.NODE_DELETE_BASE_FEE_USD;
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.SIGNATURE_FEE_AFTER_MULTIPLIER;
-import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.generateX509Certificates;
+import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.uniqueGossipCertificate;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INNER_TRANSACTION_FAILED;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INSUFFICIENT_TX_FEE;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_SIGNATURE;
@@ -40,8 +40,6 @@ import com.hedera.services.bdd.junit.TargetEmbeddedMode;
 import com.hedera.services.bdd.junit.support.TestLifecycle;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.security.cert.CertificateEncodingException;
-import java.security.cert.X509Certificate;
-import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DynamicTest;
@@ -55,15 +53,11 @@ import org.junit.jupiter.api.Tag;
 @HapiTestLifecycle
 class AtomicNodeDeleteTestEmbedded {
 
-    private static List<X509Certificate> gossipCertificates;
-
     private static final String BATCH_OPERATOR = "batchOperator";
 
     @BeforeAll
     static void beforeAll(@NonNull final TestLifecycle testLifecycle) {
         testLifecycle.doAdhoc(cryptoCreate(BATCH_OPERATOR).balance(ONE_MILLION_HBARS));
-
-        gossipCertificates = generateX509Certificates(1);
     }
 
     @EmbeddedHapiTest(NEEDS_STATE_ACCESS)
@@ -72,8 +66,7 @@ class AtomicNodeDeleteTestEmbedded {
         final String nodeAccount = "nodeAccount";
         return hapiTest(
                 cryptoCreate(nodeAccount),
-                nodeCreate(nodeName, nodeAccount)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate(nodeName, nodeAccount).gossipCaCertificate(uniqueGossipCertificate()),
                 viewNode(nodeName, node -> assertFalse(node.deleted(), "Node should not be deleted")),
                 atomicBatch(nodeDelete(nodeName).batchKey(BATCH_OPERATOR)).payingWith(BATCH_OPERATOR),
                 viewNode(nodeName, node -> assertTrue(node.deleted(), "Node should be deleted")));
@@ -91,7 +84,7 @@ class AtomicNodeDeleteTestEmbedded {
                 nodeCreate("node100", nodeAccount)
                         .description(description)
                         .fee(ONE_HBAR)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                        .gossipCaCertificate(uniqueGossipCertificate()),
                 // Submit to a different node so ingest check is skipped
                 atomicBatch(nodeDelete("node100")
                                 .payingWith("payer")
@@ -141,7 +134,7 @@ class AtomicNodeDeleteTestEmbedded {
                 nodeCreate("node100", nodeAccount)
                         .description(description)
                         .fee(ONE_HBAR)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                        .gossipCaCertificate(uniqueGossipCertificate()),
                 // Submit to a different node so ingest check is skipped
                 atomicBatch(nodeDelete("node100")
                                 .fee(1)
@@ -174,9 +167,7 @@ class AtomicNodeDeleteTestEmbedded {
                 cryptoCreate("payer").key("payerKey").balance(10_000_000_000L),
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeDelete("testNode")
                                 .payingWith("payer")
                                 .signedBy("payer", "adminKey")
@@ -191,9 +182,7 @@ class AtomicNodeDeleteTestEmbedded {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 viewNode("testNode", node -> assertFalse(node.deleted(), "Node should not be deleted")),
                 atomicBatch(nodeDelete("testNode")
                                 .signedBy(DEFAULT_PAYER, "adminKey")
@@ -208,9 +197,7 @@ class AtomicNodeDeleteTestEmbedded {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 viewNode("testNode", node -> assertFalse(node.deleted(), "Node should not be deleted")),
                 atomicBatch(nodeDelete("testNode").payingWith(DEFAULT_PAYER).batchKey(BATCH_OPERATOR))
                         .payingWith(BATCH_OPERATOR),
@@ -225,9 +212,7 @@ class AtomicNodeDeleteTestEmbedded {
                 cryptoTransfer(tinyBarsFromTo(GENESIS, ADDRESS_BOOK_CONTROL, ONE_HUNDRED_HBARS))
                         .fee(ONE_HBAR),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 viewNode("testNode", node -> assertFalse(node.deleted(), "Node should not be deleted")),
                 atomicBatch(nodeDelete("testNode")
                                 .payingWith(ADDRESS_BOOK_CONTROL)
@@ -242,9 +227,7 @@ class AtomicNodeDeleteTestEmbedded {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 viewNode("testNode", node -> assertFalse(node.deleted(), "Node should not be deleted")),
                 atomicBatch(nodeDelete("testNode").payingWith(SYSTEM_ADMIN).batchKey(BATCH_OPERATOR))
                         .payingWith(BATCH_OPERATOR),

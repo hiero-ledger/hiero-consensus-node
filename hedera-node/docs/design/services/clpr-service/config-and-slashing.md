@@ -52,7 +52,7 @@ derived from the network's HIP-26 EVM chain ID, `contracts.chainId`, as `eip155:
 |               Key               | Default  | Network? |                  Purpose                   |
 |---------------------------------|----------|----------|--------------------------------------------|
 | `maxConcurrentSyncs`            | `4`      | no       | Semaphore cap on in-flight outbound syncs. |
-| `syncTimeoutSeconds`            | `30`     | no       | gRPC deadline for outbound sync.           |
+| `syncTimeoutSeconds`            | `30`     | no       | Deadline of outbound and inbound syncs.    |
 | `reputationDecaySeconds`        | `300`    | no       | Half-life of peer reputation.              |
 | `retryInitialDelayMs`           | `1 000`  | no       | Backoff base.                              |
 | `retryMaxDelayMs`               | `30 000` | no       | Backoff cap.                               |
@@ -130,11 +130,12 @@ of them is rejected:
 ```json
 {
   "throttles": {
-    "maxMessagesPerBundle": 1000,
+    "maxMessagesPerBundle": 17,
     "maxMessagePayloadBytes": 65536,
     "maxGasPerMessage": 15000000,
     "maxQueueDepth": 10000,
-    "maxSyncBytes": 4194304
+    "maxSyncBytes": 4194304,
+    "maxPeerEndpoints": 100
   }
 }
 ```

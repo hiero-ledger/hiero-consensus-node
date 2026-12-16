@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.services.yahcli.test.regression;
 
+import static com.hedera.services.bdd.junit.hedera.utils.WorkingDirUtils.uniqueGossipCertificatePemFile;
 import static com.hedera.services.bdd.spec.HapiSpec.hapiTest;
 import static com.hedera.services.bdd.spec.utilops.CustomSpecAssert.allRunFor;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.doingContextual;
@@ -8,7 +9,6 @@ import static com.hedera.services.bdd.spec.utilops.UtilVerbs.newKeyNamed;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.sourcingContextual;
 import static com.hedera.services.yahcli.test.YahcliTestBase.REGRESSION;
 import static com.hedera.services.yahcli.test.bdd.YahcliVerbs.asYcDefaultNetworkKey;
-import static com.hedera.services.yahcli.test.bdd.YahcliVerbs.loadResourceFile;
 import static com.hedera.services.yahcli.test.bdd.YahcliVerbs.newNodeCapturer;
 import static com.hedera.services.yahcli.test.bdd.YahcliVerbs.newRegisteredNodeCapturer;
 import static com.hedera.services.yahcli.test.bdd.YahcliVerbs.yahcliNodes;
@@ -206,7 +206,7 @@ public class DeleteRegisteredNodesCommandsTest {
         final var dabNodeId = new AtomicLong();
         final var rnAdminKeyFile = "del_rn_referenced_rn.pem";
         final var dabAdminKeyFile = "del_rn_referenced_dab.pem";
-        final var certFilePath = loadResourceFile("testFiles/s-public-node1.pem");
+        final var certFilePath = uniqueGossipCertificatePemFile();
         return hapiTest(
                 newKeyNamed("rnAdminKey")
                         .shape(SigControl.ED25519_ON)
@@ -272,7 +272,7 @@ public class DeleteRegisteredNodesCommandsTest {
         final var dabNodeId = new AtomicLong();
         final var rnAdminKeyFile = "del_rn_update_assoc_rn.pem";
         final var dabAdminKeyFile = "del_rn_update_assoc_dab.pem";
-        final var certFilePath = loadResourceFile("testFiles/s-public-node1.pem");
+        final var certFilePath = uniqueGossipCertificatePemFile();
         return hapiTest(
                 newKeyNamed("rnAdminKey")
                         .shape(SigControl.ED25519_ON)

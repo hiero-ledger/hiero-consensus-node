@@ -8,6 +8,7 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
 import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.main.model.Round;
+import org.hiero.consensus.pces.PcesModule;
 import org.hiero.consensus.status.monitor.StatusMonitorModule;
 
 /**
@@ -122,7 +123,11 @@ public interface ConsensusLayer {
          * The node has encountered a failure, and is unable to continue. The consensus layer is idle. This is a
          * terminal status.
          */
-        CATASTROPHIC_FAILURE;
+        CATASTROPHIC_FAILURE,
+        /**
+         * This status is temporary. It will be removed when the overall node status state machine incorporates it.
+         */
+        FREEZING
     }
 
     /**
@@ -139,4 +144,10 @@ public interface ConsensusLayer {
      */
     @Deprecated
     StatusMonitorModule getStatusMonitorModule();
+
+    /**
+     * This method is temporary and will be removed when the adapter work is complete.
+     */
+    @Deprecated
+    PcesModule getPcesModule();
 }

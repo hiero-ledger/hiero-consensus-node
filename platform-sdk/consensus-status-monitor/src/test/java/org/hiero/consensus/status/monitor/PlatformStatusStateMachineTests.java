@@ -56,7 +56,7 @@ class PlatformStatusStateMachineTests {
     @DisplayName("STARTING_UP -> REPLAYING_EVENTS -> FREEZE_COMPLETE")
     void freezeCompleteAfterReplayingEvents() {
         assertEquals(REPLAYING_EVENTS, stateMachine.submitStatusAction(new StartedReplayingEventsAction()));
-        assertNull(stateMachine.submitStatusAction(new FreezePeriodEnteredAction(2)));
+        assertNull(stateMachine.submitStatusAction(new FreezePeriodEnteredAction()));
         assertEquals(FREEZE_COMPLETE, stateMachine.submitStatusAction(new StateWrittenToDiskAction(2, true)));
     }
 
@@ -73,7 +73,7 @@ class PlatformStatusStateMachineTests {
     void freezeCompleteAfterFreezing() {
         assertEquals(REPLAYING_EVENTS, stateMachine.submitStatusAction(new StartedReplayingEventsAction()));
         assertEquals(OBSERVING, stateMachine.submitStatusAction(new DoneReplayingEventsAction(time.now())));
-        assertNull(stateMachine.submitStatusAction(new FreezePeriodEnteredAction(2)));
+        assertNull(stateMachine.submitStatusAction(new FreezePeriodEnteredAction()));
         time.tick(Duration.ofSeconds(6));
         assertEquals(
                 FREEZING,
@@ -105,7 +105,7 @@ class PlatformStatusStateMachineTests {
                 CHECKING,
                 stateMachine.submitStatusAction(new TimeElapsedAction(
                         time.now(), new TimeElapsedAction.QuiescingStatus(quiescing, time.now()))));
-        assertEquals(FREEZING, stateMachine.submitStatusAction(new FreezePeriodEnteredAction(2)));
+        assertEquals(FREEZING, stateMachine.submitStatusAction(new FreezePeriodEnteredAction()));
     }
 
     @Test
@@ -166,7 +166,7 @@ class PlatformStatusStateMachineTests {
                 stateMachine.submitStatusAction(new TimeElapsedAction(
                         time.now(), new TimeElapsedAction.QuiescingStatus(quiescing, time.now()))));
         assertEquals(ACTIVE, stateMachine.submitStatusAction(new SelfEventReachedConsensusAction(time.now())));
-        assertEquals(FREEZING, stateMachine.submitStatusAction(new FreezePeriodEnteredAction(2)));
+        assertEquals(FREEZING, stateMachine.submitStatusAction(new FreezePeriodEnteredAction()));
     }
 
     @Test
@@ -218,7 +218,7 @@ class PlatformStatusStateMachineTests {
         assertEquals(OBSERVING, stateMachine.submitStatusAction(new DoneReplayingEventsAction(time.now())));
         assertEquals(BEHIND, stateMachine.submitStatusAction(new FallenBehindAction()));
         assertEquals(RECONNECT_COMPLETE, stateMachine.submitStatusAction(new ReconnectCompleteAction(5)));
-        assertNull(stateMachine.submitStatusAction(new FreezePeriodEnteredAction(10)));
+        assertNull(stateMachine.submitStatusAction(new FreezePeriodEnteredAction()));
         assertEquals(FREEZING, stateMachine.submitStatusAction(new StateWrittenToDiskAction(11, false)));
     }
 
@@ -304,7 +304,7 @@ class PlatformStatusStateMachineTests {
     void freezingToCatastrophicFailure() {
         assertEquals(REPLAYING_EVENTS, stateMachine.submitStatusAction(new StartedReplayingEventsAction()));
         assertEquals(OBSERVING, stateMachine.submitStatusAction(new DoneReplayingEventsAction(time.now())));
-        assertNull(stateMachine.submitStatusAction(new FreezePeriodEnteredAction(2)));
+        assertNull(stateMachine.submitStatusAction(new FreezePeriodEnteredAction()));
         time.tick(Duration.ofSeconds(6));
         assertEquals(
                 FREEZING,

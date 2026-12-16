@@ -266,11 +266,21 @@ channels, CPU for proof construction) on any single node.
 **Per-Channel limit.** At most one outbound sync per Channel may be in progress at any time. This prevents
 redundant work — if a sync is already in progress for a Channel, the orchestrator skips it on the current tick.
 
-**Inbound concurrency.** Inbound sync calls (from peer endpoints contacting this node) are handled by the gRPC
-server's thread pool. There is no hard limit on inbound concurrency beyond the gRPC server's max concurrent
-streams configuration. If `clpr.syncPeerExclusionEnabled=true` and a peer endpoint exceeds the local ledger's
-`max_syncs_per_sec`, the excess calls SHOULD be rejected with a gRPC `RESOURCE_EXHAUSTED` status; when the flag
-is false, this local exclusion path fails open.
+**Inbound concurrency.** Inbound sync calls (from peer endpoints contacting this node) never run on the gRPC
+server's event loops, which also serve HAPI; each admitted stream is handled on a small worker pool shared by all
+inbound streams. A node admits at most `clpr.inboundSyncMaxStreams` inbound streams at once, and rejects any other
+stream with a gRPC `RESOURCE_EXHAUSTED` status before reading state. An admitted stream is closed with
+`DEADLINE_EXCEEDED` if its caller sends no first message within `clpr.inboundSyncFirstFrameTimeout`, after
+`clpr.inboundSyncIdleTimeout` without progress from the caller, or after `clpr.syncTimeoutSeconds` in total, even
+while every worker is busy; a message that arrives in time counts even while it waits for a worker. A stream counts
+against the limit until the call has ended and none of its work is running or queued; a frame not yet handled when
+the call ends is dropped unread. A positive limit only delays a refused peer, which retries on its next sync. Zero
+`clpr.inboundSyncMaxStreams` turns inbound sync off instead; a refused peer's bundles then reach the node only on
+syncs the node starts. A refusal or deadline close names its reason in the `clpr-sync-close-reason` trailer (`busy`,
+`first-frame-deadline`, `idle-deadline` or `lifetime-deadline`), and a Hiero sync client that receives one retries
+on its next sync without counting a failure against that endpoint (Section 13.2). If
+`clpr.syncPeerExclusionEnabled=true` and a peer endpoint exceeds the local ledger's `max_syncs_per_sec`, the excess
+calls SHOULD also be rejected with `RESOURCE_EXHAUSTED`; when the flag is false, this local exclusion path fails open.
 
 ## 3.4 Sync Call Flow (Initiator Side)
 
@@ -682,12 +692,19 @@ the standard Hiero configuration system. Parameters prefixed with `clpr.` in pro
 
 ## 9.2 Sync Parameters
 
-|         Parameter          |    Type     | Default |                          Description                           |
-|----------------------------|-------------|---------|----------------------------------------------------------------|
-| `clpr.maxConcurrentSyncs`  | `int`       | `4`     | Maximum simultaneous outbound sync calls per node.             |
-| `clpr.syncTimeoutSeconds`  | `int`       | `30`    | Deadline shared by DNS lookup and streaming sync.              |
-| `clpr.maxPayloadBufferAge` | `long` (ms) | `60000` | Maximum age of a buffered inbound payload before discard.      |
-| `clpr.maxStateAgeSeconds`  | `int`       | `30`    | Maximum acceptable age of signed state for proof construction. |
+|              Parameter              |    Type     | Default |                                                 Description                                                 |
+|-------------------------------------|-------------|---------|-------------------------------------------------------------------------------------------------------------|
+| `clpr.maxConcurrentSyncs`           | `int`       | `4`     | Maximum simultaneous outbound sync calls per node.                                                          |
+| `clpr.syncTimeoutSeconds`           | `int`       | `30`    | Deadline shared by DNS lookup and streaming sync.                                                           |
+| `clpr.maxPayloadBufferAge`          | `long` (ms) | `60000` | Maximum age of a buffered inbound payload before discard.                                                   |
+| `clpr.maxStateAgeSeconds`           | `int`       | `30`    | Maximum acceptable age of signed state for proof construction.                                              |
+| `clpr.inboundSyncMaxStreams`        | `int`       | `32`    | Node-local. Inbound sync streams admitted at once; `0` turns inbound sync off.                              |
+| `clpr.inboundSyncFirstFrameTimeout` | `Duration`  | `2s`    | Node-local. Longest wait for an admitted caller's first frame; must be positive.                            |
+| `clpr.inboundSyncIdleTimeout`       | `Duration`  | `10s`   | Node-local. Longest wait for an inbound caller's next frame, or for it to read the reply; must be positive. |
+
+`clpr.syncTimeoutSeconds` must be positive too, and each inbound sync timeout must be at most `Long.MAX_VALUE`
+nanoseconds (about 292 years), the longest delay the node's deadline timer accepts. A value outside these bounds fails
+configuration validation.
 
 ## 9.3 Peer Selection Parameters
 
@@ -948,6 +965,11 @@ Each peer endpoint has an independent circuit breaker with three states:
   HALF-OPEN.
 - **HALF-OPEN:** A single probe sync is attempted. If it succeeds, transition to CLOSED. If it fails, transition
   back to OPEN.
+
+A sync that ends because the peer does not have the Channel yet (`NOT_FOUND`), or because the peer closed it with a
+`clpr-sync-close-reason` trailer and that reason's status (Section 3.3), is not a failure: it changes neither the
+breaker, the retry delay nor the peer's reputation, and the Channel's next tick tries again. A deadline the client
+reaches on its own carries no such trailer and still counts as a failure.
 
 ## 13.3 Channel-Level Resilience
 

@@ -21,6 +21,7 @@ module org.hiero.consensus.otter.docker.app {
     requires com.swirlds.virtualmap;
     requires org.hiero.base.concurrent;
     requires org.hiero.base.utility;
+    requires org.hiero.consensus.adapter;
     requires org.hiero.consensus.hashgraph;
     requires org.hiero.consensus.platformstate;
     requires org.hiero.consensus.roster;
