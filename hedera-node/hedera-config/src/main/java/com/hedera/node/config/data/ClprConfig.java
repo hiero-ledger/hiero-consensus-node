@@ -131,6 +131,12 @@ public record ClprConfig(
         // Zero turns the hold off; must not be negative, and at most Long.MAX_VALUE nanoseconds.
         @ConfigProperty(defaultValue = "10s") @ConstraintMethod("bundleSubmissionInFlightWindowIsInRange")
         Duration bundleSubmissionInFlightWindow,
+        // The nodes take turns submitting a peer's bundle, so that normally one of them pays for it. The node of rank r
+        // for a bundle waits r x bundleSubmissionStaggerStep, at most bundleSubmissionStaggerMax, and then submits the
+        // bundle only if its effect has not landed yet. Ranks rotate with the bundle. A zero step or maximum turns the
+        // wait off.
+        @ConfigProperty(defaultValue = "3s") Duration bundleSubmissionStaggerStep,
+        @ConfigProperty(defaultValue = "9s") Duration bundleSubmissionStaggerMax,
         // --- Queue monopolization protection (CLPR-3.5) ---
         @ConfigProperty(defaultValue = "50") @NetworkProperty
         int connectorQueueQuotaPct,
