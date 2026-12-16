@@ -303,24 +303,6 @@ DRAINED as part of initiating the close.
   Hiero behavior rather than a settled canonical conformance requirement.
 - No admin halt or resume transactions exist.
 
-### 3.2.7 Administrative Force-close (Hiero)
-
-- The treasury, system admin, and local payer configured by `accounts.clprAdmin`
-  may set `force_close`; other payers are rejected without changing channel state.
-  It cannot be combined with `ownership_commitment` or used for a PENDING channel.
-- An established channel becomes CLOSED immediately, even with unacknowledged slots.
-- Each transaction examines at most 16 consecutive IDs, including missing slots,
-  starting after the actual ACK or at the persisted cleanup cursor. DATA, replies,
-  and controls are discarded without callbacks. Other channels remain unchanged.
-- Purged DATA decrements the connector's in-flight count, with a floor of zero.
-- A subsequent force-close continues cleanup. Once the cursor reaches the next
-  unassigned ID (or 1 for an unused channel), further calls return no-op SUCCESS.
-  SUCCESS alone does not distinguish a partial batch from finished cleanup.
-- The channel's actual ACK, next message ID, and running hashes remain unchanged.
-  Closed channels reject ordinary sends and bundles while cleanup continues.
-- Force-close stops local syncing without notifying the peer. The peer's side and
-  its queued slots need separate administrator cleanup.
-
 ## 3.3 Connector Lifecycle
 
 ### 3.3.1 `registerConnector` (Hiero `createConnector`)
