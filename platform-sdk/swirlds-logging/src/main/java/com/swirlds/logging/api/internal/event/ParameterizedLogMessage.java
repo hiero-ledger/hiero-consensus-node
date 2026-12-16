@@ -46,6 +46,38 @@ public class ParameterizedLogMessage implements LogMessage {
         return message;
     }
 
+    /**
+     * Returns the last argument if it is a throwable and the message pattern has no placeholder for it. Log4j and
+     * SLF4J log such an argument as the throwable of the statement, with its stack trace.
+     *
+     * @return the throwable, or {@code null} if the last argument is not a throwable or has a placeholder
+     */
+    @Nullable
+    public Throwable getTrailingThrowable() {
+        if (messagePattern == null
+                || args == null
+                || args.length == 0
+                || !(args[args.length - 1] instanceof final Throwable throwable)) {
+            return null;
+        }
+        // Same rules as in createMessage(): an escaped delimiter is not a placeholder.
+        int placeholders = 0;
+        int i = 0;
+        while (placeholders < args.length) {
+            final int j = messagePattern.indexOf(DELIM_STR, i);
+            if (j == -1) {
+                return throwable;
+            }
+            if (isEscapedDelimiter(messagePattern, j) && !isDoubleEscaped(messagePattern, j)) {
+                i = j + 1;
+            } else {
+                placeholders++;
+                i = j + 2;
+            }
+        }
+        return null;
+    }
+
     private @NonNull String createMessage() {
         try {
             if (messagePattern == null) {

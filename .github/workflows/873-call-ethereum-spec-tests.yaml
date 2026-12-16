@@ -42,6 +42,10 @@ on:
         description: "The version of solo to install:"
         required: true
         type: string
+      mirror-node-version:
+        description: "The mirror node version to deploy with solo. Blank → the version pinned by test.sh."
+        required: false
+        type: string
       # The optional test inputs have no default here: a blank input falls back to its DEFAULT_* value in the env
       # below, the single place where the defaults are kept.
       spec-tests-ref:
@@ -205,6 +209,26 @@ jobs:
           grep -n '^CONSENSUS_NODE_DIR=' test.sh
           test -x "${GITHUB_WORKSPACE}/gradlew"
 
+      # test.sh assigns MIRROR_NODE_VERSION itself and does not read it from the environment.
+      - name: Set the mirror node version in test.sh
+        id: patch-mn-version
+        if: ${{ inputs.mirror-node-version != '' }}
+        working-directory: ${{ env.EVM_TESTING_DIR }}
+        env:
+          INPUT_MIRROR_NODE_VERSION: ${{ inputs.mirror-node-version }}
+        run: |
+          set -eo pipefail
+          if ! grep -q '^MIRROR_NODE_VERSION=' test.sh; then
+            echo "::error::test.sh no longer defines MIRROR_NODE_VERSION; this step needs updating."
+            exit 1
+          fi
+          if [[ ! "${INPUT_MIRROR_NODE_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Unexpected mirror node version '${INPUT_MIRROR_NODE_VERSION}'."
+            exit 1
+          fi
+          sed -i "s|^MIRROR_NODE_VERSION=.*|MIRROR_NODE_VERSION=\"${INPUT_MIRROR_NODE_VERSION}\"|" test.sh
+          grep -n '^MIRROR_NODE_VERSION=' test.sh
+
       - name: Setup uv
         id: setup-uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
@@ -218,7 +242,7 @@ jobs:
           uv python pin 3.12
           uv sync
 
-      # The mirror node and relay versions are pinned by test.sh itself; only solo is chosen here.
+      # The relay version is pinned by test.sh itself; solo is chosen here and the mirror node in the step above.
       - name: Install Solo
         id: install-solo
         env:

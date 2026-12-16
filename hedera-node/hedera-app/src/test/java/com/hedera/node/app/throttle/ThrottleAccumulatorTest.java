@@ -44,6 +44,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -51,6 +52,7 @@ import com.hedera.hapi.node.base.AccountAmount;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.Key;
+import com.hedera.hapi.node.base.NftTransfer;
 import com.hedera.hapi.node.base.ScheduleID;
 import com.hedera.hapi.node.base.SignatureMap;
 import com.hedera.hapi.node.base.TokenID;
@@ -85,6 +87,7 @@ import com.hedera.node.app.hapi.utils.throttles.DeterministicThrottle;
 import com.hedera.node.app.hapi.utils.throttles.LeakyBucketDeterministicThrottle;
 import com.hedera.node.app.hapi.utils.throttles.OpsDurationDeterministicThrottle;
 import com.hedera.node.app.service.entityid.EntityIdService;
+import com.hedera.node.app.service.token.ReadableTokenRelationStore;
 import com.hedera.node.app.service.token.TokenService;
 import com.hedera.node.app.spi.fixtures.util.LogCaptor;
 import com.hedera.node.app.spi.fixtures.util.LogCaptureExtension;
@@ -3231,5 +3234,51 @@ public class ThrottleAccumulatorTest {
         final var txn =
                 TransactionBody.newBuilder().cryptoTransfer(cryptoTransferBody).build();
         given(transactionInfo.txBody()).willReturn(txn);
+    }
+
+    @Test
+    void autoAssociationsCountSkipsUnsetIds() {
+        subject = new ThrottleAccumulator(
+                () -> CAPACITY_SPLIT,
+                configProvider::getConfiguration,
+                FRONTEND_THROTTLE,
+                throttleMetrics,
+                gasThrottle,
+                bytesThrottle,
+                opsDurationThrottle);
+        // No relations exist, so every receiver with an id would need an auto-association
+        final var relationStore = mock(ReadableTokenRelationStore.class);
+        final var body = TransactionBody.newBuilder()
+                .cryptoTransfer(CryptoTransferTransactionBody.newBuilder()
+                        .tokenTransfers(
+                                TokenTransferList.newBuilder()
+                                        .token(TOKEN_ID)
+                                        .transfers(
+                                                AccountAmount.newBuilder()
+                                                        .accountID(PAYER_ID)
+                                                        .amount(-2)
+                                                        .build(),
+                                                AccountAmount.newBuilder()
+                                                        .accountID(RECEIVER_ID)
+                                                        .amount(1)
+                                                        .build(),
+                                                AccountAmount.newBuilder()
+                                                        .amount(1)
+                                                        .build())
+                                        .nftTransfers(NftTransfer.newBuilder()
+                                                .senderAccountID(PAYER_ID)
+                                                .serialNumber(1L)
+                                                .build())
+                                        .build(),
+                                TokenTransferList.newBuilder()
+                                        .transfers(AccountAmount.newBuilder()
+                                                .accountID(RECEIVER_ID)
+                                                .amount(1)
+                                                .build())
+                                        .build())
+                        .build())
+                .build();
+
+        assertEquals(1, subject.getAutoAssociationsCount(body, relationStore));
     }
 }
