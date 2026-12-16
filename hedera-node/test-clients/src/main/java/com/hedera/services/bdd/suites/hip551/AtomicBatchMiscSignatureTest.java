@@ -24,17 +24,14 @@ import static com.hedera.services.bdd.spec.utilops.UtilVerbs.newKeyNamed;
 import static com.hedera.services.bdd.suites.HapiSuite.DEFAULT_PAYER;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HBAR;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HUNDRED_HBARS;
-import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.generateX509Certificates;
+import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.uniqueGossipCertificate;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INNER_TRANSACTION_FAILED;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_PAYER_SIGNATURE;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_SIGNATURE;
 
 import com.hedera.services.bdd.junit.HapiTest;
 import java.security.cert.CertificateEncodingException;
-import java.security.cert.X509Certificate;
-import java.util.List;
 import java.util.stream.Stream;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Nested;
@@ -114,12 +111,6 @@ class AtomicBatchMiscSignatureTest {
     @Nested
     @DisplayName("Address Book Updates")
     class AddressBookUpdates {
-        private static List<X509Certificate> gossipCertificates;
-
-        @BeforeAll
-        static void beforeAll() {
-            gossipCertificates = generateX509Certificates(1);
-        }
 
         @HapiTest
         @DisplayName("Node delete inside of a batch can be executed only with privileged account")
@@ -132,7 +123,7 @@ class AtomicBatchMiscSignatureTest {
                     cryptoCreate(nodeAccount),
                     nodeCreate("node100", nodeAccount)
                             .description("desc")
-                            .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                            .gossipCaCertificate(uniqueGossipCertificate()),
                     // The inner txn is not signed by system account, so the transaction will fail
                     atomicBatch(nodeDelete("node100")
                                     .payingWith("payer")
@@ -158,7 +149,7 @@ class AtomicBatchMiscSignatureTest {
                     nodeCreate("node100", nodeAccount)
                             .adminKey("adminKey")
                             .description("desc")
-                            .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                            .gossipCaCertificate(uniqueGossipCertificate()),
                     // The inner txn is not signed by system account, so the transaction will fail
                     atomicBatch(nodeUpdate("node100")
                                     .payingWith("payer")

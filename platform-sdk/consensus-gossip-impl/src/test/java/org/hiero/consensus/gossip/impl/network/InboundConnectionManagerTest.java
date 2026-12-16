@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.gossip.impl.network;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -84,5 +85,55 @@ class InboundConnectionManagerTest {
                 assertFalse(fc.connected(), "all connections except the last one should be disconnected");
             }
         }
+    }
+
+    @Test
+    void disconnectClosesConnectionInUse() throws InterruptedException {
+        final InboundConnectionManager manager = new InboundConnectionManager();
+        final FakeConnection connection = new FakeConnection();
+        manager.newConnection(connection);
+        assertSame(connection, manager.waitForConnection(), "the connection should be handed to the peer thread");
+
+        manager.disconnect();
+
+        assertFalse(connection.connected(), "the connection in use should be closed");
+    }
+
+    @Test
+    void disconnectClosesConnectionNotYetTakenByPeerThread() throws InterruptedException {
+        final InboundConnectionManager manager = new InboundConnectionManager();
+        final FakeConnection inUse = new FakeConnection();
+        manager.newConnection(inUse);
+        assertSame(inUse, manager.waitForConnection(), "the connection should be handed to the peer thread");
+        // the peer connects again, but the peer thread has not picked up the new connection yet
+        final FakeConnection pending = new FakeConnection();
+        manager.newConnection(pending);
+        assertSame(inUse, manager.getConnection(), "the peer thread should still see the old connection");
+
+        manager.disconnect();
+
+        assertFalse(inUse.connected(), "the connection in use should be closed");
+        assertFalse(pending.connected(), "the connection not yet taken by the peer thread should be closed");
+    }
+
+    @Test
+    void disconnectWithoutConnection() {
+        final InboundConnectionManager manager = new InboundConnectionManager();
+
+        assertDoesNotThrow(manager::disconnect, "disconnecting a manager that never had a connection should work");
+        assertFalse(manager.getConnection().connected(), "there should be no connection");
+    }
+
+    @Test
+    void disconnectIsIdempotent() throws InterruptedException {
+        final InboundConnectionManager manager = new InboundConnectionManager();
+        final FakeConnection connection = new FakeConnection();
+        manager.newConnection(connection);
+        manager.waitForConnection();
+
+        manager.disconnect();
+        assertDoesNotThrow(manager::disconnect, "disconnecting twice should work");
+
+        assertFalse(connection.connected(), "the connection should be closed");
     }
 }

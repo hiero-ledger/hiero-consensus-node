@@ -21,7 +21,7 @@ import com.hedera.node.config.VersionedConfigImpl;
 import com.hedera.node.config.data.AccountsConfig;
 import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hederahashgraph.api.proto.java.AccountID;
-import com.hederahashgraph.api.proto.java.ClprCloseChannelTransactionBody;
+import com.hederahashgraph.api.proto.java.ClprDeleteChannelTransactionBody;
 import com.hederahashgraph.api.proto.java.ClprEvictPeerEndpointTransactionBody;
 import com.hederahashgraph.api.proto.java.ClprUpdateLedgerConfigurationTransactionBody;
 import com.hederahashgraph.api.proto.java.ContractDeleteTransactionBody;
@@ -52,6 +52,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 // This test may look a little weird without context. The original test in mono is very extensive. To ensure that
 // we don't break anything, I copied the test from mono and hacked it a little to run it with the new code.
@@ -662,7 +663,7 @@ class PrivilegesVerifierTest {
         switch (operation) {
             case CLPR_UPDATE_LEDGER_CONFIGURATION ->
                 txn.setClprUpdateLedgerConfiguration(ClprUpdateLedgerConfigurationTransactionBody.getDefaultInstance());
-            case CLPR_CLOSE_CHANNEL -> txn.setClprCloseChannel(ClprCloseChannelTransactionBody.getDefaultInstance());
+            case CLPR_DELETE_CHANNEL -> txn.setClprDeleteChannel(ClprDeleteChannelTransactionBody.getDefaultInstance());
             case CLPR_EVICT_PEER_ENDPOINT ->
                 txn.setClprEvictPeerEndpoint(ClprEvictPeerEndpointTransactionBody.getDefaultInstance());
             default -> throw new IllegalArgumentException("Unexpected CLPR operation: " + operation);
@@ -690,13 +691,13 @@ class PrivilegesVerifierTest {
                         HederaFunctionality.CLPR_UPDATE_LEDGER_CONFIGURATION,
                         CIVILIAN,
                         SystemOpAuthorization.UNAUTHORIZED),
-                Arguments.of(HederaFunctionality.CLPR_CLOSE_CHANNEL, TREASURY, SystemOpAuthorization.AUTHORIZED),
-                Arguments.of(HederaFunctionality.CLPR_CLOSE_CHANNEL, SYSTEM_ADMIN, SystemOpAuthorization.AUTHORIZED),
+                Arguments.of(HederaFunctionality.CLPR_DELETE_CHANNEL, TREASURY, SystemOpAuthorization.AUTHORIZED),
+                Arguments.of(HederaFunctionality.CLPR_DELETE_CHANNEL, SYSTEM_ADMIN, SystemOpAuthorization.AUTHORIZED),
                 Arguments.of(
-                        HederaFunctionality.CLPR_CLOSE_CHANNEL,
+                        HederaFunctionality.CLPR_DELETE_CHANNEL,
                         EXCHANGE_RATES_ADMIN,
                         SystemOpAuthorization.UNAUTHORIZED),
-                Arguments.of(HederaFunctionality.CLPR_CLOSE_CHANNEL, CIVILIAN, SystemOpAuthorization.UNAUTHORIZED),
+                Arguments.of(HederaFunctionality.CLPR_DELETE_CHANNEL, CIVILIAN, SystemOpAuthorization.UNAUTHORIZED),
                 Arguments.of(HederaFunctionality.CLPR_EVICT_PEER_ENDPOINT, TREASURY, SystemOpAuthorization.AUTHORIZED),
                 Arguments.of(
                         HederaFunctionality.CLPR_EVICT_PEER_ENDPOINT, SYSTEM_ADMIN, SystemOpAuthorization.AUTHORIZED),
@@ -750,7 +751,7 @@ class PrivilegesVerifierTest {
                 Arguments.of("accounts.feeCollectionAccount", 802L, SystemPrivilege.UNAUTHORIZED));
         return Stream.of(
                         HederaFunctionality.CLPR_UPDATE_LEDGER_CONFIGURATION,
-                        HederaFunctionality.CLPR_CLOSE_CHANNEL,
+                        HederaFunctionality.CLPR_DELETE_CHANNEL,
                         HederaFunctionality.CLPR_EVICT_PEER_ENDPOINT)
                 .flatMap(operation -> payers.stream().map(payer -> {
                     final var args = payer.get();
@@ -759,7 +760,7 @@ class PrivilegesVerifierTest {
     }
 
     @ParameterizedTest
-    @EnumSource(names = {"CLPR_UPDATE_LEDGER_CONFIGURATION", "CLPR_CLOSE_CHANNEL", "CLPR_EVICT_PEER_ENDPOINT"})
+    @EnumSource(names = {"CLPR_UPDATE_LEDGER_CONFIGURATION", "CLPR_DELETE_CHANNEL", "CLPR_EVICT_PEER_ENDPOINT"})
     void clprAdminOperationsUseCurrentConfiguration(final HederaFunctionality operation) {
         final var initialConfig = new VersionedConfigImpl(
                 HederaTestConfigBuilder.create()
@@ -840,6 +841,87 @@ class PrivilegesVerifierTest {
         return txnWithPayer(123);
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 12, 19})
+    void cryptoUpdateOfShortAliasIsUnnecessary(final int aliasLength) throws InvalidProtocolBufferException {
+        // given:
+        var txn = civilianTxn()
+                .setCryptoUpdateAccount(
+                        CryptoUpdateTransactionBody.newBuilder().setAccountIDToUpdate(zeroAliasAccountId(aliasLength)));
+        // expect:
+        assertEquals(SystemOpAuthorization.UNNECESSARY, subject.authForTestCase(accessor(txn)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 12, 19})
+    void cryptoDeleteOfShortAliasIsUnnecessary(final int aliasLength) throws InvalidProtocolBufferException {
+        // given:
+        var txn = civilianTxn()
+                .setCryptoDelete(
+                        CryptoDeleteTransactionBody.newBuilder().setDeleteAccountID(zeroAliasAccountId(aliasLength)));
+        // expect:
+        assertEquals(SystemOpAuthorization.UNNECESSARY, subject.authForTestCase(accessor(txn)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 12, 19})
+    void systemDeleteAndUndeleteOfShortEvmAddressAreNotSystemEntities(final int addressLength)
+            throws InvalidProtocolBufferException {
+        // given:
+        final var contractId = ContractID.newBuilder()
+                .setEvmAddress(ByteString.copyFrom(new byte[addressLength]))
+                .build();
+        var deleteTxn = sysDeleteTxn()
+                .setSystemDelete(SystemDeleteTransactionBody.newBuilder().setContractID(contractId));
+        var undeleteTxn = sysUndeleteTxn()
+                .setSystemUndelete(SystemUndeleteTransactionBody.newBuilder().setContractID(contractId));
+        // expect:
+        assertEquals(SystemOpAuthorization.AUTHORIZED, subject.authForTestCase(accessor(deleteTxn)));
+        assertEquals(SystemOpAuthorization.AUTHORIZED, subject.authForTestCase(accessor(undeleteTxn)));
+    }
+
+    @Test
+    void systemDeleteAndUndeleteOfTwentyByteLongZeroEvmAddressAreStillSystemEntities()
+            throws InvalidProtocolBufferException {
+        // given:
+        final var contractId = ContractID.newBuilder()
+                .setEvmAddress(ByteString.copyFrom(asEvmAddress(123)))
+                .build();
+        var deleteTxn = treasuryTxn()
+                .setSystemDelete(SystemDeleteTransactionBody.newBuilder().setContractID(contractId));
+        var undeleteTxn = treasuryTxn()
+                .setSystemUndelete(SystemUndeleteTransactionBody.newBuilder().setContractID(contractId));
+        // expect:
+        assertEquals(SystemOpAuthorization.IMPERMISSIBLE, subject.authForTestCase(accessor(deleteTxn)));
+        assertEquals(SystemOpAuthorization.IMPERMISSIBLE, subject.authForTestCase(accessor(undeleteTxn)));
+    }
+
+    @Test
+    void systemDeleteAndUndeleteOfTwentyByteNonLongZeroEvmAddressAreNotSystemEntities()
+            throws InvalidProtocolBufferException {
+        // given:
+        final var contractId = ContractID.newBuilder()
+                .setEvmAddress(ByteString.fromHex("abcd1234abcd1234abcd1234abcd1234abcd1234"))
+                .build();
+        var deleteTxn = sysDeleteTxn()
+                .setSystemDelete(SystemDeleteTransactionBody.newBuilder().setContractID(contractId));
+        var undeleteTxn = sysUndeleteTxn()
+                .setSystemUndelete(SystemUndeleteTransactionBody.newBuilder().setContractID(contractId));
+        // expect:
+        assertEquals(SystemOpAuthorization.AUTHORIZED, subject.authForTestCase(accessor(deleteTxn)));
+        assertEquals(SystemOpAuthorization.AUTHORIZED, subject.authForTestCase(accessor(undeleteTxn)));
+    }
+
+    @Test
+    void twentyByteLongZeroAliasIsStillRecognizedAsSystemEntity() throws InvalidProtocolBufferException {
+        // given:
+        var txn = civilianTxn()
+                .setCryptoUpdateAccount(
+                        CryptoUpdateTransactionBody.newBuilder().setAccountIDToUpdate(longZeroAccountId(2)));
+        // expect:
+        assertEquals(SystemOpAuthorization.UNAUTHORIZED, subject.authForTestCase(accessor(txn)));
+    }
+
     private TransactionBody.Builder civilianTxn() {
         return txnWithPayer(75231);
     }
@@ -891,6 +973,12 @@ class PrivilegesVerifierTest {
 
     private AccountID account(long num) {
         return AccountID.newBuilder().setAccountNum(num).build();
+    }
+
+    private AccountID zeroAliasAccountId(final int aliasLength) {
+        return AccountID.newBuilder()
+                .setAlias(ByteString.copyFrom(new byte[aliasLength]))
+                .build();
     }
 
     private AccountID longZeroAccountId(long num) {

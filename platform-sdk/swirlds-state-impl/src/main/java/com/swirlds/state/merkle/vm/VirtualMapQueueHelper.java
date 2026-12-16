@@ -131,8 +131,10 @@ public final class VirtualMapQueueHelper<V> {
     /**
      * Retrieves the current state of the queue.
      *
-     * @return The current state of the queue.
+     * @return The current state of the queue, or {@code null} if there is no queue state
+     *          with the state ID
      */
+    @Nullable
     public QueueState getState() {
         final Bytes queueStateKey = getStateKeyForSingleton(stateId);
         final StateValue<QueueState> queueStateValue = virtualMap.get(queueStateKey, QUEUE_STATE_VALUE_CODEC);

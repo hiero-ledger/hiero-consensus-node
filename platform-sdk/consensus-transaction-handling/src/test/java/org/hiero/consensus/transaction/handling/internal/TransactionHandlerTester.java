@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.transaction.handling.internal;
 
-import static org.hiero.consensus.platformstate.PlatformStateAccessor.GENESIS_ROUND;
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.GENESIS_ROUND;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.bulkUpdateOf;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.same;
@@ -26,18 +26,16 @@ import java.util.ArrayList;
 import java.util.List;
 import org.hiero.base.crypto.Hash;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.event.stream.config.EventConfig_;
+import org.hiero.consensus.adapter.common.BasicConfig_;
+import org.hiero.consensus.adapter.common.NodeStatusProxy;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
-import org.hiero.consensus.model.hashgraph.Round;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.platformstate.PlatformStateModifier;
 import org.hiero.consensus.platformstate.PlatformStateUtils;
 import org.hiero.consensus.platformstate.PlatformStateValueAccumulator;
 import org.hiero.consensus.state.signed.SignedState;
 import org.hiero.consensus.state.test.fixtures.RandomSignedStateGenerator;
-import org.hiero.consensus.status.monitor.StatusMonitorModule;
-import org.hiero.consensus.status.monitor.actions.PlatformStatusAction;
-import org.hiero.consensus.wiring.framework.wires.input.InputWire;
 
 /**
  * A helper class for testing the {@link DefaultTransactionHandler}.
@@ -46,7 +44,7 @@ public class TransactionHandlerTester implements AutoCloseable {
     private final PlatformStateModifier platformState;
     private final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager;
     private final DefaultTransactionHandler defaultTransactionHandler;
-    private final StatusMonitorModule statusMonitorModule;
+    private final NodeStatusProxy nodeStatusProxy;
     private final List<Round> handledRounds = new ArrayList<>();
     private final ConsensusStateEventHandler consensusStateEventHandler;
     private final Instant freezeTime;
@@ -66,7 +64,6 @@ public class TransactionHandlerTester implements AutoCloseable {
      * @param eventCutoverEnabled whether the event cutover is enabled in the configuration
      * @param startFromGenesis    whether the handler starts from a genesis state
      */
-    @SuppressWarnings("unchecked")
     public TransactionHandlerTester(final boolean eventCutoverEnabled, final boolean startFromGenesis) {
 
         freezeTime = Instant.now();
@@ -75,7 +72,7 @@ public class TransactionHandlerTester implements AutoCloseable {
         final Metrics metrics = new NoOpMetrics();
         final Time time = Time.getCurrent();
         final Configuration configuration = new TestConfigBuilder()
-                .withValue(EventConfig_.ENABLE_EVENT_CUTOVER, eventCutoverEnabled)
+                .withValue(BasicConfig_.ENABLE_EVENT_CUTOVER, eventCutoverEnabled)
                 .getOrCreateConfig();
         final FileSystemManager fileSystemManager = new FileSystemManager();
         platformState = new PlatformStateValueAccumulator();
@@ -85,9 +82,7 @@ public class TransactionHandlerTester implements AutoCloseable {
         }
         final SignedState state = randomSignedStateGenerator.build();
 
-        statusMonitorModule = mock(StatusMonitorModule.class);
-        final InputWire<PlatformStatusAction> statusActionWire = mock(InputWire.class);
-        when(statusMonitorModule.platformStatusActionInputWire()).thenReturn(statusActionWire);
+        nodeStatusProxy = mock(NodeStatusProxy.class);
 
         consensusStateEventHandler = mock(ConsensusStateEventHandler.class);
 
@@ -105,11 +100,10 @@ public class TransactionHandlerTester implements AutoCloseable {
                 configuration,
                 metrics,
                 stateLifecycleManager,
-                statusMonitorModule,
+                nodeStatusProxy,
                 SemanticVersion.DEFAULT,
                 consensusStateEventHandler,
-                NodeId.of(1),
-                0L);
+                NodeId.of(1));
     }
 
     /**
@@ -127,10 +121,10 @@ public class TransactionHandlerTester implements AutoCloseable {
     }
 
     /**
-     * @return the {@link StatusMonitorModule} used by this tester
+     * @return the {@link NodeStatusProxy} used by this tester
      */
-    public StatusMonitorModule getStatusMonitorModule() {
-        return statusMonitorModule;
+    public NodeStatusProxy getNodeStatusProxy() {
+        return nodeStatusProxy;
     }
 
     /**

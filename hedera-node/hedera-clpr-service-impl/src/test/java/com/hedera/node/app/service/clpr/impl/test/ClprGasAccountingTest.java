@@ -19,7 +19,7 @@ import static org.mockito.Mockito.verify;
 
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.FeeData;
-import com.hedera.hapi.node.clpr.ClprCompleteChannelTransactionBody;
+import com.hedera.hapi.node.clpr.ClprCreateChannelTransactionBody;
 import com.hedera.hapi.node.clpr.ClprSubmitBundleTransactionBody;
 import com.hedera.hapi.node.transaction.ExchangeRate;
 import com.hedera.hapi.node.transaction.TransactionBody;
@@ -55,6 +55,9 @@ class ClprGasAccountingTest {
     private static final long GAS_PRICE = 6;
     private static final long INITIAL_BALANCE = 20_000;
     private static final Instant NOW = Instant.ofEpochSecond(1_000);
+    private static final long MAX_GAS_PER_TRANSACTION = 15_000_000L;
+    private static final long MAX_GAS_PER_SEC = 8_000_000L;
+    private static final long VERIFIER_GAS_LIMIT = 100L;
     private HandleContext context;
     private StreamBuilder streamBuilder;
     private final AtomicLong recordedFee = new AtomicLong();
@@ -110,11 +113,28 @@ class ClprGasAccountingTest {
                 .refundHandlerCharge(any(AccountID.class), anyLong());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void transactionGasIsCappedAtEffectiveMaxGasPerTransaction(final boolean throttleByGas) {
+        given(context.configuration())
+                .willReturn(HederaTestConfigBuilder.create()
+                        .withValue("contracts.maxGasPerTransaction", MAX_GAS_PER_TRANSACTION)
+                        .withValue("contracts.maxGasPerSec", MAX_GAS_PER_SEC)
+                        .withValue("contracts.throttle.throttleByGas", throttleByGas)
+                        .withValue("clpr.verifierGasLimit", VERIFIER_GAS_LIMIT)
+                        .getOrCreateConfig());
+        final var subject = ClprGasAccounting.forContext(context);
+
+        // The unreported verifier allowance is reserved from the transaction gas first
+        assertThat(subject.availableApplicationGas(Long.MAX_VALUE))
+                .isEqualTo((throttleByGas ? MAX_GAS_PER_SEC : MAX_GAS_PER_TRANSACTION) - VERIFIER_GAS_LIMIT);
+    }
+
     @Test
     void completionReservesOnlyVerifierAllowanceInsteadOfFullTransactionBudget() {
         given(context.body())
                 .willReturn(TransactionBody.newBuilder()
-                        .clprCompleteChannel(ClprCompleteChannelTransactionBody.DEFAULT)
+                        .clprCreateChannel(ClprCreateChannelTransactionBody.DEFAULT)
                         .build());
         final var subject = ClprGasAccounting.forContext(context);
 
@@ -149,6 +169,32 @@ class ClprGasAccountingTest {
         subject.refundUnusedGas();
         verify(context).refundHandlerCharge(PARENT, 700 * GAS_PRICE);
         assertThat(balances.get(PARENT)).isEqualTo(INITIAL_BALANCE - 300 * GAS_PRICE);
+    }
+
+    @Test
+    void onlyUnusedVerifierCapacityIsAvailableToSubsequentCallbacks() {
+        final var subject = ClprGasAccounting.forContext(context);
+        assertThat(subject.prepayVerifier(PARENT, 100)).isTrue();
+        final var usage = gasResult(40);
+        usage.recordUnspentGas(54); // 46 consumed before EVM refunds, 40 billed
+        subject.settleVerifierWithGasUsage(PARENT, 100, usage);
+        assertThat(subject.availableApplicationGas(TOTAL_GAS)).isEqualTo(954);
+        assertThat(subject.prepay(CONNECTOR_A, 955)).isFalse();
+        assertThat(usage.takeUnspentGas()).isZero();
+    }
+
+    @Test
+    void releasingVerifierCapacityLeavesEnoughInEscrowForBilledGas() {
+        final var subject = ClprGasAccounting.forContext(context);
+        assertThat(subject.prepayVerifier(PARENT, 100)).isTrue();
+        final var usage = gasResult(80);
+        usage.recordUnspentGas(54);
+        assertThat(subject.settleVerifierWithGasUsage(PARENT, 100, usage)).isEqualTo(80 * GAS_PRICE);
+        assertThat(subject.availableApplicationGas(TOTAL_GAS)).isEqualTo(920);
+        assertThat(subject.prepay(CONNECTOR_A, 920)).isTrue();
+        subject.settleWithGasUsage(CONNECTOR_A, 920, gasResult(920));
+        subject.refundUnusedGas();
+        assertThat(balances.get(PARENT)).isEqualTo(INITIAL_BALANCE - TOTAL_GAS * GAS_PRICE);
     }
 
     @Test
@@ -274,6 +320,27 @@ class ClprGasAccountingTest {
         assertThat(recordedFee).hasValue((300_000 + 100_000) * GAS_PRICE);
         assertThat(balances.get(PARENT)).isEqualTo(10_000_000L - 400_000 * GAS_PRICE);
         assertThat(subject.availableApplicationGas(1)).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void callbackCapacityReflectsTheConsensusReservationWhileBillingStaysCapped(final boolean reserved) {
+        given(context.configuration())
+                .willReturn(HederaTestConfigBuilder.create()
+                        .withValue("contracts.maxGasPerTransaction", 15_000_000L)
+                        .getOrCreateConfig());
+        if (reserved) {
+            context.dispatchMetadata().putMetadata(DispatchMetadata.Type.CLPR_GAS_RESERVATION, context.body());
+        }
+        balances.put(PARENT, 15_000_000L * GAS_PRICE);
+        final var subject = ClprGasAccounting.forContext(context);
+        assertThat(subject.prepayVerifier(PARENT, 8_000_000)).isTrue();
+        final var usage = gasResult(6_400_000); // 20% maximum refund on an 8M grant
+        usage.recordUnspentGas(7_900_000);
+        assertThat(subject.settleVerifierWithGasUsage(PARENT, 8_000_000, usage)).isEqualTo(300_000 * GAS_PRICE);
+        assertThat(subject.availableApplicationGas(15_000_000)).isEqualTo(reserved ? 8_600_000 : 14_700_000);
+        subject.refundUnusedGas();
+        assertThat(recordedFee).hasValue(300_000 * GAS_PRICE);
     }
 
     @Test

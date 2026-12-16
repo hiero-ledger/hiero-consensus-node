@@ -9,8 +9,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import org.hiero.base.crypto.RunningHash;
+import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.model.event.CesEvent;
-import org.hiero.consensus.model.hashgraph.Round;
 
 /**
  * An implementation of a {@link Round} used by streaming classes.
@@ -107,5 +107,10 @@ public class StreamedRound implements Round {
     @Override
     public RunningHash getLastEventRunningHash() {
         return events.getLast().getRunningHash();
+    }
+
+    @Override
+    public int getNumTransactions() {
+        return 0;
     }
 }

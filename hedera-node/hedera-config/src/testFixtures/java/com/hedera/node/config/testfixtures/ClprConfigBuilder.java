@@ -15,6 +15,7 @@ public final class ClprConfigBuilder {
     private int protocolVersion = 1;
     private String ledgerConfigurationFile = "data/config/clprLedgerConfiguration.json";
     private String upgradeLedgerConfigurationFile = "clprLedgerConfiguration.json";
+    private int maxQueueDepthCeiling = 10_000;
     private long minLockedStake = 100_000_000L;
     private long stakingAccount = 803L;
     private long slashBasePenalty = 10_000_000L;
@@ -31,12 +32,16 @@ public final class ClprConfigBuilder {
     private long retryMaxDelayMs = 30_000L;
     private int retryMaxAttempts = 5;
     private int circuitBreakerCooldownSeconds = 120;
+    private boolean publishDnsEndpoints = false;
+    private boolean allowDnsPeerEndpoints = false;
     private Set<String> additionalPeerEndpointCidrs = Set.of();
     private boolean syncPeerExclusionEnabled = false;
+    private int inboundSyncMaxStreams = 32;
+    private Duration inboundSyncFirstFrameTimeout = Duration.ofSeconds(2);
+    private Duration inboundSyncIdleTimeout = Duration.ofSeconds(10);
     private int connectorQueueQuotaPct = 50;
     private long verifierGasLimit = 300_000L;
     private boolean verifyProofsAtSender = true;
-    private String peerEndpointsFile = "data/clpr/peer-endpoints.json";
     private long nodeSubmitBundleMaxFee = 1_000_000_000L;
     private Duration manifestGracePeriod = Duration.ofSeconds(300);
     private Duration manifestGraceExtension = Duration.ofSeconds(300);
@@ -73,6 +78,11 @@ public final class ClprConfigBuilder {
 
     public ClprConfigBuilder minLockedStake(final long minLockedStake) {
         this.minLockedStake = minLockedStake;
+        return this;
+    }
+
+    public ClprConfigBuilder maxQueueDepthCeiling(final int maxQueueDepthCeiling) {
+        this.maxQueueDepthCeiling = maxQueueDepthCeiling;
         return this;
     }
 
@@ -151,6 +161,16 @@ public final class ClprConfigBuilder {
         return this;
     }
 
+    public ClprConfigBuilder publishDnsEndpoints(final boolean publishDnsEndpoints) {
+        this.publishDnsEndpoints = publishDnsEndpoints;
+        return this;
+    }
+
+    public ClprConfigBuilder allowDnsPeerEndpoints(final boolean allowDnsPeerEndpoints) {
+        this.allowDnsPeerEndpoints = allowDnsPeerEndpoints;
+        return this;
+    }
+
     public ClprConfigBuilder additionalPeerEndpointCidrs(final Set<String> additionalPeerEndpointCidrs) {
         this.additionalPeerEndpointCidrs = Set.copyOf(additionalPeerEndpointCidrs);
         return this;
@@ -166,6 +186,21 @@ public final class ClprConfigBuilder {
         return this;
     }
 
+    public ClprConfigBuilder inboundSyncMaxStreams(final int inboundSyncMaxStreams) {
+        this.inboundSyncMaxStreams = inboundSyncMaxStreams;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundSyncFirstFrameTimeout(final Duration inboundSyncFirstFrameTimeout) {
+        this.inboundSyncFirstFrameTimeout = inboundSyncFirstFrameTimeout;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundSyncIdleTimeout(final Duration inboundSyncIdleTimeout) {
+        this.inboundSyncIdleTimeout = inboundSyncIdleTimeout;
+        return this;
+    }
+
     public ClprConfigBuilder verifierGasLimit(final long verifierGasLimit) {
         this.verifierGasLimit = verifierGasLimit;
         return this;
@@ -178,11 +213,6 @@ public final class ClprConfigBuilder {
 
     public ClprConfigBuilder verifyProofsAtSender(final boolean verifyProofsAtSender) {
         this.verifyProofsAtSender = verifyProofsAtSender;
-        return this;
-    }
-
-    public ClprConfigBuilder peerEndpointsFile(final String peerEndpointsFile) {
-        this.peerEndpointsFile = peerEndpointsFile;
         return this;
     }
 
@@ -222,6 +252,7 @@ public final class ClprConfigBuilder {
                 protocolVersion,
                 ledgerConfigurationFile,
                 upgradeLedgerConfigurationFile,
+                maxQueueDepthCeiling,
                 minLockedStake,
                 stakingAccount,
                 slashBasePenalty,
@@ -238,13 +269,17 @@ public final class ClprConfigBuilder {
                 retryMaxDelayMs,
                 retryMaxAttempts,
                 circuitBreakerCooldownSeconds,
+                publishDnsEndpoints,
+                allowDnsPeerEndpoints,
                 additionalPeerEndpointCidrs,
                 syncPeerExclusionEnabled,
+                inboundSyncMaxStreams,
+                inboundSyncFirstFrameTimeout,
+                inboundSyncIdleTimeout,
                 connectorQueueQuotaPct,
                 verifierGasLimit,
                 nodeSubmitBundleMaxFee,
                 verifyProofsAtSender,
-                peerEndpointsFile,
                 manifestGracePeriod,
                 manifestGraceExtension,
                 manifestMaxGraceExtensions,

@@ -170,10 +170,12 @@ Account key changes (e.g., rotating the node account's Ed25519 key) do NOT affec
 
 ## 2.4 gRPC Message Size
 
-The gRPC server and client MUST configure max message sizes to accommodate `max_sync_bytes` from the
-ledger's configuration. The max inbound message size MUST be set to `max_sync_bytes`. This value
-bounds the serialized `ClprSyncPayload` protobuf message, which IS the gRPC message — no additional padding
-is required.
+Both directions of the Hiero gRPC stream accept serialized `ClprStreamingSyncPayload` frames
+up to 4 MiB. The ledger's advertised `max_sync_bytes` bounds delivery within that transport
+capacity. Hiero senders reserve 114 bytes from the peer's wire limit for framing. They also reserve
+2 KiB from the smaller of 128 KiB and the local consensus calldata limit for verifier arguments.
+The default proof limit is 126 KiB. Larger backlogs drain over successive exchanges.
+Peers with a legacy advertisement above 4 MiB must keep each frame within transport capacity.
 
 ---
 
@@ -237,16 +239,22 @@ When initiating a sync for a Channel, the endpoint must select a peer endpoint f
 on node restart. Entries decay over time (exponential decay with a half-life of `clpr.reputationDecaySeconds`,
 default: 300 seconds).
 
-**Outbound destinations.** CLPR endpoint addresses MUST be numeric IPv4 or IPv6 literals, without DNS names or
-IPv6 scope identifiers, and ports MUST be in `1..65535`. Before creating a client, the node validates the destination
-and passes the parsed socket address directly to the transport. Ordinary public unicast destinations are accepted
+**Outbound destinations.** The canonical CLPR protocol requires numeric IPv4 or IPv6 addresses. DNS hostnames
+are a Hiero-local extension for test networks such as Solo. Every channel receives the publishing ledger's
+manifest, so all peers that need to dial a published hostname must support the extension.
+
+Set the node-local `clpr.allowDnsPeerEndpoints=true` on each dialing node. It can continue publishing numeric
+addresses on its own ledger. DNS resolution and the gRPC stream share the `clpr.syncTimeoutSeconds` deadline.
+The client keeps the pinned IP while it appears among the permitted A or AAAA answers. Otherwise it dials the
+first permitted answer and lets any RPCs on the old transport finish under their original deadlines.
+Ports MUST be in `1..65535`, and IPv6 scope identifiers are unsupported. Ordinary public unicast destinations are accepted
 by default. For IPv6, this means `2000::/3`, excluding the IETF special-purpose range `2001::/23`, documentation
 ranges `2001:db8::/32` and `3fff::/20`, and the 6to4 range `2002::/16`.
 Deployments using other unicast ranges, including local or private networks, MUST explicitly list them in the node-local
 `clpr.additionalPeerEndpointCidrs` setting, for example `127.0.0.1/32,10.0.0.0/24`. The default is an empty set.
 Unspecified and multicast destinations remain invalid. These checks apply independently of
 `clpr.syncPeerExclusionEnabled` and do not change the peer manifest stored in consensus state.
-When the client cache observes a changed CIDR setting on its next lookup, it retires existing transports before
+When the client cache observes a change in `clpr.additionalPeerEndpointCidrs` or `clpr.allowDnsPeerEndpoints`, it retires existing transports before
 validating the requested destination and creating a client under the new setting.
 
 ## 3.3 Concurrency Model
@@ -258,11 +266,21 @@ channels, CPU for proof construction) on any single node.
 **Per-Channel limit.** At most one outbound sync per Channel may be in progress at any time. This prevents
 redundant work — if a sync is already in progress for a Channel, the orchestrator skips it on the current tick.
 
-**Inbound concurrency.** Inbound sync calls (from peer endpoints contacting this node) are handled by the gRPC
-server's thread pool. There is no hard limit on inbound concurrency beyond the gRPC server's max concurrent
-streams configuration. If `clpr.syncPeerExclusionEnabled=true` and a peer endpoint exceeds the local ledger's
-`max_syncs_per_sec`, the excess calls SHOULD be rejected with a gRPC `RESOURCE_EXHAUSTED` status; when the flag
-is false, this local exclusion path fails open.
+**Inbound concurrency.** Inbound sync calls (from peer endpoints contacting this node) never run on the gRPC
+server's event loops, which also serve HAPI; each admitted stream is handled on a small worker pool shared by all
+inbound streams. A node admits at most `clpr.inboundSyncMaxStreams` inbound streams at once, and rejects any other
+stream with a gRPC `RESOURCE_EXHAUSTED` status before reading state. An admitted stream is closed with
+`DEADLINE_EXCEEDED` if its caller sends no first message within `clpr.inboundSyncFirstFrameTimeout`, after
+`clpr.inboundSyncIdleTimeout` without progress from the caller, or after `clpr.syncTimeoutSeconds` in total, even
+while every worker is busy; a message that arrives in time counts even while it waits for a worker. A stream counts
+against the limit until the call has ended and none of its work is running or queued; a frame not yet handled when
+the call ends is dropped unread. A positive limit only delays a refused peer, which retries on its next sync. Zero
+`clpr.inboundSyncMaxStreams` turns inbound sync off instead; a refused peer's bundles then reach the node only on
+syncs the node starts. A refusal or deadline close names its reason in the `clpr-sync-close-reason` trailer (`busy`,
+`first-frame-deadline`, `idle-deadline` or `lifetime-deadline`), and a Hiero sync client that receives one retries
+on its next sync without counting a failure against that endpoint (Section 13.2). If
+`clpr.syncPeerExclusionEnabled=true` and a peer endpoint exceeds the local ledger's `max_syncs_per_sec`, the excess
+calls SHOULD also be rejected with `RESOURCE_EXHAUSTED`; when the flag is false, this local exclusion path fails open.
 
 ## 3.4 Sync Call Flow (Initiator Side)
 
@@ -554,17 +572,23 @@ roster change events. Each node's CLPR endpoint identity is derived from:
 | `ecdsa_signing_key` | Node's ECDSA secp256k1 public key (33 bytes compressed, or 64 bytes uncompressed) |
 | `account_id`        | Node's account ID (serialized as bytes, 20 bytes for Hiero)                       |
 
-For CLPR self-publication, configure a reachable IPv4 address in the `ipAddressV4` field of a HAPI service
+For CLPR self-publication with the default settings, configure a reachable IPv4 address in the `ipAddressV4` field of a HAPI service
 endpoint in the node's address book. The publisher selects the first such entry in address-book order. It uses
 that entry's port for plaintext or `grpc.tlsPort` when the node has a HAPI TLS certificate. A node with only
-domain-name entries skips self-publication until a numeric endpoint is available.
+domain-name entries skips self-publication until a numeric endpoint is available. With
+`clpr.publishDnsEndpoints=true`, the publisher selects the first IPv4 address or valid ASCII DNS hostname,
+skipping malformed entries. The manifest stores the name verbatim. Only the dialing node resolves it.
 
-**Migrating existing hostname publications.** Before upgrading peers that dial this ledger, put the reachable
-IPv4 entry first so older publishers also select it. Restart with the updated address book. The reconciler
-publishes the numeric endpoint and the next finalized manifest replaces the hostname entry. Check the address
-and port with `yahcli clpr get-endpoint-manifest` and confirm existing peer channels have received the new
-manifest version while they can still sync. For private addresses, configure the corresponding
-`clpr.additionalPeerEndpointCidrs` on the dialing nodes.
+Set `clpr.publishDnsEndpoints` through the network properties file (`0.0.121`). All nodes use this value when
+deciding whether to rebuild the manifest. A node-local override can cause nodes to write different consensus state.
+
+**Returning to numeric publication.** First put a reachable IPv4 entry ahead of each hostname in the address
+book and restart with the updated book. For private addresses, allow the corresponding
+`clpr.additionalPeerEndpointCidrs` on dialing nodes. Check the published address and port with
+`yahcli clpr get-endpoint-manifest` and let connected peers receive the numeric manifest before disabling DNS dialing.
+Set `clpr.publishDnsEndpoints=false` in file `0.0.121`. If the manifest still lists hostnames, reconciliation
+rebuilds it without waiting for an upgrade. Domain-only nodes drop out when that construction closes. If every
+node is domain-only, the resulting manifest has no dial targets.
 
 The endpoint count from the active roster is used for per-endpoint throttle calculation
 (`max_bundles_per_sec / num_endpoints`).
@@ -577,13 +601,15 @@ Peer endpoints come from the peer ledger's **endpoint manifest**. There is no en
 its endpoints, each with a service endpoint and TLS CA certificate. The peer's manifest is proven and cached on the
 Channel record (`Channel.endpoint_manifest` / `endpoint_manifest_version`):
 
-- at `completeChannel`, from the proven manifest returned by `verifyConfig`, retaining the declared-order
+- at `createChannel`, from the proven manifest returned by `verifyConfig`, retaining the declared-order
   prefix that fits both this ledger's `max_peer_endpoints` and the 16,384-byte serialized manifest ceiling;
 - mid-life, when a `submitBundle` verifier response carries a `new_endpoint_manifest` whose version strictly
   advances the stored one, applying the same count and byte bounds.
 
 Zero `max_peer_endpoints` disables only the count bound. The byte ceiling always applies, including to
-certificate, account, address, and protobuf-framing bytes. See [Peer manifest storage ceiling](#peer-manifest-storage-ceiling)
+certificate, account, address, and protobuf-framing bytes. An ASCII hostname can use 253 bytes, compared with
+15 for a dotted IPv4 address or 39 for an IPv6 address in hexadecimal notation. Longer names increase the encoded
+input a peer must verify and can reduce the number of endpoints that fit in its retained manifest. See [Peer manifest storage ceiling](#peer-manifest-storage-ceiling)
 for oversized-entry handling and configuration migration.
 
 ## 7.3 Reciprocity-Based Peer Selection
@@ -666,12 +692,19 @@ the standard Hiero configuration system. Parameters prefixed with `clpr.` in pro
 
 ## 9.2 Sync Parameters
 
-|         Parameter          |    Type     | Default |                          Description                           |
-|----------------------------|-------------|---------|----------------------------------------------------------------|
-| `clpr.maxConcurrentSyncs`  | `int`       | `4`     | Maximum simultaneous outbound sync calls per node.             |
-| `clpr.syncTimeoutSeconds`  | `int`       | `30`    | Timeout for a single sync gRPC call.                           |
-| `clpr.maxPayloadBufferAge` | `long` (ms) | `60000` | Maximum age of a buffered inbound payload before discard.      |
-| `clpr.maxStateAgeSeconds`  | `int`       | `30`    | Maximum acceptable age of signed state for proof construction. |
+|              Parameter              |    Type     | Default |                                                 Description                                                 |
+|-------------------------------------|-------------|---------|-------------------------------------------------------------------------------------------------------------|
+| `clpr.maxConcurrentSyncs`           | `int`       | `4`     | Maximum simultaneous outbound sync calls per node.                                                          |
+| `clpr.syncTimeoutSeconds`           | `int`       | `30`    | Deadline shared by DNS lookup and streaming sync.                                                           |
+| `clpr.maxPayloadBufferAge`          | `long` (ms) | `60000` | Maximum age of a buffered inbound payload before discard.                                                   |
+| `clpr.maxStateAgeSeconds`           | `int`       | `30`    | Maximum acceptable age of signed state for proof construction.                                              |
+| `clpr.inboundSyncMaxStreams`        | `int`       | `32`    | Node-local. Inbound sync streams admitted at once; `0` turns inbound sync off.                              |
+| `clpr.inboundSyncFirstFrameTimeout` | `Duration`  | `2s`    | Node-local. Longest wait for an admitted caller's first frame; must be positive.                            |
+| `clpr.inboundSyncIdleTimeout`       | `Duration`  | `10s`   | Node-local. Longest wait for an inbound caller's next frame, or for it to read the reply; must be positive. |
+
+`clpr.syncTimeoutSeconds` must be positive too, and each inbound sync timeout must be at most `Long.MAX_VALUE`
+nanoseconds (about 292 years), the longest delay the node's deadline timer accepts. A value outside these bounds fails
+configuration validation.
 
 ## 9.3 Peer Selection Parameters
 
@@ -681,6 +714,8 @@ the standard Hiero configuration system. Parameters prefixed with `clpr.` in pro
 | `clpr.reputationSuccessBonus`      | `double`      | `1.0`   | Reputation score added for a successful sync.                                                    |
 | `clpr.reputationFailurePenalty`    | `double`      | `5.0`   | Reputation score subtracted for a failed sync.                                                   |
 | `clpr.recentPeerPenaltyFactor`     | `double`      | `0.5`   | Weight multiplier for a peer selected on the previous tick.                                      |
+| `clpr.publishDnsEndpoints`         | `boolean`     | `false` | Network-wide; set through `0.0.121`. Publish address-book domain names.                          |
+| `clpr.allowDnsPeerEndpoints`       | `boolean`     | `false` | Node-local. Resolve and dial DNS names that peers publish.                                       |
 | `clpr.additionalPeerEndpointCidrs` | `Set<String>` | empty   | Node-local IPv4/IPv6 CIDRs for additional peer destinations, such as a local or private network. |
 
 ## 9.4 Retry Parameters
@@ -931,6 +966,11 @@ Each peer endpoint has an independent circuit breaker with three states:
 - **HALF-OPEN:** A single probe sync is attempted. If it succeeds, transition to CLOSED. If it fails, transition
   back to OPEN.
 
+A sync that ends because the peer does not have the Channel yet (`NOT_FOUND`), or because the peer closed it with a
+`clpr-sync-close-reason` trailer and that reason's status (Section 3.3), is not a failure: it changes neither the
+breaker, the retry delay nor the peer's reputation, and the Channel's next tick tries again. A deadline the client
+reaches on its own carries no such trailer and still counts as a failure.
+
 ## 13.3 Channel-Level Resilience
 
 When peer exclusion is enabled and all peer endpoints for a Channel have open circuit breakers:
@@ -990,7 +1030,7 @@ close-notification bundle carrying CLOSED status and the final acknowledgement p
 [the canonical endpoint close-notification obligation](https://github.com/LFDT-CLPR/clpr-spec/blob/945082d69e65dd0fd9e9bdf8d59cb8121579f6fd/clpr-service-spec.md#34-endpoint-close-notification-obligation).
 The endpoint retries until the peer accepts the bundle or rejects it because its Channel is already CLOSED.
 The peer can then complete its DRAINED → CLOSED transition using the final acknowledgement. If delivery is
-permanently unavailable, the peer's admin may use the DRAINED → CLOSED recovery path (`ClprCloseChannel` on the
+permanently unavailable, the peer's admin may use the DRAINED → CLOSED recovery path (`ClprDeleteChannel` on the
 DRAINED Channel). That path does not check acknowledgements, so Response Messages without a proven
 acknowledgement may be left undelivered.
 

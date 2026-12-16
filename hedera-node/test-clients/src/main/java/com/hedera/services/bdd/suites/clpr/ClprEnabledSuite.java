@@ -16,13 +16,11 @@ import static com.hedera.services.bdd.spec.queries.QueryVerbs.getAccountBalance;
 import static com.hedera.services.bdd.spec.queries.QueryVerbs.getContractInfo;
 import static com.hedera.services.bdd.spec.queries.QueryVerbs.getTxnRecord;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.atomicBatch;
-import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCloseChannel;
-import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCompleteChannel;
-import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCompleteConnector;
-import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprDeregisterConnector;
+import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCreateChannel;
+import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCreateConnector;
+import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprDeleteChannel;
+import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprDeleteConnector;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprEvictPeerEndpoint;
-import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprRegisterChannel;
-import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprRegisterConnector;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprSubmitBundle;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprUpdateLedgerConfiguration;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.contractCall;
@@ -33,6 +31,7 @@ import static com.hedera.services.bdd.spec.transactions.TxnVerbs.cryptoTransfer;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.uploadInitCode;
 import static com.hedera.services.bdd.spec.transactions.crypto.HapiCryptoTransfer.tinyBarsFromTo;
 import static com.hedera.services.bdd.spec.utilops.CustomSpecAssert.allRunFor;
+import static com.hedera.services.bdd.spec.utilops.UtilVerbs.blockingOrder;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.overridingAllOf;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.withOpContext;
 import static com.hedera.services.bdd.suites.HapiSuite.GENESIS;
@@ -72,7 +71,7 @@ import com.hedera.services.bdd.junit.support.TestLifecycle;
 import com.hedera.services.bdd.spec.HapiSpec;
 import com.hedera.services.bdd.spec.SpecOperation;
 import com.hedera.services.bdd.spec.transactions.HapiTxnOp;
-import com.hedera.services.bdd.spec.transactions.clpr.HapiClprRegisterChannel;
+import com.hedera.services.bdd.spec.transactions.clpr.HapiClprCreateChannel;
 import com.hedera.services.bdd.spec.transactions.clpr.HapiClprUpdateLedgerConfiguration;
 import com.hederahashgraph.api.proto.java.ClprChannelStatus;
 import com.hederahashgraph.api.proto.java.ClprEndpoint;
@@ -95,6 +94,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -102,6 +102,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
@@ -127,6 +128,8 @@ public class ClprEnabledSuite {
     private static final String CLPR_CONTRACT = "ClprSystemContract";
     private static final String VERIFIER_CONTRACT = "ClprPassThroughVerifier";
     private static final String CONNECTOR_CONTRACT = "PassThroughAuth";
+    // Counts its deliveries, and creates a child contract in each callback
+    private static final String CALLBACK_APPLICATION = "SelfDestructClpr";
     private static final long GAS_TO_OFFER = 500_000L;
     private static final String INGEST_BYPASS_NODE = "4";
     // ClprMaintenance is never submitted, only externalized by nodes in the block stream
@@ -208,33 +211,30 @@ public class ClprEnabledSuite {
     @HapiTest
     @DisplayName("A deployed contract sends a message and reads a real CLPR channel successfully")
     final Stream<DynamicTest> clprRouterCallsSucceedFromContract() {
-        final var crypto = new ClprChannelCrypto();
-        final var operations = contractSetup();
-        final var txns = clprTxns(crypto);
-        for (final var name : List.of(
-                "updateLedgerConfiguration",
-                "registerChannel",
-                "completeChannel",
-                "registerConnector",
-                "completeConnector")) {
-            operations.add(dispatch(txns.get(name), false, false));
-        }
-        operations.add(sendMessage(crypto).via("sentMessage"));
-        operations.add(getTxnRecord("sentMessage")
-                .exposingTo(record -> assertTrue(
-                        new BigInteger(
-                                                1,
-                                                record.getContractCallResult()
-                                                        .getContractCallResult()
-                                                        .toByteArray())
-                                        .longValueExact()
-                                > 0,
-                        "sendMessage must return the enqueued message ID")));
-        operations.add(contractCall(CLPR_CONTRACT, "getChannelQueueState", (Object) crypto.channelId())
-                .payingWith(CALLER)
-                .gas(GAS_TO_OFFER)
-                .hasKnownStatus(SUCCESS));
-        return hapiTest(operations.toArray(SpecOperation[]::new));
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                    final var operations = contractSetup();
+                    final var txns = clprTxns(crypto);
+                    for (final var name : List.of("updateLedgerConfiguration", "createChannel", "createConnector")) {
+                        operations.add(dispatch(txns.get(name), false, false));
+                    }
+                    operations.add(sendMessage(crypto).via("sentMessage"));
+                    operations.add(getTxnRecord("sentMessage")
+                            .exposingTo(record -> assertTrue(
+                                    new BigInteger(
+                                                            1,
+                                                            record.getContractCallResult()
+                                                                    .getContractCallResult()
+                                                                    .toByteArray())
+                                                    .longValueExact()
+                                            > 0,
+                                    "sendMessage must return the enqueued message ID")));
+                    operations.add(contractCall(CLPR_CONTRACT, "getChannelQueueState", (Object) crypto.channelId())
+                            .payingWith(CALLER)
+                            .gas(GAS_TO_OFFER)
+                            .hasKnownStatus(SUCCESS));
+                    return blockingOrder(operations.toArray(SpecOperation[]::new));
+                }));
     }
 
     @LeakyHapiTest(
@@ -247,91 +247,167 @@ public class ClprEnabledSuite {
     final Stream<DynamicTest> prepaidCallbackExternalizesSelfDestruct() {
         final var application = "SelfDestructClpr";
         final var submittedBundle = "selfDestructBundle";
-        final var crypto = new ClprChannelCrypto();
-        final long executionCost = 1_000_000L;
-        final long endpointMargin = executionCost / 10;
-        final var callbackGasFee = new AtomicLong();
-        final var operations = contractSetup();
-        operations.add(overridingAllOf(Map.of(
-                "clpr.messageExecutionCost", Long.toString(executionCost),
-                "clpr.endpointMarginPercent", "10",
-                "contracts.selfDestructs.externalization.enabled", "true")));
-        operations.add(uploadInitCode(application));
-        operations.add(contractCreate(application).refusingEthConversion());
-        final var txns = clprTxns(crypto);
-        for (final var name : List.of(
-                "updateLedgerConfiguration",
-                "registerChannel",
-                "completeChannel",
-                "registerConnector",
-                "completeConnector")) {
-            operations.add(dispatch(txns.get(name), false, false));
-        }
-        operations.add(cryptoTransfer(tinyBarsFromTo(GENESIS, CONNECTOR_CONTRACT, ONE_HUNDRED_HBARS)));
-        operations.add(withOpContext((spec, log) -> {
-            final var applicationId = spec.registry().getContractId(application);
-            final var payload = ClprMessagePayload.newBuilder()
-                    .setMessage(ClprMessage.newBuilder()
-                            .setConnectorId(ByteString.copyFrom(crypto.connectorId()))
-                            .setTargetApplication(ByteString.copyFrom(asSolidityAddress(applicationId)))
-                            .setSender(ByteString.copyFrom(new byte[20]))
-                            .setMessageData(ByteString.EMPTY))
-                    .build();
-            allRunFor(
-                    spec,
-                    clprSubmitBundle()
-                            .channelId(crypto.channelId())
-                            .endpointNodeId(0L)
-                            .bundlePayload(toBundleProofBytes(
-                                    ClprChannelStatus.ACTIVE, 0L, 0L, new byte[32], List.of(payload)))
-                            .payingWith(CALLER)
-                            .via(submittedBundle)
-                            .hasKnownStatus(SUCCESS),
-                    getTxnRecord(submittedBundle).exposingAllTo(records -> {
-                        final var creations = records.stream()
-                                .filter(r -> r.hasContractCreateResult())
-                                .toList();
-                        assertEquals(1, creations.size(), "The CLPR callback creates exactly one child");
-                        final var creation = creations.getFirst();
-                        assertEquals(SUCCESS, creation.getReceipt().getStatus());
-                        final var deletedId = creation.getReceipt().getContractID();
-                        final var deletions = records.stream()
-                                .filter(r -> !r.hasContractCreateResult()
-                                        && r.getReceipt().getContractID().equals(deletedId))
-                                .toList();
-                        assertEquals(1, deletions.size(), "The committed deletion is externalized exactly once");
-                        final var deletion = deletions.getFirst();
-                        assertEquals(SUCCESS, deletion.getReceipt().getStatus());
-                        assertEquals(0L, deletion.getTransactionFee());
-                        assertEquals(0, deletion.getTransferList().getAccountAmountsCount());
-                        assertTrue(records.indexOf(creation) < records.indexOf(deletion));
-                        final var callbacks = records.stream()
-                                .filter(r -> r.hasContractCallResult()
-                                        && r.getContractCallResult()
-                                                .getContractID()
-                                                .equals(applicationId))
-                                .toList();
-                        assertEquals(1, callbacks.size());
-                        assertEquals(SUCCESS, callbacks.getFirst().getReceipt().getStatus());
-                        assertEquals(0L, callbacks.getFirst().getTransactionFee(), "Callback gas is prepaid");
-                        final var gasUsed =
-                                callbacks.getFirst().getContractCallResult().getGasUsed();
-                        assertTrue(gasUsed > 0);
-                        callbackGasFee.set(
-                                Math.multiplyExact(gasUsed, spec.ratesProvider().currentTinybarGasPrice()));
-                        assertTrue(callbackGasFee.get() > 0, "The connector reimburses the callback's network gas fee");
-                        spec.registry().saveContractId("deletedClprChild", deletedId);
-                    }),
-                    getContractInfo("deletedClprChild").has(contractWith().isDeleted()));
-        }));
-        operations.add(contractCallLocal(application, "deliveries")
-                .exposingTypedResultsTo(results -> assertEquals(BigInteger.ONE, results[0])));
-        operations.add(getContractInfo(application).has(contractWith().isNotDeleted()));
-        operations.add(withOpContext((spec, log) -> allRunFor(
-                spec,
-                getAccountBalance(CONNECTOR_CONTRACT)
-                        .hasTinyBars(ONE_HUNDRED_HBARS - executionCost - endpointMargin - callbackGasFee.get()))));
-        return hapiTest(operations.toArray(SpecOperation[]::new));
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                    final long executionCost = 1_000_000L;
+                    final long endpointMargin = executionCost / 10;
+                    final var callbackGasFee = new AtomicLong();
+                    final var operations = contractSetup();
+                    operations.add(overridingAllOf(Map.of(
+                            "clpr.messageExecutionCost", Long.toString(executionCost),
+                            "clpr.endpointMarginPercent", "10",
+                            "contracts.selfDestructs.externalization.enabled", "true")));
+                    operations.add(uploadInitCode(application));
+                    operations.add(contractCreate(application).refusingEthConversion());
+                    final var txns = clprTxns(crypto);
+                    for (final var name : List.of("updateLedgerConfiguration", "createChannel", "createConnector")) {
+                        operations.add(dispatch(txns.get(name), false, false));
+                    }
+                    operations.add(cryptoTransfer(tinyBarsFromTo(GENESIS, CONNECTOR_CONTRACT, ONE_HUNDRED_HBARS)));
+                    operations.add(withOpContext((spec, log) -> {
+                        final var applicationId = spec.registry().getContractId(application);
+                        final var payload = ClprMessagePayload.newBuilder()
+                                .setMessage(ClprMessage.newBuilder()
+                                        .setConnectorId(ByteString.copyFrom(crypto.connectorId()))
+                                        .setTargetApplication(ByteString.copyFrom(asSolidityAddress(applicationId)))
+                                        .setSender(ByteString.copyFrom(new byte[20]))
+                                        .setMessageData(ByteString.EMPTY))
+                                .build();
+                        allRunFor(
+                                spec,
+                                clprSubmitBundle()
+                                        .channelId(crypto.channelId())
+                                        .endpointNodeId(0L)
+                                        .bundlePayload(toBundleProofBytes(
+                                                ClprChannelStatus.ACTIVE, 0L, 0L, new byte[32], List.of(payload)))
+                                        .payingWith(CALLER)
+                                        .via(submittedBundle)
+                                        .hasKnownStatus(SUCCESS),
+                                getTxnRecord(submittedBundle).exposingAllTo(records -> {
+                                    final var creations = records.stream()
+                                            .filter(r -> r.hasContractCreateResult())
+                                            .toList();
+                                    assertEquals(1, creations.size(), "The CLPR callback creates exactly one child");
+                                    final var creation = creations.getFirst();
+                                    assertEquals(SUCCESS, creation.getReceipt().getStatus());
+                                    final var deletedId = creation.getReceipt().getContractID();
+                                    final var deletions = records.stream()
+                                            .filter(r -> !r.hasContractCreateResult()
+                                                    && r.getReceipt()
+                                                            .getContractID()
+                                                            .equals(deletedId))
+                                            .toList();
+                                    assertEquals(
+                                            1, deletions.size(), "The committed deletion is externalized exactly once");
+                                    final var deletion = deletions.getFirst();
+                                    assertEquals(SUCCESS, deletion.getReceipt().getStatus());
+                                    assertEquals(0L, deletion.getTransactionFee());
+                                    assertEquals(0, deletion.getTransferList().getAccountAmountsCount());
+                                    assertTrue(records.indexOf(creation) < records.indexOf(deletion));
+                                    final var callbacks = records.stream()
+                                            .filter(r -> r.hasContractCallResult()
+                                                    && r.getContractCallResult()
+                                                            .getContractID()
+                                                            .equals(applicationId))
+                                            .toList();
+                                    assertEquals(1, callbacks.size());
+                                    assertEquals(
+                                            SUCCESS,
+                                            callbacks.getFirst().getReceipt().getStatus());
+                                    assertEquals(
+                                            0L, callbacks.getFirst().getTransactionFee(), "Callback gas is prepaid");
+                                    final var gasUsed = callbacks
+                                            .getFirst()
+                                            .getContractCallResult()
+                                            .getGasUsed();
+                                    assertTrue(gasUsed > 0);
+                                    callbackGasFee.set(Math.multiplyExact(
+                                            gasUsed, spec.ratesProvider().currentTinybarGasPrice()));
+                                    assertTrue(
+                                            callbackGasFee.get() > 0,
+                                            "The connector reimburses the callback's network gas fee");
+                                    spec.registry().saveContractId("deletedClprChild", deletedId);
+                                }),
+                                getContractInfo("deletedClprChild")
+                                        .has(contractWith().isDeleted()));
+                    }));
+                    operations.add(contractCallLocal(application, "deliveries")
+                            .exposingTypedResultsTo(results -> assertEquals(BigInteger.ONE, results[0])));
+                    operations.add(
+                            getContractInfo(application).has(contractWith().isNotDeleted()));
+                    operations.add(withOpContext((spec, log) -> allRunFor(
+                            spec,
+                            getAccountBalance(CONNECTOR_CONTRACT)
+                                    .hasTinyBars(ONE_HUNDRED_HBARS
+                                            - executionCost
+                                            - endpointMargin
+                                            - callbackGasFee.get()))));
+                    return blockingOrder(operations.toArray(SpecOperation[]::new));
+                }));
+    }
+
+    @LeakyHapiTest(
+            overrides = {
+                "clpr.messageExecutionCost",
+                "clpr.endpointMarginPercent",
+                "consensus.handle.maxFollowingRecords"
+            })
+    @DisplayName("A bundle's callbacks create more records than the following records of one transaction allow")
+    final Stream<DynamicTest> bundleDeliversCallbacksPastDefaultFollowingRecords() {
+        // A bundle dispatches only the callbacks that fit its records at 1 + maxFollowingRecords each, so with 20
+        // following records all 30 callbacks fit. Each creates a child contract, so their 60 records are well past
+        // the 20 following records of any other transaction, and past the default 50
+        final int messageCount = 30;
+        final var delivered = new AtomicInteger();
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                    final var operations =
+                            callbackApplicationSetup(crypto, Map.of("consensus.handle.maxFollowingRecords", "20"));
+                    operations.add(submitCallbackBundle(crypto, "manyCallbacksBundle", messageCount, delivered));
+                    operations.add(withOpContext((spec, log) ->
+                            assertEquals(messageCount, delivered.get(), "Every message gets its callback")));
+                    operations.add(assertDeliveries(messageCount));
+                    return blockingOrder(operations.toArray(SpecOperation[]::new));
+                }));
+    }
+
+    @LeakyHapiTest(
+            overrides = {
+                "clpr.messageExecutionCost",
+                "clpr.endpointMarginPercent",
+                "consensus.handle.maxClprSubmitBundleFollowingRecords"
+            })
+    @DisplayName("A bundle that runs low on child records stops early, and later bundles deliver the rest")
+    final Stream<DynamicTest> bundleStopsEarlyAtTheChildRecordLimitAndNextBundleResumes() {
+        // A bundle dispatches only the callbacks that fit its 120 following records at a standalone contract call's
+        // 51 each, so it handles only some of the 12 messages
+        final int messageCount = 12;
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                    final var operations = callbackApplicationSetup(
+                            crypto, Map.of("consensus.handle.maxClprSubmitBundleFollowingRecords", "120"));
+                    operations.add(withOpContext((spec, log) -> {
+                        // The peer re-proves the same messages each time; the handled prefix is skipped
+                        int total = 0;
+                        int bundles = 0;
+                        while (total < messageCount) {
+                            assertTrue(bundles < messageCount, "Every bundle moves the channel");
+                            final var delivered = new AtomicInteger();
+                            allRunFor(
+                                    spec,
+                                    submitCallbackBundle(
+                                            crypto, "recordLimitedBundle" + bundles, messageCount, delivered));
+                            assertTrue(delivered.get() > 0, "Each bundle handles at least its first message");
+                            total += delivered.get();
+                            bundles++;
+                            allRunFor(spec, assertDeliveries(total));
+                        }
+                        assertEquals(messageCount, total, "No message is delivered twice");
+                        assertTrue(bundles > 1, "The first bundle stops before its last message");
+                        log.info("Delivered {} messages in {} bundles", total, bundles);
+                    }));
+                    return blockingOrder(operations.toArray(SpecOperation[]::new));
+                }));
     }
 
     @HapiTest
@@ -469,16 +545,18 @@ public class ClprEnabledSuite {
     }
 
     private static Stream<DynamicTest> exerciseTransactions(final boolean inBatch, final boolean bypassIngest) {
-        final var crypto = new ClprChannelCrypto();
-        final var txns = clprTxns(crypto);
-        final var operations = contractSetup();
-        operations.add(withOpContext((spec, opLog) -> assertCoversEveryClprEntryPoint(txns)));
-        operations.add(cryptoCreate(BATCH_OPERATOR).balance(ONE_MILLION_HBARS));
-        for (final var entry : txns.entrySet()) {
-            operations.add(dispatch(entry.getValue(), inBatch, bypassIngest));
-        }
-        operations.add(dispatch(endpointPublicationProbe(), inBatch, bypassIngest));
-        return hapiTest(operations.toArray(SpecOperation[]::new));
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                    final var txns = clprTxns(crypto);
+                    final var operations = contractSetup();
+                    operations.add(withOpContext((spec, opLog) -> assertCoversEveryClprEntryPoint(txns)));
+                    operations.add(cryptoCreate(BATCH_OPERATOR).balance(ONE_MILLION_HBARS));
+                    for (final var entry : txns.entrySet()) {
+                        operations.add(dispatch(entry.getValue(), inBatch, bypassIngest));
+                    }
+                    operations.add(dispatch(endpointPublicationProbe(), inBatch, bypassIngest));
+                    return blockingOrder(operations.toArray(SpecOperation[]::new));
+                }));
     }
 
     private static HapiTxnOp<?> dispatch(final HapiTxnOp<?> op, final boolean inBatch, final boolean bypassIngest) {
@@ -497,10 +575,89 @@ public class ClprEnabledSuite {
         return submitted;
     }
 
+    /**
+     * Returns the operations that create a funded channel and connector, and {@link #CALLBACK_APPLICATION} to receive
+     * its messages, with the CLPR fees the callback tests use and {@code extraOverrides}.
+     */
+    private static ArrayList<SpecOperation> callbackApplicationSetup(
+            final ClprChannelCrypto crypto, final Map<String, String> extraOverrides) {
+        final var operations = contractSetup();
+        final var overrides = new LinkedHashMap<String, String>();
+        overrides.put("clpr.messageExecutionCost", "1000000");
+        overrides.put("clpr.endpointMarginPercent", "10");
+        overrides.putAll(extraOverrides);
+        operations.add(overridingAllOf(overrides));
+        operations.add(uploadInitCode(CALLBACK_APPLICATION));
+        operations.add(contractCreate(CALLBACK_APPLICATION).refusingEthConversion());
+        final var txns = clprTxns(crypto);
+        for (final var name : List.of("updateLedgerConfiguration", "createChannel", "createConnector")) {
+            operations.add(dispatch(txns.get(name), false, false));
+        }
+        operations.add(cryptoTransfer(tinyBarsFromTo(GENESIS, CONNECTOR_CONTRACT, ONE_HUNDRED_HBARS)));
+        return operations;
+    }
+
+    /**
+     * Submits one bundle that proves {@code messageCount} messages to {@link #CALLBACK_APPLICATION} and adds the
+     * callbacks it dispatches to {@code delivered}. Each callback must succeed and create its child.
+     */
+    private static SpecOperation submitCallbackBundle(
+            final ClprChannelCrypto crypto, final String via, final int messageCount, final AtomicInteger delivered) {
+        return withOpContext((spec, log) -> {
+            final var applicationId = spec.registry().getContractId(CALLBACK_APPLICATION);
+            final var payload = ClprMessagePayload.newBuilder()
+                    .setMessage(ClprMessage.newBuilder()
+                            .setConnectorId(ByteString.copyFrom(crypto.connectorId()))
+                            .setTargetApplication(ByteString.copyFrom(asSolidityAddress(applicationId)))
+                            .setSender(ByteString.copyFrom(new byte[20]))
+                            .setMessageData(ByteString.EMPTY))
+                    .build();
+            allRunFor(
+                    spec,
+                    clprSubmitBundle()
+                            .channelId(crypto.channelId())
+                            .endpointNodeId(0L)
+                            .bundlePayload(toBundleProofBytes(
+                                    ClprChannelStatus.ACTIVE,
+                                    0L,
+                                    0L,
+                                    new byte[32],
+                                    Collections.nCopies(messageCount, payload)))
+                            .payingWith(CALLER)
+                            .via(via)
+                            .hasKnownStatus(SUCCESS),
+                    getTxnRecord(via).exposingAllTo(records -> {
+                        final var callbacks = records.stream()
+                                .filter(r -> r.hasContractCallResult()
+                                        && r.getContractCallResult()
+                                                .getContractID()
+                                                .equals(applicationId))
+                                .toList();
+                        callbacks.forEach(callback -> assertEquals(
+                                SUCCESS,
+                                callback.getReceipt().getStatus(),
+                                "No callback fails for lack of child records"));
+                        final long creations = records.stream()
+                                .filter(r -> r.hasContractCreateResult())
+                                .count();
+                        assertEquals(callbacks.size(), creations, "Every callback creates its child");
+                        delivered.addAndGet(callbacks.size());
+                    }));
+        });
+    }
+
+    /**
+     * Checks {@link #CALLBACK_APPLICATION}'s delivery count. A callback that failed would have rolled back its
+     * delivery and been answered {@code APPLICATION_ERROR}.
+     */
+    private static SpecOperation assertDeliveries(final int expected) {
+        return contractCallLocal(CALLBACK_APPLICATION, "deliveries")
+                .exposingTypedResultsTo(results -> assertEquals(BigInteger.valueOf(expected), results[0]));
+    }
+
     private static ArrayList<SpecOperation> contractSetup() {
         return new ArrayList<>(List.of(
-                uploadInitCode(VERIFIER_CONTRACT, CONNECTOR_CONTRACT, CLPR_CONTRACT),
-                contractCreate(VERIFIER_CONTRACT),
+                uploadInitCode(CONNECTOR_CONTRACT, CLPR_CONTRACT),
                 contractCreate(CONNECTOR_CONTRACT),
                 contractCreate(CLPR_CONTRACT),
                 cryptoCreate(CALLER).balance(ONE_HUNDRED_HBARS)));
@@ -522,32 +679,27 @@ public class ClprEnabledSuite {
     private static LinkedHashMap<String, HapiTxnOp<?>> clprTxns(final ClprChannelCrypto crypto) {
         final var txns = new LinkedHashMap<String, HapiTxnOp<?>>();
         txns.put("updateLedgerConfiguration", clprUpdateLedgerConfiguration().configuration(ledgerConfig()));
-        txns.put("registerChannel", clprRegisterChannel().ownershipCommitment(crypto.commitment()));
         txns.put(
-                "completeChannel",
-                clprCompleteChannel()
+                "createChannel",
+                clprCreateChannel()
                         .channelId(crypto.channelId())
-                        .publicKey(crypto.publicKey())
-                        .signature(crypto.signature())
+                        .salt(crypto.salt())
+                        .peerVerifier(crypto.peerVerifier())
                         .verifierContract(VERIFIER_CONTRACT)
                         .configProofBytes(toConfigProofBytes(ledgerConfig())));
         txns.put(
-                "registerConnector",
-                clprRegisterConnector().channelId(crypto.channelId()).commitment(crypto.connectorCommitment()));
-        txns.put(
-                "completeConnector",
-                clprCompleteConnector()
+                "createConnector",
+                clprCreateConnector()
                         .connectorId(crypto.connectorId())
-                        .publicKey(crypto.publicKey())
-                        .signature(crypto.connectorSignature())
+                        .ed25519Identity(crypto.seed())
                         .salt(crypto.connectorSalt())
                         .channelId(crypto.channelId())
                         .connectorContract(CONNECTOR_CONTRACT)
                         .adminKeyName(GENESIS)
                         .lockedStake(100_000_000L));
         txns.put(
-                "deregisterConnector",
-                clprDeregisterConnector()
+                "deleteConnector",
+                clprDeleteConnector()
                         .channelId(crypto.channelId())
                         .connectorId(crypto.connectorId())
                         .adminKey(GENESIS)
@@ -571,12 +723,12 @@ public class ClprEnabledSuite {
         txns.put(
                 "evictPeerEndpoint",
                 clprEvictPeerEndpoint().channelId(crypto.channelId()).endpoint("203.0.113.1", 50211));
-        txns.put("closeChannel", clprCloseChannel().channelId(crypto.channelId()));
+        txns.put("deleteChannel", clprDeleteChannel().channelId(crypto.channelId()));
         // Only governance operations require an administrator; public operations must exercise user throttles.
         txns.values()
                 .forEach(op -> op.payingWith(
                         switch (op.type()) {
-                            case ClprUpdateLedgerConfiguration, ClprCloseChannel, ClprEvictPeerEndpoint -> GENESIS;
+                            case ClprUpdateLedgerConfiguration, ClprDeleteChannel, ClprEvictPeerEndpoint -> GENESIS;
                             default -> CALLER;
                         }));
         return txns;
@@ -624,10 +776,10 @@ public class ClprEnabledSuite {
                         + "in NODE_INTERNAL_CLPR_FUNCTIONS with the reason it is unreachable from HAPI");
     }
 
-    private static HapiClprRegisterChannel endpointPublicationProbe() {
+    private static HapiClprCreateChannel endpointPublicationProbe() {
         // Reuse a transaction transport but replace its oneof body before signing. This checks
         // the actual parsed functionality, including an internal operation without its own RPC.
-        return clprRegisterChannel()
+        return clprCreateChannel()
                 .payingWith(GENESIS)
                 .withBodyMutation((body, spec) ->
                         body.setClprEndpointPublication(ClprEndpointPublicationTransactionBody.newBuilder()

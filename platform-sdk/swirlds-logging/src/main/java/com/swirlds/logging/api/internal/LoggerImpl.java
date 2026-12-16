@@ -113,12 +113,12 @@ public class LoggerImpl implements Logger {
 
     @Override
     public void log(@NonNull final Level level, @NonNull final String message, @Nullable final Object... args) {
-        logImpl(level, new ParameterizedLogMessage(message, args), null);
+        logImpl(level, new ParameterizedLogMessage(message, args));
     }
 
     @Override
     public void log(@NonNull final Level level, @NonNull final String message, @Nullable final Object arg) {
-        logImpl(level, new ParameterizedLogMessage(message, arg), null);
+        logImpl(level, new ParameterizedLogMessage(message, arg));
     }
 
     @Override
@@ -127,7 +127,7 @@ public class LoggerImpl implements Logger {
             @NonNull final String message,
             @Nullable final Object arg1,
             @Nullable final Object arg2) {
-        logImpl(level, new ParameterizedLogMessage(message, arg1, arg2), null);
+        logImpl(level, new ParameterizedLogMessage(message, arg1, arg2));
     }
 
     @Override
@@ -214,6 +214,22 @@ public class LoggerImpl implements Logger {
     @NonNull
     protected Logger withMarkerAndContext(@Nullable final Marker marker, @NonNull final Map<String, String> context) {
         return new LoggerImpl(getName(), marker, context, logEventFactory, logEventConsumer);
+    }
+
+    /**
+     * Logs the given message of a call without a throwable parameter. As in log4j and SLF4J, a throwable that is the
+     * last argument and has no placeholder is logged as the throwable of the statement:
+     * {@code logger.error("Unable to read {}", file, exception)} logs the stack trace of the exception.
+     *
+     * @param level   the level
+     * @param message the message
+     */
+    private void logImpl(@NonNull final Level level, @NonNull final ParameterizedLogMessage message) {
+        if (isEnabled(level)) {
+            final LogEvent logEvent = logEventFactory.createLogEvent(
+                    level, getName(), message, message.getTrailingThrowable(), marker, context);
+            logEventConsumer.accept(logEvent);
+        }
     }
 
     /**

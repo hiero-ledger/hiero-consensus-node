@@ -320,6 +320,7 @@ jobs:
       java-version: "${{ inputs.java-version }}"
       tck-version: "${{ inputs.tck-version }}"
       js-sdk-version: "${{ inputs.js-sdk-version }}"
+      mirror-node-version: "${{ inputs.mirror-node-version }}"
     secrets:
       access-token: ${{ secrets.regression-access-token }}
       slack-tck-report-webhook: ${{ secrets.slack-tck-report-webhook }}
@@ -384,8 +385,8 @@ jobs:
       gradle-cache-username: ${{ secrets.gradle-cache-username }}
       gradle-cache-password: ${{ secrets.gradle-cache-password }}
 
-  # The mirror node and relay versions are pinned by test.sh (spec profile) of hedera-evm-testing, so only solo
-  # comes from the CITR environment.
+  # The relay version is pinned by test.sh (spec profile) of hedera-evm-testing; solo and the mirror node come
+  # from the CITR environment.
   ethereum-spec-tests-panel:
     name: Ethereum Spec Tests Panel
     needs:
@@ -399,6 +400,7 @@ jobs:
       java-version: "${{ inputs.java-version }}"
       java-distribution: "${{ inputs.java-distribution }}"
       solo-version: "${{ inputs.solo-version }}"
+      mirror-node-version: "${{ inputs.mirror-node-version }}"
     secrets:
       access-token: ${{ secrets.access-token }}
       gradle-cache-username: ${{ secrets.gradle-cache-username }}

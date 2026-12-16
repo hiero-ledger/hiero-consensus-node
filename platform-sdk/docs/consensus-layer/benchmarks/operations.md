@@ -39,8 +39,11 @@ check.
   short iteration. Running the jar catches packaging problems too.
 - **One heap for all benchmarks.** `benchmarkTracking { smokeJvmArgs }` replaces every benchmark's `jvmArgsAppend`, so
   one value limits the memory of all benchmarks in the jar.
-- **One parameter set for an expensive setup.** `benchmarkTracking { smokeArgs }` passes, for example, `-p` with one
-  representative set. The setup still runs in full, which is what the smoke run checks.
+- **Every parameter set with its own expected value runs.** The output check pins an expected value per parameter set,
+  for example per number of nodes, and the smoke run is where every pull request checks it; a parameter set that does
+  not run there goes unchecked until the nightly run. `benchmarkTracking { smokeArgs }` passes, for example, `-p` to
+  leave out only parameter sets whose check pins no value of its own, such as a slow rate of `WiringHopBenchmark`,
+  whose check compares the arrivals with the items it sent.
 - **The result is cached by the jar's content.** The jar contains a `git.properties` with the commit id, which the
   plugin tells Gradle to ignore when it compares the classpath. A pull request that leaves the jar unchanged takes the
   result from the build cache.
@@ -52,7 +55,8 @@ check.
 - **The job's `timeout-minutes` turns a hang into a failure.** On a task timeout or a cancelled build, Gradle kills the
   process of a `JavaExec` task with all its child processes, JMH's forks included. If only the JMH process were
   killed, a hung fork would keep running: a fork notices that JMH is gone only when it next reports to it.
-- **Missing latency results never fail a smoke run.** It has a single pass, and a garbage collection can discard it.
+- **Missing latency results never fail a smoke run.** It has a single invocation, and a garbage collection can discard
+  it.
 - **A smoke run checks only what the benchmark's output check checks.** A benchmark that measures code that does
   nothing still passes.
 
@@ -184,8 +188,8 @@ run.
   the JDK, the runner, and the node (the machine).
 - **Latency and saturation only from quiet results; everything else always.** A latency measured on a busy machine
   says nothing about the code. Marking it with a label instead would require every query to filter on that label, which
-  is easy to forget. Allocation and passes discarded for GC do not depend on the load, and the load and the attempts
-  explain it. Passes discarded for saturation do, because a pipeline falls behind on a busy machine.
+  is easy to forget. Allocation and invocations discarded for GC do not depend on the load, and the load and the
+  attempts explain it. Invocations discarded for saturation do, because a pipeline falls behind on a busy machine.
 - **A night without a quiet result is a gap in the latency panels.** The line panels connect points across gaps
   shorter than 36 hours only, so the gap stays visible.
 - **The commit comes from CI, not from the jar.** The task that builds the jar ignores `git.properties` when it checks

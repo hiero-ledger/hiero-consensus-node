@@ -17,6 +17,7 @@ testModuleInfo {
     requires("com.swirlds.config.extensions.test.fixtures")
     requires("org.hiero.base.crypto.test.fixtures")
     requires("org.hiero.base.utility.test.fixtures")
+    requires("org.hiero.consensus.adapter.common")
     requires("org.hiero.consensus.fakes")
     requires("org.hiero.consensus.model.test.fixtures")
     requires("org.hiero.consensus.utility.test.fixtures")
@@ -30,12 +31,16 @@ jmhModuleInfo {
     requires("com.swirlds.config.extensions.test.fixtures")
     requires("org.hiero.consensus.benchmark.tools")
     requires("org.hiero.consensus.metrics")
+    requires("org.hiero.consensus.model")
     requires("org.hiero.consensus.model.test.fixtures")
     requires("org.hiero.consensus.utility")
+    requires("org.hiero.otter.fixtures")
     requires("jmh.core")
 }
 
 jmh {
     // the benchmarks that are tracked; -PjmhTests=<pattern> runs others instead
-    includes.convention(listOf("EventFieldValidatorBenchmark", "EventHashingBenchmark"))
+    includes.convention(
+        listOf("EventFieldValidatorBenchmark", "EventHashingBenchmark", "OrphanBufferBenchmark"),
+    )
 }

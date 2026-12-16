@@ -2,20 +2,21 @@
 package org.hiero.consensus.pcli.utility;
 
 import com.swirlds.base.formatting.TextEffect;
-import io.github.classgraph.ClassGraph;
-import io.github.classgraph.ClassInfo;
-import io.github.classgraph.ScanResult;
+import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.ServiceLoader;
+import org.hiero.consensus.pcli.PcliCommandProvider;
 import org.hiero.consensus.pcli.SubcommandOf;
 import picocli.CommandLine;
 
 /**
- * A utility for building command lines automatically from classes annotated with {@link SubcommandOf}.
+ * A utility for building command lines automatically from the commands contributed by {@link PcliCommandProvider}
+ * implementations. Each command names its parent command with {@link SubcommandOf}.
  */
 public final class CommandBuilder {
 
@@ -40,11 +41,6 @@ public final class CommandBuilder {
      * 		the parent command of the subcommand
      */
     public record Subcommand(Class<?> subcommandClass, Class<?> parentClass) {}
-
-    /**
-     * Whitelisted packages.
-     */
-    private static final List<String> whitelistedPackages = new ArrayList<>();
 
     /**
      * A list of subcommands. Cache the result in a static variable, since we never expect this to change
@@ -72,37 +68,42 @@ public final class CommandBuilder {
     }
 
     /**
-     * Walk the class graph and find all classes that implement {@link SubcommandOf}.
+     * Load all {@link PcliCommandProvider} implementations with {@link ServiceLoader} and collect their commands.
      *
-     * @return a list of all classes annotated as sub-commands
+     * @return a list of all sub-commands contributed by the providers
      */
     private static synchronized List<Subcommand> findSubcommands() {
-
         if (subcommands != null) {
             return subcommands;
         }
 
-        final ClassGraph classGraph = new ClassGraph()
-                .enableClassInfo()
-                .enableAnnotationInfo()
-                .whitelistPackages(whitelistedPackages.toArray(new String[0]));
+        subcommands = collectSubcommands(ServiceLoader.load(PcliCommandProvider.class));
+        return subcommands;
+    }
 
+    /**
+     * Collect the commands contributed by the given providers and resolve the parent of each command from its
+     * {@link SubcommandOf} annotation.
+     *
+     * @param providers the providers to collect commands from
+     * @return an unmodifiable list of the collected sub-commands
+     * @throws IllegalStateException if a contributed command is not annotated with {@link SubcommandOf}
+     */
+    @NonNull
+    static List<Subcommand> collectSubcommands(@NonNull final Iterable<? extends PcliCommandProvider> providers) {
         final List<Subcommand> list = new ArrayList<>();
-
-        try (final ScanResult scanResult = classGraph.scan(Runtime.getRuntime().availableProcessors())) {
-            for (final ClassInfo classInfo : scanResult.getClassesWithAnnotation(SubcommandOf.class.getName())) {
-                final Class<?> subcommandClass = classInfo.loadClass();
-                final SubcommandOf subcommandOf = (SubcommandOf) classInfo
-                        .getAnnotationInfo(SubcommandOf.class.getName())
-                        .loadClassAndInstantiate();
-                final Class<?> parentClass = subcommandOf.value();
-
-                list.add(new Subcommand(subcommandClass, parentClass));
+        for (final PcliCommandProvider provider : providers) {
+            for (final Class<?> commandClass : provider.commands()) {
+                final SubcommandOf subcommandOf = commandClass.getAnnotation(SubcommandOf.class);
+                if (subcommandOf == null) {
+                    throw new IllegalStateException("Command " + commandClass.getName() + " contributed by "
+                            + provider.getClass().getName() + " is not annotated with @"
+                            + SubcommandOf.class.getSimpleName());
+                }
+                list.add(new Subcommand(commandClass, subcommandOf.value()));
             }
         }
-
-        subcommands = Collections.unmodifiableList(list);
-        return subcommands;
+        return Collections.unmodifiableList(list);
     }
 
     /**
@@ -172,21 +173,11 @@ public final class CommandBuilder {
     }
 
     /**
-     * Add a whitelisted package, used when scanning the class graph for CLI commands. Must be called before
-     * the first call to {@link #buildCommandLine(Class)}.
+     * Build the command line for the given root command, with all commands contributed by
+     * {@link PcliCommandProvider} implementations attached to their parents.
      *
-     * @param packagePrefix
-     * 		a package prefix to whitelist
-     */
-    public static synchronized void whitelistCliPackage(final String packagePrefix) {
-        if (subcommands != null) {
-            throw new IllegalStateException("Cannot whitelist package after subcommands have been found");
-        }
-        whitelistedPackages.add(packagePrefix);
-    }
-
-    /**
-     * Walk the class graph and register any and all subcommands.
+     * @param rootCommandClass the class of the root command
+     * @return the command line of the root command
      */
     public static CommandLine buildCommandLine(final Class<?> rootCommandClass) {
         final Map<Class<?>, CommandLine> commandLineMap = buildCommandLines();

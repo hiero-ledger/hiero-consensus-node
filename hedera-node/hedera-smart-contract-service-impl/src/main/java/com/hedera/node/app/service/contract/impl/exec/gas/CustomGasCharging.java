@@ -4,6 +4,7 @@ package com.hedera.node.app.service.contract.impl.exec.gas;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INSUFFICIENT_GAS;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INSUFFICIENT_PAYER_BALANCE;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INSUFFICIENT_TX_FEE;
+import static com.hedera.node.app.hapi.utils.CommonUtils.clampedAdd;
 import static com.hedera.node.app.spi.workflows.HandleException.validateTrue;
 import static java.util.Objects.requireNonNull;
 
@@ -45,6 +46,17 @@ public class CustomGasCharging {
     @Inject
     public CustomGasCharging(@NonNull final HederaGasCalculator gasCalculator) {
         this.gasCalculator = gasCalculator;
+    }
+
+    /** Computes intrinsic gas and the calldata floor independently of who prepays the dispatch. */
+    public GasCharges gasRequirements(@NonNull final HederaEvmTransaction transaction) {
+        final var payload = transaction.payload();
+        return gasCalculator.transactionGasRequirements(
+                (int) payload.length(),
+                HederaGasCalculator.payloadZeroBytes(payload),
+                transaction.isCreate(),
+                transaction.accessLists(),
+                transaction.codeDelegations());
     }
 
     /**
@@ -116,13 +128,7 @@ public class CustomGasCharging {
         requireNonNull(worldUpdater);
         requireNonNull(transaction);
 
-        final var payload = transaction.payload();
-        final var gasCharges = gasCalculator.transactionGasRequirements(
-                (int) payload.length(),
-                HederaGasCalculator.payloadZeroBytes(payload),
-                transaction.isCreate(),
-                transaction.accessLists(),
-                transaction.codeDelegations());
+        final var gasCharges = gasRequirements(transaction);
         if (context.isStaticCall()) {
             return new GasCharges(gasCharges.intrinsicGas(), 0L, 0L);
         }
@@ -167,13 +173,7 @@ public class CustomGasCharging {
         requireNonNull(context);
         requireNonNull(worldUpdater);
         requireNonNull(transaction);
-        final var payload = transaction.payload();
-        final var gasRequirements = gasCalculator.transactionGasRequirements(
-                (int) payload.length(),
-                HederaGasCalculator.payloadZeroBytes(payload),
-                transaction.isCreate(),
-                transaction.accessLists(),
-                transaction.codeDelegations());
+        final var gasRequirements = gasRequirements(transaction);
 
         if (!context.shouldChargeGasFees()) {
             return;
@@ -252,7 +252,8 @@ public class CustomGasCharging {
         } else {
             validateTrue(relayer.getBalance().toLong() >= relayerGasCost, INSUFFICIENT_PAYER_BALANCE);
             validateTrue(
-                    sender.getBalance().toLong() >= senderGasCost + transaction.value(), INSUFFICIENT_PAYER_BALANCE);
+                    sender.getBalance().toLong() >= clampedAdd(senderGasCost, transaction.value()),
+                    INSUFFICIENT_PAYER_BALANCE);
         }
         worldUpdater.collectGasFee(relayer.hederaId(), relayerGasCost, false);
         worldUpdater.collectGasFee(sender.hederaId(), senderGasCost, true);

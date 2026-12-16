@@ -4,27 +4,31 @@ package com.hedera.services.bdd.suites.clpr;
 import static com.hedera.hapi.node.state.clpr.ClprChannelStatus.ACTIVE;
 import static com.hedera.hapi.node.state.clpr.ClprChannelStatus.PAUSED;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CHANNELS_STATE_ID;
+import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.LEDGER_CONFIGURATION_STATE_ID;
 import static com.hedera.services.bdd.junit.EmbeddedReason.NEEDS_STATE_ACCESS;
 import static com.hedera.services.bdd.junit.TestTags.CLPR;
 import static com.hedera.services.bdd.spec.HapiSpec.hapiTest;
-import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCompleteChannel;
-import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCompleteConnector;
-import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprRegisterChannel;
-import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprRegisterConnector;
+import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCreateChannel;
+import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCreateConnector;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprSubmitBundle;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprUpdateLedgerConfiguration;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.contractCall;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.contractCreate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.cryptoCreate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.uploadInitCode;
+import static com.hedera.services.bdd.spec.transactions.clpr.HapiClprUpdateLedgerConfiguration.defaultThrottles;
+import static com.hedera.services.bdd.spec.utilops.CustomSpecAssert.allRunFor;
+import static com.hedera.services.bdd.spec.utilops.UtilVerbs.blockingOrder;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.overriding;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.sourcing;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.withOpContext;
 import static com.hedera.services.bdd.suites.HapiSuite.GENESIS;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HUNDRED_HBARS;
+import static com.hedera.services.bdd.suites.clpr.ClprTestProofs.runningHashAfter;
 import static com.hedera.services.bdd.suites.clpr.ClprTestProofs.toConfigProofBytes;
 import static com.hedera.services.bdd.suites.interledger.ClprTestHelpers.CLPR_SERVICE_ADDRESS_20;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CLPR_BUNDLE_VERIFICATION_FAILED;
+import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CLPR_NO_PROGRESS;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CONTRACT_REVERT_EXECUTED;
 
 import com.google.protobuf.ByteString;
@@ -44,13 +48,12 @@ import com.hederahashgraph.api.proto.java.ClprMessagePayload;
 import com.hederahashgraph.api.proto.java.ClprMessageReply;
 import com.hederahashgraph.api.proto.java.ClprMessageReplyStatus;
 import com.hederahashgraph.api.proto.java.ClprQueueMetadata;
-import com.hederahashgraph.api.proto.java.ClprSignatureScheme;
-import com.hederahashgraph.api.proto.java.ClprThrottles;
 import com.swirlds.state.spi.WritableKVState;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
@@ -71,76 +74,113 @@ public class ClprNegativePeerSuite {
     private static final String CONNECTOR_CONTRACT = "PassThroughAuth";
     private static final String CLPR_CONTRACT = "ClprSystemContract";
     private static final byte[] ZERO_HASH = new byte[32];
+    /** The peer's DATA message 1, addressed to an unknown connector. */
+    private static final ClprMessagePayload FIRST_PEER_DATA = dataPayload(new byte[32], "B-data-1");
 
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.minLockedStake"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("Malformed (raw) bundle → CLPR_BUNDLE_VERIFICATION_FAILED")
     final Stream<DynamicTest> malformedBundleRejected() {
-        final var crypto = new ClprChannelCrypto();
-        return hapiTest(
-                clprUpdateLedgerConfiguration()
-                        .configuration(defaultLedgerConfig())
-                        .payingWith(GENESIS),
-                uploadInitCode(VERIFIER_CONTRACT),
-                contractCreate(VERIFIER_CONTRACT),
-                clprRegisterChannel().ownershipCommitment(crypto.commitment()).payingWith(GENESIS),
-                clprCompleteChannel()
-                        .channelId(crypto.channelId())
-                        .publicKey(crypto.publicKey())
-                        .signature(crypto.signature())
-                        .signatureScheme(ClprSignatureScheme.ED25519)
-                        .verifierContract(VERIFIER_CONTRACT)
-                        .configProofBytes(toConfigProofBytes(defaultLedgerConfig()))
-                        .payingWith(GENESIS),
-                clprSubmitBundle()
-                        .channelId(crypto.channelId())
-                        .bundlePayload(bundleWithSwappedMessageOrder())
-                        .endpointNodeId(0L)
-                        .payingWith(GENESIS)
-                        .hasKnownStatus(CLPR_BUNDLE_VERIFICATION_FAILED));
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                    return blockingOrder(
+                            clprUpdateLedgerConfiguration()
+                                    .configuration(defaultLedgerConfig())
+                                    .payingWith(GENESIS),
+                            clprCreateChannel()
+                                    .channelId(crypto.channelId())
+                                    .salt(crypto.salt())
+                                    .peerVerifier(crypto.peerVerifier())
+                                    .verifierContract(VERIFIER_CONTRACT)
+                                    .configProofBytes(toConfigProofBytes(defaultLedgerConfig()))
+                                    .payingWith(GENESIS),
+                            clprSubmitBundle()
+                                    .channelId(crypto.channelId())
+                                    .bundlePayload(bundleWithSwappedMessageOrder())
+                                    .endpointNodeId(0L)
+                                    .payingWith(GENESIS)
+                                    .hasKnownStatus(CLPR_BUNDLE_VERIFICATION_FAILED));
+                }));
     }
 
     /** Spec §4.5 step 4: out-of-order replies → channel PAUSED (no bundle-level rejection). */
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.minLockedStake"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("Out-of-order replies → channel PAUSED (spec §4.5)")
     final Stream<DynamicTest> outOfOrderReplies() {
-        final var crypto = new ClprChannelCrypto();
-        final var aSentRunningHash = new AtomicReference<byte[]>();
-        return hapiTest(concat(
-                setupChannelWithTwoSends(crypto, defaultLedgerConfig(), aSentRunningHash),
-                sourcing(() -> clprSubmitBundle()
-                        .channelId(crypto.channelId())
-                        .bundlePayload(bundleWithOutOfOrderReplies(aSentRunningHash.get()))
-                        .endpointNodeId(0L)
-                        .payingWith(GENESIS)),
-                requirePaused(crypto)));
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                    final var aSentRunningHash = new AtomicReference<byte[]>();
+                    return blockingOrder(concat(
+                            setupChannelWithTwoSends(crypto, defaultLedgerConfig(), aSentRunningHash),
+                            sourcing(() -> clprSubmitBundle()
+                                    .channelId(crypto.channelId())
+                                    .bundlePayload(bundleWithOutOfOrderReplies(aSentRunningHash.get()))
+                                    .endpointNodeId(0L)
+                                    .payingWith(GENESIS)),
+                            requirePaused(crypto)));
+                }));
     }
 
     /** Spec §4.5 PAUSED-recovery: after PAUSED, a well-formed reply bundle returns the channel to ACTIVE. */
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.minLockedStake"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("PAUSED → ACTIVE recovery after a multi-message bundle (spec §4.5)")
     final Stream<DynamicTest> pausedToActiveRecoveryAfterMultiMessageBundle() {
-        final var crypto = new ClprChannelCrypto();
-        final var aSentRunningHash = new AtomicReference<byte[]>();
-        return hapiTest(concat(
-                setupChannelWithTwoSends(crypto, defaultLedgerConfig(), aSentRunningHash),
-                sourcing(() -> clprSubmitBundle()
-                        .channelId(crypto.channelId())
-                        .bundlePayload(bundleWithOutOfOrderReplies(aSentRunningHash.get()))
-                        .endpointNodeId(0L)
-                        .payingWith(GENESIS)),
-                requirePaused(crypto),
-                sourcing(() -> clprSubmitBundle()
-                        .channelId(crypto.channelId())
-                        .bundlePayload(bundleWithCorrectlyOrderedReplies(aSentRunningHash.get()))
-                        .endpointNodeId(0L)
-                        .payingWith(GENESIS)),
-                requireActive(crypto)));
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                    final var aSentRunningHash = new AtomicReference<byte[]>();
+                    return blockingOrder(concat(
+                            setupChannelWithTwoSends(crypto, defaultLedgerConfig(), aSentRunningHash),
+                            sourcing(() -> clprSubmitBundle()
+                                    .channelId(crypto.channelId())
+                                    .bundlePayload(bundleWithOutOfOrderReplies(aSentRunningHash.get()))
+                                    .endpointNodeId(0L)
+                                    .payingWith(GENESIS)),
+                            requirePaused(crypto),
+                            sourcing(() -> clprSubmitBundle()
+                                    .channelId(crypto.channelId())
+                                    .bundlePayload(bundleWithCorrectlyOrderedReplies(aSentRunningHash.get()))
+                                    .endpointNodeId(0L)
+                                    .payingWith(GENESIS)),
+                            requireActive(crypto)));
+                }));
+    }
+
+    /**
+     * A bundle whose messages the channel already received makes no progress. Resubmitting it is rejected
+     * and does not resume a channel that a later bundle paused.
+     */
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
+    @DisplayName("Resubmitted bundle → CLPR_NO_PROGRESS and channel stays PAUSED")
+    final Stream<DynamicTest> resubmittedBundleDoesNotResumePausedChannel() {
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                    final var aSentRunningHash = new AtomicReference<byte[]>();
+                    return blockingOrder(concat(
+                            setupChannelWithTwoSends(crypto, defaultLedgerConfig(), aSentRunningHash),
+                            // B1: the peer's first DATA message is accepted
+                            sourcing(() -> clprSubmitBundle()
+                                    .channelId(crypto.channelId())
+                                    .bundlePayload(firstDataBundle(aSentRunningHash.get()))
+                                    .endpointNodeId(0L)
+                                    .payingWith(GENESIS)),
+                            requireActive(crypto),
+                            requireReceivedMessageId(crypto, 1),
+                            // B2: replies out of order pause the channel
+                            sourcing(() -> clprSubmitBundle()
+                                    .channelId(crypto.channelId())
+                                    .bundlePayload(outOfOrderRepliesAfterFirstData(aSentRunningHash.get()))
+                                    .endpointNodeId(0L)
+                                    .payingWith(GENESIS)),
+                            requirePaused(crypto),
+                            // B1 again: nothing new, so it is rejected and the channel stays paused
+                            sourcing(() -> clprSubmitBundle()
+                                    .channelId(crypto.channelId())
+                                    .bundlePayload(firstDataBundle(aSentRunningHash.get()))
+                                    .endpointNodeId(0L)
+                                    .payingWith(GENESIS)
+                                    .hasKnownStatus(CLPR_NO_PROGRESS)),
+                            requirePaused(crypto),
+                            requireReceivedMessageId(crypto, 1)));
+                }));
     }
 
     /**
@@ -149,57 +189,81 @@ public class ClprNegativePeerSuite {
      */
     @LeakyEmbeddedHapiTest(
             reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.minLockedStake", "clpr.connectorQueueQuotaPct"})
+            overrides = {"clpr.connectorQueueQuotaPct"})
     @DisplayName("Queue-full during multi-message inbound: reply enqueues bypass cap, app sends blocked")
     final Stream<DynamicTest> queueFullDuringMultiMessageInbound() {
-        final var crypto = new ClprChannelCrypto();
         final var aSentRunningHash = new AtomicReference<byte[]>();
         // 2 sends fit under cap=4; the bundle's 2 reply enqueues push next_message_id to 5.
         final int tightQueueDepth = 4;
-        return hapiTest(concat(
-                new SpecOperation[] {
-                    // 100% disables the per-connector quota so the depth cap isn't masked by §8.11.
-                    overriding("clpr.connectorQueueQuotaPct", "100"),
-                },
-                setupChannelWithTwoSends(crypto, defaultLedgerConfig(tightQueueDepth), aSentRunningHash),
-                sourcing(() -> clprSubmitBundle()
-                        .channelId(crypto.channelId())
-                        .bundlePayload(bundleWithTwoDataMessagesUnknownConnector(aSentRunningHash.get()))
-                        .endpointNodeId(0L)
-                        .payingWith(GENESIS)),
-                withOpContext((spec, opLog) -> {
-                    final var conn = readChannel(spec, crypto);
-                    if (conn.nextMessageId() <= tightQueueDepth) {
-                        throw new AssertionError("Expected next_message_id > " + tightQueueDepth
-                                + " after reply enqueues; was " + conn.nextMessageId());
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT,
+                "hiero:testing",
+                CLPR_SERVICE_ADDRESS_20,
+                crypto -> withOpContext((spec, log) -> {
+                    final var original = readLedgerConfig(spec);
+                    // This embedded fixture represents a ledger that began with a small queue limit.
+                    // Admin reductions are rejected; only fixture setup may seed this starting state.
+                    writeLedgerConfig(
+                            spec,
+                            original.copyBuilder()
+                                    .throttles(original.throttlesOrThrow()
+                                            .copyBuilder()
+                                            .maxQueueDepth(tightQueueDepth))
+                                    .build());
+                    try {
+                        allRunFor(
+                                spec,
+                                concat(
+                                        new SpecOperation[] {
+                                            // 100% disables the per-connector quota so the depth cap isn't masked by
+                                            // §8.11.
+                                            overriding("clpr.connectorQueueQuotaPct", "100"),
+                                        },
+                                        setupChannelWithTwoSends(
+                                                crypto, defaultLedgerConfig(tightQueueDepth), aSentRunningHash),
+                                        sourcing(() -> clprSubmitBundle()
+                                                .channelId(crypto.channelId())
+                                                .bundlePayload(bundleWithTwoDataMessagesUnknownConnector(
+                                                        aSentRunningHash.get()))
+                                                .endpointNodeId(0L)
+                                                .payingWith(GENESIS)),
+                                        withOpContext((checkSpec, opLog) -> {
+                                            final var conn = readChannel(checkSpec, crypto);
+                                            if (conn.nextMessageId() <= tightQueueDepth) {
+                                                throw new AssertionError("Expected next_message_id > " + tightQueueDepth
+                                                        + " after reply enqueues; was " + conn.nextMessageId());
+                                            }
+                                        }),
+                                        sendMessageOp(crypto, "msg-blocked").hasKnownStatus(CONTRACT_REVERT_EXECUTED)));
+                    } finally {
+                        writeLedgerConfig(spec, original);
                     }
-                }),
-                sendMessageOp(crypto, "msg-blocked").hasKnownStatus(CONTRACT_REVERT_EXECUTED)));
+                })));
     }
 
     /** Step 8's non-resetting {@code responseIndex} must skip the Data slot between two replies. */
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.minLockedStake"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("Interleaved Data+Reply in same bundle → channel stays ACTIVE")
     final Stream<DynamicTest> interleavedDataAndReplyInSameBundle() {
-        final var crypto = new ClprChannelCrypto();
-        final var aSentRunningHash = new AtomicReference<byte[]>();
-        return hapiTest(concat(
-                setupChannelWithTwoSends(crypto, defaultLedgerConfig(), aSentRunningHash),
-                sourcing(() -> clprSubmitBundle()
-                        .channelId(crypto.channelId())
-                        .bundlePayload(bundleInterleavedDataAndReply(aSentRunningHash.get()))
-                        .endpointNodeId(0L)
-                        .payingWith(GENESIS)),
-                requireActive(crypto)));
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                    final var aSentRunningHash = new AtomicReference<byte[]>();
+                    return blockingOrder(concat(
+                            setupChannelWithTwoSends(crypto, defaultLedgerConfig(), aSentRunningHash),
+                            sourcing(() -> clprSubmitBundle()
+                                    .channelId(crypto.channelId())
+                                    .bundlePayload(bundleInterleavedDataAndReply(aSentRunningHash.get()))
+                                    .endpointNodeId(0L)
+                                    .payingWith(GENESIS)),
+                            requireActive(crypto)));
+                }));
     }
 
     // ── Setup helpers ────────────────────────────────────────────────────────
 
     /**
      * Builds the common setup: ledger config + verifier/connector/system contracts + channel
-     * commit-reveal + connector commit-reveal + 2 app-originated sends. Captures A's
+     * creation + connector registration + 2 app-originated sends. Captures A's
      * {@code sentRunningHash} into {@code aSentRunningHash} so forged bundles can pass Step 4.
      */
     private SpecOperation[] setupChannelWithTwoSends(
@@ -207,33 +271,22 @@ public class ClprNegativePeerSuite {
             final ClprLedgerConfiguration config,
             final AtomicReference<byte[]> aSentRunningHash) {
         return new SpecOperation[] {
-            overriding("clpr.minLockedStake", "100"),
             clprUpdateLedgerConfiguration().configuration(config).payingWith(GENESIS),
-            uploadInitCode(VERIFIER_CONTRACT),
-            contractCreate(VERIFIER_CONTRACT),
             uploadInitCode(CONNECTOR_CONTRACT),
             contractCreate(CONNECTOR_CONTRACT),
             uploadInitCode(CLPR_CONTRACT),
             contractCreate(CLPR_CONTRACT),
             cryptoCreate("caller").balance(ONE_HUNDRED_HBARS),
-            clprRegisterChannel().ownershipCommitment(crypto.commitment()).payingWith(GENESIS),
-            clprCompleteChannel()
+            clprCreateChannel()
                     .channelId(crypto.channelId())
-                    .publicKey(crypto.publicKey())
-                    .signature(crypto.signature())
-                    .signatureScheme(ClprSignatureScheme.ED25519)
+                    .salt(crypto.salt())
+                    .peerVerifier(crypto.peerVerifier())
                     .verifierContract(VERIFIER_CONTRACT)
                     .configProofBytes(toConfigProofBytes(config))
                     .payingWith(GENESIS),
-            clprRegisterConnector()
-                    .channelId(crypto.channelId())
-                    .commitment(crypto.connectorCommitment())
-                    .payingWith(GENESIS),
-            clprCompleteConnector()
+            clprCreateConnector()
                     .connectorId(crypto.connectorId())
-                    .publicKey(crypto.publicKey())
-                    .signature(crypto.connectorSignature())
-                    .signatureScheme(ClprSignatureScheme.ED25519)
+                    .ed25519Identity(crypto.seed())
                     .salt(crypto.connectorSalt())
                     .channelId(crypto.channelId())
                     .connectorContract(CONNECTOR_CONTRACT)
@@ -277,6 +330,16 @@ public class ClprNegativePeerSuite {
         });
     }
 
+    private SpecOperation requireReceivedMessageId(final ClprChannelCrypto crypto, final long expected) {
+        return withOpContext((spec, opLog) -> {
+            final var conn = readChannel(spec, crypto);
+            if (conn.receivedMessageId() != expected) {
+                throw new AssertionError(
+                        "Expected received_message_id " + expected + ", was " + conn.receivedMessageId());
+            }
+        });
+    }
+
     private ClprChannel readChannel(final HapiSpec spec, final ClprChannelCrypto crypto) {
         final var conn = embeddedClprChannelsOrThrow(spec).get(new ProtoBytes(Bytes.wrap(crypto.channelId())));
         if (conn == null) {
@@ -305,20 +368,30 @@ public class ClprNegativePeerSuite {
         return out;
     }
 
+    private static com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration readLedgerConfig(final HapiSpec spec) {
+        return spec.embeddedStateOrThrow()
+                .getReadableStates(ClprService.NAME)
+                .<com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration>getSingleton(LEDGER_CONFIGURATION_STATE_ID)
+                .get();
+    }
+
+    private static void writeLedgerConfig(
+            final HapiSpec spec, final com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration config) {
+        spec.mutateEmbeddedState(state -> state.getWritableStates(ClprService.NAME)
+                .<com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration>getSingleton(LEDGER_CONFIGURATION_STATE_ID)
+                .put(config));
+    }
+
     private static ClprLedgerConfiguration defaultLedgerConfig() {
-        return defaultLedgerConfig(1000);
+        return defaultLedgerConfig(10_000);
     }
 
     private static ClprLedgerConfiguration defaultLedgerConfig(final int maxQueueDepth) {
         return ClprLedgerConfiguration.newBuilder()
                 .setChainId("hiero:testing")
                 .setServiceAddress(ByteString.copyFrom(CLPR_SERVICE_ADDRESS_20))
-                .setThrottles(ClprThrottles.newBuilder()
-                        .setMaxMessagesPerBundle(100)
-                        .setMaxMessagePayloadBytes(65536)
-                        .setMaxGasPerMessage(1_000_000L)
+                .setThrottles(defaultThrottles().toBuilder()
                         .setMaxQueueDepth(maxQueueDepth)
-                        .setMaxSyncBytes(1_048_576L)
                         .build())
                 .build();
     }
@@ -342,6 +415,35 @@ public class ClprNegativePeerSuite {
                 .addMessages(payloadA)
                 .build()
                 .toByteArray();
+    }
+
+    /** [data 1] — the peer's first message; it acknowledges none of A's messages. */
+    private static byte[] firstDataBundle(final byte[] aSentRunningHash) {
+        final var bundle = ClprBundleContent.newBuilder()
+                .setMetadata(ClprQueueMetadata.newBuilder()
+                        .setNextMessageId(2)
+                        .setReceivedMessageId(0)
+                        .setReceivedRunningHash(ByteString.copyFrom(aSentRunningHash))
+                        .setStatus(ClprChannelStatus.ACTIVE)
+                        .build())
+                .addMessages(FIRST_PEER_DATA)
+                .build();
+        return ClprTestProofs.toBundleProofBytes(bundle);
+    }
+
+    /** [reply→2, reply→1] as the peer's messages 2 and 3, following {@link #firstDataBundle}. */
+    private static byte[] outOfOrderRepliesAfterFirstData(final byte[] aSentRunningHash) {
+        final var bundle = ClprBundleContent.newBuilder()
+                .setMetadata(ClprQueueMetadata.newBuilder()
+                        .setNextMessageId(4)
+                        .setReceivedMessageId(2)
+                        .setReceivedRunningHash(ByteString.copyFrom(aSentRunningHash))
+                        .setStatus(ClprChannelStatus.ACTIVE)
+                        .build())
+                .addMessages(replyPayload(2L))
+                .addMessages(replyPayload(1L))
+                .build();
+        return ClprTestProofs.toBundleProofBytes(bundle, runningHashAfter(ZERO_HASH, List.of(FIRST_PEER_DATA)));
     }
 
     /** [reply→2, reply→1] — violates the strictly-increasing order Step 8 expects. */

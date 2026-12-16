@@ -808,7 +808,7 @@ jobs:
         run: |
           set +x
           set +e
-          nohup sh "${{ github.workspace }}"/.github/workflows/support/citr/blockNodeClean.sh "${{ needs.acquire-kubernetes-resources.outputs.namespace }}" > ${{ github.workspace }}/report/blockNodeClean.log 2>&1 &
+          nohup bash "${{ github.workspace }}"/.github/workflows/support/citr/blockNodeClean.sh "${{ needs.acquire-kubernetes-resources.outputs.namespace }}" > ${{ github.workspace }}/report/blockNodeClean.log 2>&1 &
 
       - name: Wait for account creation
         run: |
@@ -1060,7 +1060,7 @@ jobs:
         run: |
           set +x
           set +e
-          nohup sh "${{ github.workspace }}"/.github/workflows/support/citr/blockNodeClean.sh "${{ needs.acquire-kubernetes-resources.outputs.namespace }}" > ${{ github.workspace }}/report/blockNodeClean.log 2>&1 &
+          nohup bash "${{ github.workspace }}"/.github/workflows/support/citr/blockNodeClean.sh "${{ needs.acquire-kubernetes-resources.outputs.namespace }}" > ${{ github.workspace }}/report/blockNodeClean.log 2>&1 &
 
       - name: Wait for NLG Transfer
         run: |
@@ -1653,7 +1653,7 @@ jobs:
                     "type": "header",
                     "text": {
                       "type": "plain_text",
-                      "text": "NLG Performance Test Report (SDPT) - ${{ needs.clean-branch-name.outputs.clean_ref }}",
+                      "text": "NLG Performance Test Report (SDPT) - ${{ steps.clean-branch-name.outputs.clean_ref }}",
                       "emoji": true
                     }
                   },

@@ -14,6 +14,7 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.hedera.hapi.node.base.TransactionID;
 import com.hedera.hapi.node.state.clpr.ClprEndpoint;
@@ -44,6 +45,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -64,6 +67,9 @@ class ClprEndpointPublicationHandlerTest {
                     .port(50211)
                     .build())
             .tlsCertificate(Bytes.wrap(new byte[] {1, 2, 3, 4}))
+            .build();
+    private static final ClprEndpoint DNS_ENDPOINT = ENDPOINT.copyBuilder()
+            .serviceEndpoint(ENDPOINT.serviceEndpointOrThrow().copyBuilder().ipAddress("node.svc.cluster.local"))
             .build();
 
     @Mock
@@ -124,23 +130,102 @@ class ClprEndpointPublicationHandlerTest {
     }
 
     @Test
-    @DisplayName("C: admits into an active construction (no account_id cross-check)")
-    void handleAdmitsIntoActiveConstruction() {
-        setupHandleContext(bodyWithEndpoint(), true);
+    void handleDropsDnsPublicationBeforeOpeningOrJoiningAConstructionWhenDisabled() {
+        setupHandleContext(bodyWithEndpoint(DNS_ENDPOINT), true);
+
+        subject.handle(handleContext);
+
+        verifyNoInteractions(constructionStore, manifestStore, rosterStore);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\u0000", "10.0.0.1\u0000", "node_1.svc.cluster.local", "fe80::1%eth0"})
+    void handleDropsMalformedHostBeforeOpeningOrJoiningAConstruction(final String host) {
+        final var malformed = ENDPOINT.copyBuilder()
+                .serviceEndpoint(ENDPOINT.serviceEndpointOrThrow().copyBuilder().ipAddress(host))
+                .build();
+        // Dropped even when DNS publication is enabled, since peers reject the host either way.
+        setupHandleContext(bodyWithEndpoint(malformed), true, true);
+
+        subject.handle(handleContext);
+
+        verifyNoInteractions(constructionStore, manifestStore, rosterStore);
+    }
+
+    @ParameterizedTest
+    // -1 is the uint32 port 4294967295
+    @ValueSource(ints = {0, 65_536, -1})
+    @DisplayName("handle drops an endpoint whose port is outside 1..65535")
+    void handleDropsPortOutsideRangeBeforeOpeningOrJoiningAConstruction(final int port) {
+        setupHandleContext(bodyWithEndpoint(endpointWithPort(port)), true);
+
+        subject.handle(handleContext);
+
+        verifyNoInteractions(constructionStore, manifestStore, rosterStore);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 65_535})
+    @DisplayName("handle admits an endpoint whose port is at the edge of 1..65535")
+    void handleAdmitsPortAtRangeEdge(final int port) {
+        final var endpoint = endpointWithPort(port);
+        setupHandleContext(bodyWithEndpoint(endpoint), true);
         given(constructionStore.get()).willReturn(constructionTargeting(PUBLISHER_NODE_ID, PEER_NODE_ID));
         given(constructionStore.admitPublication(eq(PUBLISHER_NODE_ID), any(ClprEndpointPublication.class)))
                 .willReturn(true);
 
         subject.handle(handleContext);
 
-        verify(constructionStore).admitPublication(eq(PUBLISHER_NODE_ID), any(ClprEndpointPublication.class));
-        verify(constructionStore, never()).put(any());
+        verify(constructionStore)
+                .admitPublication(
+                        PUBLISHER_NODE_ID,
+                        ClprEndpointPublication.newBuilder().endpoint(endpoint).build());
     }
 
     @Test
+    @DisplayName("handle admits an endpoint without a service endpoint, which has no port")
+    void handleAdmitsEndpointWithoutServiceEndpoint() {
+        final var endpoint = ENDPOINT.copyBuilder()
+                .serviceEndpoint((ClprServiceEndpoint) null)
+                .build();
+        setupHandleContext(bodyWithEndpoint(endpoint), true);
+        given(constructionStore.get()).willReturn(constructionTargeting(PUBLISHER_NODE_ID, PEER_NODE_ID));
+        given(constructionStore.admitPublication(eq(PUBLISHER_NODE_ID), any(ClprEndpointPublication.class)))
+                .willReturn(true);
+
+        subject.handle(handleContext);
+
+        verify(constructionStore)
+                .admitPublication(
+                        PUBLISHER_NODE_ID,
+                        ClprEndpointPublication.newBuilder().endpoint(endpoint).build());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("C: admits into an active construction (no account_id cross-check)")
+    void handleAdmitsIntoActiveConstruction(final boolean publishDns) {
+        final var endpoint = publishDns ? DNS_ENDPOINT : ENDPOINT;
+        setupHandleContext(bodyWithEndpoint(endpoint), true, publishDns);
+        given(constructionStore.get()).willReturn(constructionTargeting(PUBLISHER_NODE_ID, PEER_NODE_ID));
+        given(constructionStore.admitPublication(eq(PUBLISHER_NODE_ID), any(ClprEndpointPublication.class)))
+                .willReturn(true);
+
+        subject.handle(handleContext);
+
+        verify(constructionStore)
+                .admitPublication(
+                        PUBLISHER_NODE_ID,
+                        ClprEndpointPublication.newBuilder().endpoint(endpoint).build());
+        verify(constructionStore, never()).put(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     @DisplayName("C: opens a construction when the published endpoint is not already in the manifest")
-    void handleOpensConstructionOnDifferingEndpoint() {
-        setupHandleContext(bodyWithEndpoint(), true);
+    void handleOpensConstructionOnDifferingEndpoint(final boolean publishDns) {
+        final var endpoint = publishDns ? DNS_ENDPOINT : ENDPOINT;
+        setupHandleContext(bodyWithEndpoint(endpoint), true, publishDns);
         given(constructionStore.get()).willReturn(null);
         given(manifestStore.get()).willReturn(manifest(1L)); // genesis seed: empty
         given(rosterStore.getActiveRoster()).willReturn(rosterOf(PUBLISHER_NODE_ID, PEER_NODE_ID));
@@ -155,7 +240,7 @@ class ClprEndpointPublicationHandlerTest {
         assertThat(opened.gatheredPublications()).hasSize(1);
         assertThat(opened.gatheredPublications().getFirst().nodeId()).isEqualTo(PUBLISHER_NODE_ID);
         assertThat(opened.gatheredPublications().getFirst().publicationOrThrow().endpointOrThrow())
-                .isEqualTo(ENDPOINT);
+                .isEqualTo(endpoint);
     }
 
     @Test
@@ -187,8 +272,13 @@ class ClprEndpointPublicationHandlerTest {
     // ---- helpers ----
 
     private void setupHandleContext(final TransactionBody body, final boolean enabled) {
+        setupHandleContext(body, enabled, false);
+    }
+
+    private void setupHandleContext(final TransactionBody body, final boolean enabled, final boolean publishDns) {
         final Configuration config = HederaTestConfigBuilder.create()
                 .withValue("clpr.enabled", enabled ? "true" : "false")
+                .withValue("clpr.publishDnsEndpoints", Boolean.toString(publishDns))
                 .getOrCreateConfig();
         given(handleContext.configuration()).willReturn(config);
         lenient().when(handleContext.body()).thenReturn(body);
@@ -228,11 +318,21 @@ class ClprEndpointPublicationHandlerTest {
         return Roster.newBuilder().rosterEntries(entries).build();
     }
 
+    private static ClprEndpoint endpointWithPort(final int port) {
+        return ENDPOINT.copyBuilder()
+                .serviceEndpoint(ENDPOINT.serviceEndpointOrThrow().copyBuilder().port(port))
+                .build();
+    }
+
     private static TransactionBody bodyWithEndpoint() {
+        return bodyWithEndpoint(ENDPOINT);
+    }
+
+    private static TransactionBody bodyWithEndpoint(final ClprEndpoint endpoint) {
         return TransactionBody.newBuilder()
                 .transactionID(TransactionID.DEFAULT)
                 .clprEndpointPublication(ClprEndpointPublicationTransactionBody.newBuilder()
-                        .endpoint(ENDPOINT)
+                        .endpoint(endpoint)
                         .build())
                 .build();
     }

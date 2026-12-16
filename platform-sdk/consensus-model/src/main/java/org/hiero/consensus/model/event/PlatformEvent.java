@@ -2,8 +2,8 @@
 package org.hiero.consensus.model.event;
 
 import static org.hiero.base.concurrent.interrupt.Uninterruptable.abortAndLogIfInterrupted;
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.MIN_TRANS_TIMESTAMP_INCR_NANOS;
 import static org.hiero.consensus.model.event.EventConstants.SEQUENCE_NUMBER_UNDEFINED;
-import static org.hiero.consensus.model.hashgraph.ConsensusConstants.MIN_TRANS_TIMESTAMP_INCR_NANOS;
 
 import com.hedera.hapi.platform.event.EventConsensusData;
 import com.hedera.hapi.platform.event.EventCore;
@@ -18,8 +18,10 @@ import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import org.hiero.base.crypto.Hash;
 import org.hiero.base.crypto.Hashable;
+import org.hiero.consensus.main.model.ConsensusEvent;
+import org.hiero.consensus.main.model.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.hashgraph.ConsensusConstants;
-import org.hiero.consensus.model.node.NodeId;
 import org.hiero.consensus.model.transaction.TransactionWrapper;
 
 /**
@@ -445,6 +447,7 @@ public class PlatformEvent implements ConsensusEvent, Hashable {
     /**
      * Signal that all transactions have been prehandled for this event.
      */
+    @Override
     public void signalPrehandleCompletion() {
         prehandleCompleted.countDown();
     }
@@ -452,6 +455,7 @@ public class PlatformEvent implements ConsensusEvent, Hashable {
     /**
      * Wait until all transactions have been prehandled for this event.
      */
+    @Override
     public void awaitPrehandleCompletion() {
         abortAndLogIfInterrupted(prehandleCompleted::await, "interrupted while waiting for prehandle completion");
     }

@@ -90,10 +90,7 @@ final class CantonTopologyVerifier {
         Objects.requireNonNull(mediatorSet, "mediatorSet");
         Objects.requireNonNull(rotations, "rotations");
 
-        final List<Slice> r = CantonRlp.readList(CantonRlp.of(rotations));
-        if (r.size() != 2) {
-            throw CantonProofException.invalidPayloadShape("rotations has " + r.size() + " items");
-        }
+        final List<Slice> r = rotationsFields(CantonRlp.of(rotations));
         final byte[] ownerSet = CantonRlp.readBytes(r.getFirst());
         if (!Arrays.equals(MiscCryptoUtils.keccak256DigestOf(ownerSet), anchor.ownersHash())) {
             throw CantonProofException.trustSetMismatch();
@@ -101,11 +98,7 @@ final class CantonTopologyVerifier {
         RotationState state = new RotationState(
                 CantonSets.decodeOwners(ownerSet), CantonSets.decodeMediators(mediatorSet), Lsu.of(anchor));
 
-        final List<Slice> list = CantonRlp.readList(r.get(1));
-        if (list.isEmpty()) {
-            throw CantonProofException.invalidPayloadShape("rotations list is empty");
-        }
-        for (final Slice item : list) {
+        for (final Slice item : rotationItems(r.get(1))) {
             state = applyRotation(anchor, state, readRotation(item));
         }
 
@@ -154,11 +147,47 @@ final class CantonTopologyVerifier {
         throw CantonProofException.rotationsNotSupported();
     }
 
-    private static Rotation readRotation(final Slice item) {
+    /**
+     * The items of {@code rotations}, bundle field 4 when not empty: {@code [ownerSet, rotationList]}.
+     *
+     * @throws CantonProofException {@code InvalidPayloadShape} unless it is an RLP list of two items
+     */
+    static List<Slice> rotationsFields(final Slice rotations) {
+        final List<Slice> r = CantonRlp.readList(rotations);
+        if (r.size() != 2) {
+            throw CantonProofException.invalidPayloadShape("rotations has " + r.size() + " items");
+        }
+        return r;
+    }
+
+    /**
+     * The rotation items of {@code rotationList}, the second item of {@link #rotationsFields}.
+     *
+     * @throws CantonProofException {@code InvalidPayloadShape} unless it is a non-empty RLP list
+     */
+    static List<Slice> rotationItems(final Slice rotationList) {
+        final List<Slice> list = CantonRlp.readList(rotationList);
+        if (list.isEmpty()) {
+            throw CantonProofException.invalidPayloadShape("rotations list is empty");
+        }
+        return list;
+    }
+
+    /**
+     * The items of one rotation, {@code [signedTopologyTransaction, signerKeys, mediatorUid]}.
+     *
+     * @throws CantonProofException {@code InvalidPayloadShape} unless it is an RLP list of three items
+     */
+    static List<Slice> rotationFields(final Slice item) {
         final List<Slice> l = CantonRlp.readList(item);
         if (l.size() != 3) {
             throw CantonProofException.invalidPayloadShape("rotation has " + l.size() + " items");
         }
+        return l;
+    }
+
+    private static Rotation readRotation(final Slice item) {
+        final List<Slice> l = rotationFields(item);
         final CantonTopology.Transaction tx = CantonTopology.readTransaction(CantonRlp.readBytes(l.get(0)));
         final List<CantonSets.Key> signerKeys = new ArrayList<>();
         if (!CantonRlp.isEmpty(l.get(1))) {

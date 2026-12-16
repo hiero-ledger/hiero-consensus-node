@@ -95,7 +95,6 @@ import com.hedera.node.app.spi.info.NodeInfo;
 import com.hedera.node.app.spi.workflows.record.StreamBuilder;
 import com.hedera.node.app.state.HederaRecordCache;
 import com.hedera.node.app.state.HederaRecordCache.DueDiligenceFailure;
-import com.hedera.node.app.state.recordcache.LegacyListRecordSource;
 import com.hedera.node.app.store.StoreFactoryImpl;
 import com.hedera.node.app.throttle.CongestionMetrics;
 import com.hedera.node.app.throttle.ThrottleServiceManager;
@@ -141,11 +140,11 @@ import javax.inject.Provider;
 import javax.inject.Singleton;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.hiero.consensus.model.event.ConsensusEvent;
-import org.hiero.consensus.model.event.EventDescriptorWrapper;
-import org.hiero.consensus.model.hashgraph.Round;
-import org.hiero.consensus.model.transaction.ConsensusTransaction;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.adapter.common.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.main.model.ConsensusEvent;
+import org.hiero.consensus.main.model.ConsensusTransaction;
+import org.hiero.consensus.main.model.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.platformstate.PlatformStateService;
 import org.hiero.consensus.platformstate.ReadablePlatformStateStore;
 import org.hiero.consensus.platformstate.WritablePlatformStateStore;
@@ -194,6 +193,7 @@ public class HandleWorkflow {
     private final CurrentPlatformStatus currentPlatformStatus;
     private final BlockHashSigner blockHashSigner;
     private final BlockBufferService blockBufferService;
+    private final DiskSpaceGate diskSpaceGate;
     private final Map<Class<?>, ServiceApiProvider<?>> apiProviders;
     private final QuiescenceController quiescenceController;
 
@@ -260,6 +260,7 @@ public class HandleWorkflow {
             @Nullable final AtomicBoolean systemEntitiesCreatedFlag,
             @NonNull final NodeRewardManager nodeRewardManager,
             @NonNull final BlockBufferService blockBufferService,
+            @NonNull final DiskSpaceGate diskSpaceGate,
             @NonNull final Map<Class<?>, ServiceApiProvider<?>> apiProviders,
             @NonNull final QuiescenceController quiescenceController,
             @NonNull final NodeFeeManager nodeFeeManager,
@@ -300,6 +301,7 @@ public class HandleWorkflow {
         this.nodeRewardManager = requireNonNull(nodeRewardManager);
         this.systemEntitiesCreatedFlag = systemEntitiesCreatedFlag;
         this.blockBufferService = requireNonNull(blockBufferService);
+        this.diskSpaceGate = requireNonNull(diskSpaceGate);
         this.apiProviders = requireNonNull(apiProviders);
         this.nodeFeeManager = requireNonNull(nodeFeeManager);
     }
@@ -317,6 +319,7 @@ public class HandleWorkflow {
             @NonNull final Consumer<ScopedSystemTransaction<StateSignatureTransaction>> stateSignatureTxnCallback) {
         logStartRound(round);
         blockBufferService.ensureNewBlocksPermitted();
+        diskSpaceGate.awaitFreeSpace();
         cacheWarmer.warm(state, round);
         final var firstEvent = round.getConsensusEvents().getFirst();
         if (streamMode != RECORDS) {
@@ -351,7 +354,7 @@ public class HandleWorkflow {
             systemTransactions.doGenesisSetup(genesisEventTime, state, (states, entityStates, action) -> {
                 if (states.contains(V0780ClprSchema.LEDGER_CONFIGURATION_STATE_ID)) {
                     // Stage the CLPR service's initialization so its writes have a transaction owner.
-                    initializeMissingClprSingletons(state, genesisEventTime, GENESIS_INITIALIZATION);
+                    setUpClprSingletons(state, genesisEventTime, GENESIS_INITIALIZATION);
                 } else {
                     doStreamingAllChanges(states, entityStates, action);
                 }
@@ -647,9 +650,9 @@ public class HandleWorkflow {
         }
         if (type == POST_UPGRADE_TRANSACTION) {
             try {
-                initializeMissingClprSingletons(state, consensusNow, UPGRADE_INITIALIZATION);
+                setUpClprSingletons(state, consensusNow, UPGRADE_INITIALIZATION);
             } catch (Exception e) {
-                logger.error("Failed to initialize CLPR singletons on upgrade", e);
+                logger.error("Failed to set up CLPR singletons on upgrade", e);
             }
             // Node add/delete is adopted at the upgrade boundary. Self-publication handles cert/port/IP
             // and added nodes (they re-publish on restart), but a removed node cannot self-report — so
@@ -717,7 +720,7 @@ public class HandleWorkflow {
 
         final var handleOutput = executeSubmittedParent(topLevelTxn, eventBirthRound, state);
         if (streamMode != BLOCKS && !isNodeSubmittedTransaction) {
-            final var records = ((LegacyListRecordSource) handleOutput.recordSourceOrThrow()).precomputedRecords();
+            final var records = handleOutput.recordSourceOrThrow().precomputedRecords();
             blockRecordManager.endUserTransaction(records.stream(), state);
         }
         if (streamMode != RECORDS) {
@@ -853,6 +856,7 @@ public class HandleWorkflow {
             final var writableStates = state.getWritableStates(ScheduleService.NAME);
             // Configuration sets a maximum number of execution slots per user transaction
             int n = schedulingConfig.maxExecutionsPerUserTxn();
+            boolean anyTaken = false;
             while (iter.hasNext() && !nextTime.isAfter(lastUsableTime) && n > 0) {
                 final var executableTxn = iter.next();
                 if (schedulingConfig.longTermEnabled()) {
@@ -870,12 +874,12 @@ public class HandleWorkflow {
                         blockRecordManager.setLastUsedConsensusTime(handleOutput.lastAssignedConsensusTime(), state);
                     }
                     if (streamMode != BLOCKS) {
-                        final var records =
-                                ((LegacyListRecordSource) handleOutput.recordSourceOrThrow()).precomputedRecords();
+                        final var records = handleOutput.recordSourceOrThrow().precomputedRecords();
                         blockRecordManager.endUserTransaction(records.stream(), state);
                     }
                 }
                 executionEnd = executableTxn.nbf();
+                anyTaken = true;
                 doStreamingOnlyKvChanges(writableStates, entityIdWritableStates, iter::remove);
                 lastTime = streamMode == RECORDS
                         ? blockRecordManager.lastUsedConsensusTime()
@@ -890,7 +894,14 @@ public class HandleWorkflow {
             // If the iterator is not exhausted, we can only mark the second _before_ the last-executed NBF time
             // as complete; if it is exhausted, we mark the rightmost second of the interval as complete
             if (iter.hasNext()) {
-                lastExecutedSecond = executionEnd.getEpochSecond() - 1;
+                if (anyTaken) {
+                    lastExecutedSecond = executionEnd.getEpochSecond() - 1;
+                } else {
+                    // No consensus time was left for even the first due schedule (as after a ClprSubmitBundle
+                    // with many following records), so nothing in the interval is done; keep the interval start
+                    // and last executed second, so the next user transaction scans the interval again
+                    executionEnd = executionStart;
+                }
             } else {
                 // We exhausted the iterator, so jump back to the interval right endpoint
                 // no matter the last executed transaction
@@ -1060,8 +1071,11 @@ public class HandleWorkflow {
             @NonNull final ExecutableTxn<? extends StreamBuilder> executableTxn) {
         final var scheduledTxn = parentTxnFactory.createSystemTxn(
                 state, creatorInfo, consensusNow, ORDINARY_TRANSACTION, executableTxn.payerId(), executableTxn.body());
-        final var baseBuilder = baseBuilderFor(executableTxn, scheduledTxn);
+        // Everything that can fail for this one scheduled transaction stays inside the try, so that a failure
+        // (e.g. in its fee calculation) is externalized as FAIL_INVALID for it alone instead of escaping to the
+        // interval loop and skipping every other schedule due in the same interval
         try {
+            final var baseBuilder = baseBuilderFor(executableTxn, scheduledTxn);
             final var dispatch =
                     parentTxnFactory.createDispatch(scheduledTxn, baseBuilder, executableTxn.keyVerifier(), SCHEDULED);
             stakePeriodChanges.advanceTimeTo(scheduledTxn, true);
@@ -1361,6 +1375,7 @@ public class HandleWorkflow {
                 before,
                 states -> reconciler.reconcile(
                         now,
+                        ctx.activeRoster(),
                         new WritableEndpointManifestStore(states),
                         new WritableEndpointManifestConstructionStore(states),
                         ctx.clprConfig()),
@@ -1429,19 +1444,26 @@ public class HandleWorkflow {
     }
 
     /**
-     * Seeds CLPR state for genesis or upgrade, with an informational transaction for block replay and indexing.
+     * Seeds missing CLPR state and migrates the legacy chain ID on upgrade. An informational
+     * transaction records the changes for block replay and indexing.
      * Initialization runs at handle time, after network configuration properties have taken effect.
      *
      * @param state the state to initialize the singletons in
      * @param before the first event or user transaction that must follow the initialization
      * @param reason whether this is genesis or upgrade initialization
      */
-    private void initializeMissingClprSingletons(
+    private void setUpClprSingletons(
             @NonNull final State state, @NonNull final Instant before, @NonNull final ClprMaintenanceReason reason) {
         clprMaintenanceTransactions.perform(
                 state.getWritableStates(ClprService.NAME),
                 before,
-                states -> V0780ClprSchema.initializeSingletons(states, configProvider.getConfiguration()),
+                states -> {
+                    final var configuration = configProvider.getConfiguration();
+                    if (reason == UPGRADE_INITIALIZATION) {
+                        V0780ClprSchema.migrateLegacyChainId(states, configuration);
+                    }
+                    V0780ClprSchema.initializeSingletons(states, configuration);
+                },
                 reason);
     }
 
