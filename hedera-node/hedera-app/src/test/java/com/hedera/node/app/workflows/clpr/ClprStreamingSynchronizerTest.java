@@ -59,6 +59,8 @@ import com.hedera.node.config.testfixtures.ClprConfigBuilder;
 import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.common.utility.AutoCloseableWrapper;
+import com.swirlds.metrics.api.Counter;
+import com.swirlds.metrics.api.Metrics;
 import com.swirlds.state.BinaryState;
 import com.swirlds.state.State;
 import com.swirlds.state.binary.MerkleProof;
@@ -68,7 +70,10 @@ import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.RejectedExecutionException;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
@@ -99,6 +104,7 @@ class ClprStreamingSynchronizerTest {
     private static final String PEER_HOST = "10.0.0.1";
     private static final int PEER_PORT = 50211;
     private static final String PEER_ID = PEER_HOST + ":" + PEER_PORT;
+    private static final String DEFERRALS_COUNTED_AS_FAILURES = "outboundSyncDeferralsCountedAsFailures";
 
     @Mock
     private ConfigProvider configProvider;
@@ -123,6 +129,11 @@ class ClprStreamingSynchronizerTest {
 
     @Mock
     private ClprPeerSelector peerSelector;
+
+    @Mock
+    private Metrics metrics;
+
+    private final Map<String, Counter> counters = new HashMap<>();
 
     private ClprStreamingSynchronizer subject;
 
@@ -149,8 +160,12 @@ class ClprStreamingSynchronizerTest {
                 .thenReturn(client);
         lenient().when(client.sync(any())).thenReturn(streamingCall);
         lenient().when(bundleSubmitter.submitBundle(any())).thenReturn(true);
+        lenient()
+                .when(metrics.getOrCreate(any(Counter.Config.class)))
+                .thenAnswer(inv -> counters.computeIfAbsent(
+                        inv.<Counter.Config>getArgument(0).getName(), name -> mock(Counter.class)));
         subject = new ClprStreamingSynchronizer(
-                configProvider, bundleSubmitter, stateProofManager, clientCache, peerSelector);
+                configProvider, bundleSubmitter, stateProofManager, clientCache, peerSelector, metrics);
     }
 
     @Test
@@ -213,6 +228,7 @@ class ClprStreamingSynchronizerTest {
                     new ClprStateProofManager(snapshotProvider, tssVerifier, configProvider, (proof, anchor) -> false),
                     clientCache,
                     peerSelector,
+                    metrics,
                     3);
         }
 
@@ -512,8 +528,9 @@ class ClprStreamingSynchronizerTest {
 
         @ParameterizedTest
         @EnumSource(ClprSyncCloseReason.class)
-        @DisplayName("given the peer closes the stream for a close reason it names, then the peer is not penalized")
-        void givenPeerNamesACloseReason_thenPeerIsNotPenalized(final ClprSyncCloseReason reason) throws Exception {
+        @DisplayName("given the peer closes the stream for a close reason it names, then the sync is recorded as a "
+                + "deferral and counted under that reason")
+        void givenPeerNamesACloseReason_thenDeferralIsRecorded(final ClprSyncCloseReason reason) throws Exception {
             given(streamingCall.read())
                     .willThrow(new ClprSyncException(
                             "Streaming sync read failed", reason.status().asException(reason.trailers())));
@@ -521,13 +538,17 @@ class ClprStreamingSynchronizerTest {
             synchronize(channel(6L, 0L, 0L));
 
             verify(streamingCall).close();
-            thenNoOutcomeIsRecorded();
+            thenDeferralIsRecorded();
             verifyNoInteractions(bundleSubmitter);
+            for (final var other : ClprSyncCloseReason.values()) {
+                verify(deferralCounter(other), times(other == reason ? 1 : 0)).increment();
+            }
+            verify(counter(DEFERRALS_COUNTED_AS_FAILURES), never()).increment();
         }
 
         @Test
-        @DisplayName("given the peer's refusal surfaces on our first write, then the peer is not penalized")
-        void givenRefusalSurfacesOnWrite_thenPeerIsNotPenalized() throws Exception {
+        @DisplayName("given the peer's refusal surfaces on our first write, then the sync is recorded as a deferral")
+        void givenRefusalSurfacesOnWrite_thenDeferralIsRecorded() throws Exception {
             final var busy = ClprSyncCloseReason.BUSY;
             willThrow(new ClprSyncException(
                             "Streaming sync write failed", busy.status().asException(busy.trailers())))
@@ -536,7 +557,24 @@ class ClprStreamingSynchronizerTest {
 
             synchronize(channel(6L, 0L, 0L));
 
-            thenNoOutcomeIsRecorded();
+            thenDeferralIsRecorded();
+        }
+
+        @Test
+        @DisplayName("given the selector counts the deferral as a failure, then it is counted once, by the selector")
+        void givenDeferralCountsAsFailure_thenItIsCountedOnce() throws Exception {
+            final var busy = ClprSyncCloseReason.BUSY;
+            given(streamingCall.read())
+                    .willThrow(new ClprSyncException(
+                            "Streaming sync read failed", busy.status().asException(busy.trailers())));
+            given(peerSelector.recordDeferral(PEER_ID)).willReturn(true);
+
+            synchronize(channel(6L, 0L, 0L));
+
+            // The selector records the failure itself; recording it here as well would count it twice.
+            thenDeferralIsRecorded();
+            verify(deferralCounter(busy)).increment();
+            verify(counter(DEFERRALS_COUNTED_AS_FAILURES)).increment();
         }
 
         @ParameterizedTest
@@ -655,8 +693,7 @@ class ClprStreamingSynchronizerTest {
             given(clientCache.clientFor(any(), anyInt(), anyBoolean(), any()))
                     .willThrow(new RejectedExecutionException("DNS resolver busy"));
             synchronize(channel(6L, 0L, 0L));
-            verify(peerSelector, never()).recordFailure(any());
-            verify(peerSelector, never()).recordSuccess(any());
+            thenNoOutcomeIsRecorded();
             verifyNoInteractions(client);
         }
 
@@ -670,7 +707,7 @@ class ClprStreamingSynchronizerTest {
             given(peerSelector.selectEndpoint(any(), any())).willReturn(new SelectedPeer(PEER_ID, localEndpoint));
             final var realCache = new ClprEndpointClientCache(configProvider);
             subject = new ClprStreamingSynchronizer(
-                    configProvider, bundleSubmitter, stateProofManager, realCache, peerSelector);
+                    configProvider, bundleSubmitter, stateProofManager, realCache, peerSelector, metrics);
 
             try (final var transport = mockStatic(ClprEndpointClientImpl.class)) {
                 synchronize(channel(6L, 0L, 0L));
@@ -765,14 +802,18 @@ class ClprStreamingSynchronizerTest {
             // at the third with RESOURCE_EXHAUSTED and a close reason, which the client defers on.
             withReceiverAt(0L, () -> synchronize(channel(4L, 0L, 0L)));
             verify(receiverSubmitter, times(2)).submitInboundBundle(any(), any());
-            thenNoOutcomeIsRecorded();
+            thenDeferralIsRecorded();
+            // The third bundle is the fourth message, so the message limit is the one it goes over.
+            verify(deferralCounter(ClprSyncCloseReason.MESSAGE_LIMIT)).increment();
 
             // Those two bundles landed, so the receiver now asks from message 3, and a new stream carries the rest.
             withReceiverAt(2L, () -> synchronize(channel(4L, 0L, 0L)));
 
             verify(client, times(2)).sync(any());
             verify(receiverSubmitter, times(3)).submitInboundBundle(any(), any());
-            thenSuccessIsRecorded();
+            verify(peerSelector).recordSuccess(PEER_ID);
+            verify(peerSelector).recordDeferral(PEER_ID);
+            verify(peerSelector, never()).recordFailure(any());
         }
 
         private ClprStreamingSyncSession newReceiverSession() {
@@ -862,7 +903,13 @@ class ClprStreamingSynchronizerTest {
 
     private ClprStreamingSynchronizer newSubject(final int maxBundlesPerCycle) {
         return new ClprStreamingSynchronizer(
-                configProvider, bundleSubmitter, stateProofManager, clientCache, peerSelector, maxBundlesPerCycle);
+                configProvider,
+                bundleSubmitter,
+                stateProofManager,
+                clientCache,
+                peerSelector,
+                metrics,
+                maxBundlesPerCycle);
     }
 
     private void synchronize(final ClprChannel channel) {
@@ -872,16 +919,38 @@ class ClprStreamingSynchronizerTest {
     private void thenSuccessIsRecorded() {
         verify(peerSelector).recordSuccess(PEER_ID);
         verify(peerSelector, never()).recordFailure(any());
+        verify(peerSelector, never()).recordDeferral(any());
     }
 
     private void thenFailureIsRecorded() {
         verify(peerSelector).recordFailure(PEER_ID);
         verify(peerSelector, never()).recordSuccess(any());
+        verify(peerSelector, never()).recordDeferral(any());
+    }
+
+    /**
+     * The peer closed the sync for a close reason; whether that counts as a failure is the selector's decision.
+     */
+    private void thenDeferralIsRecorded() {
+        verify(peerSelector).recordDeferral(PEER_ID);
+        verify(peerSelector, never()).recordSuccess(any());
+        verify(peerSelector, never()).recordFailure(any());
     }
 
     private void thenNoOutcomeIsRecorded() {
         verify(peerSelector, never()).recordSuccess(any());
         verify(peerSelector, never()).recordFailure(any());
+        verify(peerSelector, never()).recordDeferral(any());
+    }
+
+    private Counter deferralCounter(final ClprSyncCloseReason reason) {
+        return counter("outboundSyncsDeferred_" + reason.name().toLowerCase(Locale.ROOT));
+    }
+
+    private Counter counter(final String name) {
+        final var counter = counters.get(name);
+        assertNotNull(counter, "no counter named " + name);
+        return counter;
     }
 
     /**

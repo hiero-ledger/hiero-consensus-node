@@ -251,6 +251,31 @@ class ClprConfigTest {
     }
 
     @Test
+    void fiveSyncsClosedWithACloseReasonAreAllowedBetweenSuccessesByDefault() {
+        assertThat(HederaTestConfigBuilder.createConfig()
+                        .getConfigData(ClprConfig.class)
+                        .syncMaxDeferralsWithoutSuccess())
+                .isEqualTo(5);
+    }
+
+    @Test
+    void deferralAllowanceAcceptsZeroButNotANegativeValue() {
+        final var property = "clpr.syncMaxDeferralsWithoutSuccess";
+        assertThat(HederaTestConfigBuilder.create()
+                        .withValue(property, 0)
+                        .getOrCreateConfig()
+                        .getConfigData(ClprConfig.class)
+                        .syncMaxDeferralsWithoutSuccess())
+                .isZero();
+        final var negative = HederaTestConfigBuilder.create().withValue(property, -1);
+        assertThatThrownBy(negative::getOrCreateConfig)
+                .isInstanceOf(ConfigViolationException.class)
+                .satisfies(e -> assertThat(((ConfigViolationException) e).getViolations())
+                        .extracting(ConfigViolation::getPropertyName)
+                        .containsExactly(property));
+    }
+
+    @Test
     void bundleSubmissionInFlightWindowDefaultsToTenSeconds() {
         final var config = HederaTestConfigBuilder.createConfig().getConfigData(ClprConfig.class);
         assertThat(config.bundleSubmissionInFlightWindow()).isEqualTo(Duration.ofSeconds(10));

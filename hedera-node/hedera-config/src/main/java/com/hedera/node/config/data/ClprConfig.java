@@ -72,6 +72,9 @@ public record ClprConfig(
         @ConfigProperty(defaultValue = "30000") long retryMaxDelayMs,
         @ConfigProperty(defaultValue = "5") @NetworkProperty int retryMaxAttempts,
         @ConfigProperty(defaultValue = "120") int circuitBreakerCooldownSeconds,
+        // Syncs a peer may close for a ClprSyncCloseReason after its last successful sync before each further one
+        // counts as a failure. The peer names the reason, which this node cannot check; zero counts every one.
+        @ConfigProperty(defaultValue = "5") @Min(0) int syncMaxDeferralsWithoutSuccess,
         // Publish address-book domain names in this ledger's endpoint manifest, as Solo needs. It drives deterministic
         // roster reconciliation, so set it through the network properties file (0.0.121), never per node.
         @ConfigProperty(defaultValue = "false") @NetworkProperty

@@ -16,8 +16,10 @@ import java.util.Optional;
  *
  * <p>The node closes such a stream with the reason's status code and names the reason in the {@link #TRAILER} trailer.
  * A Hiero sync client that sees a recognized reason with the matching code retries on a later sync without counting a
- * failure against the peer's circuit breaker or reputation. A deadline this client reaches on its own carries no such
- * trailer, so an endpoint that does not answer still counts as failing.
+ * failure against the peer's circuit breaker or reputation. The client cannot check the reason, so once the peer has
+ * closed more than {@code clpr.syncMaxDeferralsWithoutSuccess} of its syncs this way since its last successful one,
+ * each further one counts as a failure. A deadline this client reaches on its own carries no such trailer, so an
+ * endpoint that does not answer still counts as failing.
  */
 public enum ClprSyncCloseReason {
     /** The node was already serving its limit of inbound streams. */

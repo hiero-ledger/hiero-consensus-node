@@ -32,6 +32,7 @@ public final class ClprConfigBuilder {
     private long retryMaxDelayMs = 30_000L;
     private int retryMaxAttempts = 5;
     private int circuitBreakerCooldownSeconds = 120;
+    private int syncMaxDeferralsWithoutSuccess = 5;
     private boolean publishDnsEndpoints = false;
     private boolean allowDnsPeerEndpoints = false;
     private Set<String> additionalPeerEndpointCidrs = Set.of();
@@ -166,6 +167,11 @@ public final class ClprConfigBuilder {
 
     public ClprConfigBuilder circuitBreakerCooldownSeconds(final int circuitBreakerCooldownSeconds) {
         this.circuitBreakerCooldownSeconds = circuitBreakerCooldownSeconds;
+        return this;
+    }
+
+    public ClprConfigBuilder syncMaxDeferralsWithoutSuccess(final int syncMaxDeferralsWithoutSuccess) {
+        this.syncMaxDeferralsWithoutSuccess = syncMaxDeferralsWithoutSuccess;
         return this;
     }
 
@@ -320,6 +326,7 @@ public final class ClprConfigBuilder {
                 retryMaxDelayMs,
                 retryMaxAttempts,
                 circuitBreakerCooldownSeconds,
+                syncMaxDeferralsWithoutSuccess,
                 publishDnsEndpoints,
                 allowDnsPeerEndpoints,
                 additionalPeerEndpointCidrs,

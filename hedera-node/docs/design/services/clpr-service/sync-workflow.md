@@ -127,7 +127,8 @@ event loops that also serve HAPI:
   while every worker is busy.
 - **Close reasons.** A refusal, a deadline close and a session-limit close name their `ClprSyncCloseReason` in the
   `clpr-sync-close-reason` trailer. `ClprStreamingSynchronizer` retries such a sync on its channel's next tick without recording a failure
-  against the peer; a deadline the client reaches on its own still counts.
+  against the peer, up to `clpr.syncMaxDeferralsWithoutSuccess` such closes since its last successful sync with that
+  peer; a deadline the client reaches on its own still counts.
 - **Failures.** An unexpected exception while opening a session, starting a stream or handling a frame is logged, at
   most once a minute, with the call id; an expected status such as `UNAVAILABLE` while CLPR is disabled goes back to
   the caller as is. A stream that cannot start, for example because a deadline cannot be scheduled, is closed with
@@ -271,7 +272,11 @@ signals observational. Failed syncs still defer the next attempt using capped ex
 `clpr.retryInitialDelayMs` and `clpr.retryMaxDelayMs`, independently of the exclusion flag. Successful syncs
 reset that delay, so an unavailable endpoint is retried periodically rather than on every scheduler tick. A
 peer's `NOT_FOUND`, or a close that names a `ClprSyncCloseReason` with its status, is not a failure: it leaves the
-breaker, the retry delay and the reputation unchanged, so the channel's next tick tries again.
+breaker, the retry delay and the reputation unchanged, so the channel's next tick tries again. The peer names a close
+reason and this node cannot check it, so `ClprPeerSelector` counts each peer's closes since its last successful sync,
+and once there are more than `clpr.syncMaxDeferralsWithoutSuccess` (default 5) each further one is a failure. These
+closes are counted per reason as `clpr` metrics (`outboundSyncsDeferred_<reason>`), and the ones recorded as failures
+as `outboundSyncDeferralsCountedAsFailures`.
 - Each bundle the peer streams back is handed to `ClprBundleSubmitter` to ingest the peer's
 outbound (i.e. our inbound) messages. The client reads at most the cycle's bundle limit plus two messages from the
 peer: its answer to our request, one answer per bundle we send, and a terminal message. A peer that sends more is cut

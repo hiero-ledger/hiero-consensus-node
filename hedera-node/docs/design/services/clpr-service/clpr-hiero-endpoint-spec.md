@@ -287,7 +287,8 @@ caller but loopback, a zero verification budget skips every bundle it applies to
 reply without a bundle. Bundles then move between this node and that peer only on syncs this node starts. A refusal,
 deadline close or limit close names its reason in the `clpr-sync-close-reason` trailer (`busy`, `source-address-busy`,
 `first-frame-deadline`, `idle-deadline`, `lifetime-deadline`, `message-limit` or `bundle-limit`), and a Hiero sync
-client that receives one retries on its next sync without counting a failure against that endpoint (Section 13.2). If
+client that receives one retries on its next sync without counting a failure against that endpoint, up to
+`clpr.syncMaxDeferralsWithoutSuccess` such closes since its last successful sync with it (Section 13.2). If
 `clpr.syncPeerExclusionEnabled=true` and a peer endpoint exceeds the local ledger's `max_syncs_per_sec`, the excess
 calls SHOULD also be rejected with `RESOURCE_EXHAUSTED`; when the flag is false, this local exclusion path fails open.
 
@@ -734,13 +735,14 @@ bounds fails configuration validation.
 
 ## 9.4 Retry Parameters
 
-|              Parameter               |  Type  | Default |                                               Description                                                |
-|--------------------------------------|--------|---------|----------------------------------------------------------------------------------------------------------|
-| `clpr.retryInitialDelayMs`           | `long` | `1000`  | Initial delay for exponential backoff on transient failures.                                             |
-| `clpr.retryMaxDelayMs`               | `long` | `30000` | Maximum delay for exponential backoff.                                                                   |
-| `clpr.retryMaxAttempts`              | `int`  | `5`     | Maximum retry attempts before circuit breaker opens.                                                     |
-| `clpr.circuitBreakerCooldownSeconds` | `int`  | `120`   | Time a circuit breaker stays open before allowing a probe.                                               |
-| `clpr.syncPeerExclusionEnabled`      | `bool` | `false` | Enables local peer-exclusion heuristics such as inbound shunning and outbound circuit-breaker filtering. |
+|               Parameter               |  Type  | Default |                                               Description                                                |
+|---------------------------------------|--------|---------|----------------------------------------------------------------------------------------------------------|
+| `clpr.retryInitialDelayMs`            | `long` | `1000`  | Initial delay for exponential backoff on transient failures.                                             |
+| `clpr.retryMaxDelayMs`                | `long` | `30000` | Maximum delay for exponential backoff.                                                                   |
+| `clpr.retryMaxAttempts`               | `int`  | `5`     | Maximum retry attempts before circuit breaker opens.                                                     |
+| `clpr.circuitBreakerCooldownSeconds`  | `int`  | `120`   | Time a circuit breaker stays open before allowing a probe.                                               |
+| `clpr.syncMaxDeferralsWithoutSuccess` | `int`  | `5`     | Syncs a peer may close with a close reason between successful syncs before each counts as a failure.     |
+| `clpr.syncPeerExclusionEnabled`       | `bool` | `false` | Enables local peer-exclusion heuristics such as inbound shunning and outbound circuit-breaker filtering. |
 
 ## 9.5 Throttle Parameters (Published to Peers)
 
@@ -982,8 +984,11 @@ Each peer endpoint has an independent circuit breaker with three states:
 
 A sync that ends because the peer does not have the Channel yet (`NOT_FOUND`), or because the peer closed it with a
 `clpr-sync-close-reason` trailer and that reason's status (Section 3.3), is not a failure: it changes neither the
-breaker, the retry delay nor the peer's reputation, and the Channel's next tick tries again. A deadline the client
-reaches on its own carries no such trailer and still counts as a failure.
+breaker, the retry delay nor the peer's reputation, and the Channel's next tick tries again. The peer names a close
+reason and the client cannot check it, so for closes with a close reason this holds only for the first
+`clpr.syncMaxDeferralsWithoutSuccess` (default 5) by one peer endpoint since the client's last successful sync with
+it; each further one counts as a failure until a sync with that endpoint succeeds. `NOT_FOUND` is not counted. A
+deadline the client reaches on its own carries no such trailer and still counts as a failure.
 
 ## 13.3 Channel-Level Resilience
 
