@@ -310,8 +310,14 @@ class ClprInboundSyncServerLimitsTest {
         startServer(configWith("clpr.inboundSyncMaxStreams", "0"), ClprInboundSyncServerLimitsTest::openSession);
 
         final var refused = openStream();
-        refused.write(bytes(opening()));
-        final var failure = catchFailure(refused);
+        StatusException failure;
+        try {
+            refused.write(bytes(opening()));
+            failure = catchFailure(refused);
+        } catch (final StatusException e) {
+            // The refusal can reach the client before its first write, which then fails with it
+            failure = e;
+        }
 
         assertThat(ClprSyncCloseReason.of(new ClprSyncException("Streaming sync read failed", failure)))
                 .contains(ClprSyncCloseReason.BUSY);
