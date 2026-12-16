@@ -22,9 +22,13 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
+import com.hedera.pbj.runtime.Codec;
+import com.hedera.pbj.runtime.io.ReadableSequentialData;
+import com.hedera.pbj.runtime.io.WritableSequentialData;
 import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.swirlds.virtualmap.sync.MerkleSynchronizationException;
 import com.swirlds.virtualmap.test.fixtures.sync.BlockingOutputStream;
+import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -56,6 +60,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 @Tag(TestComponentTags.RECONNECT)
 class AsyncOutputStreamTest {
 
+    private static final Codec<byte[]> BYTES = new BytesCodec();
+
     private static final int DEFAULT_QUEUE_SIZE = 100;
     private static final Duration DEFAULT_FLUSH_INTERVAL = Duration.ofMillis(50);
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(5);
@@ -74,7 +80,8 @@ class AsyncOutputStreamTest {
         void constructorRejectsNullOutputStream() {
             assertThrows(
                     NullPointerException.class,
-                    () -> new AsyncOutputStream(null, DEFAULT_QUEUE_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT));
+                    () -> new AsyncOutputStream<>(
+                            null, BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT));
         }
 
         @Test
@@ -83,8 +90,22 @@ class AsyncOutputStreamTest {
         void constructorRejectsNullFlushInterval() {
             assertThrows(
                     NullPointerException.class,
-                    () -> new AsyncOutputStream(
-                            mock(DataOutputStream.class), DEFAULT_QUEUE_SIZE, null, DEFAULT_TIMEOUT));
+                    () -> new AsyncOutputStream<>(
+                            mock(DataOutputStream.class), BYTES, DEFAULT_QUEUE_SIZE, null, DEFAULT_TIMEOUT));
+        }
+
+        @Test
+        @DisplayName("Constructor rejects null codec")
+        @SuppressWarnings("DataFlowIssue")
+        void constructorRejectsNullCodec() {
+            assertThrows(
+                    NullPointerException.class,
+                    () -> new AsyncOutputStream<byte[]>(
+                            mock(DataOutputStream.class),
+                            null,
+                            DEFAULT_QUEUE_SIZE,
+                            DEFAULT_FLUSH_INTERVAL,
+                            DEFAULT_TIMEOUT));
         }
 
         @Test
@@ -93,8 +114,8 @@ class AsyncOutputStreamTest {
         void constructorRejectsNullTimeout() {
             assertThrows(
                     NullPointerException.class,
-                    () -> new AsyncOutputStream(
-                            mock(DataOutputStream.class), DEFAULT_QUEUE_SIZE, DEFAULT_FLUSH_INTERVAL, null));
+                    () -> new AsyncOutputStream<>(
+                            mock(DataOutputStream.class), BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_FLUSH_INTERVAL, null));
         }
 
         @ParameterizedTest
@@ -103,8 +124,8 @@ class AsyncOutputStreamTest {
         void constructorRejectsBadBufferSize(int bufferSize) {
             assertThrows(
                     IllegalArgumentException.class,
-                    () -> new AsyncOutputStream(
-                            mock(DataOutputStream.class), bufferSize, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT));
+                    () -> new AsyncOutputStream<>(
+                            mock(DataOutputStream.class), BYTES, bufferSize, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT));
         }
 
         @ParameterizedTest
@@ -113,8 +134,9 @@ class AsyncOutputStreamTest {
         void constructorRejectsBadFlushInterval(int flushIntervalMs) {
             assertThrows(
                     IllegalArgumentException.class,
-                    () -> new AsyncOutputStream(
+                    () -> new AsyncOutputStream<>(
                             mock(DataOutputStream.class),
+                            BYTES,
                             DEFAULT_QUEUE_SIZE,
                             Duration.ofMillis(flushIntervalMs),
                             DEFAULT_TIMEOUT));
@@ -126,8 +148,9 @@ class AsyncOutputStreamTest {
         void constructorRejectsBadTimeout(long timeoutMs) {
             assertThrows(
                     IllegalArgumentException.class,
-                    () -> new AsyncOutputStream(
+                    () -> new AsyncOutputStream<>(
                             mock(DataOutputStream.class),
+                            BYTES,
                             DEFAULT_QUEUE_SIZE,
                             DEFAULT_FLUSH_INTERVAL,
                             Duration.ofMillis(timeoutMs)));
@@ -137,15 +160,15 @@ class AsyncOutputStreamTest {
         @DisplayName("Start rejects null workGroup")
         @SuppressWarnings("DataFlowIssue")
         void startRejectsNullWorkGroup() {
-            AsyncOutputStream stream = new AsyncOutputStream(
-                    mock(DataOutputStream.class), DEFAULT_QUEUE_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT);
+            AsyncOutputStream<byte[]> stream = new AsyncOutputStream<>(
+                    mock(DataOutputStream.class), BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT);
             assertThrows(NullPointerException.class, () -> stream.start(null));
         }
 
         @Test
         @DisplayName("Status is NOT_STARTED and queue is empty before start")
         void notStartedAndEmptyBeforeStart() {
-            final AsyncOutputStream out = newOut(mock(DataOutputStream.class));
+            final AsyncOutputStream<byte[]> out = newOut(mock(DataOutputStream.class));
             assertEquals(AsyncOutputStream.Status.NOT_STARTED, out.getStatus());
             assertEquals(0, out.getQueueSize(), "queue size should be empty");
         }
@@ -153,14 +176,14 @@ class AsyncOutputStreamTest {
         @Test
         @DisplayName("sendAsync before start throws IllegalStateException")
         void sendAsyncBeforeStartThrows() {
-            final AsyncOutputStream out = newOut(mock(DataOutputStream.class));
+            final AsyncOutputStream<byte[]> out = newOut(mock(DataOutputStream.class));
             assertThrows(IllegalStateException.class, () -> out.sendAsync(serializeLong(1)));
         }
 
         @Test
         @DisplayName("done() before start is a no-op")
         void doneBeforeStartIsNoOp() {
-            final AsyncOutputStream out = newOut(mock(DataOutputStream.class));
+            final AsyncOutputStream<byte[]> out = newOut(mock(DataOutputStream.class));
             out.done(); // should not throw
             assertEquals(AsyncOutputStream.Status.NOT_STARTED, out.getStatus());
         }
@@ -177,7 +200,7 @@ class AsyncOutputStreamTest {
         void doneWithNoMessagesWritesOnlyMarker() throws IOException, ParallelExecutionException, InterruptedException {
             final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = newOut(new DataOutputStream(byteOut));
+                final AsyncOutputStream<byte[]> out = newOut(new DataOutputStream(byteOut));
                 out.start(workGroup);
 
                 assertEquals(AsyncOutputStream.Status.RUNNING, out.getStatus());
@@ -197,7 +220,7 @@ class AsyncOutputStreamTest {
             final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = newOut(new DataOutputStream(byteOut));
+                final AsyncOutputStream<byte[]> out = newOut(new DataOutputStream(byteOut));
                 out.start(workGroup);
 
                 for (int i = 0; i < count; i++) {
@@ -221,8 +244,8 @@ class AsyncOutputStreamTest {
             blockingOut.lock();
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = new AsyncOutputStream(
-                        new DataOutputStream(blockingOut), bufferSize, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT);
+                final AsyncOutputStream<byte[]> out = new AsyncOutputStream<>(
+                        new DataOutputStream(blockingOut), BYTES, bufferSize, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT);
                 out.start(workGroup);
 
                 final AtomicInteger messagesSent = new AtomicInteger(0);
@@ -269,8 +292,8 @@ class AsyncOutputStreamTest {
             blockingOut.lock();
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = new AsyncOutputStream(
-                        new DataOutputStream(blockingOut), bufferSize, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT);
+                final AsyncOutputStream<byte[]> out = new AsyncOutputStream<>(
+                        new DataOutputStream(blockingOut), BYTES, bufferSize, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT);
                 out.start(workGroup);
 
                 final AtomicInteger messagesSent = new AtomicInteger(0);
@@ -307,7 +330,7 @@ class AsyncOutputStreamTest {
         void zeroLengthPayloadRoundTrips() throws IOException, InterruptedException, ParallelExecutionException {
             final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = newOut(new DataOutputStream(byteOut));
+                final AsyncOutputStream<byte[]> out = newOut(new DataOutputStream(byteOut));
                 out.start(workGroup);
 
                 out.sendAsync(new byte[0]);
@@ -321,6 +344,56 @@ class AsyncOutputStreamTest {
         }
 
         @Test
+        @DisplayName("Messages are serialized on the writer thread, not by the producer")
+        void messagesAreSerializedOnWriterThread()
+                throws IOException, InterruptedException, ParallelExecutionException {
+            final List<Thread> serializingThreads = new ArrayList<>();
+            final Codec<Long> longs = new MessageCodec<>() {
+                @NonNull
+                @Override
+                protected Long parseMessage(@NonNull final ReadableSequentialData input) {
+                    return input.readLong();
+                }
+
+                @Override
+                protected void writeImpl(@NonNull final Long item, @NonNull final WritableSequentialData output) {
+                    serializingThreads.add(Thread.currentThread());
+                    output.writeLong(item);
+                }
+
+                @Override
+                public int measureRecord(@NonNull final Long item) {
+                    return Long.BYTES;
+                }
+            };
+            final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
+
+            try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
+                final AsyncOutputStream<Long> out = new AsyncOutputStream<>(
+                        new DataOutputStream(byteOut),
+                        longs,
+                        DEFAULT_QUEUE_SIZE,
+                        DEFAULT_FLUSH_INTERVAL,
+                        DEFAULT_TIMEOUT);
+                out.start(workGroup);
+
+                final int count = 10;
+                for (long i = 0; i < count; i++) {
+                    out.sendAsync(i);
+                }
+                out.done();
+                workGroup.join();
+
+                verifyOrderedMessages(count, byteOut.toByteArray());
+                assertEquals(count, serializingThreads.size(), "every message should be serialized once");
+                assertTrue(
+                        serializingThreads.stream().noneMatch(thread -> thread == Thread.currentThread()),
+                        "the producer should not serialize messages");
+                assertEquals(1, serializingThreads.stream().distinct().count(), "one writer thread serializes all");
+            }
+        }
+
+        @Test
         @DisplayName("Large message (1 MiB) round-trips byte-exact")
         void largeMessageRoundTrip() throws IOException, InterruptedException, ParallelExecutionException {
             final byte[] payload = new byte[1 << 20];
@@ -330,7 +403,7 @@ class AsyncOutputStreamTest {
             final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = newOut(new DataOutputStream(byteOut));
+                final AsyncOutputStream<byte[]> out = newOut(new DataOutputStream(byteOut));
                 out.start(workGroup);
 
                 out.sendAsync(payload);
@@ -372,8 +445,8 @@ class AsyncOutputStreamTest {
             final Duration flushInterval = Duration.ofMillis(50);
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = new AsyncOutputStream(
-                        new DataOutputStream(flushCounter), DEFAULT_QUEUE_SIZE, flushInterval, DEFAULT_TIMEOUT);
+                final AsyncOutputStream<byte[]> out = new AsyncOutputStream<>(
+                        new DataOutputStream(flushCounter), BYTES, DEFAULT_QUEUE_SIZE, flushInterval, DEFAULT_TIMEOUT);
                 out.start(workGroup);
 
                 out.sendAsync(serializeLong(42));
@@ -398,8 +471,8 @@ class AsyncOutputStreamTest {
             final Duration flushInterval = Duration.ofMinutes(10);
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out =
-                        new AsyncOutputStream(buffered, DEFAULT_QUEUE_SIZE, flushInterval, DEFAULT_TIMEOUT);
+                final AsyncOutputStream<byte[]> out =
+                        new AsyncOutputStream<>(buffered, BYTES, DEFAULT_QUEUE_SIZE, flushInterval, DEFAULT_TIMEOUT);
                 out.start(workGroup);
 
                 out.sendAsync(serializeLong(42));
@@ -441,8 +514,8 @@ class AsyncOutputStreamTest {
             final Duration flushInterval = Duration.ofMillis(5);
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = new AsyncOutputStream(
-                        new DataOutputStream(slowOut), DEFAULT_QUEUE_SIZE, flushInterval, DEFAULT_TIMEOUT);
+                final AsyncOutputStream<byte[]> out = new AsyncOutputStream<>(
+                        new DataOutputStream(slowOut), BYTES, DEFAULT_QUEUE_SIZE, flushInterval, DEFAULT_TIMEOUT);
                 out.start(workGroup);
 
                 // Keep sending so the queue is never empty for the writer.
@@ -474,7 +547,7 @@ class AsyncOutputStreamTest {
         void secondStartThrowsAnException() {
             final StandardWorkGroup workGroup = mock(StandardWorkGroup.class);
             final DataOutputStream outputStream = mock(DataOutputStream.class);
-            final AsyncOutputStream out = newOut(outputStream);
+            final AsyncOutputStream<byte[]> out = newOut(outputStream);
 
             out.start(workGroup);
             assertEquals(AsyncOutputStream.Status.RUNNING, out.getStatus(), "Stream should be running");
@@ -495,7 +568,7 @@ class AsyncOutputStreamTest {
 
             doThrow(cause).when(workGroup).fork(eq("async-output-stream"), any(Runnable.class));
 
-            final AsyncOutputStream out = newOut(outputStream);
+            final AsyncOutputStream<byte[]> out = newOut(outputStream);
 
             try {
                 out.start(workGroup);
@@ -518,7 +591,7 @@ class AsyncOutputStreamTest {
             blockingOut.lock();
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = newOut(new DataOutputStream(blockingOut));
+                final AsyncOutputStream<byte[]> out = newOut(new DataOutputStream(blockingOut));
                 out.start(workGroup);
 
                 out.sendAsync(serializeLong(1));
@@ -557,8 +630,12 @@ class AsyncOutputStreamTest {
             blockingOut.lock();
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = new AsyncOutputStream(
-                        new DataOutputStream(blockingOut), bufferSize, Duration.ofMillis(10), Duration.ofMillis(100));
+                final AsyncOutputStream<byte[]> out = new AsyncOutputStream<>(
+                        new DataOutputStream(blockingOut),
+                        BYTES,
+                        bufferSize,
+                        Duration.ofMillis(10),
+                        Duration.ofMillis(100));
                 out.start(workGroup);
 
                 int sent = 0;
@@ -593,7 +670,7 @@ class AsyncOutputStreamTest {
             final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = newOut(new DataOutputStream(byteOut));
+                final AsyncOutputStream<byte[]> out = newOut(new DataOutputStream(byteOut));
                 out.start(workGroup);
 
                 Thread.currentThread().interrupt();
@@ -630,7 +707,7 @@ class AsyncOutputStreamTest {
             };
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = newOut(new DataOutputStream(capturingOut));
+                final AsyncOutputStream<byte[]> out = newOut(new DataOutputStream(capturingOut));
                 out.start(workGroup);
 
                 out.sendAsync(serializeLong(7));
@@ -673,8 +750,8 @@ class AsyncOutputStreamTest {
             final Duration timeout = Duration.ofSeconds(60);
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = new AsyncOutputStream(
-                        new DataOutputStream(failingOut), bufferSize, DEFAULT_FLUSH_INTERVAL, timeout);
+                final AsyncOutputStream<byte[]> out = new AsyncOutputStream<>(
+                        new DataOutputStream(failingOut), BYTES, bufferSize, DEFAULT_FLUSH_INTERVAL, timeout);
                 out.start(workGroup);
 
                 // The writer takes the first message and blocks inside write; the next two fill the buffer.
@@ -732,9 +809,10 @@ class AsyncOutputStreamTest {
             final long writeMillis = 10;
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out =
-                        new AsyncOutputStream(
+                final AsyncOutputStream<byte[]> out =
+                        new AsyncOutputStream<>(
                                 new DataOutputStream(new ByteArrayOutputStream()),
+                                BYTES,
                                 bufferSize,
                                 DEFAULT_FLUSH_INTERVAL,
                                 timeout) {
@@ -791,6 +869,41 @@ class AsyncOutputStreamTest {
         }
 
         @Test
+        @DisplayName("Writer fails without writing the frame when the codec mismeasures the size")
+        void codecSizeMismatchFailsWriter() throws InterruptedException {
+            // Reports one byte more than it writes, so the frame would be cut short on the wire
+            final Codec<byte[]> wrongSize = new BytesCodec() {
+                @Override
+                public int measureRecord(@NonNull final byte[] item) {
+                    return item.length + 1;
+                }
+            };
+            final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
+
+            try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
+                final AsyncOutputStream<byte[]> out = new AsyncOutputStream<>(
+                        new DataOutputStream(byteOut),
+                        wrongSize,
+                        DEFAULT_QUEUE_SIZE,
+                        DEFAULT_FLUSH_INTERVAL,
+                        DEFAULT_TIMEOUT);
+                out.start(workGroup);
+                out.sendAsync(serializeLong(1));
+                out.done();
+
+                try {
+                    workGroup.join();
+                    fail("Should have thrown an exception");
+                } catch (final ParallelExecutionException e) {
+                    assertInstanceOf(IllegalStateException.class, e.getCause(), "the size mismatch should fail");
+                }
+
+                assertEquals(AsyncOutputStream.Status.DONE, out.getStatus(), "Stream should not be alive");
+                assertEquals(0, byteOut.size(), "the bad frame should not be written");
+            }
+        }
+
+        @Test
         @DisplayName("Writer I/O error is propagated from the work group")
         void writerIoErrorIsPropagated() throws InterruptedException {
             final OutputStream brokenOut = new OutputStream() {
@@ -801,7 +914,7 @@ class AsyncOutputStreamTest {
             };
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = newOut(new DataOutputStream(brokenOut));
+                final AsyncOutputStream<byte[]> out = newOut(new DataOutputStream(brokenOut));
                 out.start(workGroup);
                 out.sendAsync(serializeLong(1));
 
@@ -839,7 +952,7 @@ class AsyncOutputStreamTest {
         void concurrentStartsThrowsAnException() throws InterruptedException {
             final StandardWorkGroup workGroup = mock(StandardWorkGroup.class);
             final DataOutputStream outputStream = mock(DataOutputStream.class);
-            final AsyncOutputStream out = newOut(outputStream);
+            final AsyncOutputStream<byte[]> out = newOut(outputStream);
 
             final int threadsCount = 10;
             final AtomicInteger exceptionsCount = new AtomicInteger();
@@ -882,8 +995,12 @@ class AsyncOutputStreamTest {
             final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = new AsyncOutputStream(
-                        new DataOutputStream(byteOut), DEFAULT_QUEUE_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT);
+                final AsyncOutputStream<byte[]> out = new AsyncOutputStream<>(
+                        new DataOutputStream(byteOut),
+                        BYTES,
+                        DEFAULT_QUEUE_SIZE,
+                        DEFAULT_FLUSH_INTERVAL,
+                        DEFAULT_TIMEOUT);
                 out.start(workGroup);
 
                 final CyclicBarrier barrier = new CyclicBarrier(producers);
@@ -958,8 +1075,12 @@ class AsyncOutputStreamTest {
             blockingOut.lock();
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncOutputStream out = new AsyncOutputStream(
-                        new DataOutputStream(blockingOut), bufferSize, DEFAULT_FLUSH_INTERVAL, Duration.ofSeconds(60));
+                final AsyncOutputStream<byte[]> out = new AsyncOutputStream<>(
+                        new DataOutputStream(blockingOut),
+                        BYTES,
+                        bufferSize,
+                        DEFAULT_FLUSH_INTERVAL,
+                        Duration.ofSeconds(60));
                 out.start(workGroup);
 
                 // Let the writer pick up the first message and block on the locked stream.
@@ -1021,8 +1142,8 @@ class AsyncOutputStreamTest {
         assertEquals(limit, messagesSent.get(), "producer should be blocked by backpressure");
     }
 
-    private static AsyncOutputStream newOut(final DataOutputStream out) {
-        return new AsyncOutputStream(out, DEFAULT_QUEUE_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT);
+    private static AsyncOutputStream<byte[]> newOut(final DataOutputStream out) {
+        return new AsyncOutputStream<>(out, BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT);
     }
 
     private void verifyOrderedMessages(int messagesCount, byte[] data) throws IOException {
@@ -1051,6 +1172,28 @@ class AsyncOutputStreamTest {
             Thread.sleep(millis);
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Writes and reads byte array messages as they are. Tests override single methods to simulate bad codecs. */
+    private static class BytesCodec extends MessageCodec<byte[]> {
+
+        @NonNull
+        @Override
+        protected byte[] parseMessage(@NonNull final ReadableSequentialData input) {
+            final byte[] bytes = new byte[Math.toIntExact(input.remaining())];
+            input.readBytes(bytes);
+            return bytes;
+        }
+
+        @Override
+        protected void writeImpl(@NonNull final byte[] item, @NonNull final WritableSequentialData output) {
+            output.writeBytes(item);
+        }
+
+        @Override
+        public int measureRecord(@NonNull final byte[] item) {
+            return item.length;
         }
     }
 }

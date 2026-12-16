@@ -3,7 +3,10 @@ package com.swirlds.virtualmap.sync.streams;
 
 import static com.swirlds.logging.legacy.LogMarker.RECONNECT;
 
+import com.hedera.pbj.runtime.Codec;
+import com.hedera.pbj.runtime.ParseException;
 import com.hedera.pbj.runtime.io.DataEncodingException;
+import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.hedera.pbj.runtime.io.stream.ReadableStreamingData;
 import com.swirlds.virtualmap.sync.MerkleSynchronizationException;
 import edu.umd.cs.findbugs.annotations.NonNull;
@@ -25,12 +28,13 @@ import org.hiero.base.concurrent.pool.StandardWorkGroup;
 
 /**
  * <p>
- * Allows a thread to asynchronously read length-prefixed byte array messages from a stream.
+ * Allows a thread to asynchronously read length-prefixed messages from a stream.
  * </p>
  *
  * <p>
- * A background thread continuously reads messages from the underlying {@link DataInputStream}
- * and enqueues them as raw {@code byte[]} arrays. Consumers retrieve messages via
+ * A background thread continuously reads messages from the underlying {@link DataInputStream} into a reused
+ * buffer, parses each one with the {@link Codec}, and enqueues the parsed messages, so the stream allocates
+ * no buffer per message. A message that fails to parse fails the stream, see below. Consumers retrieve messages via
  * {@link #readOrWait(YieldStrategy)}, which blocks (with the caller-chosen yield strategy)
  * until a message is available or the stream is permanently done. There is no timeout for readers,
  * because this class intended to be used with socket input stream, which should have a timeout.
@@ -45,17 +49,22 @@ import org.hiero.base.concurrent.pool.StandardWorkGroup;
  * {@link #start(StandardWorkGroup)}) → {@link Status#DONE} (set by the background thread when it exits — end of
  * stream marker, read failure, or interrupt). Shutdown is driven by the end of stream marker (see
  * {@link AsyncOutputStream#END_OF_STREAM}), by a read failure (the stream ends early, a socket timeout, a malformed
- * message length, etc.), or by an interrupt
+ * message length or message, etc.), or by an interrupt
  * delivered through {@link StandardWorkGroup}.
  * A read failure is reported through the work group rather than the status, so {@link Status#DONE} does not
  * distinguish clean shutdown from a failure.
  * </p>
+ *
+ * @param <T> the message type
  */
-public class AsyncInputStream {
+public class AsyncInputStream<T> {
 
     private static final Logger logger = LogManager.getLogger(AsyncInputStream.class);
 
     private static final String THREAD_NAME = "async-input-stream";
+
+    /** Initial size of the message buffer. It grows when a message doesn't fit, see {@link #readMessage(int)}. */
+    private static final int INITIAL_MESSAGE_BUFFER_SIZE = 1024;
 
     /** Lifecycle states of the background reader thread. Transitions are monotonic. */
     public enum Status {
@@ -70,7 +79,19 @@ public class AsyncInputStream {
     // Reads both message lengths and messages. It doesn't buffer, the base stream does
     private final ReadableStreamingData input;
 
-    private final Queue<byte[]> inputQueue = new ConcurrentLinkedQueue<>();
+    // Parses messages on the background reader thread
+    private final Codec<T> codec;
+
+    // Holds one message to parse. Reused for all messages and replaced by a larger one when a message doesn't fit,
+    // up to maxMessageSizeBytes. Used only by the background reader thread, which start() runs at most once, so it
+    // needs no synchronization. Parsed messages must not reference it: the codec has to copy the bytes it keeps,
+    // as PBJ's parseFrom does, or the next message would overwrite them while the consumer still holds them
+    private byte[] messageBytes = new byte[INITIAL_MESSAGE_BUFFER_SIZE];
+
+    // Wraps messageBytes, to parse messages from it
+    private BufferedData messageBuffer = BufferedData.wrap(messageBytes);
+
+    private final Queue<T> inputQueue = new ConcurrentLinkedQueue<>();
 
     // Tracking queue size with an atomic avoids the O(n) walk that
     // ConcurrentLinkedQueue.size() performs on every enqueue.
@@ -90,16 +111,19 @@ public class AsyncInputStream {
      * Create a new async input stream.
      *
      * @param inputStream           the base stream to read from
+     * @param codec                 parses messages on the background reader thread
      * @param queueSizeThreshold    max size of the queue for reader thread backpressure
      * @param timeout               maximum time {@link #readOrWait(YieldStrategy)} will wait when the buffer is full;
      *                              must be non-null and positive
      */
     public AsyncInputStream(
             @NonNull final DataInputStream inputStream,
+            @NonNull final Codec<T> codec,
             final int queueSizeThreshold,
             @NonNull final Duration timeout,
             final int maxMessageSizeBytes) {
         this.input = new ReadableStreamingData(Objects.requireNonNull(inputStream, "inputStream must not be null"));
+        this.codec = Objects.requireNonNull(codec, "codec must not be null");
         Objects.requireNonNull(timeout, "timeout must not be null");
 
         if (queueSizeThreshold <= 0) {
@@ -140,7 +164,7 @@ public class AsyncInputStream {
     }
 
     /**
-     * Background thread loop. Continuously reads length-prefixed messages from the stream and
+     * Background thread loop. Continuously reads length-prefixed messages from the stream, parses them, and
      * enqueues them, until {@link AsyncOutputStream#END_OF_STREAM}. See {@link AsyncOutputStream} for the frame
      * format.
      */
@@ -160,12 +184,7 @@ public class AsyncInputStream {
                             "Message size exceeds maximum size of " + maxMessageSizeBytes + " bytes");
                 }
 
-                final byte[] messageBytes = new byte[len];
-                // PBJ returns fewer bytes, rather than throwing, when the stream ends
-                if (input.readBytes(messageBytes) < len) {
-                    throw new EOFException("Stream ended inside a message of " + len + " bytes");
-                }
-                inputQueue.add(messageBytes);
+                inputQueue.add(readMessage(len));
 
                 if (inputQueueSize.incrementAndGet() >= queueSizeThreshold) {
                     while (inputQueueSize.get() >= queueSizeThreshold
@@ -180,8 +199,9 @@ public class AsyncInputStream {
         } catch (final UncheckedIOException e) {
             logger.warn(RECONNECT.getMarker(), "Async input stream failed due to I/O error", e);
             throw e;
-        } catch (final DataEncodingException e) {
-            logger.warn(RECONNECT.getMarker(), "Async input stream read a malformed message length", e);
+        } catch (final RuntimeException e) {
+            // A malformed message length or message, for example
+            logger.warn(RECONNECT.getMarker(), "Async input stream read malformed data", e);
             throw e;
         } finally {
             status.set(Status.DONE);
@@ -208,6 +228,40 @@ public class AsyncInputStream {
     }
 
     /**
+     * Reads a message into the reused buffer and parses it.
+     *
+     * @param len the message length, from 0 to {@code maxMessageSizeBytes}
+     * @return the message
+     * @throws EOFException if the stream ends inside the message
+     * @throws MerkleSynchronizationException if the message is malformed, or the codec leaves part of it unread
+     */
+    private T readMessage(final int len) throws EOFException {
+        if (len > messageBytes.length) {
+            // Grows rarely: most messages are small, and only large leaves need a larger buffer
+            messageBytes = new byte[Math.max(len, (int) Math.min(maxMessageSizeBytes, 2L * messageBytes.length))];
+            messageBuffer = BufferedData.wrap(messageBytes);
+        }
+        // PBJ returns fewer bytes, rather than throwing, when the stream ends
+        if (input.readBytes(messageBytes, 0, len) < len) {
+            throw new EOFException("Stream ended inside a message of " + len + " bytes");
+        }
+        final BufferedData buffer = messageBuffer;
+        buffer.reset();
+        buffer.limit(len);
+        final T message;
+        try {
+            message = codec.parse(buffer);
+        } catch (final ParseException e) {
+            throw new MerkleSynchronizationException("Malformed message of " + len + " bytes", e);
+        }
+        if (buffer.hasRemaining()) {
+            throw new MerkleSynchronizationException(
+                    "Codec left " + buffer.remaining() + " of " + len + " message bytes unread");
+        }
+        return message;
+    }
+
+    /**
      * @return current lifecycle status of the background reader thread. Visible for tests.
      */
     Status getStatus() {
@@ -224,11 +278,11 @@ public class AsyncInputStream {
     /**
      * Non-blocking poll of the internal queue.
      *
-     * @return the next message bytes, or {@code null} if the queue is empty
+     * @return the next message, or {@code null} if the queue is empty
      */
     @Nullable
-    private byte[] readOrNull() {
-        final byte[] msg = inputQueue.poll();
+    private T readOrNull() {
+        final T msg = inputQueue.poll();
         if (msg != null) {
             inputQueueSize.decrementAndGet();
         }
@@ -236,19 +290,19 @@ public class AsyncInputStream {
     }
 
     /**
-     * Read the next raw message bytes from the queue, waiting with the given yield strategy until
+     * Read the next message from the queue, waiting with the given yield strategy until
      * a message is available, the background reader has finished and drained, or the calling
      * thread is interrupted.
      *
      * @param yield how the calling thread should wait between polls
-     * @return the next message bytes, or {@code null} if the caller was interrupted or the stream is permanently done and no messages available in the queue
+     * @return the next message, or {@code null} if the caller was interrupted or the stream is permanently done and no messages available in the queue
      * @throws MerkleSynchronizationException if timeout on waiting for the message when buffer is empty
      */
     @Nullable
-    public byte[] readOrWait(@NonNull final YieldStrategy yield) {
+    public T readOrWait(@NonNull final YieldStrategy yield) {
         final long start = System.nanoTime();
         while (!Thread.currentThread().isInterrupted()) {
-            final byte[] msg = readOrNull();
+            final T msg = readOrNull();
             if (msg != null) {
                 return msg;
             }

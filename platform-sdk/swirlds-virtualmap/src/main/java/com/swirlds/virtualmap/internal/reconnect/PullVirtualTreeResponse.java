@@ -11,6 +11,7 @@ import static com.hedera.pbj.runtime.ProtoWriterTools.writeBoolean;
 import static com.hedera.pbj.runtime.ProtoWriterTools.writeBytes;
 import static com.hedera.pbj.runtime.ProtoWriterTools.writeLong;
 
+import com.hedera.pbj.runtime.Codec;
 import com.hedera.pbj.runtime.FieldDefinition;
 import com.hedera.pbj.runtime.FieldType;
 import com.hedera.pbj.runtime.ProtoConstants;
@@ -20,6 +21,7 @@ import com.hedera.pbj.runtime.io.WritableSequentialData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.virtualmap.MerklePathUtils;
 import com.swirlds.virtualmap.datasource.VirtualLeafBytes;
+import com.swirlds.virtualmap.sync.streams.MessageCodec;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.io.IOException;
@@ -53,6 +55,26 @@ import java.io.UncheckedIOException;
  */
 public record PullVirtualTreeResponse(
         long path, boolean isClean, long firstLeafPath, long lastLeafPath, VirtualLeafBytes<?> leafData) {
+
+    /** Measures, writes and parses responses for the async streams. */
+    public static final Codec<PullVirtualTreeResponse> CODEC = new MessageCodec<>() {
+        @NonNull
+        @Override
+        protected PullVirtualTreeResponse parseMessage(@NonNull final ReadableSequentialData input) {
+            return parseFrom(input);
+        }
+
+        @Override
+        protected void writeImpl(
+                @NonNull final PullVirtualTreeResponse item, @NonNull final WritableSequentialData output) {
+            item.writeTo(output);
+        }
+
+        @Override
+        public int measureRecord(@NonNull final PullVirtualTreeResponse item) {
+            return item.getSizeInBytes();
+        }
+    };
 
     static final FieldDefinition FIELD_PULLRESPONSE_PATH = new FieldDefinition("path", FieldType.UINT64, false, 1);
     static final FieldDefinition FIELD_PULLRESPONSE_IS_DIRTY_INTERNAL =

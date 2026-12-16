@@ -3,7 +3,6 @@ package com.swirlds.virtualmap.sync;
 
 import static com.swirlds.logging.legacy.LogMarker.RECONNECT;
 
-import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.metrics.api.Metrics;
 import com.swirlds.virtualmap.MerklePathUtils;
@@ -237,13 +236,14 @@ public class LearningSynchronizer {
         try (final StandardWorkGroup workGroup = createStandardWorkGroup(threadManager, breakConnection)) {
             logger.info(RECONNECT.getMarker(), "learner start synchronizing, hashPrefixLength={}", hashPrefixLength);
 
-            final AsyncInputStream input = new AsyncInputStream(
+            final AsyncInputStream<PullVirtualTreeResponse> input = new AsyncInputStream<>(
                     in,
+                    PullVirtualTreeResponse.CODEC,
                     syncConfig.asyncStreamBufferSize(),
                     syncConfig.asyncStreamIdleTimeout(),
                     syncConfig.maxMessageSizeBytes());
             input.start(workGroup);
-            final AsyncOutputStream output = buildOutputStream(out, syncConfig);
+            final AsyncOutputStream<PullVirtualTreeRequest> output = buildOutputStream(out, syncConfig);
             output.start(workGroup);
 
             // Perform the root-node (path 0) request/response handshake synchronously before forking
@@ -338,10 +338,11 @@ public class LearningSynchronizer {
     /**
      * Build the output stream. Exposed to allow unit tests to override implementation to simulate latency.
      */
-    protected AsyncOutputStream buildOutputStream(
+    protected AsyncOutputStream<PullVirtualTreeRequest> buildOutputStream(
             @NonNull final DataOutputStream out, @NonNull final VirtualMapLearnerSyncConfig syncConfig) {
-        return new AsyncOutputStream(
+        return new AsyncOutputStream<>(
                 out,
+                PullVirtualTreeRequest.CODEC,
                 syncConfig.asyncStreamBufferSize(),
                 syncConfig.asyncOutputStreamFlush(),
                 syncConfig.asyncStreamIdleTimeout());
@@ -359,14 +360,14 @@ public class LearningSynchronizer {
      * @throws MerkleSynchronizationException if the exchange fails, times out, or is interrupted
      */
     private void exchangeRootNode(
-            LearnerTreeExchanger exchanger, final AsyncInputStream in, final AsyncOutputStream out) {
+            LearnerTreeExchanger exchanger,
+            final AsyncInputStream<PullVirtualTreeResponse> in,
+            final AsyncOutputStream<PullVirtualTreeRequest> out) {
         logger.info(RECONNECT.getMarker(), "Learner sending root node request to teacher");
         final PullVirtualTreeRequest rootRequest = new PullVirtualTreeRequest(
                 MerklePathUtils.ROOT_PATH, new Hash(Cryptography.DEFAULT_DIGEST_TYPE), hashPrefixLength);
-        final byte[] rootRequestBytes = new byte[rootRequest.getSizeInBytes()];
-        rootRequest.writeTo(BufferedData.wrap(rootRequestBytes));
         try {
-            out.sendAsync(rootRequestBytes);
+            out.sendAsync(rootRequest);
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new MerkleSynchronizationException("Interrupted while sending root node request", e);
@@ -374,12 +375,10 @@ public class LearningSynchronizer {
         exchanger.onRequestSend();
 
         // wait for response
-        final byte[] rootResponseBytes = in.readOrWait(YieldStrategy.PARK);
-        if (rootResponseBytes == null) {
+        final PullVirtualTreeResponse rootResponse = in.readOrWait(YieldStrategy.PARK);
+        if (rootResponse == null) {
             throw new MerkleSynchronizationException("Stream closed before root node response was received");
         }
-        final PullVirtualTreeResponse rootResponse =
-                PullVirtualTreeResponse.parseFrom(BufferedData.wrap(rootResponseBytes));
         if (rootResponse.path() != MerklePathUtils.ROOT_PATH) {
             throw new MerkleSynchronizationException(
                     "Expected root node response, but received response for path " + rootResponse.path());

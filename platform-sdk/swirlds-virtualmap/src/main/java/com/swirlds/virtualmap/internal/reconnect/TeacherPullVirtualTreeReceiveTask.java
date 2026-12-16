@@ -3,7 +3,6 @@ package com.swirlds.virtualmap.internal.reconnect;
 
 import static com.swirlds.logging.legacy.LogMarker.RECONNECT;
 
-import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.swirlds.virtualmap.RecordAccessor;
 import com.swirlds.virtualmap.datasource.VirtualLeafBytes;
 import com.swirlds.virtualmap.sync.MerkleSynchronizationException;
@@ -28,8 +27,8 @@ public class TeacherPullVirtualTreeReceiveTask implements Runnable {
 
     private static final Logger logger = LogManager.getLogger(TeacherPullVirtualTreeReceiveTask.class);
 
-    private final AsyncInputStream in;
-    private final AsyncOutputStream out;
+    private final AsyncInputStream<PullVirtualTreeRequest> in;
+    private final AsyncOutputStream<PullVirtualTreeResponse> out;
     private final RecordAccessor teacherView;
     private final CountDownLatch tasksDone;
 
@@ -41,8 +40,8 @@ public class TeacherPullVirtualTreeReceiveTask implements Runnable {
      * @param teacherView           view of teacher state
      */
     public TeacherPullVirtualTreeReceiveTask(
-            final AsyncInputStream in,
-            final AsyncOutputStream out,
+            final AsyncInputStream<PullVirtualTreeRequest> in,
+            final AsyncOutputStream<PullVirtualTreeResponse> out,
             final RecordAccessor teacherView,
             final CountDownLatch tasksDone) {
         this.in = in;
@@ -60,12 +59,10 @@ public class TeacherPullVirtualTreeReceiveTask implements Runnable {
             long requestCounter = 0;
             final long start = System.currentTimeMillis();
             while (!Thread.currentThread().isInterrupted()) {
-                final byte[] requestBytes = in.readOrWait(YieldStrategy.SLEEP);
-                if (requestBytes == null) {
+                final PullVirtualTreeRequest request = in.readOrWait(YieldStrategy.SLEEP);
+                if (request == null) {
                     break;
                 }
-                final PullVirtualTreeRequest request =
-                        PullVirtualTreeRequest.parseFrom(BufferedData.wrap(requestBytes));
                 requestCounter++;
 
                 if (request.path() < 0) {
@@ -86,7 +83,7 @@ public class TeacherPullVirtualTreeReceiveTask implements Runnable {
                 final long lastLeafPath = teacherView.getMetadata().getLastLeafPath();
                 final PullVirtualTreeResponse response =
                         new PullVirtualTreeResponse(path, isClean, firstLeafPath, lastLeafPath, leafData);
-                out.sendAsync(serializeMessage(response));
+                out.sendAsync(response);
             }
             final long end = System.currentTimeMillis();
             final double requestRate = (end == start) ? 0.0 : (double) requestCounter / (end - start);
@@ -102,18 +99,5 @@ public class TeacherPullVirtualTreeReceiveTask implements Runnable {
         } finally {
             tasksDone.countDown();
         }
-    }
-
-    /**
-     * Serializes the given response into a byte array suitable for sending via the async
-     * output stream.
-     *
-     * @param response the response to serialize
-     * @return the serialized bytes
-     */
-    private static byte[] serializeMessage(final PullVirtualTreeResponse response) {
-        final byte[] bytes = new byte[response.getSizeInBytes()];
-        response.writeTo(BufferedData.wrap(bytes));
-        return bytes;
     }
 }

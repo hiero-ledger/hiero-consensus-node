@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.swirlds.virtualmap.internal.reconnect;
 
-import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.swirlds.virtualmap.sync.LearnerTreeExchanger;
 import com.swirlds.virtualmap.sync.streams.AsyncInputStream;
 import com.swirlds.virtualmap.sync.streams.YieldStrategy;
@@ -17,7 +16,7 @@ import java.util.concurrent.CountDownLatch;
  */
 public class LearnerPullVirtualTreeReceiveTask implements Runnable {
 
-    private final AsyncInputStream in;
+    private final AsyncInputStream<PullVirtualTreeResponse> in;
     private final LearnerTreeExchanger treeExchanger;
     private final CountDownLatch receiveTasksDone;
 
@@ -33,7 +32,7 @@ public class LearnerPullVirtualTreeReceiveTask implements Runnable {
      * 		when no further responses will arrive
      */
     public LearnerPullVirtualTreeReceiveTask(
-            final AsyncInputStream in,
+            final AsyncInputStream<PullVirtualTreeResponse> in,
             final LearnerTreeExchanger treeExchanger,
             final CountDownLatch receiveTasksDone) {
         this.in = in;
@@ -50,12 +49,10 @@ public class LearnerPullVirtualTreeReceiveTask implements Runnable {
     public void run() {
         try {
             while (!Thread.currentThread().isInterrupted()) {
-                final byte[] responseBytes = in.readOrWait(YieldStrategy.SLEEP);
-                if (responseBytes == null) {
+                final PullVirtualTreeResponse response = in.readOrWait(YieldStrategy.SLEEP);
+                if (response == null) {
                     break;
                 }
-                final PullVirtualTreeResponse response =
-                        PullVirtualTreeResponse.parseFrom(BufferedData.wrap(responseBytes));
                 if (response.path() < 0) {
                     throw new IllegalStateException("Invalid path received from learner: " + response.path());
                 }

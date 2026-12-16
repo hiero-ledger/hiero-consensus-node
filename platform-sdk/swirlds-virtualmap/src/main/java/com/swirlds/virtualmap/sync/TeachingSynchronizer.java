@@ -4,7 +4,6 @@ package com.swirlds.virtualmap.sync;
 import static com.swirlds.logging.legacy.LogMarker.EXCEPTION;
 import static com.swirlds.logging.legacy.LogMarker.RECONNECT;
 
-import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.virtualmap.MerklePathUtils;
 import com.swirlds.virtualmap.RecordAccessor;
@@ -81,13 +80,14 @@ public class TeachingSynchronizer {
         try (final StandardWorkGroup workGroup = createStandardWorkGroup(threadManager, breakConnection)) {
             logger.info(RECONNECT.getMarker(), "teacher start synchronizing");
 
-            final AsyncInputStream input = new AsyncInputStream(
+            final AsyncInputStream<PullVirtualTreeRequest> input = new AsyncInputStream<>(
                     in,
+                    PullVirtualTreeRequest.CODEC,
                     syncConfig.asyncStreamBufferSize(),
                     syncConfig.asyncStreamIdleTimeout(),
                     syncConfig.maxMessageSizeBytes());
             input.start(workGroup);
-            final AsyncOutputStream output = buildOutputStream(out, syncConfig);
+            final AsyncOutputStream<PullVirtualTreeResponse> output = buildOutputStream(out, syncConfig);
             output.start(workGroup);
 
             // Perform the root-node (path 0) request/response handshake synchronously before forking
@@ -152,10 +152,11 @@ public class TeachingSynchronizer {
     /**
      * Build the output stream. Exposed to allow unit tests to override implementation to simulate latency.
      */
-    protected AsyncOutputStream buildOutputStream(
+    protected AsyncOutputStream<PullVirtualTreeResponse> buildOutputStream(
             @NonNull final DataOutputStream out, @NonNull final VirtualMapTeacherSyncConfig syncConfig) {
-        return new AsyncOutputStream(
+        return new AsyncOutputStream<>(
                 out,
+                PullVirtualTreeResponse.CODEC,
                 syncConfig.asyncStreamBufferSize(),
                 syncConfig.asyncOutputStreamFlush(),
                 syncConfig.asyncStreamIdleTimeout());
@@ -173,13 +174,13 @@ public class TeachingSynchronizer {
      * @throws MerkleSynchronizationException if the exchange fails, times out, or is interrupted
      */
     private void exchangeRootNode(
-            final RecordAccessor teacherView, final AsyncInputStream in, final AsyncOutputStream out) {
-        final byte[] rootRequestBytes = in.readOrWait(YieldStrategy.PARK);
-        if (rootRequestBytes == null) {
+            final RecordAccessor teacherView,
+            final AsyncInputStream<PullVirtualTreeRequest> in,
+            final AsyncOutputStream<PullVirtualTreeResponse> out) {
+        final PullVirtualTreeRequest rootRequest = in.readOrWait(YieldStrategy.PARK);
+        if (rootRequest == null) {
             throw new MerkleSynchronizationException("Stream closed before root node request was received");
         }
-        final PullVirtualTreeRequest rootRequest =
-                PullVirtualTreeRequest.parseFrom(BufferedData.wrap(rootRequestBytes));
         if (rootRequest.path() != MerklePathUtils.ROOT_PATH) {
             throw new MerkleSynchronizationException("Expected root request (path 0), got path " + rootRequest.path());
         }
@@ -197,10 +198,8 @@ public class TeachingSynchronizer {
                 firstLeafPath,
                 lastLeafPath,
                 rootRequest.hashPrefixLength());
-        final byte[] responseBytes = new byte[rootResponse.getSizeInBytes()];
-        rootResponse.writeTo(BufferedData.wrap(responseBytes));
         try {
-            out.sendAsync(responseBytes);
+            out.sendAsync(rootResponse);
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new MerkleSynchronizationException("Interrupted while sending root node response", e);

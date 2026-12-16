@@ -3,7 +3,6 @@ package com.swirlds.virtualmap.internal.reconnect;
 
 import static com.swirlds.logging.legacy.LogMarker.RECONNECT;
 
-import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.swirlds.virtualmap.MerklePathUtils;
 import com.swirlds.virtualmap.sync.LearnerTreeExchanger;
 import com.swirlds.virtualmap.sync.streams.AsyncOutputStream;
@@ -24,7 +23,7 @@ public class LearnerPullVirtualTreeSendTask implements Runnable {
 
     private static final Logger logger = LogManager.getLogger(LearnerPullVirtualTreeSendTask.class);
 
-    private final AsyncOutputStream out;
+    private final AsyncOutputStream<PullVirtualTreeRequest> out;
     private final LearnerTreeExchanger treeExchanger;
     private final int hashPrefixLength;
 
@@ -43,7 +42,7 @@ public class LearnerPullVirtualTreeSendTask implements Runnable {
      *      the counter to decrease when this task is finished
      */
     public LearnerPullVirtualTreeSendTask(
-            final AsyncOutputStream out,
+            final AsyncOutputStream<PullVirtualTreeRequest> out,
             final LearnerTreeExchanger treeExchanger,
             final int hashPrefixLength,
             final CountDownLatch tasksDone) {
@@ -71,7 +70,7 @@ public class LearnerPullVirtualTreeSendTask implements Runnable {
                     Thread.sleep(0, 1);
                     continue;
                 }
-                sendRequest(new PullVirtualTreeRequest(path, treeExchanger.getNodeHash(path), hashPrefixLength));
+                out.sendAsync(new PullVirtualTreeRequest(path, treeExchanger.getNodeHash(path), hashPrefixLength));
                 treeExchanger.onRequestSend();
             }
         } catch (final InterruptedException ex) {
@@ -80,17 +79,5 @@ public class LearnerPullVirtualTreeSendTask implements Runnable {
         } finally {
             tasksDone.countDown();
         }
-    }
-
-    /**
-     * Serializes the given request to bytes and sends it through the async output stream.
-     *
-     * @param request the request to send
-     * @throws InterruptedException if interrupted while waiting to enqueue
-     */
-    private void sendRequest(final PullVirtualTreeRequest request) throws InterruptedException {
-        final byte[] bytes = new byte[request.getSizeInBytes()];
-        request.writeTo(BufferedData.wrap(bytes));
-        out.sendAsync(bytes);
     }
 }

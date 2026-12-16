@@ -5,6 +5,9 @@ import static com.swirlds.logging.legacy.LogMarker.RECONNECT;
 import static org.hiero.base.concurrent.SpinThenParkBackoff.SPIN_LIMIT;
 import static org.hiero.base.concurrent.SpinThenParkBackoff.backOff;
 
+import com.hedera.pbj.runtime.Codec;
+import com.hedera.pbj.runtime.ProtoWriterTools;
+import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.hedera.pbj.runtime.io.stream.WritableStreamingData;
 import com.swirlds.virtualmap.sync.MerkleSynchronizationException;
 import edu.umd.cs.findbugs.annotations.NonNull;
@@ -19,17 +22,19 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.concurrent.jctools.queues.MpscVarHandleArrayQueue;
 import org.hiero.base.concurrent.pool.StandardWorkGroup;
 
-/// Allows producer threads to asynchronously send length-prefixed byte array messages over a stream.
+/// Allows producer threads to asynchronously send length-prefixed messages over a stream.
 ///
-/// A background thread continuously dequeues messages from an internal bounded buffer and writes
-/// length-prefixed frames to the underlying [DataOutputStream]: the message length as a protobuf varint, then
-/// the message. [#END_OF_STREAM] in place of a length ends the stream.
-/// Producers enqueue messages with [#sendAsync(byte[])] (which waits while the buffer is full, and fails once
+/// A background thread continuously dequeues messages from an internal bounded buffer, serializes each one with
+/// the [Codec] into a reused buffer, and writes it as a length-prefixed frame to the underlying
+/// [DataOutputStream]: the message length as a protobuf varint, then the message. [#END_OF_STREAM] in place of a
+/// length ends the stream. Producers only queue messages, so the stream allocates no buffer per message, and a
+/// message must not change once it's sent.
+/// Producers enqueue messages with [#sendAsync(Object)] (which waits while the buffer is full, and fails once
 /// the writer has taken no message for `timeout`) and signal end-of-stream by calling [#done()]. After
 /// [#done()], the background thread drains any remaining queued messages, writes the end of stream marker,
 /// flushes, and exits.
 ///
-/// This object is thread safe. Multiple producers may call [#sendAsync(byte[])] in parallel and
+/// This object is thread safe. Multiple producers may call [#sendAsync(Object)] in parallel and
 /// messages enqueued by a single producer are written to the stream in submission order. Ordering
 /// across producers is not guaranteed beyond what the underlying multi-producer queue provides.
 ///
@@ -37,11 +42,13 @@ import org.hiero.base.concurrent.pool.StandardWorkGroup;
 /// [#start(StandardWorkGroup)]) → [Status#FINISHING] (set by [#done()], while the background thread
 /// is still draining) → [Status#DONE] (set by the background thread when it exits — drain
 /// complete or I/O error). [#done()] only signals; observers wait for actual termination via the
-/// [StandardWorkGroup]. [#sendAsync(byte[])] only accepts new work while the status is
+/// [StandardWorkGroup]. [#sendAsync(Object)] only accepts new work while the status is
 /// [Status#RUNNING]; any call during [Status#FINISHING] or after fails with
 /// [IllegalStateException]. An I/O error is reported through the work group rather than the
 /// status, so [Status#DONE] does not distinguish clean shutdown from a failure.
-public class AsyncOutputStream {
+///
+/// @param <T> the message type
+public class AsyncOutputStream<T> {
 
     private static final Logger logger = LogManager.getLogger(AsyncOutputStream.class);
 
@@ -51,11 +58,17 @@ public class AsyncOutputStream {
     /// 10 bytes on the wire, once per stream.
     public static final int END_OF_STREAM = -1;
 
+    /// Initial size of the frame buffer. It grows when a frame doesn't fit, see [#writeMessage(Object)].
+    private static final int INITIAL_FRAME_BUFFER_SIZE = 1024;
+
+    /// The largest array size the JVM reliably allocates.
+    private static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8;
+
     /// Lifecycle states of the background writer thread. Transitions are monotonic.
     public enum Status {
         /// [#start(StandardWorkGroup)] has not been called yet.
         NOT_STARTED,
-        /// The background writer thread is running and [#sendAsync(byte[])] accepts new work.
+        /// The background writer thread is running and [#sendAsync(Object)] accepts new work.
         RUNNING,
         /// [#done()] has been called; the background thread is draining the queue before exit.
         FINISHING,
@@ -67,7 +80,19 @@ public class AsyncOutputStream {
     /// background writer thread.
     private final WritableStreamingData output;
 
-    /// Bounded buffer providing backpressure for [#sendAsync(byte[])]. Multi-producer / single-consumer:
+    /// Measures and writes messages on the background writer thread.
+    private final Codec<T> codec;
+
+    /// Holds one frame, the message length and the message, so it's written to [#output] in one call. Reused
+    /// for all messages and replaced by a larger one when a frame doesn't fit. Used only by the background
+    /// writer thread, which [#start] runs at most once, so it needs no synchronization. Callers of [#sendAsync]
+    /// only queue messages and never touch it.
+    private byte[] frameBytes = new byte[INITIAL_FRAME_BUFFER_SIZE];
+
+    /// Wraps [#frameBytes], to serialize messages into it.
+    private BufferedData frameBuffer = BufferedData.wrap(frameBytes);
+
+    /// Bounded buffer providing backpressure for [#sendAsync(Object)]. Multi-producer / single-consumer:
     /// any thread may `offer` (via [#sendAsync]); ONLY the background writer thread ([#run()])
     /// may call `poll`/`peek`/`relaxedPoll`/`drain`/`clear`/`iterator`.
     /// A second consumer silently corrupts the queue. `size()` is approximate: metrics only.
@@ -75,7 +100,7 @@ public class AsyncOutputStream {
     /// indexes slots with a bit mask. The default `asyncStreamBufferSize` of 10000 therefore gives 16384
     /// slots. That default has no strict derivation, so the larger capacity is accepted instead of
     /// enforcing the exact bound with `offerIfBelowThreshold`.
-    private final MpscVarHandleArrayQueue<byte[]> outputQueue;
+    private final MpscVarHandleArrayQueue<T> outputQueue;
 
     // Backoff caps for SpinThenParkBackoff. The values are heuristics, not derived from a model;
     // OutputQueueBench (base-concurrent) was used to check that they don't limit throughput.
@@ -94,7 +119,7 @@ public class AsyncOutputStream {
     /// writer flushes right away, before it starts parking.
     private final Duration flushInterval;
 
-    /// Maximum time [#sendAsync(byte[])] waits while the buffer is full and the writer takes no message.
+    /// Maximum time [#sendAsync(Object)] waits while the buffer is full and the writer takes no message.
     private final long timeoutNanos;
 
     /// Why the writer stopped, if it failed. Set before the status becomes [Status#DONE], so a producer that sees
@@ -108,18 +133,21 @@ public class AsyncOutputStream {
     /// Constructs a new instance.
     ///
     /// @param outputStream  the stream all serialized messages are written to
+    /// @param codec         measures and writes messages on the background writer thread
     /// @param bufferSize    capacity of the internal queue; must be `> 0`. The effective capacity is
     ///                      rounded up to the next power of two
     /// @param flushInterval maximum time the background thread waits for a new message before flushing
     ///                      buffered data; must be non-null and positive
-    /// @param timeout       maximum time [#sendAsync(byte[])] waits while the buffer is full and the writer
+    /// @param timeout       maximum time [#sendAsync(Object)] waits while the buffer is full and the writer
     ///                      takes no message; must be non-null and positive
     public AsyncOutputStream(
             @NonNull final DataOutputStream outputStream,
+            @NonNull final Codec<T> codec,
             final int bufferSize,
             @NonNull final Duration flushInterval,
             @NonNull final Duration timeout) {
         this.output = new WritableStreamingData(Objects.requireNonNull(outputStream, "outputStream must not be null"));
+        this.codec = Objects.requireNonNull(codec, "codec must not be null");
         Objects.requireNonNull(flushInterval, "flushInterval must not be null");
         Objects.requireNonNull(timeout, "timeout must not be null");
 
@@ -167,7 +195,8 @@ public class AsyncOutputStream {
         status.compareAndSet(Status.RUNNING, Status.FINISHING);
     }
 
-    /// Send a pre-serialized message asynchronously. Messages from a single producer are written to
+    /// Send a message asynchronously. The background writer thread serializes it later, so the message must not
+    /// change after this call. Messages from a single producer are written to
     /// the underlying stream in submission order; ordering across producers is not guaranteed. When
     /// the internal buffer is full this call waits for space, and throws once the writer has taken no
     /// message for `timeout`.
@@ -177,14 +206,15 @@ public class AsyncOutputStream {
     /// are still spinning or just arrived. Such a producer keeps waiting while the stream is moving, and the
     /// call fails only when the writer is stuck.
     ///
-    /// @param messageBytes the serialized message bytes
+    /// @param message the message
     /// @throws InterruptedException           if the caller is interrupted, on entry or while waiting to enqueue
     /// @throws IllegalStateException          if the stream is not in [Status#RUNNING], either on entry or
     ///                                        while waiting for space because the writer has stopped; if the
     ///                                        writer failed, its failure is the cause
     /// @throws MerkleSynchronizationException if the writer took no message for `timeout` while the buffer
     ///                                        stayed full
-    public void sendAsync(@NonNull final byte[] messageBytes) throws InterruptedException {
+    public void sendAsync(@NonNull final T message) throws InterruptedException {
+        Objects.requireNonNull(message, "message must not be null");
         final Status initial = status.get();
         if (initial != Status.RUNNING) {
             throw new IllegalStateException("Stream is not running: " + initial, writerFailure);
@@ -201,7 +231,7 @@ public class AsyncOutputStream {
             if (Thread.interrupted()) {
                 throw new InterruptedException();
             }
-            if (outputQueue.offer(messageBytes)) {
+            if (outputQueue.offer(message)) {
                 return;
             }
             // The writer is the only consumer: once it stops (I/O error, interrupt, or done()), no slot
@@ -251,7 +281,7 @@ public class AsyncOutputStream {
             while (status.get() == Status.RUNNING && !Thread.currentThread().isInterrupted()) {
                 // relaxedPoll(): returns null instead of spinning when a producer has claimed a slot but not yet
                 // published its message; the loop simply retries, and the final drain below uses poll().
-                final byte[] msg = outputQueue.relaxedPoll();
+                final T msg = outputQueue.relaxedPoll();
                 if (msg != null) {
                     writeMessage(msg);
                     dirty = true;
@@ -281,7 +311,7 @@ public class AsyncOutputStream {
 
             // Drain any remaining queued messages submitted before done() was called.
             // poll(), not relaxedPoll(): returns null only when the queue is truly empty.
-            byte[] msg;
+            T msg;
             while ((msg = outputQueue.poll()) != null) {
                 writeMessage(msg);
             }
@@ -307,15 +337,32 @@ public class AsyncOutputStream {
         }
     }
 
-    /// Writes a single length-prefixed message to the underlying output stream. Called on the
-    /// **writer thread** for each dequeued message. Exposed as `protected` so test doubles
-    /// (e.g. simulated network latency) can override per-message behavior.
+    /// Serializes a message as a length-prefixed frame into the frame buffer and writes the frame to the
+    /// underlying output stream. Called on the **writer thread** for each dequeued message. Exposed as
+    /// `protected` so test doubles (e.g. simulated network latency) can override per-message behavior.
     ///
-    /// @param messageBytes the serialized message bytes
-    /// @throws IOException if an overriding implementation fails to write
+    /// @param message the message
+    /// @throws IOException if the codec or an overriding implementation fails to write
     /// @throws UncheckedIOException if writing to the stream fails
-    protected void writeMessage(@NonNull final byte[] messageBytes) throws IOException {
-        output.writeVarInt(messageBytes.length, false);
-        output.writeBytes(messageBytes);
+    /// @throws IllegalStateException if the codec writes a different number of bytes than it measures
+    protected void writeMessage(@NonNull final T message) throws IOException {
+        final int messageSize = codec.measureRecord(message);
+        final int frameSize = ProtoWriterTools.sizeOfUnsignedVarInt32(messageSize) + messageSize;
+        if (frameSize > frameBytes.length) {
+            // Grows rarely: most messages are small, and only large leaves need a larger buffer
+            frameBytes = new byte[Math.max(frameSize, (int) Math.min(MAX_ARRAY_SIZE, 2L * frameBytes.length))];
+            frameBuffer = BufferedData.wrap(frameBytes);
+        }
+        final BufferedData frame = frameBuffer;
+        frame.reset();
+        frame.writeVarInt(messageSize, false);
+        codec.write(message, frame);
+        if (frame.position() != frameSize) {
+            // The peer would read the frame boundaries wrong, so fail rather than send it
+            throw new IllegalStateException("Codec measured " + messageSize + " bytes, but wrote "
+                    + (frame.position() - (frameSize - messageSize)));
+        }
+        // From the array: writing the BufferedData to a stream would allocate per frame
+        output.writeBytes(frameBytes, 0, frameSize);
     }
 }

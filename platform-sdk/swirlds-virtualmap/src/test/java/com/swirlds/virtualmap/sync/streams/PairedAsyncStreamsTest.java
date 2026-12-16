@@ -9,8 +9,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import com.hedera.pbj.runtime.Codec;
+import com.hedera.pbj.runtime.io.ReadableSequentialData;
+import com.hedera.pbj.runtime.io.WritableSequentialData;
 import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.swirlds.virtualmap.test.fixtures.sync.PairedStreams;
+import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -41,6 +45,8 @@ import org.junit.jupiter.api.Timeout;
 @DisplayName("Paired AsyncInputStream / AsyncOutputStream Test")
 class PairedAsyncStreamsTest {
 
+    private static final Codec<byte[]> BYTES = new BytesCodec();
+
     private static final int DEFAULT_QUEUE_SIZE = 100;
     private static final Duration DEFAULT_FLUSH_INTERVAL = Duration.ofMillis(50);
     // Generous safety timeout used for the production knobs (readOrWait / sendAsync) that are
@@ -54,10 +60,10 @@ class PairedAsyncStreamsTest {
         try (final PairedStreams streams = new PairedStreams();
                 final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "basic")) {
 
-            final AsyncInputStream teacherIn = new AsyncInputStream(
-                    streams.getTeacherInput(), DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
-            final AsyncOutputStream learnerOut = new AsyncOutputStream(
-                    streams.getLearnerOutput(), DEFAULT_QUEUE_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT);
+            final AsyncInputStream<byte[]> teacherIn = new AsyncInputStream<>(
+                    streams.getTeacherInput(), BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+            final AsyncOutputStream<byte[]> learnerOut = new AsyncOutputStream<>(
+                    streams.getLearnerOutput(), BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT);
 
             teacherIn.start(workGroup);
             learnerOut.start(workGroup);
@@ -102,10 +108,10 @@ class PairedAsyncStreamsTest {
         final PairedStreams streams = new PairedStreams();
         try (final StandardWorkGroup workGroup =
                 new StandardWorkGroup(getStaticThreadManager(), "teacher-disconnect")) {
-            final AsyncInputStream teacherIn = new AsyncInputStream(
-                    streams.getTeacherInput(), DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
-            final AsyncOutputStream learnerOut = new AsyncOutputStream(
-                    streams.getLearnerOutput(), DEFAULT_QUEUE_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT);
+            final AsyncInputStream<byte[]> teacherIn = new AsyncInputStream<>(
+                    streams.getTeacherInput(), BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+            final AsyncOutputStream<byte[]> learnerOut = new AsyncOutputStream<>(
+                    streams.getLearnerOutput(), BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT);
 
             teacherIn.start(workGroup);
             learnerOut.start(workGroup);
@@ -152,10 +158,10 @@ class PairedAsyncStreamsTest {
         final PairedStreams streams = new PairedStreams();
         try (final StandardWorkGroup workGroup =
                 new StandardWorkGroup(getStaticThreadManager(), "learner-disconnect")) {
-            final AsyncInputStream teacherIn = new AsyncInputStream(
-                    streams.getTeacherInput(), DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
-            final AsyncOutputStream learnerOut = new AsyncOutputStream(
-                    streams.getLearnerOutput(), DEFAULT_QUEUE_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT);
+            final AsyncInputStream<byte[]> teacherIn = new AsyncInputStream<>(
+                    streams.getTeacherInput(), BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+            final AsyncOutputStream<byte[]> learnerOut = new AsyncOutputStream<>(
+                    streams.getLearnerOutput(), BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_TIMEOUT);
 
             teacherIn.start(workGroup);
             learnerOut.start(workGroup);
@@ -215,10 +221,10 @@ class PairedAsyncStreamsTest {
             // backpressure blocks the producer instead of throwing while the consumer catches up.
             final int bufferSize = 8;
             final int count = 1000;
-            final AsyncInputStream in = new AsyncInputStream(
-                    streams.getTeacherInput(), bufferSize, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
-            final AsyncOutputStream out = new AsyncOutputStream(
-                    streams.getLearnerOutput(), bufferSize, DEFAULT_FLUSH_INTERVAL, Duration.ofSeconds(30));
+            final AsyncInputStream<byte[]> in = new AsyncInputStream<>(
+                    streams.getTeacherInput(), BYTES, bufferSize, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+            final AsyncOutputStream<byte[]> out = new AsyncOutputStream<>(
+                    streams.getLearnerOutput(), BYTES, bufferSize, DEFAULT_FLUSH_INTERVAL, Duration.ofSeconds(30));
 
             in.start(workGroup);
             out.start(workGroup);
@@ -270,8 +276,8 @@ class PairedAsyncStreamsTest {
             // throws SocketTimeoutException (a subclass of IOException) into AsyncInputStream.run().
             streams.setTeacherTimeout(100);
 
-            final AsyncInputStream teacherIn = new AsyncInputStream(
-                    streams.getTeacherInput(), DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+            final AsyncInputStream<byte[]> teacherIn = new AsyncInputStream<>(
+                    streams.getTeacherInput(), BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
             teacherIn.start(workGroup);
 
             try {
@@ -358,6 +364,28 @@ class PairedAsyncStreamsTest {
             } catch (Exception ex) {
                 exception = ex;
             }
+        }
+    }
+
+    /** Writes and reads byte array messages as they are. Tests override single methods to simulate bad codecs. */
+    private static class BytesCodec extends MessageCodec<byte[]> {
+
+        @NonNull
+        @Override
+        protected byte[] parseMessage(@NonNull final ReadableSequentialData input) {
+            final byte[] bytes = new byte[Math.toIntExact(input.remaining())];
+            input.readBytes(bytes);
+            return bytes;
+        }
+
+        @Override
+        protected void writeImpl(@NonNull final byte[] item, @NonNull final WritableSequentialData output) {
+            output.writeBytes(item);
+        }
+
+        @Override
+        public int measureRecord(@NonNull final byte[] item) {
+            return item.length;
         }
     }
 }

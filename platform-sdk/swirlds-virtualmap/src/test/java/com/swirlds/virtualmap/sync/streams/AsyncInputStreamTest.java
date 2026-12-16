@@ -24,11 +24,16 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.hedera.pbj.runtime.Codec;
+import com.hedera.pbj.runtime.ParseException;
 import com.hedera.pbj.runtime.io.DataEncodingException;
+import com.hedera.pbj.runtime.io.ReadableSequentialData;
+import com.hedera.pbj.runtime.io.WritableSequentialData;
 import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.hedera.pbj.runtime.io.stream.WritableStreamingData;
 import com.swirlds.virtualmap.sync.MerkleSynchronizationException;
 import com.swirlds.virtualmap.test.fixtures.sync.BlockingInputStream;
+import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -38,11 +43,15 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
@@ -61,6 +70,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 @Tag(TestComponentTags.RECONNECT)
 class AsyncInputStreamTest {
+
+    private static final Codec<byte[]> BYTES = new BytesCodec();
 
     /** Default queue size threshold used by tests that don't care about backpressure boundaries. */
     private static final int DEFAULT_QUEUE_SIZE = 100;
@@ -81,7 +92,8 @@ class AsyncInputStreamTest {
         void constructorRejectsNullInputStream() {
             assertThrows(
                     NullPointerException.class,
-                    () -> new AsyncInputStream(null, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE));
+                    () -> new AsyncInputStream<>(
+                            null, BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE));
         }
 
         @ParameterizedTest
@@ -90,9 +102,24 @@ class AsyncInputStreamTest {
         void constructorRejectsBadQueueSize(int queueSizeThreshold) {
             assertThrows(
                     IllegalArgumentException.class,
-                    () -> new AsyncInputStream(
+                    () -> new AsyncInputStream<>(
                             mock(DataInputStream.class),
+                            BYTES,
                             queueSizeThreshold,
+                            DEFAULT_TIMEOUT,
+                            DEFAULT_MAX_MESSAGE_SIZE));
+        }
+
+        @Test
+        @DisplayName("Constructor rejects null codec")
+        @SuppressWarnings("DataFlowIssue")
+        void constructorRejectsNullCodec() {
+            assertThrows(
+                    NullPointerException.class,
+                    () -> new AsyncInputStream<byte[]>(
+                            mock(DataInputStream.class),
+                            null,
+                            DEFAULT_QUEUE_SIZE,
                             DEFAULT_TIMEOUT,
                             DEFAULT_MAX_MESSAGE_SIZE));
         }
@@ -103,8 +130,8 @@ class AsyncInputStreamTest {
         void constructorRejectsNullTimeout() {
             assertThrows(
                     NullPointerException.class,
-                    () -> new AsyncInputStream(
-                            mock(DataInputStream.class), DEFAULT_QUEUE_SIZE, null, DEFAULT_MAX_MESSAGE_SIZE));
+                    () -> new AsyncInputStream<>(
+                            mock(DataInputStream.class), BYTES, DEFAULT_QUEUE_SIZE, null, DEFAULT_MAX_MESSAGE_SIZE));
         }
 
         @ParameterizedTest
@@ -113,8 +140,9 @@ class AsyncInputStreamTest {
         void constructorRejectsBadTimeout(long timeoutMs) {
             assertThrows(
                     IllegalArgumentException.class,
-                    () -> new AsyncInputStream(
+                    () -> new AsyncInputStream<>(
                             mock(DataInputStream.class),
+                            BYTES,
                             DEFAULT_QUEUE_SIZE,
                             Duration.ofMillis(timeoutMs),
                             DEFAULT_MAX_MESSAGE_SIZE));
@@ -126,15 +154,15 @@ class AsyncInputStreamTest {
         void constructorRejectsBadMaxMessageSize(int maxMessageSize) {
             assertThrows(
                     IllegalArgumentException.class,
-                    () -> new AsyncInputStream(
-                            mock(DataInputStream.class), DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, maxMessageSize));
+                    () -> new AsyncInputStream<>(
+                            mock(DataInputStream.class), BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, maxMessageSize));
         }
 
         @Test
         @DisplayName("Status is NOT_STARTED and queue is empty before start")
         void notStartedAndEmptyBeforeStart() {
-            final AsyncInputStream in = new AsyncInputStream(
-                    mock(DataInputStream.class), DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+            final AsyncInputStream<byte[]> in = new AsyncInputStream<>(
+                    mock(DataInputStream.class), BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
 
             assertEquals(AsyncInputStream.Status.NOT_STARTED, in.getStatus(), "status should be NOT_STARTED");
             assertEquals(0, in.getQueueSize(), "queue size should be empty");
@@ -144,8 +172,8 @@ class AsyncInputStreamTest {
         @DisplayName("Start fails with null workGroup")
         @SuppressWarnings("DataFlowIssue")
         void startRejectsNullWorkGroup() {
-            AsyncInputStream stream = new AsyncInputStream(
-                    mock(DataInputStream.class), DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+            AsyncInputStream<byte[]> stream = new AsyncInputStream<>(
+                    mock(DataInputStream.class), BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
             assertThrows(NullPointerException.class, () -> stream.start(null));
         }
 
@@ -153,8 +181,8 @@ class AsyncInputStreamTest {
         @EnumSource(YieldStrategy.class)
         @DisplayName("read returns null on a stream that was never started")
         void readReturnsNullOnNotStartedStream(final YieldStrategy yieldStrategy) {
-            final AsyncInputStream in = new AsyncInputStream(
-                    mock(DataInputStream.class), DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+            final AsyncInputStream<byte[]> in = new AsyncInputStream<>(
+                    mock(DataInputStream.class), BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
             assertNull(in.readOrWait(yieldStrategy), "Queue is empty and stream is not alive to return any message");
         }
     }
@@ -174,12 +202,13 @@ class AsyncInputStreamTest {
          */
         private void createStreamAndTest(
                 final byte[] data,
-                final Consumer<AsyncInputStream> beforeDone,
-                final Consumer<AsyncInputStream> afterDone)
+                final Consumer<AsyncInputStream<byte[]>> beforeDone,
+                final Consumer<AsyncInputStream<byte[]>> afterDone)
                 throws ParallelExecutionException, InterruptedException {
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncInputStream in = new AsyncInputStream(
+                final AsyncInputStream<byte[]> in = new AsyncInputStream<>(
                         new DataInputStream(new ByteArrayInputStream(data)),
+                        BYTES,
                         DEFAULT_QUEUE_SIZE,
                         DEFAULT_TIMEOUT,
                         DEFAULT_MAX_MESSAGE_SIZE);
@@ -306,6 +335,75 @@ class AsyncInputStreamTest {
                 assertArrayEquals(payload, received, "Large message bytes must round-trip exactly");
             });
         }
+
+        @Test
+        @DisplayName("Messages of mixed sizes round-trip through the reused buffer")
+        void mixedSizesRoundTrip() throws IOException, ParallelExecutionException, InterruptedException {
+            // Small after large checks that the buffer's limit is reset, and the sizes over 1 KiB make it grow
+            final int[] sizes = {3, 5_000, 0, 10, 2_000, 70_000, 1};
+            final ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
+            final DataOutputStream dataOut = new DataOutputStream(byteOut);
+            final List<byte[]> payloads = new ArrayList<>();
+            for (int i = 0; i < sizes.length; i++) {
+                final byte[] payload = new byte[sizes[i]];
+                Arrays.fill(payload, (byte) (i + 1));
+                payloads.add(payload);
+                writeLength(dataOut, payload.length);
+                dataOut.write(payload);
+            }
+            writeLength(dataOut, AsyncOutputStream.END_OF_STREAM);
+            dataOut.flush();
+
+            createStreamAndTest(byteOut.toByteArray(), _ -> {}, in -> {
+                for (int i = 0; i < sizes.length; i++) {
+                    assertArrayEquals(payloads.get(i), in.readOrWait(YieldStrategy.PARK), "message " + i);
+                }
+            });
+        }
+
+        @Test
+        @DisplayName("Messages are parsed on the reader thread, not by the consumer")
+        void messagesAreParsedOnReaderThread() throws IOException, ParallelExecutionException, InterruptedException {
+            final List<Thread> parsingThreads = new CopyOnWriteArrayList<>();
+            final Codec<Long> longs = new MessageCodec<>() {
+                @NonNull
+                @Override
+                protected Long parseMessage(@NonNull final ReadableSequentialData input) {
+                    parsingThreads.add(Thread.currentThread());
+                    return input.readLong();
+                }
+
+                @Override
+                protected void writeImpl(@NonNull final Long item, @NonNull final WritableSequentialData output) {
+                    output.writeLong(item);
+                }
+
+                @Override
+                public int measureRecord(@NonNull final Long item) {
+                    return Long.BYTES;
+                }
+            };
+            final int count = 10;
+            try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
+                final AsyncInputStream<Long> in = new AsyncInputStream<>(
+                        new DataInputStream(new ByteArrayInputStream(encodeLongs(count))),
+                        longs,
+                        DEFAULT_QUEUE_SIZE,
+                        DEFAULT_TIMEOUT,
+                        DEFAULT_MAX_MESSAGE_SIZE);
+                in.start(workGroup);
+
+                for (long i = 0; i < count; i++) {
+                    assertEquals(i, in.readOrWait(YieldStrategy.PARK), "messages should arrive in order");
+                }
+                workGroup.join();
+            }
+            assertEquals(count, parsingThreads.size(), "every message should be parsed once");
+            assertTrue(
+                    parsingThreads.stream().noneMatch(thread -> thread == Thread.currentThread()),
+                    "the consumer should not parse messages");
+            assertEquals(1, parsingThreads.stream().distinct().count(), "one reader thread parses all");
+        }
     }
 
     /**
@@ -319,8 +417,8 @@ class AsyncInputStreamTest {
         void secondStartThrowsAnException() {
             final StandardWorkGroup workGroup = mock(StandardWorkGroup.class);
             final DataInputStream inputStream = mock(DataInputStream.class);
-            final AsyncInputStream in =
-                    new AsyncInputStream(inputStream, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+            final AsyncInputStream<byte[]> in = new AsyncInputStream<>(
+                    inputStream, BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
 
             in.start(workGroup);
 
@@ -342,8 +440,8 @@ class AsyncInputStreamTest {
 
             doThrow(cause).when(workGroup).fork(eq("async-input-stream"), any(Runnable.class));
 
-            final AsyncInputStream in =
-                    new AsyncInputStream(inputStream, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+            final AsyncInputStream<byte[]> in = new AsyncInputStream<>(
+                    inputStream, BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
             try {
                 in.start(workGroup);
                 fail("Exception should have been thrown");
@@ -376,8 +474,8 @@ class AsyncInputStreamTest {
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
                 final DataInputStream inputStream =
                         new DataInputStream(new ByteArrayInputStream(byteOut.toByteArray()));
-                final AsyncInputStream in =
-                        new AsyncInputStream(inputStream, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, maxMessageSize);
+                final AsyncInputStream<byte[]> in =
+                        new AsyncInputStream<>(inputStream, BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, maxMessageSize);
 
                 in.start(workGroup);
 
@@ -407,8 +505,8 @@ class AsyncInputStreamTest {
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
                 final DataInputStream inputStream = new DataInputStream(
                         new ByteArrayInputStream(HexFormat.of().parseHex(data)));
-                final AsyncInputStream in = new AsyncInputStream(
-                        inputStream, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+                final AsyncInputStream<byte[]> in = new AsyncInputStream<>(
+                        inputStream, BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
 
                 in.start(workGroup);
 
@@ -435,8 +533,8 @@ class AsyncInputStreamTest {
                 // A varint is at most 10 bytes
                 final byte[] length = HexFormat.of().parseHex("8080808080808080808001");
                 final DataInputStream inputStream = new DataInputStream(new ByteArrayInputStream(length));
-                final AsyncInputStream in = new AsyncInputStream(
-                        inputStream, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+                final AsyncInputStream<byte[]> in = new AsyncInputStream<>(
+                        inputStream, BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
 
                 in.start(workGroup);
 
@@ -452,6 +550,77 @@ class AsyncInputStreamTest {
             }
         }
 
+        @Test
+        @DisplayName("A codec failure fails the stream")
+        void codecFailureIsPropagated() throws InterruptedException, IOException {
+            final IllegalArgumentException failure = new IllegalArgumentException("simulated parse failure");
+            final Codec<byte[]> failing = new BytesCodec() {
+                @NonNull
+                @Override
+                protected byte[] parseMessage(@NonNull final ReadableSequentialData input) {
+                    throw failure;
+                }
+            };
+            assertReaderFails(failing, ex -> assertSame(failure, ex, "the codec's exception should be captured"));
+        }
+
+        @Test
+        @DisplayName("A message the codec can't parse fails the stream")
+        void parseExceptionFailsStream() throws InterruptedException, IOException {
+            final ParseException failure = new ParseException("simulated malformed message");
+            final Codec<byte[]> rejecting = new BytesCodec() {
+                @NonNull
+                @Override
+                protected byte[] parseMessage(@NonNull final ReadableSequentialData input) throws ParseException {
+                    throw failure;
+                }
+            };
+            assertReaderFails(rejecting, ex -> {
+                assertInstanceOf(MerkleSynchronizationException.class, ex, "the parse failure should be wrapped");
+                assertSame(failure, ex.getCause(), "the codec's exception should be the cause");
+            });
+        }
+
+        @Test
+        @DisplayName("A codec that leaves part of the message unread fails the stream")
+        void codecLeavingBytesUnreadFails() throws InterruptedException, IOException {
+            final Codec<byte[]> firstByteOnly = new BytesCodec() {
+                @NonNull
+                @Override
+                protected byte[] parseMessage(@NonNull final ReadableSequentialData input) {
+                    return new byte[] {input.readByte()};
+                }
+            };
+            assertReaderFails(firstByteOnly, ex -> {
+                assertInstanceOf(MerkleSynchronizationException.class, ex, "the unread bytes should fail");
+                assertTrue(ex.getMessage().contains("unread"), "the message should say why");
+            });
+        }
+
+        /** Starts a stream over one 8-byte message with the given codec, and checks how the reader fails. */
+        private <T> void assertReaderFails(final Codec<T> codec, final Consumer<Throwable> checkFailure)
+                throws InterruptedException, IOException {
+            try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
+                final AsyncInputStream<T> in = new AsyncInputStream<>(
+                        new DataInputStream(new ByteArrayInputStream(encodeLongs(1))),
+                        codec,
+                        DEFAULT_QUEUE_SIZE,
+                        DEFAULT_TIMEOUT,
+                        DEFAULT_MAX_MESSAGE_SIZE);
+                in.start(workGroup);
+
+                try {
+                    workGroup.join();
+                    fail("Should have thrown a ParallelExecutionException");
+                } catch (final ParallelExecutionException ex) {
+                    checkFailure.accept(ex.getCause());
+                }
+
+                assertEquals(AsyncInputStream.Status.DONE, in.getStatus(), "Reader thread should be done");
+                assertNull(in.readOrWait(YieldStrategy.SPIN), "nothing should be queued");
+            }
+        }
+
         @ParameterizedTest
         @ValueSource(ints = {-2, Integer.MIN_VALUE})
         @DisplayName("A negative message length other than the end of stream marker is rejected")
@@ -461,8 +630,8 @@ class AsyncInputStreamTest {
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
                 final DataInputStream inputStream =
                         new DataInputStream(new ByteArrayInputStream(byteOut.toByteArray()));
-                final AsyncInputStream in = new AsyncInputStream(
-                        inputStream, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+                final AsyncInputStream<byte[]> in = new AsyncInputStream<>(
+                        inputStream, BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
 
                 in.start(workGroup);
 
@@ -489,8 +658,8 @@ class AsyncInputStreamTest {
                 final DataInputStream inputStream = mock(DataInputStream.class);
                 when(inputStream.read()).thenThrow(new IOException(error));
 
-                final AsyncInputStream in = new AsyncInputStream(
-                        inputStream, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+                final AsyncInputStream<byte[]> in = new AsyncInputStream<>(
+                        inputStream, BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
 
                 in.start(workGroup);
 
@@ -513,8 +682,9 @@ class AsyncInputStreamTest {
                 final BlockingInputStream blockingIn =
                         new BlockingInputStream(new ByteArrayInputStream(encodeLongs(1)));
                 blockingIn.lock();
-                final AsyncInputStream in = new AsyncInputStream(
+                final AsyncInputStream<byte[]> in = new AsyncInputStream<>(
                         new DataInputStream(blockingIn),
+                        BYTES,
                         DEFAULT_QUEUE_SIZE,
                         Duration.ofMillis(100),
                         DEFAULT_MAX_MESSAGE_SIZE);
@@ -542,8 +712,8 @@ class AsyncInputStreamTest {
         void concurrentStartsThrowsAnException() throws InterruptedException {
             final StandardWorkGroup workGroup = mock(StandardWorkGroup.class);
             final DataInputStream inputStream = mock(DataInputStream.class);
-            final AsyncInputStream in =
-                    new AsyncInputStream(inputStream, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+            final AsyncInputStream<byte[]> in = new AsyncInputStream<>(
+                    inputStream, BYTES, DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
 
             final int threadsCount = 10;
             final AtomicInteger exceptionsCount = new AtomicInteger();
@@ -592,8 +762,12 @@ class AsyncInputStreamTest {
                 final BlockingInputStream blockingIn =
                         new BlockingInputStream(new ByteArrayInputStream(encodeLongs(1)));
                 blockingIn.lock();
-                final AsyncInputStream in = new AsyncInputStream(
-                        new DataInputStream(blockingIn), DEFAULT_QUEUE_SIZE, DEFAULT_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE);
+                final AsyncInputStream<byte[]> in = new AsyncInputStream<>(
+                        new DataInputStream(blockingIn),
+                        BYTES,
+                        DEFAULT_QUEUE_SIZE,
+                        DEFAULT_TIMEOUT,
+                        DEFAULT_MAX_MESSAGE_SIZE);
                 in.start(workGroup);
 
                 assertEquals(AsyncInputStream.Status.RUNNING, in.getStatus(), "Reader thread should be running");
@@ -631,8 +805,9 @@ class AsyncInputStreamTest {
             final int messageCount = DEFAULT_QUEUE_SIZE * threadsCount;
 
             try (final StandardWorkGroup workGroup = new StandardWorkGroup(getStaticThreadManager(), "test")) {
-                final AsyncInputStream in = new AsyncInputStream(
+                final AsyncInputStream<byte[]> in = new AsyncInputStream<>(
                         new DataInputStream(new ByteArrayInputStream(encodeLongs(messageCount))),
+                        BYTES,
                         DEFAULT_QUEUE_SIZE,
                         DEFAULT_TIMEOUT,
                         DEFAULT_MAX_MESSAGE_SIZE);
@@ -703,5 +878,27 @@ class AsyncInputStreamTest {
         writeLength(dataOut, AsyncOutputStream.END_OF_STREAM);
         dataOut.flush();
         return byteOut.toByteArray();
+    }
+
+    /** Writes and reads byte array messages as they are. Tests override single methods to simulate bad codecs. */
+    private static class BytesCodec extends MessageCodec<byte[]> {
+
+        @NonNull
+        @Override
+        protected byte[] parseMessage(@NonNull final ReadableSequentialData input) throws ParseException {
+            final byte[] bytes = new byte[Math.toIntExact(input.remaining())];
+            input.readBytes(bytes);
+            return bytes;
+        }
+
+        @Override
+        protected void writeImpl(@NonNull final byte[] item, @NonNull final WritableSequentialData output) {
+            output.writeBytes(item);
+        }
+
+        @Override
+        public int measureRecord(@NonNull final byte[] item) {
+            return item.length;
+        }
     }
 }

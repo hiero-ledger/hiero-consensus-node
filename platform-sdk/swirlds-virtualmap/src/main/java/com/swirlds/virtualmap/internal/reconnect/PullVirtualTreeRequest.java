@@ -9,6 +9,7 @@ import static com.hedera.pbj.runtime.ProtoWriterTools.sizeOfLong;
 import static com.hedera.pbj.runtime.ProtoWriterTools.writeLong;
 import static com.hedera.pbj.runtime.ProtoWriterTools.writeTag;
 
+import com.hedera.pbj.runtime.Codec;
 import com.hedera.pbj.runtime.FieldDefinition;
 import com.hedera.pbj.runtime.FieldType;
 import com.hedera.pbj.runtime.ProtoConstants;
@@ -16,6 +17,7 @@ import com.hedera.pbj.runtime.ProtoParserTools;
 import com.hedera.pbj.runtime.io.ReadableSequentialData;
 import com.hedera.pbj.runtime.io.WritableSequentialData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
+import com.swirlds.virtualmap.sync.streams.MessageCodec;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Objects;
 import org.hiero.base.crypto.Cryptography;
@@ -51,6 +53,26 @@ import org.hiero.base.crypto.Hash;
  * @param hashPrefixLength the number of leading bytes of {@code hashBytes} the request carries
  */
 public record PullVirtualTreeRequest(long path, @NonNull Bytes hashBytes, int hashPrefixLength) {
+
+    /** Measures, writes and parses requests for the async streams. */
+    public static final Codec<PullVirtualTreeRequest> CODEC = new MessageCodec<>() {
+        @NonNull
+        @Override
+        protected PullVirtualTreeRequest parseMessage(@NonNull final ReadableSequentialData input) {
+            return parseFrom(input);
+        }
+
+        @Override
+        protected void writeImpl(
+                @NonNull final PullVirtualTreeRequest item, @NonNull final WritableSequentialData output) {
+            item.writeTo(output);
+        }
+
+        @Override
+        public int measureRecord(@NonNull final PullVirtualTreeRequest item) {
+            return item.getSizeInBytes();
+        }
+    };
 
     static final FieldDefinition FIELD_PULLREQUEST_PATH = new FieldDefinition("path", FieldType.UINT64, false, 1);
     static final FieldDefinition FIELD_PULLREQUEST_HASH_PREFIX =
