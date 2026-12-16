@@ -24,9 +24,11 @@ import static com.hedera.services.bdd.spec.utilops.UtilVerbs.sourcing;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.withOpContext;
 import static com.hedera.services.bdd.suites.HapiSuite.GENESIS;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HUNDRED_HBARS;
+import static com.hedera.services.bdd.suites.clpr.ClprTestProofs.runningHashAfter;
 import static com.hedera.services.bdd.suites.clpr.ClprTestProofs.toConfigProofBytes;
 import static com.hedera.services.bdd.suites.interledger.ClprTestHelpers.CLPR_SERVICE_ADDRESS_20;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CLPR_BUNDLE_VERIFICATION_FAILED;
+import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CLPR_NO_PROGRESS;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CONTRACT_REVERT_EXECUTED;
 
 import com.google.protobuf.ByteString;
@@ -51,6 +53,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
@@ -71,10 +74,10 @@ public class ClprNegativePeerSuite {
     private static final String CONNECTOR_CONTRACT = "PassThroughAuth";
     private static final String CLPR_CONTRACT = "ClprSystemContract";
     private static final byte[] ZERO_HASH = new byte[32];
+    /** The peer's DATA message 1, addressed to an unknown connector. */
+    private static final ClprMessagePayload FIRST_PEER_DATA = dataPayload(new byte[32], "B-data-1");
 
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.minLockedStake"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("Malformed (raw) bundle → CLPR_BUNDLE_VERIFICATION_FAILED")
     final Stream<DynamicTest> malformedBundleRejected() {
         return hapiTest(ClprChannelCrypto.withVerifier(
@@ -100,9 +103,7 @@ public class ClprNegativePeerSuite {
     }
 
     /** Spec §4.5 step 4: out-of-order replies → channel PAUSED (no bundle-level rejection). */
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.minLockedStake"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("Out-of-order replies → channel PAUSED (spec §4.5)")
     final Stream<DynamicTest> outOfOrderReplies() {
         return hapiTest(ClprChannelCrypto.withVerifier(
@@ -120,9 +121,7 @@ public class ClprNegativePeerSuite {
     }
 
     /** Spec §4.5 PAUSED-recovery: after PAUSED, a well-formed reply bundle returns the channel to ACTIVE. */
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.minLockedStake"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("PAUSED → ACTIVE recovery after a multi-message bundle (spec §4.5)")
     final Stream<DynamicTest> pausedToActiveRecoveryAfterMultiMessageBundle() {
         return hapiTest(ClprChannelCrypto.withVerifier(
@@ -146,12 +145,51 @@ public class ClprNegativePeerSuite {
     }
 
     /**
+     * A bundle whose messages the channel already received makes no progress. Resubmitting it is rejected
+     * and does not resume a channel that a later bundle paused.
+     */
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
+    @DisplayName("Resubmitted bundle → CLPR_NO_PROGRESS and channel stays PAUSED")
+    final Stream<DynamicTest> resubmittedBundleDoesNotResumePausedChannel() {
+        return hapiTest(ClprChannelCrypto.withVerifier(
+                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
+                    final var aSentRunningHash = new AtomicReference<byte[]>();
+                    return blockingOrder(concat(
+                            setupChannelWithTwoSends(crypto, defaultLedgerConfig(), aSentRunningHash),
+                            // B1: the peer's first DATA message is accepted
+                            sourcing(() -> clprSubmitBundle()
+                                    .channelId(crypto.channelId())
+                                    .bundlePayload(firstDataBundle(aSentRunningHash.get()))
+                                    .endpointNodeId(0L)
+                                    .payingWith(GENESIS)),
+                            requireActive(crypto),
+                            requireReceivedMessageId(crypto, 1),
+                            // B2: replies out of order pause the channel
+                            sourcing(() -> clprSubmitBundle()
+                                    .channelId(crypto.channelId())
+                                    .bundlePayload(outOfOrderRepliesAfterFirstData(aSentRunningHash.get()))
+                                    .endpointNodeId(0L)
+                                    .payingWith(GENESIS)),
+                            requirePaused(crypto),
+                            // B1 again: nothing new, so it is rejected and the channel stays paused
+                            sourcing(() -> clprSubmitBundle()
+                                    .channelId(crypto.channelId())
+                                    .bundlePayload(firstDataBundle(aSentRunningHash.get()))
+                                    .endpointNodeId(0L)
+                                    .payingWith(GENESIS)
+                                    .hasKnownStatus(CLPR_NO_PROGRESS)),
+                            requirePaused(crypto),
+                            requireReceivedMessageId(crypto, 1)));
+                }));
+    }
+
+    /**
      * Spec §4.2 step 6 vs §4.3 step 5: handler-driven reply enqueues bypass {@code maxQueueDepth},
      * but the next app-originated {@code sendMessage} respects it and reverts.
      */
     @LeakyEmbeddedHapiTest(
             reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.minLockedStake", "clpr.connectorQueueQuotaPct"})
+            overrides = {"clpr.connectorQueueQuotaPct"})
     @DisplayName("Queue-full during multi-message inbound: reply enqueues bypass cap, app sends blocked")
     final Stream<DynamicTest> queueFullDuringMultiMessageInbound() {
         final var aSentRunningHash = new AtomicReference<byte[]>();
@@ -204,9 +242,7 @@ public class ClprNegativePeerSuite {
     }
 
     /** Step 8's non-resetting {@code responseIndex} must skip the Data slot between two replies. */
-    @LeakyEmbeddedHapiTest(
-            reason = NEEDS_STATE_ACCESS,
-            overrides = {"clpr.minLockedStake"})
+    @LeakyEmbeddedHapiTest(reason = NEEDS_STATE_ACCESS)
     @DisplayName("Interleaved Data+Reply in same bundle → channel stays ACTIVE")
     final Stream<DynamicTest> interleavedDataAndReplyInSameBundle() {
         return hapiTest(ClprChannelCrypto.withVerifier(
@@ -235,7 +271,6 @@ public class ClprNegativePeerSuite {
             final ClprLedgerConfiguration config,
             final AtomicReference<byte[]> aSentRunningHash) {
         return new SpecOperation[] {
-            overriding("clpr.minLockedStake", "100"),
             clprUpdateLedgerConfiguration().configuration(config).payingWith(GENESIS),
             uploadInitCode(CONNECTOR_CONTRACT),
             contractCreate(CONNECTOR_CONTRACT),
@@ -291,6 +326,16 @@ public class ClprNegativePeerSuite {
             final var conn = readChannel(spec, crypto);
             if (conn.status() != PAUSED) {
                 throw new AssertionError("Expected PAUSED, was " + conn.status());
+            }
+        });
+    }
+
+    private SpecOperation requireReceivedMessageId(final ClprChannelCrypto crypto, final long expected) {
+        return withOpContext((spec, opLog) -> {
+            final var conn = readChannel(spec, crypto);
+            if (conn.receivedMessageId() != expected) {
+                throw new AssertionError(
+                        "Expected received_message_id " + expected + ", was " + conn.receivedMessageId());
             }
         });
     }
@@ -370,6 +415,35 @@ public class ClprNegativePeerSuite {
                 .addMessages(payloadA)
                 .build()
                 .toByteArray();
+    }
+
+    /** [data 1] — the peer's first message; it acknowledges none of A's messages. */
+    private static byte[] firstDataBundle(final byte[] aSentRunningHash) {
+        final var bundle = ClprBundleContent.newBuilder()
+                .setMetadata(ClprQueueMetadata.newBuilder()
+                        .setNextMessageId(2)
+                        .setReceivedMessageId(0)
+                        .setReceivedRunningHash(ByteString.copyFrom(aSentRunningHash))
+                        .setStatus(ClprChannelStatus.ACTIVE)
+                        .build())
+                .addMessages(FIRST_PEER_DATA)
+                .build();
+        return ClprTestProofs.toBundleProofBytes(bundle);
+    }
+
+    /** [reply→2, reply→1] as the peer's messages 2 and 3, following {@link #firstDataBundle}. */
+    private static byte[] outOfOrderRepliesAfterFirstData(final byte[] aSentRunningHash) {
+        final var bundle = ClprBundleContent.newBuilder()
+                .setMetadata(ClprQueueMetadata.newBuilder()
+                        .setNextMessageId(4)
+                        .setReceivedMessageId(2)
+                        .setReceivedRunningHash(ByteString.copyFrom(aSentRunningHash))
+                        .setStatus(ClprChannelStatus.ACTIVE)
+                        .build())
+                .addMessages(replyPayload(2L))
+                .addMessages(replyPayload(1L))
+                .build();
+        return ClprTestProofs.toBundleProofBytes(bundle, runningHashAfter(ZERO_HASH, List.of(FIRST_PEER_DATA)));
     }
 
     /** [reply→2, reply→1] — violates the strictly-increasing order Step 8 expects. */

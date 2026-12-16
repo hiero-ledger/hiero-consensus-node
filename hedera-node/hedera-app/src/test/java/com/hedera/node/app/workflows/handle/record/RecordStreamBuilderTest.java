@@ -14,6 +14,7 @@ import com.hedera.hapi.node.base.AccountAmount;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.Timestamp;
+import com.hedera.hapi.node.base.TopicID;
 import com.hedera.hapi.node.base.TransactionID;
 import com.hedera.hapi.node.base.TransferList;
 import com.hedera.hapi.node.contract.ContractFunctionResult;
@@ -152,5 +153,23 @@ public class RecordStreamBuilderTest {
         builder.nullOutSideEffectFields();
 
         assertThat(builder.build().transactionRecord().transactionFee()).isEqualTo(100L);
+    }
+
+    @Test
+    void nullOutSideEffectFieldsClearsCreatedTopicAndNodeIds() {
+        final var builder = new RecordStreamBuilder(REVERSIBLE, NOOP_SIGNED_TX_CUSTOMIZER, BATCH_INNER)
+                .signedTx(SIGNED_TX)
+                .transactionID(TransactionID.DEFAULT)
+                .status(SUCCESS)
+                .topicID(TopicID.newBuilder().topicNum(1234L).build())
+                .nodeID(53L)
+                .registeredNodeID(7L);
+
+        builder.nullOutSideEffectFields();
+
+        final var receipt = builder.build().transactionRecord().receiptOrThrow();
+        assertThat(receipt.topicID()).isNull();
+        assertThat(receipt.nodeId()).isZero();
+        assertThat(receipt.registeredNodeId()).isZero();
     }
 }

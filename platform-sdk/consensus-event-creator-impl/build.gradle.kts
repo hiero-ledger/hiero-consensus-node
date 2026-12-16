@@ -23,12 +23,6 @@ jmh {
     includes.convention(listOf("EventCreationBenchmark", "EventSigningBenchmark"))
 }
 
-benchmarkTracking {
-    // the recording of 28 nodes takes more than the smoke run's heap and over a minute per fork;
-    // one parameter set is enough for the smoke run
-    smokeArgs = listOf("-p", "numNodes=10")
-}
-
 description = "Default Consensus Event Creator Implementation"
 
 testModuleInfo {

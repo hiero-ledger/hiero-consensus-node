@@ -55,30 +55,30 @@ class ConnectionHeapTest {
     }
 
     @Test
-    @DisplayName("connections whose heads arrive at the same instant come out in sender rank order")
-    void tiesAreBrokenBySenderRank() {
-        // Added highest rank first, so insertion order and rank order disagree.
-        final InFlightQueue<EventWindowInTransit> rankTwo = connection(2, 10);
-        final InFlightQueue<EventWindowInTransit> rankOne = connection(1, 10);
-        final InFlightQueue<EventWindowInTransit> rankZero = connection(0, 10);
+    @DisplayName("connections whose heads arrive at the same instant come out in the roster order of their senders")
+    void tiesAreBrokenBySenderIndex() {
+        // Added highest sender index first, so insertion order and roster order disagree.
+        final InFlightQueue<EventWindowInTransit> senderTwo = connection(2, 10);
+        final InFlightQueue<EventWindowInTransit> senderOne = connection(1, 10);
+        final InFlightQueue<EventWindowInTransit> senderZero = connection(0, 10);
 
-        heap.add(rankTwo, 2);
-        heap.add(rankOne, 1);
-        heap.add(rankZero, 0);
+        heap.add(senderTwo, 2);
+        heap.add(senderOne, 1);
+        heap.add(senderZero, 0);
 
-        assertThat(drain()).containsExactly(rankZero, rankOne, rankTwo);
+        assertThat(drain()).containsExactly(senderZero, senderOne, senderTwo);
     }
 
     @Test
-    @DisplayName("an earlier head comes first even when its sender has a higher rank")
-    void arrivalTimeComesBeforeSenderRank() {
-        final InFlightQueue<EventWindowInTransit> lowRankLate = connection(0, 20);
-        final InFlightQueue<EventWindowInTransit> highRankEarly = connection(5, 10);
+    @DisplayName("an earlier head comes first even when its sender has a higher roster index")
+    void arrivalTimeComesBeforeSenderIndex() {
+        final InFlightQueue<EventWindowInTransit> lowIndexLate = connection(0, 20);
+        final InFlightQueue<EventWindowInTransit> highIndexEarly = connection(5, 10);
 
-        heap.add(lowRankLate, 0);
-        heap.add(highRankEarly, 5);
+        heap.add(lowIndexLate, 0);
+        heap.add(highIndexEarly, 5);
 
-        assertThat(drain()).containsExactly(highRankEarly, lowRankLate);
+        assertThat(drain()).containsExactly(highIndexEarly, lowIndexLate);
     }
 
     @Test
@@ -111,20 +111,20 @@ class ConnectionHeapTest {
     }
 
     @Test
-    @DisplayName("a reordered top whose new head ties with another connection goes after a lower sender rank")
-    void reorderingTheTopBreaksTiesBySenderRank() {
-        final InFlightQueue<EventWindowInTransit> rankTwo = connection(2, 10, 20);
-        final InFlightQueue<EventWindowInTransit> rankOne = connection(1, 20);
-        final InFlightQueue<EventWindowInTransit> rankThree = connection(3, 20);
-        heap.add(rankTwo, 2);
-        heap.add(rankOne, 1);
-        heap.add(rankThree, 3);
-        assertThat(heap.top()).isSameAs(rankTwo);
+    @DisplayName("a reordered top whose new head ties with another connection goes after a lower sender index")
+    void reorderingTheTopBreaksTiesBySenderIndex() {
+        final InFlightQueue<EventWindowInTransit> senderTwo = connection(2, 10, 20);
+        final InFlightQueue<EventWindowInTransit> senderOne = connection(1, 20);
+        final InFlightQueue<EventWindowInTransit> senderThree = connection(3, 20);
+        heap.add(senderTwo, 2);
+        heap.add(senderOne, 1);
+        heap.add(senderThree, 3);
+        assertThat(heap.top()).isSameAs(senderTwo);
 
-        rankTwo.poll();
+        senderTwo.poll();
         heap.reorderTop();
 
-        assertThat(drain()).containsExactly(rankOne, rankTwo, rankThree);
+        assertThat(drain()).containsExactly(senderOne, senderTwo, senderThree);
     }
 
     @Test
@@ -157,23 +157,23 @@ class ConnectionHeapTest {
     @DisplayName("many connections come out in order, including ties, past the initial capacity")
     void manyConnectionsComeOutInOrder() {
         final Random random = new Random(0);
-        final List<Ranked> added = new ArrayList<>();
-        for (int rank = 0; rank < 100; rank++) {
-            // few distinct arrival times, so that many heads tie and the rank has to decide
-            final InFlightQueue<EventWindowInTransit> connection = connection(rank, random.nextInt(10));
-            added.add(new Ranked(connection, rank));
+        final List<WithSender> added = new ArrayList<>();
+        for (int senderIndex = 0; senderIndex < 100; senderIndex++) {
+            // few distinct arrival times, so that many heads tie and the sender index has to decide
+            final InFlightQueue<EventWindowInTransit> connection = connection(senderIndex, random.nextInt(10));
+            added.add(new WithSender(connection, senderIndex));
         }
-        final List<Ranked> shuffled = new ArrayList<>(added);
+        final List<WithSender> shuffled = new ArrayList<>(added);
         Collections.shuffle(shuffled, random);
-        for (final Ranked ranked : shuffled) {
-            heap.add(ranked.connection(), ranked.rank());
+        for (final WithSender withSender : shuffled) {
+            heap.add(withSender.connection(), withSender.senderIndex());
         }
 
         final List<InFlightQueue<EventWindowInTransit>> expected = added.stream()
-                .sorted(Comparator.comparingLong(
-                                (Ranked ranked) -> ranked.connection().headArrival())
-                        .thenComparingInt(Ranked::rank))
-                .map(Ranked::connection)
+                .sorted(Comparator.comparingLong((WithSender withSender) ->
+                                withSender.connection().headArrival())
+                        .thenComparingInt(WithSender::senderIndex))
+                .map(WithSender::connection)
                 .toList();
         assertThat(drain()).containsExactlyElementsOf(expected);
     }
@@ -183,14 +183,14 @@ class ConnectionHeapTest {
     void reorderingTheTopMergesQueues() {
         final Random random = new Random(1);
         final List<Long> expectedArrivals = new ArrayList<>();
-        for (int rank = 0; rank < 20; rank++) {
+        for (int senderIndex = 0; senderIndex < 20; senderIndex++) {
             final InFlightQueue<EventWindowInTransit> connection = new InFlightQueue<>(START);
             for (int i = 0; i < 10; i++) {
                 final Instant arrival = START.plusMillis(random.nextInt(50));
-                connection.add(item(rank, arrival));
+                connection.add(item(senderIndex, arrival));
                 expectedArrivals.add(SimulationTime.nanosSince(START, arrival));
             }
-            heap.add(connection, rank);
+            heap.add(connection, senderIndex);
         }
         expectedArrivals.sort(null);
 
@@ -210,9 +210,9 @@ class ConnectionHeapTest {
     }
 
     /**
-     * A connection together with the sender rank it is added to the heap with.
+     * A connection together with the sender index it is added to the heap with.
      */
-    private record Ranked(@NonNull InFlightQueue<EventWindowInTransit> connection, int rank) {}
+    private record WithSender(@NonNull InFlightQueue<EventWindowInTransit> connection, int senderIndex) {}
 
     /**
      * Takes every connection out of the heap, top first.

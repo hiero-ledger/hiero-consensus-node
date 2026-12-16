@@ -274,6 +274,32 @@ class BlockProvenStateAccessorTest {
         assertTrue(subject.latestSnapshot().isPresent());
     }
 
+    @Test
+    void closeReleasesCachedStatesAndIgnoresLaterNotifications() {
+        given(stateLifecycleManager.getLatestImmutableState()).willReturn(state);
+        given(state.getHash()).willReturn(STATE_HASH);
+        given(state.getRoot()).willReturn(root);
+        given(root.tryReserve()).willReturn(true);
+
+        subject.notify(new StateHashedNotification(ROUND_NO, STATE_HASH));
+        verify(root).tryReserve();
+
+        // No more rounds are handled, so nothing but close() releases the cached state
+        subject.close();
+        verify(state, times(1)).release();
+
+        // A notification delivered after close() doesn't cache the state again
+        subject.notify(new StateHashedNotification(ROUND_NO + 1, STATE_HASH));
+        subject.registerBlockMetadata(
+                STATE_HASH.getBytes(), BLOCK_HASH, TSS_SIGNATURE, BLOCK_TIMESTAMP, MerklePath.DEFAULT);
+        verify(root, times(1)).tryReserve();
+        assertTrue(subject.latestSnapshot().isEmpty());
+
+        // Closing twice releases nothing more
+        subject.close();
+        verify(state, times(1)).release();
+    }
+
     private static byte[] bytesOf(final byte value) {
         final var bytes = new byte[Cryptography.DEFAULT_DIGEST_TYPE.digestLength()];
         java.util.Arrays.fill(bytes, value);
