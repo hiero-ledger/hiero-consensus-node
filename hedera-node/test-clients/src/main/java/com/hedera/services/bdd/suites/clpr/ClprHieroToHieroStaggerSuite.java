@@ -64,10 +64,11 @@ import org.junit.jupiter.api.Tag;
  * test counts the {@code ClprSubmitBundle} transactions B's nodes pay for in B's block stream, grouped by the SHA-256
  * of the bundle payload, and asserts the bound of #28691: at most 1.5 submissions per distinct bundle, and fewer than
  * one in ten distinct bundles submitted by more than one node. Then it stops one node of B and sends messages until a
- * bundle that node would have submitted first has gone out, which shows the next node took over.
+ * bundle that node would have submitted first has gone out, which shows the next node took over. Last, it restarts
+ * that node and waits until it is active, so that all of B is up when its logs and streams are validated.
  *
- * <p>B uses the default stagger ({@code clpr.bundleSubmissionStaggerStep=3s}, {@code ...Max=9s}). The test stops a
- * node of B and does not restart it, so it runs on its own networks.
+ * <p>B uses the default stagger ({@code clpr.bundleSubmissionStaggerStep=3s}, {@code ...Max=9s}). The test runs B with
+ * a node down for a while, so it runs on its own networks.
  */
 @Tag(MULTINETWORK)
 @MultiNetworkLeakyHapiTest
@@ -116,7 +117,8 @@ public class ClprHieroToHieroStaggerSuite extends HieroToHieroBase {
                                 Stream.of(
                                         sendOneAtATime(ledgerB, crypto, sent, COUNTED_ROUNDS),
                                         assertEachBundleSubmittedAboutOnce(ledgerB, crypto),
-                                        nextNodeTakesOverFromAStoppedOne(ledgerB, crypto, sent)))
+                                        nextNodeTakesOverFromAStoppedOne(ledgerB, crypto, sent),
+                                        restartStoppedNode(ledgerB, STOPPED_NODE_ID)))
                         .flatMap(steps -> steps));
     }
 
