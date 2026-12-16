@@ -10,7 +10,8 @@
 
 The Hedera Logging API is a custom logging API which is crafted to meet our unique requirements, ensuring compatibility with various software integrations.
 In addition, it acts as a bridge, redirecting log events from [Log4j 2](https://logging.apache.org/log4j/2.x/) to our library, providing flexibility for the dependencies that log with Log4j 2.
-The bridge is the module `swirlds-logging-log4j-appender`. It is enabled by setting `logging.provider.log4j.enabled = true` in the configuration file.
+The bridge is the module `swirlds-logging-log4j-appender`. To use it, add the module to the classpath or module path and set `logging.provider.log4j.enabled = true` in the configuration file.
+Without that property, the module still replaces Log4j Core, and the emergency logger prints the Log4j 2 messages on standard error.
 Our goal was to create a logging library that is lightweight, efficient, and easy to use, while also being highly performant and flexible.
 
 ### Architecture
@@ -48,9 +49,10 @@ To integrate the new logging API within your Java application, begin by establis
 Here’s how you can set it up:
 
 1. **Import the Logger Class**:
-   Start by importing the `Loggers` class from the `com.swirlds.logging.api` package.
+   Start by importing the `Logger` and `Loggers` classes from the `com.swirlds.logging.api` package.
 
    ```java
+   import com.swirlds.logging.api.Logger;
    import com.swirlds.logging.api.Loggers;
    ```
 2. **Create a Logger Instance**:
@@ -106,14 +108,14 @@ Here's an example representation of the syntax for setting logging levels:
 logging.level = INFO
 
 # Specific logging levels for packages or classes
-logging.level.com.swirlds.common.crypto = DEBUG
+logging.level.org.hiero.base.crypto = DEBUG
 logging.level.org.hiero.base.crypto.Signature = WARN
 logging.level.com.hashgraph = WARN
 ```
 
 This configuration demonstrates how to set a global default logging level (`INFO`).
 It also illustrates how to specify logging levels for packages and classes.
-For example, everything under `com.swirlds.common.crypto` is set to `DEBUG`, except for `org.hiero.base.crypto.Signature`, which is explicitly set to `WARN`.
+For example, everything under `org.hiero.base.crypto` is set to `DEBUG`, except for `org.hiero.base.crypto.Signature`, which is explicitly set to `WARN`.
 Similarly, all loggers within `com.hashgraph` default to `WARN`.
 This approach ensures that loggers inherit the most specific level defined in the configuration, providing both flexibility and precision in logging management.
 
@@ -132,7 +134,7 @@ logging.marker.OTHER = UNDEFINED
 
 In this configuration, the `logging.marker.NAME` pattern is used, where `NAME` represents the marker's name, and the value can be set to `ENABLED`, `DISABLED`, or `UNDEFINED`.
 For example, `logging.marker.CONFIG = ENABLED` would ensure that all log messages tagged with the `CONFIG` marker are displayed, irrespective of their log level.
-`logging.marker.CRYPTO = DISABLED` hides all log messages tagged with the `CRYPTO` marker, irrespective of their log level.
+`logging.marker.CRYPTO = DISABLED` hides log messages tagged with the `CRYPTO` marker, irrespective of their log level, unless they also have a marker that is `ENABLED`.
 With `UNDEFINED` the marker has no effect, and the log level decides.
 
 ### Example Configuration
@@ -142,7 +144,7 @@ A typical logging configuration file, incorporating these marker filters, might 
 ```properties
 # General logging level configuration
 logging.level = INFO
-logging.level.com.swirlds.common.crypto = DEBUG
+logging.level.org.hiero.base.crypto = DEBUG
 logging.level.org.hiero.base.crypto.Signature = WARN
 logging.level.com.hashgraph = WARN
 
@@ -185,14 +187,14 @@ logging.handler.CRYPTO_FILE.level = OFF
 logging.handler.CRYPTO_FILE.marker.CRYPTO = ENABLED
 ```
 
-In this configuration, the `CRYPTO_FILE` handler is set to ignore the global log level settings (`level = OFF`) but is specifically enabled to log messages tagged with the `CRYPTO` marker (`marker.CRYPTO = ENABLED`).
+In this configuration, `inheritLevels = false` makes the `CRYPTO_FILE` handler ignore the global level and marker settings, and `level = OFF` turns off its own default level. The handler only logs messages tagged with the `CRYPTO` marker (`marker.CRYPTO = ENABLED`).
 
 ### File Handler
 
 Configure your file handlers with these properties to control logging behavior:
 
 - **File Path (`logging.handler.NAME.file`)**: Specifies the file to write logs to.
-- **Append Mode (`logging.handler.NAME.append`)**: If `true` (default), logs are appended to the file; if `false`, the file is overwritten on new logs. With file rolling enabled, an existing file is not overwritten but kept as a rolled file.
+- **Append Mode (`logging.handler.NAME.append`)**: If `true` (default), logs are appended to the file; if `false`, an existing file is overwritten when the handler is created. With file rolling enabled, an existing file is not overwritten but kept as a rolled file.
 - **Maximum File Size (`logging.handler.NAME.file-rolling.maxFileSize`)**: Enables file rolling. When the file reaches this size, it is moved to a rolled file and a new file is started. The value is a number of bytes, or a number with one of the units `kb`, `mb`, `gb` or `tb`, for example `100MB`. The size is checked after each write, so a file can be larger than the limit.
 - **Maximum Number of Rolled Files (`logging.handler.NAME.file-rolling.maxFiles`)**: How many rolled files are kept besides the current file, from 1 to 100. The default is 1. A value outside this range is replaced by the nearest value inside it.
 
