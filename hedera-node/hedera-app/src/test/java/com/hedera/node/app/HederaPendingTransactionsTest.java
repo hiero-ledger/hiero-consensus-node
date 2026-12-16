@@ -2,9 +2,9 @@
 package com.hedera.node.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.GENESIS_ROUND;
 import static org.hiero.consensus.model.status.PlatformStatus.ACTIVE;
 import static org.hiero.consensus.model.status.PlatformStatus.FREEZING;
-import static org.hiero.consensus.platformstate.PlatformStateAccessor.GENESIS_ROUND;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
@@ -37,7 +37,7 @@ import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
-import org.hiero.consensus.adapter.transaction.TransactionPoolNexus;
+import org.hiero.consensus.adapter.common.transaction.TransactionPoolNexus;
 import org.hiero.consensus.main.model.Round;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

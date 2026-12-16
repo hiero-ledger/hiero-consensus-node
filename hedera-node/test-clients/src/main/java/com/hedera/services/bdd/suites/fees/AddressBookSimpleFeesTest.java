@@ -12,25 +12,16 @@ import static com.hedera.services.bdd.suites.HapiSuite.GENESIS;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HBAR;
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.NODE_DELETE_BASE_FEE_USD;
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.NODE_UPDATE_BASE_FEE_USD;
-import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.generateX509Certificates;
+import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.uniqueGossipCertificate;
 
 import com.hedera.services.bdd.junit.HapiTest;
 import java.security.cert.CertificateEncodingException;
-import java.security.cert.X509Certificate;
-import java.util.List;
 import java.util.stream.Stream;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Tag;
 
 @Tag(SIMPLE_FEES)
 public class AddressBookSimpleFeesTest {
-    private static List<X509Certificate> gossipCertificates;
-
-    @BeforeAll
-    static void beforeAll() {
-        gossipCertificates = generateX509Certificates(2);
-    }
 
     @HapiTest
     final Stream<DynamicTest> nodeOperationsBaseFees() throws CertificateEncodingException {
@@ -39,7 +30,7 @@ public class AddressBookSimpleFeesTest {
                 cryptoCreate("testNodeAccount"),
                 nodeCreate("testNode", "testNodeAccount")
                         .fee(ONE_HBAR)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .memo("testMemo")
                         .adminKey("payer")
                         // we have to pay with privileged account

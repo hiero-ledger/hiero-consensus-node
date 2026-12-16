@@ -539,7 +539,12 @@ DRAINED as part of initiating the close.
 
 ### 3.10.1 `MaxMessagesPerBundle`
 
-- A bundle containing more messages than `max_messages_per_bundle` is rejected.
+- A bundle containing more new messages than `max_messages_per_bundle` is not rejected. The first
+  `max_messages_per_bundle` new messages are handled, and `received_message_id` and the received running hash stop
+  after them, so the peer's next bundle delivers the rest. (A peer can send such a bundle until it receives a
+  lowered limit.)
+- Replies past the limit leave their DATA slots unacknowledged, and the callback gas is shared over only the
+  handled messages.
 
 ### 3.10.2 `MaxSyncBytes`
 

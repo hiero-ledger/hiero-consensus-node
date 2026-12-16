@@ -46,11 +46,11 @@ import org.hiero.base.crypto.Hash;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.consensus.crypto.DefaultEventHasher;
 import org.hiero.consensus.event.stream.RunningHashCalculatorForStream;
-import org.hiero.consensus.hashgraph.config.ConsensusConfig;
 import org.hiero.consensus.hashgraph.impl.consensus.Consensus;
 import org.hiero.consensus.hashgraph.impl.consensus.ConsensusUtils;
 import org.hiero.consensus.io.IOIterator;
 import org.hiero.consensus.main.model.ConsensusEvent;
+import org.hiero.consensus.main.model.ConsensusLayerConfig;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.model.event.CesEvent;
@@ -351,7 +351,8 @@ public final class EventRecoveryWorkflow {
         final PlatformEvent lastEvent = ((CesEvent) getLastEvent(round)).getPlatformEvent();
         new DefaultEventHasher().hashEvent(lastEvent);
 
-        final ConsensusConfig consensusConfig = configuration.getConfigData(ConsensusConfig.class);
+        final int roundsNonAncient =
+                configuration.getConfigData(ConsensusLayerConfig.class).roundsNonAncient();
         bulkUpdateOf(newState, v -> {
             v.setRound(round.getRoundNum());
             v.setLegacyRunningEventHash(getHashEventsCons(legacyRunningEventHashOf(newState), round));
@@ -360,7 +361,7 @@ public final class EventRecoveryWorkflow {
                     round.getRoundNum(),
                     lastEvent.getConsensusOrder(),
                     currentRoundTimestamp,
-                    consensusConfig,
+                    roundsNonAncient,
                     lastEvent));
 
             v.setCreationSoftwareVersion(creationSoftwareVersionOf(latestImmutableState));
@@ -480,7 +481,7 @@ public final class EventRecoveryWorkflow {
      * @param round              the round of the snapshot
      * @param lastConsensusOrder the last consensus order of all events that have reached consensus
      * @param roundTimestamp     the timestamp of the round
-     * @param config             the consensus configuration
+     * @param roundsNonAncient   the number of non-ancient rounds
      * @param judge              the judge event
      * @return the synthetic snapshot
      */
@@ -488,10 +489,10 @@ public final class EventRecoveryWorkflow {
             final long round,
             final long lastConsensusOrder,
             @NonNull final Instant roundTimestamp,
-            @NonNull final ConsensusConfig config,
+            final int roundsNonAncient,
             @NonNull final PlatformEvent judge) {
         final List<MinimumJudgeInfo> minimumJudgeInfos = LongStream.range(
-                        RoundCalculationUtils.getOldestNonAncientRound(config.roundsNonAncient(), round), round + 1)
+                        RoundCalculationUtils.getOldestNonAncientRound(roundsNonAncient, round), round + 1)
                 .mapToObj(r -> new MinimumJudgeInfo(r, judge.getBirthRound()))
                 .toList();
         return ConsensusSnapshot.newBuilder()

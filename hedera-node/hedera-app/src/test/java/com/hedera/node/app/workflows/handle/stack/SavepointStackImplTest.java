@@ -2,6 +2,7 @@
 package com.hedera.node.app.workflows.handle.stack;
 
 import static com.hedera.hapi.node.base.HederaFunctionality.ATOMIC_BATCH;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.MAX_CHILD_RECORDS_EXCEEDED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.NO_SCHEDULING_ALLOWED_AFTER_SCHEDULED_RECURSION;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.RECURSIVE_SCHEDULING_LIMIT_REACHED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
@@ -350,6 +351,83 @@ class SavepointStackImplTest extends StateTestBase {
                 root, REVERSIBLE, HandleContext.TransactionCategory.CHILD, NOOP_SIGNED_TX_CUSTOMIZER, streamMode);
 
         assertThatThrownBy(child::rootHasPrecedingCapacity).isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    void cappedSavepointLimitsChildRecordsUntilCommitted() {
+        final var root = SavepointStackImpl.newRootStack(
+                baseState,
+                3,
+                50,
+                roundStateChangeListener,
+                immediateStateChangeListener,
+                StreamMode.RECORDS,
+                TraceDataSizeLimiter.NO_LIMIT);
+        assertThat(root.childRecordCapacity()).isEqualTo(50);
+
+        root.createSavepoint(2);
+        assertThat(root.childRecordCapacity()).isEqualTo(2);
+        root.createReversibleChildBuilder();
+        root.createReversibleChildBuilder();
+        assertThat(root.childRecordCapacity()).isZero();
+        assertThatThrownBy(root::createReversibleChildBuilder)
+                .isInstanceOfSatisfying(
+                        HandleException.class, e -> assertThat(e.getStatus()).isEqualTo(MAX_CHILD_RECORDS_EXCEEDED));
+
+        root.commit();
+        assertThat(root.childRecordCapacity()).isEqualTo(48);
+    }
+
+    @Test
+    void cappedSavepointKeepsLowerParentCapacity() {
+        final var root = SavepointStackImpl.newRootStack(
+                baseState,
+                3,
+                2,
+                roundStateChangeListener,
+                immediateStateChangeListener,
+                StreamMode.RECORDS,
+                TraceDataSizeLimiter.NO_LIMIT);
+
+        root.createSavepoint(10);
+
+        assertThat(root.childRecordCapacity()).isEqualTo(2);
+    }
+
+    @Test
+    void cappedSavepointRejectsNegativeLimit() {
+        final var root = SavepointStackImpl.newRootStack(
+                baseState,
+                3,
+                50,
+                roundStateChangeListener,
+                immediateStateChangeListener,
+                StreamMode.RECORDS,
+                TraceDataSizeLimiter.NO_LIMIT);
+
+        assertThatThrownBy(() -> root.createSavepoint(-1)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void childDispatchCannotExceedCappedSavepoint() {
+        final var root = SavepointStackImpl.newRootStack(
+                baseState,
+                3,
+                50,
+                roundStateChangeListener,
+                immediateStateChangeListener,
+                StreamMode.RECORDS,
+                TraceDataSizeLimiter.NO_LIMIT);
+        root.createSavepoint(2);
+
+        // The child's own record takes one of the two
+        final var child = SavepointStackImpl.newChildStack(
+                root, REVERSIBLE, CHILD, NOOP_SIGNED_TX_CUSTOMIZER, StreamMode.RECORDS);
+        assertThat(child.childRecordCapacity()).isEqualTo(1);
+        child.createReversibleChildBuilder();
+        assertThatThrownBy(child::createReversibleChildBuilder)
+                .isInstanceOfSatisfying(
+                        HandleException.class, e -> assertThat(e.getStatus()).isEqualTo(MAX_CHILD_RECORDS_EXCEEDED));
     }
 
     @Test

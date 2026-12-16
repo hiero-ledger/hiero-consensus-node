@@ -13,16 +13,19 @@ import java.util.Iterator;
 public interface ReadableQueueState<E> extends ReadableState {
 
     /**
-     * Retrieves but does not remove the element at the head of the queue, or returns null if the queue is empty.
+     * Retrieves but does not remove the element at the head of the queue, or returns {@code null}
+     * if the queue is empty or unknown / not initialized.
      *
-     * @return The element at the head of the queue, or null if the queue is empty.
+     * @return The element at the head of the queue
      */
     @Nullable
     E peek();
 
     /**
      * An iterator over all elements in the queue without removing any elements from the queue.
-     * @return An iterator over all elements in the queue.
+     * If the queue state is unknown / not initialized, an empty iterator is returned.
+     *
+     * @return An iterator over all elements in the queue
      */
     @NonNull
     Iterator<E> iterator();
