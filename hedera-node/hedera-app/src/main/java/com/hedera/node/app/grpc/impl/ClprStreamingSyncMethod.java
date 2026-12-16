@@ -15,6 +15,9 @@ import com.hedera.node.config.data.ClprConfig;
 import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.base.time.Time;
+import com.swirlds.metrics.api.Counter;
+import com.swirlds.metrics.api.IntegerGauge;
+import com.swirlds.metrics.api.Metrics;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import io.grpc.Metadata;
@@ -24,6 +27,8 @@ import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -33,11 +38,13 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.Marker;
 import org.apache.logging.log4j.MarkerManager;
 import org.hiero.base.concurrent.throttle.RateLimitedLogger;
+import org.hiero.consensus.metrics.RunningAverageMetric;
 
 /**
  * gRPC handler for the bidirectional-streaming CLPR {@code sync}: admission, flow control, marshaling, and closing the
@@ -67,6 +74,17 @@ import org.hiero.base.concurrent.throttle.RateLimitedLogger;
  * <p><b>Close reasons.</b> A refusal and a deadline close name their {@link ClprSyncCloseReason} in a trailer, so a
  * Hiero sync client can tell them from a failing endpoint.
  *
+ * <p><b>Failures.</b> If opening a session, starting a stream or the session itself throws, the call is closed and the
+ * stream's slot goes back; an {@link Error} is then rethrown. A stream that cannot start, for example because a
+ * deadline cannot be scheduled, is closed with {@code UNAVAILABLE}. An {@link Error} while answering a frame, such as
+ * from the transport, also ends the stream and returns its slot before it propagates.
+ *
+ * <p><b>Metrics.</b> Besides the admission metrics of {@link ClprInboundSyncLimits}, this reports in the {@code clpr}
+ * category the streams closed at each deadline ({@code inboundSyncFirstFrameDeadlineCloses},
+ * {@code inboundSyncIdleDeadlineCloses} and {@code inboundSyncLifetimeDeadlineCloses}), the streams with a frame
+ * waiting for a worker ({@code inboundSyncFramesWaiting}), and the average time a frame waits for a worker
+ * ({@code inboundSyncFrameWaitMsAvg}).
+ *
  * <p>A single instance serves every stream; the per-stream state lives in the session and its {@link InboundStream}.
  */
 public final class ClprStreamingSyncMethod implements ServerCallHandler<BufferedData, BufferedData> {
@@ -87,15 +105,30 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
     /** The listener for a call closed in {@link #startCall}; gRPC may still deliver its final callbacks. */
     private static final ServerCall.Listener<BufferedData> CLOSED_CALL = new ServerCall.Listener<>() {};
 
+    private static final String METRIC_CATEGORY = "clpr";
+    private static final double NANOS_PER_MILLI = 1_000_000.0;
+
     private final ClprSyncWorkflow workflow;
     private final ClprInboundSyncLimits limits;
     private final ConfigProvider configProvider;
     private final Executor workers;
     private final ScheduledExecutorService timers;
 
+    /** Monotonic clock, in nanoseconds, that times how long a frame waits for a worker. */
+    private final LongSupplier nanoClock;
+
     private final RateLimitedLogger abortLog = summaryLog();
     private final RateLimitedLogger expiryLog = summaryLog();
     private final RateLimitedLogger failureLog = summaryLog();
+
+    /** Streams closed at each deadline, keyed by the deadline's close reason. */
+    private final Map<ClprSyncCloseReason, Counter> deadlineCloses = new EnumMap<>(ClprSyncCloseReason.class);
+
+    private final IntegerGauge framesWaiting;
+    private final RunningAverageMetric frameWaitMs;
+
+    /** Frames waiting for a worker, at most one per stream; guarded by this handler, as {@link #frameWaitMs} is. */
+    private int framesWaitingCount;
 
     /**
      * Creates the handler with its own worker pool and timer, whose threads are daemons that exit when idle.
@@ -103,12 +136,21 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
      * @param workflow opens a session per admitted stream
      * @param limits admits streams
      * @param configProvider supplies the stream deadlines
+     * @param metrics where the handler reports deadline closes and frames waiting for a worker
      */
     public ClprStreamingSyncMethod(
             @NonNull final ClprSyncWorkflow workflow,
             @NonNull final ClprInboundSyncLimits limits,
-            @NonNull final ConfigProvider configProvider) {
-        this(workflow, limits, configProvider, newWorkerPool(), newTimer(IDLE_THREAD_KEEP_ALIVE));
+            @NonNull final ConfigProvider configProvider,
+            @NonNull final Metrics metrics) {
+        this(
+                workflow,
+                limits,
+                configProvider,
+                metrics,
+                newWorkerPool(),
+                newTimer(IDLE_THREAD_KEEP_ALIVE),
+                System::nanoTime);
     }
 
     @VisibleForTesting
@@ -116,13 +158,41 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
             @NonNull final ClprSyncWorkflow workflow,
             @NonNull final ClprInboundSyncLimits limits,
             @NonNull final ConfigProvider configProvider,
+            @NonNull final Metrics metrics,
             @NonNull final Executor workers,
-            @NonNull final ScheduledExecutorService timers) {
+            @NonNull final ScheduledExecutorService timers,
+            @NonNull final LongSupplier nanoClock) {
         this.workflow = requireNonNull(workflow);
         this.limits = requireNonNull(limits);
         this.configProvider = requireNonNull(configProvider);
         this.workers = requireNonNull(workers);
         this.timers = requireNonNull(timers);
+        this.nanoClock = requireNonNull(nanoClock);
+        requireNonNull(metrics);
+        deadlineCloses.put(
+                ClprSyncCloseReason.FIRST_FRAME_DEADLINE,
+                counter(
+                        metrics,
+                        "inboundSyncFirstFrameDeadlineCloses",
+                        "Inbound CLPR sync streams closed because the caller sent no first frame in time"));
+        deadlineCloses.put(
+                ClprSyncCloseReason.IDLE_DEADLINE,
+                counter(
+                        metrics,
+                        "inboundSyncIdleDeadlineCloses",
+                        "Inbound CLPR sync streams closed because the caller stayed idle too long"));
+        deadlineCloses.put(
+                ClprSyncCloseReason.LIFETIME_DEADLINE,
+                counter(
+                        metrics,
+                        "inboundSyncLifetimeDeadlineCloses",
+                        "Inbound CLPR sync streams closed because they stayed open too long"));
+        framesWaiting = metrics.getOrCreate(new IntegerGauge.Config(METRIC_CATEGORY, "inboundSyncFramesWaiting")
+                .withDescription("Inbound CLPR sync streams with a frame waiting for a worker"));
+        frameWaitMs = metrics.getOrCreate(new RunningAverageMetric.Config(METRIC_CATEGORY, "inboundSyncFrameWaitMsAvg")
+                .withDescription("Average milliseconds an inbound CLPR sync frame waited for a worker")
+                .withUnit("ms")
+                .withFormat("%,13.3f"));
     }
 
     @Override
@@ -139,7 +209,7 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
         final ClprStreamingSyncSession session;
         try {
             session = workflow.openStreamingSync(correlationId);
-        } catch (final RuntimeException e) {
+        } catch (final RuntimeException | Error e) {
             // An expected refusal, such as UNAVAILABLE while CLPR is disabled, carries its own status; anything else
             // is this node's fault and is logged here, since the caller learns only its status.
             if (!(e instanceof StatusRuntimeException)) {
@@ -147,6 +217,9 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
             }
             permit.close();
             call.close(Status.fromThrowable(e), trailersOf(e));
+            if (e instanceof Error error) {
+                throw error;
+            }
             return CLOSED_CALL;
         }
         final var config = configProvider.getConfiguration().getConfigData(ClprConfig.class);
@@ -220,6 +293,28 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
         return new RateLimitedLogger(logger, Time.getCurrent(), SUMMARY_PERIOD);
     }
 
+    @NonNull
+    private static Counter counter(
+            @NonNull final Metrics metrics, @NonNull final String name, @NonNull final String description) {
+        return metrics.getOrCreate(new Counter.Config(METRIC_CATEGORY, name).withDescription(description));
+    }
+
+    /** Counts a frame that now waits for a worker. */
+    private synchronized void frameWaiting() {
+        framesWaiting.set(++framesWaitingCount);
+    }
+
+    /** Counts a frame that a worker took after it waited {@code waitNanos}, and averages its wait. */
+    private synchronized void frameTaken(final long waitNanos) {
+        framesWaiting.set(--framesWaitingCount);
+        frameWaitMs.update(waitNanos / NANOS_PER_MILLI);
+    }
+
+    /** Counts a frame dropped unread while it waited for a worker. */
+    private synchronized void frameDropped() {
+        framesWaiting.set(--framesWaitingCount);
+    }
+
     /**
      * One admitted stream. Its gRPC callbacks run on a Netty event loop, its deadlines on the timer thread, and its
      * session work on its lane. They share the fields below under this stream's monitor, which none of them holds for
@@ -239,6 +334,9 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
         /** The caller's frame waiting for the lane. Flow control lets at most one arrive before it is answered. */
         @Nullable
         private Bytes pendingFrame;
+
+        /** When {@link #pendingFrame} arrived, by the handler's monotonic clock. */
+        private long pendingSince;
 
         /** Tasks queued on the lane that have not started yet; the stream holds its slot until they have run. */
         private int queuedTasks;
@@ -292,11 +390,22 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
             this.idleTimeout = idleTimeout;
         }
 
-        /** Starts the lifetime and first-frame deadlines and asks for the caller's first frame. */
+        /**
+         * Starts the lifetime and first-frame deadlines and asks for the caller's first frame. A stream that cannot
+         * start is closed with {@code UNAVAILABLE}, which gives its slot back; an {@link Error} is then rethrown.
+         */
         synchronized void start(@NonNull final Duration lifetime) {
-            lifetimeTimer = timers.schedule(this::expireLifetime, lifetime.toNanos(), TimeUnit.NANOSECONDS);
-            idleTimer = scheduleIdleDeadline(firstFrameTimeout, ClprSyncCloseReason.FIRST_FRAME_DEADLINE);
-            call.request(1);
+            try {
+                lifetimeTimer = timers.schedule(this::expireLifetime, lifetime.toNanos(), TimeUnit.NANOSECONDS);
+                idleTimer = scheduleIdleDeadline(firstFrameTimeout, ClprSyncCloseReason.FIRST_FRAME_DEADLINE);
+                call.request(1);
+            } catch (final RuntimeException | Error e) {
+                failureLog.error(CLPR, "{} could not start an inbound CLPR sync stream", tag, e);
+                close(Status.UNAVAILABLE.withDescription("CLPR inbound sync is unavailable"), new Metadata());
+                if (e instanceof Error error) {
+                    throw error;
+                }
+            }
         }
 
         @Override
@@ -318,6 +427,8 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
                     return;
                 }
                 pendingFrame = bytes;
+                pendingSince = nanoClock.getAsLong();
+                frameWaiting();
                 queuedTasks++;
                 // The frame arrived in time, even if it now waits for a worker.
                 cancelIdleDeadline();
@@ -398,60 +509,75 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
                 }
                 frame = pendingFrame;
                 pendingFrame = null;
+                frameTaken(nanoClock.getAsLong() - pendingSince);
                 working = true;
                 cancelIdleDeadline();
                 readSeq = ++readsCount;
             }
             logger.debug("{} readNumber={} new streaming message received", tag, readSeq);
-            ClprStreamingSyncPayload response = null;
-            boolean complete = false;
-            Exception failure = null;
-            try {
-                response = session.onMessage(frame);
-                complete = session.isComplete();
-            } catch (final Exception e) {
-                failure = e;
-            }
             BufferedData reply = null;
-            if (failure == null && response != null) {
-                try {
+            boolean complete = false;
+            Throwable failure = null;
+            try {
+                final var response = session.onMessage(frame);
+                complete = session.isComplete();
+                if (response != null) {
                     reply = toBuffer(response);
-                } catch (final IOException | RuntimeException e) {
-                    failure = e;
                 }
+            } catch (final Throwable t) {
+                // Whatever the session throws, the call is closed and the slot goes back below.
+                failure = t;
             }
             synchronized (this) {
                 working = false;
-                if (closed) {
-                    // The stream ended while the session worked, so its answer is dropped.
-                    releaseIfDone();
-                    return;
-                }
-                if (failure != null) {
-                    fail(failure);
-                    return;
-                }
                 try {
-                    if (reply != null) {
-                        send(reply, readSeq);
+                    if (closed) {
+                        // The stream ended while the session worked, so its answer is dropped.
+                        releaseIfDone();
+                    } else if (failure != null) {
+                        fail(failure);
                     } else {
-                        logger.debug("{} readNumber={} no response to send", tag, readSeq);
+                        answer(reply, complete, readSeq);
                     }
-                    // Close only once BOTH sides have gone terminal. Closing as soon as this side runs out would
-                    // drop whatever the peer was still about to write.
-                    if (complete) {
-                        close(Status.OK, new Metadata());
-                    } else {
-                        awaitCaller();
-                    }
-                } catch (final RuntimeException e) {
-                    fail(e);
+                } catch (final Error e) {
+                    // Such as from the transport while sending the answer; gRPC closes a call whose send fails so.
+                    failureLog.error(CLPR, "{} unexpected error while answering a CLPR streaming sync message", tag, e);
+                    failure = e;
                 }
+                if (failure instanceof Error) {
+                    // Rethrowing the Error stops this stream's lane, which then runs nothing more for it, not even a
+                    // half-close queued behind this frame, so the stream ends and its slot goes back now.
+                    end();
+                    permit.close();
+                }
+            }
+            if (failure instanceof Error error) {
+                throw error;
+            }
+        }
+
+        /** Sends the session's reply, if any, then closes the call if the exchange is complete or awaits the caller. */
+        private void answer(@Nullable final BufferedData reply, final boolean complete, final int readSeq) {
+            try {
+                if (reply != null) {
+                    send(reply, readSeq);
+                } else {
+                    logger.debug("{} readNumber={} no response to send", tag, readSeq);
+                }
+                // Close only once BOTH sides have gone terminal. Closing as soon as this side runs out would drop
+                // whatever the peer was still about to write.
+                if (complete) {
+                    close(Status.OK, new Metadata());
+                } else {
+                    awaitCaller();
+                }
+            } catch (final RuntimeException e) {
+                fail(e);
             }
         }
 
         /** Closes the call after {@code failure}, logging any failure that no status explains. */
-        private void fail(@NonNull final Exception failure) {
+        private void fail(@NonNull final Throwable failure) {
             if (!(failure instanceof StatusRuntimeException)) {
                 failureLog.error(
                         CLPR, "{} unexpected exception while handling a CLPR streaming sync message", tag, failure);
@@ -521,6 +647,7 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
             if (closed) {
                 return;
             }
+            requireNonNull(deadlineCloses.get(reason)).increment();
             expiryLog.info(
                     CLPR,
                     "{} closing an inbound CLPR sync stream ({}) after {} read(s) and {} write(s)",
@@ -551,7 +678,10 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
         /** Marks the stream ended: drops a frame not yet handled and stops both deadlines. */
         private void end() {
             closed = true;
-            pendingFrame = null;
+            if (pendingFrame != null) {
+                pendingFrame = null;
+                frameDropped();
+            }
             cancelIdleDeadline();
             if (lifetimeTimer != null) {
                 lifetimeTimer.cancel(false);

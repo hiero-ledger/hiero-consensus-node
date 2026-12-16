@@ -177,7 +177,7 @@ public final class NettyGrpcServerManager implements GrpcServerManager {
         // using the GrpcServiceBuilder. All of them, including CLPR sync, are served on the plain and TLS ports,
         // which share one CLPR sync handler, so its admission limits and worker threads cover both.
         final var clprSyncMethod = new ClprStreamingSyncMethod(
-                clprSyncWorkflow, new ClprInboundSyncLimits(configProvider, metrics), configProvider);
+                clprSyncWorkflow, new ClprInboundSyncLimits(configProvider, metrics), configProvider, metrics);
         services = buildServiceDefinitions(
                 rpcServiceDefinitions, m -> true, ingestWorkflow, userQueryWorkflow, clprSyncMethod, metrics);
 

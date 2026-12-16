@@ -65,7 +65,8 @@ public record ClprConfig(
         int endpointMarginPercent,
         // --- Sync orchestration (CLPR-4.3) ---
         @ConfigProperty(defaultValue = "4") int maxConcurrentSyncs,
-        @ConfigProperty(defaultValue = "30") int syncTimeoutSeconds,
+        // Deadline for each sync this node starts, and the longest an inbound stream may stay open; must be positive.
+        @ConfigProperty(defaultValue = "30") @Min(1) int syncTimeoutSeconds,
         @ConfigProperty(defaultValue = "300") int reputationDecaySeconds,
         @ConfigProperty(defaultValue = "1000") long retryInitialDelayMs,
         @ConfigProperty(defaultValue = "30000") long retryMaxDelayMs,
@@ -94,12 +95,13 @@ public record ClprConfig(
         // reach refuses it, that peer's messages wait until then. syncTimeoutSeconds also caps how long an inbound
         // stream may stay open.
         @ConfigProperty(defaultValue = "32") @Min(0) int inboundSyncMaxStreams,
-        // Longest wait for the caller's first message after its stream is admitted; must be positive.
-        @ConfigProperty(defaultValue = "2s") @ConstraintMethod("inboundSyncFirstFrameTimeoutIsPositive")
+        // Longest wait for the caller's first message after its stream is admitted; must be positive and at most
+        // Long.MAX_VALUE nanoseconds, the longest delay the deadline timer can take.
+        @ConfigProperty(defaultValue = "2s") @ConstraintMethod("inboundSyncFirstFrameTimeoutIsSchedulable")
         Duration inboundSyncFirstFrameTimeout,
         // Longest wait for the caller's next message, or for it to read this node's reply, before the stream is closed;
-        // must be positive.
-        @ConfigProperty(defaultValue = "10s") @ConstraintMethod("inboundSyncIdleTimeoutIsPositive")
+        // must be positive and at most Long.MAX_VALUE nanoseconds.
+        @ConfigProperty(defaultValue = "10s") @ConstraintMethod("inboundSyncIdleTimeoutIsSchedulable")
         Duration inboundSyncIdleTimeout,
         // --- Queue monopolization protection (CLPR-3.5) ---
         @ConfigProperty(defaultValue = "50") @NetworkProperty
@@ -150,21 +152,34 @@ public record ClprConfig(
 
         @ConfigProperty(defaultValue = "10") @NetworkProperty
         int manifestSubmissionDistinctTxnIds) {
-    /** A deadline of zero or less would close every inbound stream as soon as it was admitted. */
-    public @Nullable ConfigViolation inboundSyncFirstFrameTimeoutIsPositive(
+    /** The longest delay the inbound sync deadline timer can take: its delay in nanoseconds must fit in a long. */
+    private static final Duration MAX_DEADLINE = Duration.ofNanos(Long.MAX_VALUE);
+
+    /**
+     * A deadline of zero or less would close every inbound stream as soon as it was admitted, and one longer than
+     * {@code Long.MAX_VALUE} nanoseconds could not be scheduled, so no stream could start.
+     */
+    public @Nullable ConfigViolation inboundSyncFirstFrameTimeoutIsSchedulable(
             @NonNull final Configuration configuration) {
-        return positive("clpr.inboundSyncFirstFrameTimeout", inboundSyncFirstFrameTimeout);
+        return schedulable("clpr.inboundSyncFirstFrameTimeout", inboundSyncFirstFrameTimeout);
     }
 
-    /** A deadline of zero or less would close every inbound stream as soon as it was admitted. */
-    public @Nullable ConfigViolation inboundSyncIdleTimeoutIsPositive(@NonNull final Configuration configuration) {
-        return positive("clpr.inboundSyncIdleTimeout", inboundSyncIdleTimeout);
+    /**
+     * A deadline of zero or less would close every inbound stream as soon as it was admitted, and one longer than
+     * {@code Long.MAX_VALUE} nanoseconds could not be scheduled, so no stream could be answered.
+     */
+    public @Nullable ConfigViolation inboundSyncIdleTimeoutIsSchedulable(@NonNull final Configuration configuration) {
+        return schedulable("clpr.inboundSyncIdleTimeout", inboundSyncIdleTimeout);
     }
 
-    private static @Nullable ConfigViolation positive(@NonNull final String name, @Nullable final Duration value) {
+    private static @Nullable ConfigViolation schedulable(@NonNull final String name, @Nullable final Duration value) {
         if (value == null || value.isZero() || value.isNegative()) {
             // clpr.inboundSyncMaxStreams=0 is the way to turn inbound sync off
             return new DefaultConfigViolation(name, String.valueOf(value), true, name + " must be positive");
+        }
+        if (value.compareTo(MAX_DEADLINE) > 0) {
+            return new DefaultConfigViolation(
+                    name, String.valueOf(value), true, name + " must be at most Long.MAX_VALUE nanoseconds");
         }
         return null;
     }

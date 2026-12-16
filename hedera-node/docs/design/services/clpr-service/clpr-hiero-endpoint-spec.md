@@ -702,6 +702,10 @@ the standard Hiero configuration system. Parameters prefixed with `clpr.` in pro
 | `clpr.inboundSyncFirstFrameTimeout` | `Duration`  | `2s`    | Node-local. Longest wait for an admitted caller's first frame; must be positive.                            |
 | `clpr.inboundSyncIdleTimeout`       | `Duration`  | `10s`   | Node-local. Longest wait for an inbound caller's next frame, or for it to read the reply; must be positive. |
 
+`clpr.syncTimeoutSeconds` must be positive too, and each inbound sync timeout must be at most `Long.MAX_VALUE`
+nanoseconds (about 292 years), the longest delay the node's deadline timer accepts. A value outside these bounds fails
+configuration validation.
+
 ## 9.3 Peer Selection Parameters
 
 |             Parameter              |     Type      | Default |                                           Description                                            |

@@ -311,8 +311,9 @@ class ClprStreamingSyncServerTest {
     /** The sync handler as production registers it, with default limits. */
     private static ClprStreamingSyncMethod syncMethod(final ClprSyncWorkflow workflow) {
         final var configProvider = HederaTestConfigBuilder.createConfigProvider();
+        final var metrics = new NoOpMetrics();
         return new ClprStreamingSyncMethod(
-                workflow, new ClprInboundSyncLimits(configProvider, new NoOpMetrics()), configProvider);
+                workflow, new ClprInboundSyncLimits(configProvider, metrics), configProvider, metrics);
     }
 
     private static ClprSyncWorkflow noopWorkflow() {

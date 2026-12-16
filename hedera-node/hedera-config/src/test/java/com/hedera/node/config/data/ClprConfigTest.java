@@ -118,9 +118,66 @@ class ClprConfigTest {
     @ParameterizedTest
     @CsvSource({"clpr.inboundSyncIdleTimeout,-1s", "clpr.inboundSyncFirstFrameTimeout,-500ms"})
     void negativeInboundSyncDeadlinesAreRejected(final String property, final String value) {
-        // The duration converter already refuses a negative value, so the configuration never loads
+        // The duration converter refuses this form of a negative value, so the configuration never loads
         final var builder = HederaTestConfigBuilder.create().withValue(property, value);
         assertThatThrownBy(builder::getOrCreateConfig).isInstanceOf(RuntimeException.class);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "clpr.inboundSyncIdleTimeout,PT-1S",
+        "clpr.inboundSyncIdleTimeout,-PT0.000000001S",
+        "clpr.inboundSyncFirstFrameTimeout,PT-1S",
+        "clpr.inboundSyncFirstFrameTimeout,-PT0.000000001S"
+    })
+    void negativeIsoInboundSyncDeadlinesAreRejected(final String property, final String value) {
+        // The duration converter falls back to ISO-8601, which allows a negative value; the constraint refuses it
+        final var builder = HederaTestConfigBuilder.create().withValue(property, value);
+        assertThatThrownBy(builder::getOrCreateConfig)
+                .isInstanceOf(ConfigViolationException.class)
+                .satisfies(e -> assertThat(((ConfigViolationException) e).getViolations())
+                        .extracting(ConfigViolation::getPropertyName)
+                        .containsExactly(property));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "clpr.inboundSyncIdleTimeout,106752d",
+        "clpr.inboundSyncIdleTimeout,9223372037s",
+        "clpr.inboundSyncFirstFrameTimeout,106752d",
+        "clpr.inboundSyncFirstFrameTimeout,9223372037s"
+    })
+    void inboundSyncDeadlinesTooLongToScheduleAreRejected(final String property, final String value) {
+        // The duration converter accepts these, but each is longer than Long.MAX_VALUE nanoseconds
+        final var builder = HederaTestConfigBuilder.create().withValue(property, value);
+        assertThatThrownBy(builder::getOrCreateConfig)
+                .isInstanceOf(ConfigViolationException.class)
+                .satisfies(e -> assertThat(((ConfigViolationException) e).getViolations())
+                        .extracting(ConfigViolation::getPropertyName)
+                        .containsExactly(property));
+    }
+
+    @Test
+    void inboundSyncDeadlinesUpToLongMaxValueNanosecondsAreAccepted() {
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("clpr.inboundSyncFirstFrameTimeout", "9223372036854775807ns")
+                .withValue("clpr.inboundSyncIdleTimeout", "106751d")
+                .getOrCreateConfig()
+                .getConfigData(ClprConfig.class);
+        // Long.MAX_VALUE nanoseconds is the longest delay the deadline timer accepts
+        assertThat(config.inboundSyncFirstFrameTimeout().toNanos()).isEqualTo(Long.MAX_VALUE);
+        assertThat(config.inboundSyncIdleTimeout()).isEqualTo(Duration.ofDays(106_751));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void syncTimeoutSecondsMustBePositive(final int seconds) {
+        final var builder = HederaTestConfigBuilder.create().withValue("clpr.syncTimeoutSeconds", seconds);
+        assertThatThrownBy(builder::getOrCreateConfig)
+                .isInstanceOf(ConfigViolationException.class)
+                .satisfies(e -> assertThat(((ConfigViolationException) e).getViolations())
+                        .extracting(ConfigViolation::getPropertyName)
+                        .containsExactly("clpr.syncTimeoutSeconds"));
     }
 
     @Test
@@ -129,6 +186,7 @@ class ClprConfigTest {
         assertThat(config.inboundSyncMaxStreams()).isEqualTo(32);
         assertThat(config.inboundSyncFirstFrameTimeout()).isEqualTo(Duration.ofSeconds(2));
         assertThat(config.inboundSyncIdleTimeout()).isEqualTo(Duration.ofSeconds(10));
+        assertThat(config.syncTimeoutSeconds()).isEqualTo(30);
     }
 
     @Test
@@ -136,9 +194,11 @@ class ClprConfigTest {
         final var config = HederaTestConfigBuilder.create()
                 .withValue("clpr.inboundSyncFirstFrameTimeout", "1ms")
                 .withValue("clpr.inboundSyncIdleTimeout", "45s")
+                .withValue("clpr.syncTimeoutSeconds", 1)
                 .getOrCreateConfig()
                 .getConfigData(ClprConfig.class);
         assertThat(config.inboundSyncFirstFrameTimeout()).isEqualTo(Duration.ofMillis(1));
         assertThat(config.inboundSyncIdleTimeout()).isEqualTo(Duration.ofSeconds(45));
+        assertThat(config.syncTimeoutSeconds()).isEqualTo(1);
     }
 }

@@ -127,9 +127,15 @@ event loops that also serve HAPI:
 - **Close reasons.** A refusal and a deadline close name their `ClprSyncCloseReason` in the `clpr-sync-close-reason`
   trailer. `ClprStreamingSynchronizer` retries such a sync on its channel's next tick without recording a failure
   against the peer; a deadline the client reaches on its own still counts.
-- **Failures.** An unexpected exception while opening a session is logged, at most once a minute, with the call id;
-  an expected status such as `UNAVAILABLE` while CLPR is disabled goes back to the caller as is. Either way the
-  stream's slot is returned.
+- **Failures.** An unexpected exception while opening a session, starting a stream or handling a frame is logged, at
+  most once a minute, with the call id; an expected status such as `UNAVAILABLE` while CLPR is disabled goes back to
+  the caller as is. A stream that cannot start, for example because a deadline cannot be scheduled, is closed with
+  `UNAVAILABLE`. In each case the call is closed and the stream's slot is returned. An `Error` is then rethrown, and
+  one while answering a frame, such as from the transport, also ends the stream and returns its slot first.
+- **Metrics.** Besides the admission metrics of `ClprInboundSyncLimits`, the handler reports in the `clpr` category
+  the streams closed at each deadline (`inboundSyncFirstFrameDeadlineCloses`, `inboundSyncIdleDeadlineCloses`,
+  `inboundSyncLifetimeDeadlineCloses`), the streams with a frame waiting for a worker (`inboundSyncFramesWaiting`),
+  and the average milliseconds a frame waits for a worker (`inboundSyncFrameWaitMsAvg`).
 
 There is no endpoint-discovery RPC: peers learn each other's endpoints from the on-ledger
 `ClprEndpointManifest` (see `getEndpointManifest`), not by gossiping with each other.

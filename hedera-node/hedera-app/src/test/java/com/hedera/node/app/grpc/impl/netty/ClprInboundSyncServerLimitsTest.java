@@ -438,8 +438,9 @@ class ClprInboundSyncServerLimitsTest {
                 return sessions.create();
             }
         };
+        final var metrics = new NoOpMetrics();
         final var syncMethod = new ClprStreamingSyncMethod(
-                workflow, new ClprInboundSyncLimits(configProvider, new NoOpMetrics()), configProvider);
+                workflow, new ClprInboundSyncLimits(configProvider, metrics), configProvider, metrics);
         final var hapi = ServerServiceDefinition.builder("test.Hapi")
                 .addMethod(PING, ServerCalls.asyncUnaryCall((request, observer) -> {
                     observer.onNext(new byte[] {1});
