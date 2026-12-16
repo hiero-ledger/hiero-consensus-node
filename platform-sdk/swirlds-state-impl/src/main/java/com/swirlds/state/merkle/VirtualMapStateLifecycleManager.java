@@ -89,6 +89,22 @@ public class VirtualMapStateLifecycleManager implements StateLifecycleManager<Vi
     private final FileSystemManager fileSystemManager;
 
     /**
+     * Guards {@link #snapshotsInProgress} and {@link #snapshotsWritten}.
+     */
+    private final Object snapshotsLock = new Object();
+
+    /**
+     * The number of snapshots created by {@link #createSnapshot(VirtualMapState, Path)} that aren't finished yet.
+     */
+    private int snapshotsInProgress;
+
+    /**
+     * Completes once the snapshots in progress are finished. A new one is created when a snapshot starts while
+     * none is in progress.
+     */
+    private CompletableFuture<Void> snapshotsWritten = CompletableFuture.completedFuture(null);
+
+    /**
      * Constructor. Creates an initial genesis state eagerly, which is immediately available via
      * {@link #getMutableState()}.
      *
@@ -201,6 +217,7 @@ public class VirtualMapStateLifecycleManager implements StateLifecycleManager<Vi
         state.throwIfMutable();
         state.throwIfDestroyed();
         final long startTime = time.currentTimeMillis();
+        snapshotStarted();
         try {
             log.info(STATE_TO_DISK.getMarker(), "Creating a snapshot on demand in {} for {}", targetPath, state);
             VirtualMap virtualMap = state.getRoot();
@@ -213,9 +230,51 @@ public class VirtualMapStateLifecycleManager implements StateLifecycleManager<Vi
         } catch (final Throwable e) {
             log.error(
                     EXCEPTION.getMarker(), "Unable to write a snapshot on demand for {} to {}.", state, targetPath, e);
+        } finally {
+            snapshotFinished();
         }
 
         snapshotMetrics.updateWriteStateToDiskTimeMetric(time.currentTimeMillis() - startTime);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @NonNull
+    @Override
+    public Future<Void> snapshotsWritten() {
+        synchronized (snapshotsLock) {
+            // A copy, so that callers can't complete the future
+            return snapshotsWritten.copy();
+        }
+    }
+
+    /**
+     * Registers a snapshot that is being written. Each call must be followed by {@link #snapshotFinished()}.
+     */
+    private void snapshotStarted() {
+        synchronized (snapshotsLock) {
+            if (snapshotsInProgress == 0) {
+                snapshotsWritten = new CompletableFuture<>();
+            }
+            snapshotsInProgress++;
+        }
+    }
+
+    /**
+     * Unregisters a snapshot registered with {@link #snapshotStarted()}, once it's written or failed.
+     */
+    private void snapshotFinished() {
+        final CompletableFuture<Void> written;
+        synchronized (snapshotsLock) {
+            snapshotsInProgress--;
+            if (snapshotsInProgress > 0) {
+                return;
+            }
+            written = snapshotsWritten;
+        }
+        // Completed outside the lock, so that the callers' dependent actions don't run under it
+        written.complete(null);
     }
 
     /**

@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.Queue;
 import java.util.function.UnaryOperator;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.adapter.common.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.crypto.PlatformSigner;
 import org.hiero.consensus.main.model.ConsensusLayerStatus;
 import org.hiero.consensus.main.model.KeysAndCerts;

@@ -31,7 +31,7 @@ import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.function.Consumer;
-import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.adapter.common.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.main.model.ConsensusEvent;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.Round;

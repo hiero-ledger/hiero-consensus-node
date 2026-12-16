@@ -5,6 +5,7 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.CUSTOM_FEE_DENOMINATION
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CUSTOM_FEE_NOT_FULLY_SPECIFIED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CUSTOM_FRACTIONAL_FEE_ONLY_ALLOWED_FOR_FUNGIBLE_COMMON;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CUSTOM_ROYALTY_FEE_ONLY_ALLOWED_FOR_NON_FUNGIBLE_UNIQUE;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.FRACTION_DIVIDES_BY_ZERO;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_CUSTOM_FEE_COLLECTOR;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TOKEN_ID_IN_CUSTOM_FEES;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.ROYALTY_FRACTION_CANNOT_EXCEED_ONE;
@@ -344,6 +345,70 @@ class CustomFeesValidatorTest extends CryptoTokenHandlerTestBase {
                         null,
                         expiryValidator))
                 .isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    @DisplayName("royalty fee without an exchange value fraction is rejected on fee schedule update")
+    void royaltyFeeWithoutFractionFailsOnFeeScheduleUpdate() {
+        final var feeWithoutFraction = withRoyaltyFee(
+                royaltyFee.copyBuilder().exchangeValueFraction((Fraction) null).build());
+        assertThatThrownBy(() -> subject.validateForFeeScheduleUpdate(
+                        nonFungibleToken,
+                        readableAccountStore,
+                        readableTokenRelStore,
+                        writableTokenStore,
+                        List.of(feeWithoutFraction),
+                        expiryValidator))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(FRACTION_DIVIDES_BY_ZERO));
+    }
+
+    @Test
+    @DisplayName("royalty fee without an exchange value fraction is rejected on token creation")
+    void royaltyFeeWithoutFractionFailsOnCreation() {
+        final var feeWithoutFraction = withRoyaltyFee(
+                royaltyFee.copyBuilder().exchangeValueFraction((Fraction) null).build());
+        assertThatThrownBy(() -> subject.validateForCreation(
+                        nonFungibleToken,
+                        readableAccountStore,
+                        readableTokenRelStore,
+                        writableTokenStore,
+                        List.of(feeWithoutFraction),
+                        expiryValidator))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(FRACTION_DIVIDES_BY_ZERO));
+    }
+
+    @Test
+    @DisplayName("fractional fee without a fractional amount is rejected on fee schedule update")
+    void fractionalFeeWithoutFractionFailsOnFeeScheduleUpdate() {
+        final var feeWithoutFraction = withFractionalFee(
+                fractionalFee.copyBuilder().fractionalAmount((Fraction) null).build());
+        assertThatThrownBy(() -> subject.validateForFeeScheduleUpdate(
+                        fungibleToken,
+                        readableAccountStore,
+                        readableTokenRelStore,
+                        writableTokenStore,
+                        List.of(feeWithoutFraction),
+                        expiryValidator))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(FRACTION_DIVIDES_BY_ZERO));
+    }
+
+    @Test
+    @DisplayName("fractional fee without a fractional amount is rejected on token creation")
+    void fractionalFeeWithoutFractionFailsOnCreation() {
+        final var feeWithoutFraction = withFractionalFee(
+                fractionalFee.copyBuilder().fractionalAmount((Fraction) null).build());
+        assertThatThrownBy(() -> subject.validateForCreation(
+                        fungibleToken,
+                        readableAccountStore,
+                        readableTokenRelStore,
+                        writableTokenStore,
+                        List.of(feeWithoutFraction),
+                        expiryValidator))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(FRACTION_DIVIDES_BY_ZERO));
     }
 
     @Test

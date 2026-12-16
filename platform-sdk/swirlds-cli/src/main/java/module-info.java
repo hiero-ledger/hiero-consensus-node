@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
+import org.hiero.consensus.pcli.BuiltInCommandProvider;
+import org.hiero.consensus.pcli.PcliCommandProvider;
+
 module org.hiero.consensus.pcli {
     exports org.hiero.consensus.pcli.graph;
     exports org.hiero.consensus.pcli.utility;
@@ -28,6 +31,7 @@ module org.hiero.consensus.pcli {
     requires org.hiero.base.concurrent;
     requires org.hiero.base.crypto;
     requires org.hiero.base.utility;
+    requires org.hiero.consensus.adapter.common;
     requires org.hiero.consensus.adapter;
     requires org.hiero.consensus.event.creator;
     requires org.hiero.consensus.event.intake;
@@ -50,7 +54,11 @@ module org.hiero.consensus.pcli {
     requires org.hiero.consensus.utility;
     requires org.hiero.consensus.wiring.framework;
     requires info.picocli;
-    requires io.github.classgraph;
     requires org.apache.logging.log4j;
     requires static com.github.spotbugs.annotations;
+
+    uses PcliCommandProvider;
+
+    provides PcliCommandProvider with
+            BuiltInCommandProvider;
 }

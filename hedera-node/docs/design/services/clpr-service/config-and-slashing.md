@@ -49,15 +49,16 @@ derived from the network's HIP-26 EVM chain ID, `contracts.chainId`, as `eip155:
 
 ### Sync orchestration (CLPR-4.3, used by `ClprChannelManager` / `ClprEndpointClient`)
 
-|               Key               | Default  | Network? |                  Purpose                   |
-|---------------------------------|----------|----------|--------------------------------------------|
-| `maxConcurrentSyncs`            | `4`      | no       | Semaphore cap on in-flight outbound syncs. |
-| `syncTimeoutSeconds`            | `30`     | no       | gRPC deadline for outbound sync.           |
-| `reputationDecaySeconds`        | `300`    | no       | Half-life of peer reputation.              |
-| `retryInitialDelayMs`           | `1 000`  | no       | Backoff base.                              |
-| `retryMaxDelayMs`               | `30 000` | no       | Backoff cap.                               |
-| `retryMaxAttempts`              | `5`      | no       | Max retries before circuit-break.          |
-| `circuitBreakerCooldownSeconds` | `120`    | no       | Cooldown after circuit opens.              |
+|               Key                | Default  | Network? |                                       Purpose                                        |
+|----------------------------------|----------|----------|--------------------------------------------------------------------------------------|
+| `maxConcurrentSyncs`             | `4`      | no       | Semaphore cap on in-flight outbound syncs.                                           |
+| `syncTimeoutSeconds`             | `30`     | no       | Deadline of outbound and inbound syncs.                                              |
+| `reputationDecaySeconds`         | `300`    | no       | Half-life of peer reputation.                                                        |
+| `retryInitialDelayMs`            | `1 000`  | no       | Backoff base.                                                                        |
+| `retryMaxDelayMs`                | `30 000` | no       | Backoff cap.                                                                         |
+| `retryMaxAttempts`               | `5`      | no       | Max retries before circuit-break.                                                    |
+| `circuitBreakerCooldownSeconds`  | `120`    | no       | Cooldown after circuit opens.                                                        |
+| `syncMaxDeferralsWithoutSuccess` | `5`      | no       | Peer close reasons allowed between successful syncs before each counts as a failure. |
 
 ### Inbound misbehaviour (CLPR-4.6, used by `InboundSyncThrottle`)
 
@@ -130,11 +131,12 @@ of them is rejected:
 ```json
 {
   "throttles": {
-    "maxMessagesPerBundle": 1000,
+    "maxMessagesPerBundle": 17,
     "maxMessagePayloadBytes": 65536,
     "maxGasPerMessage": 15000000,
     "maxQueueDepth": 10000,
-    "maxSyncBytes": 4194304
+    "maxSyncBytes": 4194304,
+    "maxPeerEndpoints": 100
   }
 }
 ```

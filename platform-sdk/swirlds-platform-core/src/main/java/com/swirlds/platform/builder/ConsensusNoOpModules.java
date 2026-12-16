@@ -25,7 +25,7 @@ import org.hiero.base.concurrent.BlockingResourceProvider;
 import org.hiero.base.crypto.KeyGeneratingException;
 import org.hiero.base.crypto.SigningSchema;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.adapter.NodeStatusProxy;
+import org.hiero.consensus.adapter.common.NodeStatusProxy;
 import org.hiero.consensus.event.IntakeEventCounter;
 import org.hiero.consensus.event.NoOpIntakeEventCounter;
 import org.hiero.consensus.event.creator.EventCreatorModule;

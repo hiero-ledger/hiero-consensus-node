@@ -20,6 +20,7 @@ import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mock.Strictness.LENIENT;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -285,6 +286,37 @@ class CryptoGetAccountBalanceHandlerTest extends CryptoHandlerTestBase {
         final var op = response.cryptogetAccountBalance();
         assertEquals(ResponseCodeEnum.INVALID_ACCOUNT_ID, op.header().nodeTransactionPrecheckCode());
         assertNull(op.accountID());
+    }
+
+    @Test
+    @DisplayName("findResponse answers INVALID_ACCOUNT_ID if the account is gone after validate")
+    void findResponseAnswersInvalidAccountIdIfAccountIsGone() {
+        final var response = findResponseWithNothingInStore(createGetAccountBalanceQuery(accountNum));
+
+        final var op = response.cryptogetAccountBalance();
+        assertEquals(ResponseCodeEnum.INVALID_ACCOUNT_ID, op.header().nodeTransactionPrecheckCode());
+        assertNull(op.accountID());
+        verify(balanceSpeedometer, never()).update(anyDouble());
+    }
+
+    @Test
+    @DisplayName("findResponse answers INVALID_CONTRACT_ID if the contract is gone after validate")
+    void findResponseAnswersInvalidContractIdIfContractIsGone() {
+        final var response = findResponseWithNothingInStore(createGetAccountBalanceQueryWithContract(accountNum));
+
+        final var op = response.cryptogetAccountBalance();
+        assertEquals(ResponseCodeEnum.INVALID_CONTRACT_ID, op.header().nodeTransactionPrecheckCode());
+        assertNull(op.accountID());
+    }
+
+    private Response findResponseWithNothingInStore(final Query query) {
+        when(context.query()).thenReturn(query);
+        when(context.createStore(ReadableAccountStore.class)).thenReturn(mock(ReadableAccountStore.class));
+        given(context.configuration()).willReturn(HederaTestConfigBuilder.createConfig());
+        final var okHeader = ResponseHeader.newBuilder()
+                .nodeTransactionPrecheckCode(ResponseCodeEnum.OK)
+                .build();
+        return subject.findResponse(context, okHeader);
     }
 
     @ParameterizedTest

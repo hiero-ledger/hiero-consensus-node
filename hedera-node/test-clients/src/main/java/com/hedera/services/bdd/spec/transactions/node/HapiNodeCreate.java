@@ -135,6 +135,10 @@ public class HapiNodeCreate extends HapiTxnOp<HapiNodeCreate> {
         return this.grpcWebProxyEndpoint(null);
     }
 
+    public Optional<byte[]> getGossipCaCertificate() {
+        return gossipCaCertificate;
+    }
+
     public HapiNodeCreate gossipCaCertificate(@NonNull final Bytes cert) {
         return gossipCaCertificate(cert.toByteArray());
     }
