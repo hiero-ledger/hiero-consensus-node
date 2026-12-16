@@ -342,9 +342,9 @@ public class VirtualMapStateImpl implements VirtualMapState {
         MerkleStates(@NonNull final Map<Integer, StateMetadata<?, ?>> stateMetadata) {
             this.stateMetadata = requireNonNull(stateMetadata);
             this.stateIds = Collections.unmodifiableSet(stateMetadata.keySet());
-            this.kvInstances = new HashMap<>();
-            this.singletonInstances = new HashMap<>();
-            this.queueInstances = new HashMap<>();
+            this.kvInstances = new ConcurrentHashMap<>();
+            this.singletonInstances = new ConcurrentHashMap<>();
+            this.queueInstances = new ConcurrentHashMap<>();
         }
 
         @NonNull
@@ -357,12 +357,10 @@ public class VirtualMapStateImpl implements VirtualMapState {
 
             final var md = stateMetadata.get(stateId);
             if (md == null || !md.stateDefinition().keyValue()) {
-                throw new IllegalArgumentException("Unknown k/v state ID '" + stateId + ";");
+                throw new IllegalArgumentException("Unknown k/v state ID '" + stateId + "'");
             }
 
-            final var ret = createReadableKVState(md);
-            kvInstances.put(stateId, ret);
-            return ret;
+            return (ReadableKVState<K, V>) kvInstances.computeIfAbsent(stateId, _ -> createReadableKVState(md));
         }
 
         @NonNull
@@ -378,9 +376,8 @@ public class VirtualMapStateImpl implements VirtualMapState {
                 throw new IllegalArgumentException("Unknown singleton state ID '" + stateId + "'");
             }
 
-            final var ret = createReadableSingletonState(md);
-            singletonInstances.put(stateId, ret);
-            return ret;
+            return (ReadableSingletonState<V>)
+                    singletonInstances.computeIfAbsent(stateId, _ -> createReadableSingletonState(md));
         }
 
         @NonNull
@@ -396,9 +393,7 @@ public class VirtualMapStateImpl implements VirtualMapState {
                 throw new IllegalArgumentException("Unknown queue state ID '" + stateId + "'");
             }
 
-            final var ret = createReadableQueueState(md);
-            queueInstances.put(stateId, ret);
-            return ret;
+            return (ReadableQueueState<E>) queueInstances.computeIfAbsent(stateId, _ -> createReadableQueueState(md));
         }
 
         @Override
@@ -594,8 +589,9 @@ public class VirtualMapStateImpl implements VirtualMapState {
         @Override
         public void commit() {
             // Ensure all commits always happen in lexicographic order by state ID
-            kvInstances.keySet().stream().sorted().forEach(stateId -> ((WritableKVStateBase) kvInstances.get(stateId))
-                    .commit());
+            kvInstances.keySet().stream()
+                    .sorted()
+                    .forEach(stateId -> ((WritableKVStateBase) kvInstances.get(stateId)).commit());
             singletonInstances.keySet().stream()
                     .sorted()
                     .forEach(stateId -> ((WritableSingletonStateBase) singletonInstances.get(stateId)).commit());
@@ -936,9 +932,13 @@ public class VirtualMapStateImpl implements VirtualMapState {
     /**
      * {@inheritDoc}
      */
+    @Nullable
     @Override
     public List<Bytes> getQueueAsList(final int stateID) {
         final QueueState state = getQueueState(stateID);
+        if (state == null) {
+            return null; // queue not found
+        }
         final List<Bytes> result = new ArrayList<>();
         for (long i = state.head(); i < state.tail(); i++) {
             final Bytes elementKey = queueKey(stateID, (int) i);
@@ -1034,7 +1034,9 @@ public class VirtualMapStateImpl implements VirtualMapState {
     public Bytes popQueue(final int stateId) {
         final Bytes qStateKey = queueStateKey(stateId);
         final QueueState qState = getQueueState(stateId);
-        if (qState == null) return null; // queue not found
+        if (qState == null) {
+            return null; // queue not found
+        }
 
         if (qState.head() == qState.tail()) { // queue is empty
             return null;
@@ -1063,7 +1065,7 @@ public class VirtualMapStateImpl implements VirtualMapState {
         final Bytes qStateKey = queueStateKey(stateId);
         QueueState qState = getQueueState(stateId);
         if (qState == null) {
-            return;
+            return; // queue not found
         }
         long tail = qState.tail();
         while (qState.head() < tail) {

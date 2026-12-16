@@ -28,7 +28,9 @@ import org.hiero.consensus.round.RoundCalculationUtils;
 public class ConsensusRounds {
     private static final Logger logger = LogManager.getLogger(ConsensusRounds.class);
     /** consensus configuration */
-    private final ConsensusConfig config;
+    private final ConsensusConfig consensusConfig;
+    /** The number of non-ancient rounds */
+    private final int roundsNonAncient;
     /** stores the minimum judge ancient identifier for all decided and non-expired rounds */
     private final SequentialRingBuffer<MinimumJudgeInfo> minimumJudgeStorage;
     /** the global roster (has to be replaced for dynamic address book) */
@@ -47,11 +49,15 @@ public class ConsensusRounds {
     private long consensusRelevantNGen = NonDeterministicGeneration.GENERATION_UNDEFINED;
 
     /** Constructs an empty object */
-    public ConsensusRounds(@NonNull final ConsensusConfig config, @NonNull final RosterWrapper roster) {
-        this.config = requireNonNull(config);
+    public ConsensusRounds(
+            @NonNull final ConsensusConfig consensusConfig,
+            final int roundsNonAncient,
+            @NonNull final RosterWrapper roster) {
+        this.consensusConfig = requireNonNull(consensusConfig);
+        this.roundsNonAncient = roundsNonAncient;
         this.roster = requireNonNull(roster);
         this.minimumJudgeStorage =
-                new SequentialRingBuffer<>(ConsensusLayerConstants.ROUND_FIRST, config.roundsExpired() * 2);
+                new SequentialRingBuffer<>(ConsensusLayerConstants.ROUND_FIRST, consensusConfig.roundsExpired() * 2);
         reset();
     }
 
@@ -142,7 +148,7 @@ public class ConsensusRounds {
         consensusRelevantNGen = roundElections.getMinNGen();
         roundElections.startNextElection();
         // Delete the oldest rounds with round number which is expired
-        minimumJudgeStorage.removeOlderThan(getFameDecidedBelow() - config.roundsExpired());
+        minimumJudgeStorage.removeOlderThan(getFameDecidedBelow() - consensusConfig.roundsExpired());
         updateAncientThreshold();
     }
 
@@ -205,7 +211,7 @@ public class ConsensusRounds {
      */
     public @NonNull List<MinimumJudgeInfo> getMinimumJudgeInfoList() {
         final long oldestNonAncientRound =
-                RoundCalculationUtils.getOldestNonAncientRound(config.roundsNonAncient(), getLastRoundDecided());
+                RoundCalculationUtils.getOldestNonAncientRound(roundsNonAncient, getLastRoundDecided());
         return LongStream.range(oldestNonAncientRound, getFameDecidedBelow())
                 .mapToObj(this::getMinimumJudgeIndicator)
                 .filter(Objects::nonNull)
@@ -220,7 +226,7 @@ public class ConsensusRounds {
                     "Missing round {}. Fame decided below {}, oldest non-ancient round {}",
                     round,
                     getFameDecidedBelow(),
-                    RoundCalculationUtils.getOldestNonAncientRound(config.roundsNonAncient(), getLastRoundDecided()));
+                    RoundCalculationUtils.getOldestNonAncientRound(roundsNonAncient, getLastRoundDecided()));
             return null;
         }
         return minimumJudgeInfo;
@@ -253,7 +259,7 @@ public class ConsensusRounds {
             return;
         }
         final long nonAncientRound =
-                RoundCalculationUtils.getOldestNonAncientRound(config.roundsNonAncient(), getLastRoundDecided());
+                RoundCalculationUtils.getOldestNonAncientRound(roundsNonAncient, getLastRoundDecided());
         final MinimumJudgeInfo info = minimumJudgeStorage.get(nonAncientRound);
         ancientThreshold = info.minimumJudgeBirthRound();
     }

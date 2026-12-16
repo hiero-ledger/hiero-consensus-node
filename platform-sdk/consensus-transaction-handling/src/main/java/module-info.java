@@ -15,15 +15,11 @@ module org.hiero.consensus.transaction.handling {
     requires transitive com.swirlds.virtualmap;
     requires transitive org.hiero.consensus.adapter;
     requires transitive org.hiero.consensus.main.model;
-    requires transitive org.hiero.consensus.model;
     requires transitive org.hiero.consensus.state;
-    requires transitive org.hiero.consensus.status.monitor;
     requires transitive org.hiero.consensus.wiring.framework;
     requires com.swirlds.logging;
     requires org.hiero.base.concurrent;
     requires org.hiero.base.crypto;
-    requires org.hiero.consensus.event.stream;
-    requires org.hiero.consensus.hashgraph;
     requires org.hiero.consensus.metrics;
     requires org.hiero.consensus.platformstate;
     requires org.apache.logging.log4j;
