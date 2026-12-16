@@ -20,7 +20,7 @@ import static com.hedera.services.bdd.spec.utilops.UtilVerbs.withOpContext;
 import static com.hedera.services.bdd.suites.HapiSuite.DEFAULT_PAYER;
 import static com.hedera.services.bdd.suites.HapiSuite.GENESIS;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_MILLION_HBARS;
-import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.generateX509Certificates;
+import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.uniqueGossipCertificate;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.BUSY;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_REGISTERED_ENDPOINT;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_REGISTERED_ENDPOINT_ADDRESS;
@@ -42,12 +42,10 @@ import com.hedera.services.bdd.spec.keys.SigControl;
 import com.hederahashgraph.api.proto.java.RegisteredServiceEndpoint;
 import com.hederahashgraph.api.proto.java.TransactionResponse;
 import java.security.cert.CertificateEncodingException;
-import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.DynamicTest;
 
@@ -62,13 +60,6 @@ public class RegisteredNodeTest {
     private static final String TEST_NODE = "testNode";
     private static final String PAYER = "payer";
     private static final long NON_EXISTENT_ID = 999_999L;
-
-    private static List<X509Certificate> gossipCertificates;
-
-    @BeforeAll
-    static void beforeAll() {
-        gossipCertificates = generateX509Certificates(1);
-    }
 
     private static final List<RegisteredServiceEndpoint> DEFAULT_ENDPOINTS = List.of(blockNodeEndpoint(
             "blocknode.example.com", 8080, RegisteredServiceEndpoint.BlockNodeEndpoint.BlockNodeApi.PUBLISH));
@@ -206,7 +197,7 @@ public class RegisteredNodeTest {
                 withOpContext((spec, opLog) -> {
                     final var create = nodeCreate(TEST_NODE, NODE_ACCOUNT)
                             .adminKey(ADMIN_KEY)
-                            .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                            .gossipCaCertificate(uniqueGossipCertificate())
                             .associatedRegisteredNode(List.of(spec.registry().getRegisteredNodeId(REGISTERED_NODE)))
                             .hasKnownStatus(SUCCESS);
                     allRunFor(spec, create);
@@ -225,7 +216,7 @@ public class RegisteredNodeTest {
                 cryptoCreate(NODE_ACCOUNT),
                 nodeCreate(TEST_NODE, NODE_ACCOUNT)
                         .adminKey(ADMIN_KEY)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .associatedRegisteredNode(List.of(NON_EXISTENT_ID))
                         .hasKnownStatus(INVALID_REGISTERED_NODE_ID));
     }
@@ -243,7 +234,7 @@ public class RegisteredNodeTest {
                 withOpContext((spec, opLog) -> {
                     final var create = nodeCreate(TEST_NODE, NODE_ACCOUNT)
                             .adminKey(ADMIN_KEY)
-                            .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                            .gossipCaCertificate(uniqueGossipCertificate())
                             .associatedRegisteredNode(List.of(spec.registry().getRegisteredNodeId(REGISTERED_NODE)))
                             .hasKnownStatus(SUCCESS);
                     allRunFor(spec, create);
@@ -266,7 +257,7 @@ public class RegisteredNodeTest {
                 withOpContext((spec, opLog) -> {
                     final var create = nodeCreate(TEST_NODE, NODE_ACCOUNT)
                             .adminKey(ADMIN_KEY)
-                            .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                            .gossipCaCertificate(uniqueGossipCertificate())
                             .associatedRegisteredNode(List.of(spec.registry().getRegisteredNodeId(REGISTERED_NODE)))
                             .hasKnownStatus(SUCCESS);
                     allRunFor(spec, create);
@@ -583,7 +574,7 @@ public class RegisteredNodeTest {
                     .toList();
             final var create = nodeCreate(TEST_NODE, NODE_ACCOUNT)
                     .adminKey(ADMIN_KEY)
-                    .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                    .gossipCaCertificate(uniqueGossipCertificate())
                     .associatedRegisteredNode(ids)
                     .hasKnownStatus(MAX_REGISTERED_NODES_EXCEEDED);
             allRunFor(spec, create);
@@ -601,7 +592,7 @@ public class RegisteredNodeTest {
                 cryptoCreate(NODE_ACCOUNT),
                 nodeCreate(TEST_NODE, NODE_ACCOUNT)
                         .adminKey(ADMIN_KEY)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .exposingCreatedIdTo(consensusNodeId::set),
                 registeredNodeCreate(REGISTERED_NODE)
                         .adminKey(ADMIN_KEY)
@@ -627,7 +618,7 @@ public class RegisteredNodeTest {
                         .exposingCreatedIdTo(registeredNodeId::set),
                 nodeCreate(TEST_NODE, NODE_ACCOUNT)
                         .adminKey(ADMIN_KEY)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .exposingCreatedIdTo(consensusNodeId::set),
                 withOpContext((spec, opLog) -> assertEquals(
                         registeredNodeId.get() + 1,

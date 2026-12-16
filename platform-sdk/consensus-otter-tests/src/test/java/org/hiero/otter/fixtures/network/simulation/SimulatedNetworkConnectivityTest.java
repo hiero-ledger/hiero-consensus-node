@@ -3,9 +3,11 @@ package org.hiero.otter.fixtures.network.simulation;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory.createEqualWeightRosterWrapper;
 import static org.hiero.otter.fixtures.network.BandwidthLimit.UNLIMITED_BANDWIDTH;
-import static org.hiero.otter.fixtures.network.simulation.TestRosters.rosterOf;
 
+import com.swirlds.config.api.Configuration;
+import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.time.Instant;
@@ -19,6 +21,7 @@ import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.test.fixtures.event.TestingEventBuilder;
+import org.hiero.consensus.test.fixtures.Randotron;
 import org.hiero.otter.fixtures.internal.network.ConnectionKey;
 import org.hiero.otter.fixtures.network.Topology.ConnectionState;
 import org.hiero.otter.fixtures.network.simulation.RecordingReceiver.PeerEventWindow;
@@ -46,6 +49,9 @@ class SimulatedNetworkConnectivityTest {
 
     private static final long MAX_RECONNECT_DELAY_MILLIS = 1200;
 
+    /** The default configuration, whose production broadcast and sync settings the delivery delays follow. */
+    private static final Configuration CONFIGURATION = new TestConfigBuilder().getOrCreateConfig();
+
     private static final EventWindow WINDOW = new EventWindow(5, 6, 1, 1);
 
     private SimulatedNetworkConnectivity network;
@@ -62,15 +68,20 @@ class SimulatedNetworkConnectivityTest {
     }
 
     private void createNetwork(final long seed) {
-        createNetwork(seed, true);
+        createNetwork(seed, Echoes.SEND);
     }
 
-    private void createNetwork(final long seed, final boolean echoes) {
+    private void createNetwork(final long seed, @NonNull final Echoes echoes) {
         node0 = new RecordingReceiver(NODE_0);
         node1 = new RecordingReceiver(NODE_1);
         node2 = new RecordingReceiver(NODE_2);
         network = new SimulatedNetworkConnectivity(
-                new Random(seed), START, rosterOf(NODE_0, NODE_1, NODE_2), List.of(node0, node1, node2), echoes);
+                new Random(seed),
+                START,
+                createEqualWeightRosterWrapper(Randotron.create(), 1L, NODE_0, NODE_1, NODE_2),
+                List.of(node0, node1, node2),
+                echoes,
+                CONFIGURATION);
         now = 0;
         network.tick(at(0));
     }
@@ -86,7 +97,12 @@ class SimulatedNetworkConnectivityTest {
             node1 = new RecordingReceiver(NODE_1);
             node2 = new RecordingReceiver(NODE_2);
             network = new SimulatedNetworkConnectivity(
-                    new Random(0), START, rosterOf(NODE_0, NODE_1, NODE_2), List.of(node2, node0, node1));
+                    new Random(0),
+                    START,
+                    createEqualWeightRosterWrapper(Randotron.create(), 1L, NODE_0, NODE_1, NODE_2),
+                    List.of(node2, node0, node1),
+                    Echoes.SEND,
+                    CONFIGURATION);
             network.tick(at(0));
             network.setConnections(connections(true));
 
@@ -103,8 +119,10 @@ class SimulatedNetworkConnectivityTest {
             assertThatThrownBy(() -> new SimulatedNetworkConnectivity(
                             new Random(0),
                             START,
-                            rosterOf(NODE_0),
-                            List.of(new RecordingReceiver(NODE_0), new RecordingReceiver(NODE_0))))
+                            createEqualWeightRosterWrapper(Randotron.create(), 1L, NODE_0),
+                            List.of(new RecordingReceiver(NODE_0), new RecordingReceiver(NODE_0)),
+                            Echoes.SEND,
+                            CONFIGURATION))
                     .isInstanceOf(IllegalArgumentException.class);
         }
 
@@ -112,7 +130,12 @@ class SimulatedNetworkConnectivityTest {
         @DisplayName("every node in the roster must have an event receiver")
         void missingEventReceiversAreRejected() {
             assertThatThrownBy(() -> new SimulatedNetworkConnectivity(
-                            new Random(0), START, rosterOf(NODE_0, NODE_1), List.of(new RecordingReceiver(NODE_0))))
+                            new Random(0),
+                            START,
+                            createEqualWeightRosterWrapper(Randotron.create(), 1L, NODE_0, NODE_1),
+                            List.of(new RecordingReceiver(NODE_0)),
+                            Echoes.SEND,
+                            CONFIGURATION))
                     .isInstanceOf(IllegalArgumentException.class);
         }
 
@@ -122,8 +145,10 @@ class SimulatedNetworkConnectivityTest {
             assertThatThrownBy(() -> new SimulatedNetworkConnectivity(
                             new Random(0),
                             START,
-                            rosterOf(NODE_0),
-                            List.of(new RecordingReceiver(NODE_0), new RecordingReceiver(NODE_1))))
+                            createEqualWeightRosterWrapper(Randotron.create(), 1L, NODE_0),
+                            List.of(new RecordingReceiver(NODE_0), new RecordingReceiver(NODE_1)),
+                            Echoes.SEND,
+                            CONFIGURATION))
                     .isInstanceOf(IllegalArgumentException.class);
         }
 
@@ -786,7 +811,7 @@ class SimulatedNetworkConnectivityTest {
         @Test
         @DisplayName("without echoes a restarted node is sent the events of others again, but not its own")
         void restartedNodeDoesNotGetOwnEventsWithoutEchoes() {
-            createNetwork(0, false);
+            createNetwork(0, Echoes.NOT_SEND);
             network.setConnections(connections(true));
 
             final PlatformEvent own = submit(NODE_0);
@@ -832,7 +857,7 @@ class SimulatedNetworkConnectivityTest {
 
     @Nested
     @DisplayName("echoes")
-    class Echoes {
+    class OwnEventCopies {
 
         @Test
         @DisplayName("with echoes a node is sent forwarded copies of its own event like any other receiver")
@@ -855,7 +880,7 @@ class SimulatedNetworkConnectivityTest {
         @Test
         @DisplayName("without echoes a node is sent no forwarded copy of its own event")
         void noEchoesAreSent() {
-            createNetwork(0, false);
+            createNetwork(0, Echoes.NOT_SEND);
             network.setConnections(connections(true));
 
             final PlatformEvent event = submit(NODE_0);

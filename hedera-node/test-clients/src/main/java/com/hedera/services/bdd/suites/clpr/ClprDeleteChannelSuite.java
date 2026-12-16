@@ -26,8 +26,6 @@ import com.hederahashgraph.api.proto.java.ClprChannelStatus;
 import com.hederahashgraph.api.proto.java.ClprLedgerConfiguration;
 import com.hederahashgraph.api.proto.java.ClprMessage;
 import com.hederahashgraph.api.proto.java.ClprMessagePayload;
-import com.hederahashgraph.api.proto.java.ClprMessageReply;
-import com.hederahashgraph.api.proto.java.ClprMessageReplyStatus;
 import com.hederahashgraph.api.proto.java.ClprQueueMetadata;
 import com.hederahashgraph.api.proto.java.ClprThrottles;
 import java.util.stream.Stream;
@@ -114,8 +112,6 @@ public class ClprDeleteChannelSuite {
                                             .build())
                                     .build())
                             .build();
-                    final var hashAfterBundle1 =
-                            ClprTestProofs.runningHashAfter(new byte[32], drainingBundle.getMessagesList());
                     return blockingOrder(
                             clprCreateChannel()
                                     .channelId(crypto.channelId())
@@ -134,30 +130,18 @@ public class ClprDeleteChannelSuite {
                                     .endpointNodeId(0L)
                                     .payingWith(GENESIS),
                             // Peer confirms it received our CONNECTOR_NOT_FOUND reply (receivedMessageId=1) and has
-                            // no further data to send — both queues should now be empty, so the receiving ledger's
-                            // channel
-                            // drains.
+                            // no further data to send. Its bundle re-proves the DATA message we already received,
+                            // which is skipped; control messages and replies get no reply. Both queues are now
+                            // empty, so the receiving ledger's channel drains.
                             clprSubmitBundle()
                                     .channelId(crypto.channelId())
-                                    .bundlePayload(ClprTestProofs.toBundleProofBytes(
-                                            ClprBundleContent.newBuilder()
-                                                    .setMetadata(ClprQueueMetadata.newBuilder()
-                                                            .setNextMessageId(3)
-                                                            .setSentRunningHash(ByteString.copyFrom(new byte[32]))
-                                                            // Setting received message ID simulates the peer ledger
-                                                            // receiving the
-                                                            // CONNECTOR_NOT_FOUND response from the receiving ledger
-                                                            .setReceivedMessageId(1)
-                                                            .setStatus(ClprChannelStatus.CLOSING)
-                                                            .build())
-                                                    .addMessages(ClprMessagePayload.newBuilder()
-                                                            .setMessageReply(ClprMessageReply.newBuilder()
-                                                                    .setMessageId(1)
-                                                                    .setStatus(ClprMessageReplyStatus.SUCCESS)
-                                                                    .build())
-                                                            .build())
-                                                    .build(),
-                                            hashAfterBundle1))
+                                    .bundlePayload(ClprTestProofs.toBundleProofBytes(drainingBundle.toBuilder()
+                                            .setMetadata(drainingBundle.getMetadata().toBuilder()
+                                                    // Setting received message ID simulates the peer ledger
+                                                    // receiving the CONNECTOR_NOT_FOUND response from the
+                                                    // receiving ledger
+                                                    .setReceivedMessageId(1))
+                                            .build()))
                                     .endpointNodeId(0L)
                                     .payingWith(GENESIS),
                             // Admin recovery: peer is unable to submit a close notification for some reason, so admin

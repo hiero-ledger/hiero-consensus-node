@@ -189,13 +189,23 @@ In this configuration, the `CRYPTO_FILE` handler is set to ignore the global log
 Configure your file handlers with these properties to control logging behavior:
 
 - **File Path (`logging.handler.NAME.file`)**: Specifies the file to write logs to.
-- **Append Mode (`logging.handler.NAME.append`)**: If `true` (default), logs are appended to the file; if `false`, the file is overwritten on new logs.
+- **Append Mode (`logging.handler.NAME.append`)**: If `true` (default), logs are appended to the file; if `false`, the file is overwritten on new logs. With file rolling enabled, an existing file is not overwritten but kept as a rolled file.
+- **Maximum File Size (`logging.handler.NAME.file-rolling.maxFileSize`)**: Enables file rolling. When the file reaches this size, it is moved to a rolled file and a new file is started. The value is a number of bytes, or a number with one of the units `kb`, `mb`, `gb` or `tb`, for example `100MB`. The size is checked after each write, so a file can be larger than the limit.
+- **Maximum Number of Rolled Files (`logging.handler.NAME.file-rolling.maxFiles`)**: How many rolled files are kept besides the current file, from 1 to 100. The default is 1. A value outside this range is replaced by the nearest value inside it.
+
+Rolled files carry an index in their name, for example `logfile.0.log` for the file `logfile.log`.
+The index has as many digits as the value of `maxFiles`.
+The higher the index, the newer the file.
+When all indexes are in use, the oldest rolled file is dropped and the others move down by one index.
+If a roll fails, the handler reports the failure on the standard error stream and keeps writing to the same file.
 
 **Examples:**
 
 ```yaml
 logging.handler.NAME.file: /path/to/logfile.log
 logging.handler.NAME.append: true
+logging.handler.NAME.file-rolling.maxFileSize: 100MB
+logging.handler.NAME.file-rolling.maxFiles: 5
 ```
 
 > [!NOTE]

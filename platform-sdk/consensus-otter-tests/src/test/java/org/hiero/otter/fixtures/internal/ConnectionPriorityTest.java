@@ -276,7 +276,7 @@ class ConnectionPriorityTest {
         private final ControllableTopology controllableTopology;
 
         TestableNetwork() {
-            super(new Random(42), false);
+            super(new Random(42), NodeIdAssignment.SEQUENTIAL);
             this.controllableTopology = new ControllableTopology(super.topology());
         }
 

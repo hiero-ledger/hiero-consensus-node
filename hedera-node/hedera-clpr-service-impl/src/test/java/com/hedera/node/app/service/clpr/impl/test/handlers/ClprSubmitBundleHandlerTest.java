@@ -45,6 +45,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import com.esaulpaugh.headlong.abi.Function;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
+import com.hedera.hapi.node.base.Key;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.base.TransactionID;
@@ -147,6 +148,10 @@ class ClprSubmitBundleHandlerTest {
     // Per-message gas ceiling used by the default test config; the application callbacks
     // (onClprMessage / onClprResponse) are dispatched with this budget (spec §1.1 max_gas_per_message).
     private static final long TEST_MAX_GAS_PER_MESSAGE = 1_000_000L;
+    // The records a standalone contract call can create with the defaults: itself and 50 following
+    private static final int MESSAGE_CHILD_RECORDS = 1 + 50;
+    // The default consensus.handle.maxClprSubmitBundleFollowingRecords
+    private static final int BUNDLE_CHILD_RECORDS = 890;
     // Connector execution charge, mirrored into the test config in setupHandleContext():
     //   worstCaseCharge = messageExecutionCost + messageExecutionCost * endpointMarginPercent / 100
     // (see ClprSubmitBundleHandler worstCaseCharge). Kept as named constants so the charge
@@ -371,7 +376,10 @@ class ClprSubmitBundleHandlerTest {
         setupHandleContext(bundleTxn(bundle), true);
         assertThatThrownBy(() -> subject.handle(handleContext))
                 .isInstanceOf(HandleException.class)
-                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED))
+                .satisfies(e -> ((HandleException) e).maybeReplay(feeChargingContext, handleContext));
+        // A malformed message range is misbehavior, even though the bundle also makes no progress
+        verify(feeChargingContext).charge(PAYER_ID, new Fees(0, 5_000_000L, 0), null);
     }
 
     @Test
@@ -621,8 +629,8 @@ class ClprSubmitBundleHandlerTest {
     }
 
     @Test
-    @DisplayName("duplicate bundle — second submission is a no-op, channel state unchanged")
-    void duplicateBundleIsNoOp() {
+    @DisplayName("duplicate bundle — second submission is rejected as no progress without penalty")
+    void duplicateBundleIsRejectedAsNoProgressWithoutPenalty() {
         putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
         putConnector();
 
@@ -637,9 +645,14 @@ class ClprSubmitBundleHandlerTest {
         final var runningHashAfterFirst = connAfterFirst.receivedRunningHash();
         final var nextMsgIdAfterFirst = connAfterFirst.nextMessageId();
 
-        // Second submission of the exact same bundle — replay-defense skips all messages
+        // Second submission of the exact same bundle, e.g. by another node — it makes no progress
         setupHandleContext(bundle, true);
-        subject.handle(handleContext);
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_NO_PROGRESS))
+                .satisfies(e -> ((HandleException) e).maybeReplay(feeChargingContext, handleContext));
+        // Losing the race to submit a bundle is not misbehavior
+        verify(feeChargingContext, never()).charge(any(), any(), any());
 
         final var connAfterSecond = channelStore.getChannel(CHANNEL_ID);
         assertThat(connAfterSecond.receivedMessageId()).isEqualTo(receivedIdAfterFirst);
@@ -647,6 +660,29 @@ class ClprSubmitBundleHandlerTest {
         assertThat(connAfterSecond.nextMessageId()).isEqualTo(nextMsgIdAfterFirst);
         // dispatch called exactly once across both submissions — the replay added no second call
         verify(handleContext, times(1)).dispatch(any());
+    }
+
+    @Test
+    @DisplayName("duplicate bundle does not resume a PAUSED channel")
+    void duplicateBundleDoesNotResumePausedChannel() {
+        putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
+        putConnector();
+        final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(dataPayload()));
+        setupHandleContext(bundle, true);
+        subject.handle(handleContext);
+        // The peer then violates response ordering, which pauses the channel
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .status(ClprChannelStatus.PAUSED)
+                .build());
+
+        setupHandleContext(bundle, true);
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_NO_PROGRESS));
+
+        assertThat(channelStore.getChannel(CHANNEL_ID).status()).isEqualTo(ClprChannelStatus.PAUSED);
     }
 
     @Test
@@ -1670,7 +1706,7 @@ class ClprSubmitBundleHandlerTest {
         subject.handle(handleContext);
 
         assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1).payloadOrThrow()).isEqualTo(replyPayload(1));
-        verify(applicationStack).createSavepoint();
+        verify(applicationStack).createSavepoint(MESSAGE_CHILD_RECORDS);
         verify(applicationStack).commit();
         verify(applicationStack, never()).rollbackPreservingThrottleUsage();
     }
@@ -1715,7 +1751,7 @@ class ClprSubmitBundleHandlerTest {
 
         final var order = inOrder(tokenServiceApi, applicationStack, handleContext, dispatchResult);
         order.verify(tokenServiceApi).transferFromTo(CONNECTOR_CONTRACT_ACCOUNT, PAYER_ID, WORST_CASE_CHARGE + 800);
-        order.verify(applicationStack).createSavepoint();
+        order.verify(applicationStack).createSavepoint(MESSAGE_CHILD_RECORDS);
         order.verify(handleContext).dispatch(any(DispatchOptions.class));
         order.verify(applicationStack).rollbackPreservingThrottleUsage();
         // The 100 gas reported during dispatch is still billed after rollback: 800 reserved, 600 returned.
@@ -2061,6 +2097,86 @@ class ClprSubmitBundleHandlerTest {
         verify(handleContext).refundHandlerCharge(PAYER_ID, 1600L);
     }
 
+    @Test
+    void sharesGasOnlyAcrossMessagesHandledInThisBundle() {
+        putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
+        setupHandleContext(
+                buildBundle(
+                        ClprChannelStatus.ACTIVE,
+                        0,
+                        0,
+                        ZERO_HASH,
+                        List.of(dataPayload(), dataPayload(), dataPayload())),
+                true);
+        putConnector();
+        pricedGasContext();
+        // The third message is past max_messages_per_bundle, so it does not take a share of the gas
+        given(configStore.getConfiguration())
+                .willReturn(createLedgerConfig()
+                        .copyBuilder()
+                        .throttles(createLedgerConfig()
+                                .throttlesOrThrow()
+                                .copyBuilder()
+                                .maxGasPerMessage(1000)
+                                .maxMessagesPerBundle(2))
+                        .build());
+
+        subject.handle(handleContext);
+
+        final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(handleContext, times(2)).dispatch(captor.capture());
+        assertThat(captor.getAllValues().stream()
+                        .mapToLong(o -> o.body().contractCallOrThrow().gas())
+                        .toArray())
+                .containsExactly(450, 450);
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isEqualTo(2);
+    }
+
+    @Test
+    void sharesGasOnlyAcrossCallbacksThatFitInTheRecordsAndResumesTheRest() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        final var inbound = List.of(dataPayload(), dataPayload(), dataPayload());
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, inbound), true);
+        putConnector();
+        pricedGasContext();
+        givenMaxGasPerMessage(1000);
+        // max_messages_per_bundle allows all three, but the records left after verification fit two callbacks
+        given(applicationStack.childRecordCapacity()).willReturn(2 * MESSAGE_CHILD_RECORDS);
+
+        subject.handle(handleContext);
+
+        final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(handleContext, times(2)).dispatch(captor.capture());
+        assertThat(captor.getAllValues().stream()
+                        .mapToLong(o -> o.body().contractCallOrThrow().gas())
+                        .toArray())
+                .containsExactly(450, 450);
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isEqualTo(2);
+
+        // The next bundle resumes from the third message, which gets that bundle's gas
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, inbound), true);
+        pricedGasContext();
+        givenMaxGasPerMessage(1000);
+
+        subject.handle(handleContext);
+
+        final var resumed = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(handleContext, times(3)).dispatch(resumed.capture());
+        assertThat(resumed.getValue().body().contractCallOrThrow().gas()).isEqualTo(900);
+        assertThat(channelStore.getChannel(CHANNEL_ID).receivedMessageId()).isEqualTo(3);
+    }
+
+    private void givenMaxGasPerMessage(final long maxGasPerMessage) {
+        given(configStore.getConfiguration())
+                .willReturn(createLedgerConfig()
+                        .copyBuilder()
+                        .throttles(createLedgerConfig()
+                                .throttlesOrThrow()
+                                .copyBuilder()
+                                .maxGasPerMessage(maxGasPerMessage))
+                        .build());
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void fundedConnectorCannotFinanceAnUnderfundedParentsGasEscrow(final boolean response) {
@@ -2172,6 +2288,42 @@ class ClprSubmitBundleHandlerTest {
             final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
             verify(handleContext).dispatch(captor.capture());
             assertThat(captor.getValue().body().contractCallOrThrow().gas()).isEqualTo(TEST_MAX_GAS_PER_MESSAGE);
+        }
+
+        @Test
+        @DisplayName("onClprMessage is dispatched with no key treated as signed")
+        void dataMessageDispatchTreatsNoKeyAsSigned() {
+            setUpSingleDataDispatch();
+
+            subject.handle(handleContext);
+
+            final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
+            verify(handleContext).dispatch(captor.capture());
+            assertNoKeyTreatedAsSigned(captor.getValue());
+        }
+
+        @Test
+        @DisplayName("onClprResponse delivery is dispatched with no key treated as signed")
+        void responseDeliveryDispatchTreatsNoKeyAsSigned() {
+            putOutboundDataMessage(1);
+            putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
+            final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(replyPayload(1)));
+            setupHandleContext(bundle, true);
+            putConnector();
+
+            subject.handle(handleContext);
+
+            final var captor = ArgumentCaptor.forClass(DispatchOptions.class);
+            verify(handleContext).dispatch(captor.capture());
+            assertNoKeyTreatedAsSigned(captor.getValue());
+        }
+
+        private static void assertNoKeyTreatedAsSigned(final DispatchOptions<?> options) {
+            final var keyVerifier = options.effectiveKeyVerifier();
+            assertThat(keyVerifier).isNotNull();
+            assertThat(keyVerifier.test(
+                            Key.newBuilder().ed25519(Bytes.wrap(new byte[32])).build()))
+                    .isFalse();
         }
 
         @Test
@@ -4374,26 +4526,101 @@ class ClprSubmitBundleHandlerTest {
     // ========== Section 7 / bundle-level limit tests ==========
 
     /**
-     * Spec 3.10.1: bundle exceeding max_messages_per_bundle is rejected.
-     * Channel state must not advance on rejection.
+     * Spec 3.10.1: a bundle with more new messages than max_messages_per_bundle is not rejected. A peer that has not
+     * yet received a lowered limit can send one, so the first max_messages_per_bundle new messages are handled and the
+     * rest are left for a later bundle.
      */
     @Test
-    @DisplayName("3.10.1 — bundle exceeding max_messages_per_bundle is rejected with CLPR_BUNDLE_VERIFICATION_FAILED")
+    @DisplayName("3.10.1 — bundle exceeding max_messages_per_bundle handles that many messages and leaves the rest")
     void spec3_10_1_maxMessagesPerBundleExceeded() {
         // Config allows max 2 messages; bundle has 3.
-        putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        putConnector();
         final var messages = List.of(dataPayload(), dataPayload(), dataPayload());
-        final var bundle = buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, messages);
-        setupHandleContext(bundle, true, 2, 65536, 1_048_576L);
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, messages), true, 2, 65536, 1_048_576L);
 
-        assertThatThrownBy(() -> subject.handle(handleContext))
-                .isInstanceOf(HandleException.class)
-                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+        subject.handle(handleContext);
 
-        // Channel state must not advance
-        final var conn = channelStore.getChannel(CHANNEL_ID);
-        assertThat(conn.receivedMessageId()).isEqualTo(0L);
-        assertThat(conn.status()).isEqualTo(ClprChannelStatus.ACTIVE);
+        final var afterPrefix = channelStore.getChannel(CHANNEL_ID);
+        assertThat(afterPrefix.receivedMessageId()).isEqualTo(2L);
+        assertThat(afterPrefix.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, messages.subList(0, 2)));
+        assertThat(afterPrefix.status()).isEqualTo(ClprChannelStatus.ACTIVE);
+        verify(handleContext, times(2)).dispatch(any(DispatchOptions.class));
+
+        // The peer's next bundle proves the same messages; only the third is new, and it is delivered
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, messages), true, 2, 65536, 1_048_576L);
+        subject.handle(handleContext);
+
+        final var afterRetry = channelStore.getChannel(CHANNEL_ID);
+        assertThat(afterRetry.receivedMessageId()).isEqualTo(3L);
+        assertThat(afterRetry.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, messages));
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 3).payloadOrThrow()).isEqualTo(replyPayload(3));
+        verify(handleContext, times(3)).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void replyPastMaxMessagesPerBundleKeepsItsDataSlotUnacknowledged() {
+        putChannel(ClprChannelStatus.ACTIVE, 3, 0, ZERO_HASH);
+        putOutboundSlot(1, replyPayload(9));
+        putOutboundDataMessage(2);
+        putConnector();
+        // The peer received both slots and replies to DATA 2 after a DATA of its own, but we allow one message
+        final var messages = List.of(dataPayload(), replyPayload(2));
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, messages), true, 1, 65536, 1_048_576L);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.receivedMessageId()).isEqualTo(1);
+        // The one-way slot before the unanswered DATA is acknowledged and deleted; the DATA slot is not
+        assertThat(channel.ackedMessageId()).isEqualTo(1);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNull();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNotNull();
+        verify(handleContext).dispatch(any(DispatchOptions.class));
+
+        // The next bundle delivers the reply and acknowledges the DATA slot
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, messages), true, 1, 65536, 1_048_576L);
+        subject.handle(handleContext);
+
+        final var afterRetry = channelStore.getChannel(CHANNEL_ID);
+        assertThat(afterRetry.receivedMessageId()).isEqualTo(2);
+        assertThat(afterRetry.ackedMessageId()).isEqualTo(2);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNull();
+        verify(handleContext, times(2)).dispatch(any(DispatchOptions.class));
+    }
+
+    /**
+     * After an upgrade lowers max_messages_per_bundle, a peer that still has the old limit sends an oversize bundle.
+     * Handling it must enqueue our config update with the lower limit, because that update is what makes the peer
+     * shrink its later bundles and ends the backlog.
+     */
+    @Test
+    void oversizeBundleOnStaleChannelEnqueuesConfigUpdateWithLowerLimit() {
+        putChannelWithConfigTimestamp(ClprChannelStatus.ACTIVE, 1, 0, 0, ZERO_HASH, ZERO_TIMESTAMP);
+        putConnector();
+        final var messages = List.of(dataPayload(), dataPayload(), dataPayload());
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, messages), true, 2, 65536, 1_048_576L);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.receivedMessageId()).isEqualTo(2L);
+        assertThat(channel.lastConfigTimestamp()).isEqualTo(CONFIG_TIMESTAMP);
+        final var configUpdate = messageQueueStore.getMessage(CHANNEL_ID, 1);
+        assertThat(configUpdate).isNotNull();
+        final var configuration = configUpdate
+                .payloadOrThrow()
+                .controlOrThrow()
+                .configUpdateOrThrow()
+                .configurationOrThrow();
+        assertThat(configuration.timestamp()).isEqualTo(CONFIG_TIMESTAMP);
+        assertThat(configuration.throttlesOrThrow().maxMessagesPerBundle()).isEqualTo(2);
+        verify(handleContext, times(2)).dispatch(any(DispatchOptions.class));
     }
 
     /**
@@ -4790,6 +5017,349 @@ class ClprSubmitBundleHandlerTest {
         }
     }
 
+    @Test
+    void stopsBeforeMessageWithoutEnoughChildRecordsAndResumesFromIt() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        putConnector();
+        final var inbound = List.of(dataPayload(), dataPayload(), dataPayload());
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, inbound), true);
+        // The records left before dispatch fit three callbacks, but when their turns come, the second message still
+        // has a standalone contract call's records and the third does not
+        given(applicationStack.childRecordCapacity())
+                .willReturn(3 * MESSAGE_CHILD_RECORDS, MESSAGE_CHILD_RECORDS, MESSAGE_CHILD_RECORDS - 1);
+
+        subject.handle(handleContext);
+
+        final var afterPrefix = channelStore.getChannel(CHANNEL_ID);
+        assertThat(afterPrefix.receivedMessageId()).isEqualTo(2);
+        assertThat(afterPrefix.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, inbound.subList(0, 2)));
+        assertThat(afterPrefix.nextMessageId()).isEqualTo(3);
+        assertThat(writableMessages.size()).isEqualTo(2);
+        verify(handleContext, times(2)).dispatch(any(DispatchOptions.class));
+
+        // The next bundle proves the same messages; only the third is new, and it is delivered, not failed
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, inbound), true);
+        subject.handle(handleContext);
+
+        final var afterRetry = channelStore.getChannel(CHANNEL_ID);
+        assertThat(afterRetry.receivedMessageId()).isEqualTo(3);
+        assertThat(afterRetry.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, inbound));
+        assertThat(afterRetry.ackedMessageId()).isEqualTo(2);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 3).payloadOrThrow()).isEqualTo(replyPayload(3));
+        verify(handleContext, times(3)).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void handlesFirstMessageEvenWithoutEnoughChildRecords() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        putConnector();
+        final var inbound = List.of(dataPayload(), dataPayload());
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, inbound), true);
+        given(applicationStack.childRecordCapacity()).willReturn(0);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.receivedMessageId()).isEqualTo(1);
+        assertThat(channel.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, inbound.subList(0, 1)));
+        verify(handleContext).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void controlMessageDoesNotWaitForChildRecords() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        putConnector();
+        final var peerConfig = createLedgerConfig();
+        final var control = ClprMessagePayload.newBuilder()
+                .control(ClprControlMessage.newBuilder()
+                        .configUpdate(ClprConfigUpdate.newBuilder().configuration(peerConfig)))
+                .build();
+        final var inbound = List.of(dataPayload(), control);
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, inbound), true);
+        lenient().when(applicationStack.childRecordCapacity()).thenReturn(0);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.receivedMessageId()).isEqualTo(2);
+        assertThat(channel.peerThrottles()).isEqualTo(peerConfig.throttles());
+    }
+
+    @Test
+    void replyLeftForLaterBundleKeepsItsDataSlotUnacknowledged() {
+        putChannel(ClprChannelStatus.ACTIVE, 3, 0, ZERO_HASH);
+        putOutboundSlot(1, replyPayload(9));
+        putOutboundDataMessage(2);
+        putConnector();
+        // The peer received both slots and replies to DATA 2 after a DATA of its own
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, List.of(dataPayload(), replyPayload(2))), true);
+        given(applicationStack.childRecordCapacity()).willReturn(MESSAGE_CHILD_RECORDS - 1);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.receivedMessageId()).isEqualTo(1);
+        // The one-way slot before the unanswered DATA is acknowledged and deleted; the DATA slot is not
+        assertThat(channel.ackedMessageId()).isEqualTo(1);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNull();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNotNull();
+        verify(handleContext).dispatch(any(DispatchOptions.class));
+
+        // The next bundle delivers the reply and acknowledges the DATA slot
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, List.of(dataPayload(), replyPayload(2))), true);
+        subject.handle(handleContext);
+
+        final var afterRetry = channelStore.getChannel(CHANNEL_ID);
+        assertThat(afterRetry.receivedMessageId()).isEqualTo(2);
+        assertThat(afterRetry.ackedMessageId()).isEqualTo(2);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNull();
+        verify(handleContext, times(2)).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void depthOverTheLimitAfterLeavingAFreeingReplyRecoversWhenTheReplyIsHandled() {
+        // The queue is full at max_queue_depth 2: a DATA slot awaiting its reply, then three one-way replies
+        putOutboundDataMessage(1);
+        putOutboundSlot(2, replyPayload(7));
+        putOutboundSlot(3, replyPayload(8));
+        putOutboundSlot(4, replyPayload(9));
+        putChannel(ClprChannelStatus.ACTIVE, 5, 0, ZERO_HASH);
+        putConnector();
+        // The peer received every slot, and sends a DATA message before the reply that frees the queue
+        final var inbound = List.of(dataPayload(), replyPayload(1));
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 4, ZERO_HASH, inbound), true);
+        setQueueDepth(2);
+        // The records fit one callback, so the reply is left for the next bundle
+        given(applicationStack.childRecordCapacity()).willReturn(MESSAGE_CHILD_RECORDS - 1);
+
+        subject.handle(handleContext);
+
+        final var stopped = channelStore.getChannel(CHANNEL_ID);
+        assertThat(stopped.receivedMessageId()).isEqualTo(1);
+        assertThat(stopped.ackedMessageId()).isZero();
+        // Dispatch checked depth with the reply's acknowledgement, so the stored depth exceeds 2 * max_queue_depth,
+        // by no more than the four slots the reply would have acknowledged
+        assertThat(stopped.nextMessageId() - stopped.ackedMessageId() - 1)
+                .isGreaterThan(4)
+                .isLessThanOrEqualTo(4 + 4);
+
+        // The next bundle resumes at the reply, which acknowledges those slots
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 4, ZERO_HASH, inbound), true);
+        setQueueDepth(2);
+
+        subject.handle(handleContext);
+
+        final var resumed = channelStore.getChannel(CHANNEL_ID);
+        assertThat(resumed.receivedMessageId()).isEqualTo(2);
+        assertThat(resumed.ackedMessageId()).isEqualTo(4);
+        assertThat(resumed.nextMessageId() - resumed.ackedMessageId() - 1).isLessThanOrEqualTo(4);
+    }
+
+    @Test
+    void oneWaySlotAboveTheLoweredAckSurvivesAnEarlyStopAndIsDeletedOnResume() {
+        putOutboundDataMessage(1);
+        putOutboundSlot(2, replyPayload(9));
+        putChannel(ClprChannelStatus.ACTIVE, 3, 0, ZERO_HASH);
+        putConnector();
+        final var inbound = List.of(dataPayload(), replyPayload(1));
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, inbound), true);
+        // The records fit one callback, so the reply to DATA 1 is left for the next bundle
+        given(applicationStack.childRecordCapacity()).willReturn(MESSAGE_CHILD_RECORDS - 1);
+
+        subject.handle(handleContext);
+
+        // The acknowledgement stops before DATA 1, so the one-way reply in slot 2 is not deleted yet
+        final var first = channelStore.getChannel(CHANNEL_ID);
+        assertThat(first.receivedMessageId()).isEqualTo(1);
+        assertThat(first.ackedMessageId()).isZero();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNotNull();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNotNull();
+
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, inbound), true);
+        subject.handle(handleContext);
+
+        final var resumed = channelStore.getChannel(CHANNEL_ID);
+        assertThat(resumed.status()).isEqualTo(ClprChannelStatus.ACTIVE);
+        assertThat(resumed.receivedMessageId()).isEqualTo(2);
+        assertThat(resumed.ackedMessageId()).isEqualTo(2);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNull();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNull();
+    }
+
+    @Test
+    void ackStopsBeforeTheFirstOfTwoUnhandledRepliesAndResumes() {
+        putOutboundDataMessage(1);
+        putOutboundDataMessage(2);
+        putChannel(ClprChannelStatus.ACTIVE, 3, 0, ZERO_HASH);
+        putConnector();
+        final var inbound = List.of(dataPayload(), replyPayload(1), replyPayload(2));
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, inbound), true);
+        given(applicationStack.childRecordCapacity()).willReturn(MESSAGE_CHILD_RECORDS - 1);
+
+        subject.handle(handleContext);
+
+        // Both replies are left for the next bundle, so the acknowledgement stops before the first unanswered DATA
+        final var first = channelStore.getChannel(CHANNEL_ID);
+        assertThat(first.receivedMessageId()).isEqualTo(1);
+        assertThat(first.ackedMessageId()).isZero();
+
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, inbound), true);
+        subject.handle(handleContext);
+
+        // The resumed bundle answers both DATA slots in order, with no ordering violation
+        final var resumed = channelStore.getChannel(CHANNEL_ID);
+        assertThat(resumed.status()).isEqualTo(ClprChannelStatus.ACTIVE);
+        assertThat(resumed.receivedMessageId()).isEqualTo(3);
+        assertThat(resumed.ackedMessageId()).isEqualTo(2);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNull();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNull();
+    }
+
+    @Test
+    void closingChannelWithAnUnhandledReplyStaysClosing() {
+        putOutboundDataMessage(1);
+        putChannel(ClprChannelStatus.CLOSING, 2, 0, ZERO_HASH);
+        putConnector();
+        final var inbound = List.of(dataPayload(), replyPayload(1));
+        setupHandleContext(buildBundle(ClprChannelStatus.CLOSING, 0, 1, ZERO_HASH, inbound), true);
+        given(applicationStack.childRecordCapacity()).willReturn(MESSAGE_CHILD_RECORDS - 1);
+
+        subject.handle(handleContext);
+
+        // DATA 1 is still unacknowledged, so the drain check does not move the channel past CLOSING
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.receivedMessageId()).isEqualTo(1);
+        assertThat(channel.ackedMessageId()).isZero();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNotNull();
+        assertThat(channel.status()).isEqualTo(ClprChannelStatus.CLOSING);
+    }
+
+    @Test
+    void drainedChannelDoesNotCloseWhenItsBundleStoppedEarly() {
+        putOutboundDataMessage(1);
+        putChannel(ClprChannelStatus.DRAINED, 2, 0, ZERO_HASH);
+        putConnector();
+        // The peer answers our only DATA message, which drains our queue, then sends a DATA message of its own
+        final var inbound = List.of(replyPayload(1), dataPayload());
+        setupHandleContext(buildBundle(ClprChannelStatus.DRAINED, 0, 1, ZERO_HASH, inbound), true);
+        given(applicationStack.childRecordCapacity()).willReturn(MESSAGE_CHILD_RECORDS - 1);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.ackedMessageId()).isEqualTo(1);
+        assertThat(channel.nextMessageId()).isEqualTo(2);
+        assertThat(channel.receivedMessageId()).isEqualTo(1);
+        // Closing now would strand the DATA message left for a later bundle
+        assertThat(channel.status()).isEqualTo(ClprChannelStatus.DRAINED);
+        verify(handleContext).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void dataMessageWithoutCallbackDoesNotWaitForChildRecords() {
+        // No connector, so each DATA message gets a CONNECTOR_NOT_FOUND reply and no callback
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        final var inbound = List.of(dataPayload(), dataPayload());
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, inbound), true);
+        lenient().when(applicationStack.childRecordCapacity()).thenReturn(0);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.receivedMessageId()).isEqualTo(2);
+        assertThat(channel.receivedRunningHash()).isEqualTo(runningHashOver(ZERO_HASH, inbound));
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2).payloadOrThrow())
+                .isEqualTo(replyPayloadWithStatus(2, ClprMessageReplyStatus.CONNECTOR_NOT_FOUND));
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void replyWithoutCallbackDoesNotWaitForChildRecords() {
+        // No connector, so neither reply dispatches a response callback
+        putOutboundDataMessage(1);
+        putOutboundDataMessage(2);
+        putChannel(ClprChannelStatus.ACTIVE, 3, 0, ZERO_HASH);
+        setupHandleContext(
+                buildBundle(ClprChannelStatus.ACTIVE, 0, 2, ZERO_HASH, List.of(replyPayload(1), replyPayload(2))),
+                true);
+        lenient().when(applicationStack.childRecordCapacity()).thenReturn(0);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.receivedMessageId()).isEqualTo(2);
+        assertThat(channel.ackedMessageId()).isEqualTo(2);
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1)).isNull();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNull();
+        verify(handleContext, never()).dispatch(any(DispatchOptions.class));
+    }
+
+    @Test
+    void applicationCallbackCanCreateOnlyAStandaloneContractCallsRecords() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        putConnector();
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(dataPayload())), true);
+
+        subject.handle(handleContext);
+
+        final var order = inOrder(applicationStack, handleContext);
+        order.verify(applicationStack).createSavepoint(MESSAGE_CHILD_RECORDS);
+        order.verify(handleContext).dispatch(any(DispatchOptions.class));
+        order.verify(applicationStack).commit();
+        verify(applicationStack, never()).rollback();
+    }
+
+    @Test
+    void failedApplicationDispatchRollsBackItsSavepoint() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        putConnector();
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(dataPayload())), true);
+        given(handleContext.dispatch(any(DispatchOptions.class)))
+                .willThrow(new HandleException(ResponseCodeEnum.MAX_CHILD_RECORDS_EXCEEDED));
+
+        subject.handle(handleContext);
+
+        verify(applicationStack).createSavepoint(MESSAGE_CHILD_RECORDS);
+        verify(applicationStack).rollback();
+        verify(applicationStack, never()).commit();
+        assertThat(messageQueueStore.getMessage(CHANNEL_ID, 1).payloadOrThrow())
+                .isEqualTo(replyPayloadWithStatus(1, ClprMessageReplyStatus.APPLICATION_ERROR));
+    }
+
+    @Test
+    void responseCallbackCanCreateOnlyAStandaloneContractCallsRecords() {
+        putOutboundDataMessage(1);
+        putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(replyPayload(1))), true);
+        putConnector();
+
+        subject.handle(handleContext);
+
+        final var order = inOrder(applicationStack, handleContext);
+        order.verify(applicationStack).createSavepoint(MESSAGE_CHILD_RECORDS);
+        order.verify(handleContext).dispatch(any(DispatchOptions.class));
+        order.verify(applicationStack).commit();
+    }
+
+    @Test
+    void failedResponseCallbackRollsBackItsSavepoint() {
+        putOutboundDataMessage(1);
+        putChannel(ClprChannelStatus.ACTIVE, 2, 0, ZERO_HASH);
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 1, ZERO_HASH, List.of(replyPayload(1))), true);
+        putConnector();
+        given(handleContext.dispatch(any(DispatchOptions.class)))
+                .willThrow(new HandleException(ResponseCodeEnum.MAX_CHILD_RECORDS_EXCEEDED));
+
+        subject.handle(handleContext);
+
+        verify(applicationStack).createSavepoint(MESSAGE_CHILD_RECORDS);
+        verify(applicationStack).rollback();
+        verify(applicationStack, never()).commit();
+        assertThat(channelStore.getChannel(CHANNEL_ID).ackedMessageId()).isEqualTo(1);
+    }
+
     // ========== Helper methods ==========
 
     private void putOutboundDataMessage(final long messageId) {
@@ -5121,6 +5691,7 @@ class ClprSubmitBundleHandlerTest {
         // One stack serves both the application savepoint and the fee-headroom checks on its base builder.
         lenient().when(handleContext.savepointStack()).thenReturn(applicationStack);
         lenient().when(applicationStack.getBaseBuilder(StreamBuilder.class)).thenReturn(mock(StreamBuilder.class));
+        lenient().when(applicationStack.childRecordCapacity()).thenReturn(BUNDLE_CHILD_RECORDS);
         lenient().when(handleContext.creatorInfo()).thenReturn(creatorInfo);
         // Default to self-submitted (creatorNodeId == endpointNodeId): the handler skips
         // endpoint-signature verification for self-submitted bundles. Tests that need to

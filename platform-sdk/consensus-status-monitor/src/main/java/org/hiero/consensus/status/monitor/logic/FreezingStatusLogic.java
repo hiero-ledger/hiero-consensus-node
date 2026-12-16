@@ -9,19 +9,12 @@ import org.hiero.consensus.status.monitor.actions.FallenBehindAction;
  * Class containing the state machine logic for the {@link PlatformStatus#FREEZING} status.
  */
 public class FreezingStatusLogic extends AbstractStatusLogic {
-    /**
-     * The round number when the freeze started
-     */
-    private final long freezeRound;
 
     /**
      * Constructor
-     *
-     * @param freezeRound the round number when the freeze started
      */
-    public FreezingStatusLogic(final long freezeRound) {
+    public FreezingStatusLogic() {
         super(PlatformStatus.FREEZING);
-        this.freezeRound = freezeRound;
     }
 
     /**
