@@ -40,6 +40,7 @@ module com.hedera.state.validator {
     requires org.hiero.base.crypto;
     requires org.hiero.base.utility;
     requires org.hiero.consensus.adapter.common;
+    requires org.hiero.consensus.adapter;
     requires org.hiero.consensus.fakes;
     requires org.hiero.consensus.main.model;
     requires org.hiero.consensus.main;
