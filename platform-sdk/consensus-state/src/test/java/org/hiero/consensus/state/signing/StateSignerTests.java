@@ -13,8 +13,6 @@ import com.hedera.hapi.platform.event.StateSignatureTransaction;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import org.hiero.base.crypto.BytesSigner;
 import org.hiero.base.crypto.test.fixtures.CryptoRandotron;
-import org.hiero.consensus.crypto.PlatformSigner;
-import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.SignedState;
 import org.hiero.consensus.state.test.fixtures.RandomSignedStateGenerator;

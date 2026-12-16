@@ -358,7 +358,8 @@ public class ConsensusNoOpModules {
                 swirldName,
                 stateLifecycleManager,
                 latestCompleteStateNexus,
-                savedStateController);
+                savedStateController,
+                null);
     }
 
     /**

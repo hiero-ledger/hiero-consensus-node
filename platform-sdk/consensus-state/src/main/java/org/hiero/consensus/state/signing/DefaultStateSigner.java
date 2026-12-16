@@ -7,12 +7,8 @@ import com.hedera.hapi.platform.event.StateSignatureTransaction;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
-import java.util.Objects;
 import org.hiero.base.crypto.BytesSigner;
 import org.hiero.base.crypto.Hash;
-import org.hiero.base.crypto.SigningFactory;
-import org.hiero.consensus.crypto.PlatformSigner;
-import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 
 /**
