@@ -121,8 +121,12 @@ public abstract class WritableQueueStateBase<E> implements WritableQueueState<E>
     // Suppressing the warning about the nested ternary operations
     @SuppressWarnings("java:S3358")
     public E peek() {
-        if (peekedElement != null) return peekedElement;
-        if (dsIterator == null) dsIterator = iterateOnDataSource();
+        if (peekedElement != null) {
+            return peekedElement;
+        }
+        if (dsIterator == null) {
+            dsIterator = iterateOnDataSource();
+        }
         peekedElement = dsIterator.hasNext()
                 ? dsIterator.next()
                 : currentAddedElementIndex < addedElements.size()

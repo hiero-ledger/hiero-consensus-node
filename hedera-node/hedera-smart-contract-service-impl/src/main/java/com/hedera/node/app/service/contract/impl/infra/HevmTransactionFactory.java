@@ -29,7 +29,6 @@ import static com.hedera.node.app.service.contract.impl.utils.ConversionUtils.as
 import static com.hedera.node.app.service.contract.impl.utils.ConversionUtils.pbjToBesuAddress;
 import static com.hedera.node.app.service.contract.impl.utils.ConversionUtils.removeIfAnyLeading0x;
 import static com.hedera.node.app.service.contract.impl.utils.SynthTxnUtils.synthEthTxCreation;
-import static com.hedera.node.app.service.contract.impl.utils.ValidationUtils.getMaxGasLimit;
 import static com.hedera.node.app.service.token.HookDispatchUtils.HTS_HOOKS_CONTRACT_NUM;
 import static com.hedera.node.app.spi.validation.ExpiryMeta.NA;
 import static com.hedera.node.app.spi.workflows.HandleException.validateFalse;
@@ -407,7 +406,7 @@ public class HevmTransactionFactory {
         final var gasLimit = execution.callOrThrow().evmHookCallOrThrow().gasLimit();
         validateTrue(gasLimit > 0, INSUFFICIENT_GAS);
         validateTrue(gasLimit >= hooksConfig.evmHookIntrinsicGasCost(), INSUFFICIENT_GAS);
-        validateTrue(gasLimit <= getMaxGasLimit(contractsConfig), MAX_GAS_LIMIT_EXCEEDED);
+        validateTrue(gasLimit <= contractsConfig.effectiveMaxGasPerTransaction(), MAX_GAS_LIMIT_EXCEEDED);
 
         final var entityId = execution.hookEntityIdOrThrow();
 
@@ -428,7 +427,7 @@ public class HevmTransactionFactory {
         attributeValidator.validateAutoRenewPeriod(autoRenewPeriod);
         validateTrue(body.gas() >= 0, CONTRACT_NEGATIVE_GAS);
         validateTrue(body.initialBalance() >= 0, CONTRACT_NEGATIVE_VALUE);
-        validateTrue(body.gas() <= getMaxGasLimit(contractsConfig), MAX_GAS_LIMIT_EXCEEDED);
+        validateTrue(body.gas() <= contractsConfig.effectiveMaxGasPerTransaction(), MAX_GAS_LIMIT_EXCEEDED);
         final var usesInvalidAutoAssociations = body.maxAutomaticTokenAssociations() < UNLIMITED_AUTOMATIC_ASSOCIATIONS
                 && entitiesConfig.unlimitedAutoAssociationsEnabled();
         validateFalse(usesInvalidAutoAssociations, INVALID_MAX_AUTO_ASSOCIATIONS);
@@ -468,7 +467,8 @@ public class HevmTransactionFactory {
                         .intrinsicGas());
         validateTrue(hederaEvmTxn.gasLimit() >= minGasLimit, INSUFFICIENT_GAS);
         validateTrue(hederaEvmTxn.value() >= 0, CONTRACT_NEGATIVE_VALUE);
-        validateTrue(hederaEvmTxn.gasLimit() <= getMaxGasLimit(contractsConfig), MAX_GAS_LIMIT_EXCEEDED);
+        validateTrue(
+                hederaEvmTxn.gasLimit() <= contractsConfig.effectiveMaxGasPerTransaction(), MAX_GAS_LIMIT_EXCEEDED);
     }
 
     private void assertInitcodeSize(@NonNull final Bytes initcode) {
