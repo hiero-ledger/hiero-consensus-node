@@ -49,13 +49,13 @@ import org.hiero.consensus.state.snapshot.StateToDiskReason;
 /**
  * Utility methods for writing a signed state to disk.
  */
-public final class SignedStateFileWriter {
+public final class SignedStateFileWriterUtils {
 
-    private static final Logger logger = LogManager.getLogger(SignedStateFileWriter.class);
+    private static final Logger logger = LogManager.getLogger(SignedStateFileWriterUtils.class);
 
     private static final String SETTING_USED_FILENAME = "settingsUsed.txt";
 
-    private SignedStateFileWriter() {}
+    private SignedStateFileWriterUtils() {}
 
     /**
      * Write a file that contains information about the hash of the state. A useful nugget of information for when a

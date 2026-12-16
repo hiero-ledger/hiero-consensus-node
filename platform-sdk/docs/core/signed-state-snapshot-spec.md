@@ -1,7 +1,7 @@
 # Signed State Snapshot On-Disk Representation
 
 This document describes the exact on-disk layout and binary formats produced by
-`SignedStateFileWriter.writeSignedStateToDisk` — the entry point used by the consensus layer
+`SignedStateFileWriterUtils.writeSignedStateToDisk` — the entry point used by the consensus layer
 whenever a signed state is persisted for a round (periodic snapshot, freeze state,
 state dump). It consolidates every wire-level definition the reader needs,
 whether declared in a `.proto` file or in Java via PBJ `FieldDefinition` constants.
@@ -20,7 +20,7 @@ Example: `data/saved/com.hedera.services.ServicesMain/0/123/4242`.
 
 ### 1.1 Atomic write
 
-`WriteStateTask` and `SignedStateFileWriter.writeSignedStateToDisk` build the directory in a
+`WriteStateTask` and `SignedStateFileWriterUtils.writeSignedStateToDisk` build the directory in a
 temporary directory:
 
 1. `WriteStateTask#start` creates a fresh temporary directory under `swirlds-tmp/`
@@ -152,7 +152,7 @@ message NodeIdSignaturePair {
 
 `ConsensusSnapshot.JSON.toJSON(snapshot)` — PBJ's JSON encoding of the `ConsensusSnapshot`
 retrieved via `PlatformStateUtils.consensusSnapshotOf(state)`. Written by
-`SignedStateFileWriter.writeConsensusSnapshotFile`.
+`SignedStateFileWriterUtils.writeConsensusSnapshotFile`.
 
 Purpose: human-readable summary of consensus state at snapshot time, useful for
 debugging and for replaying PCES files on top of the hashgraph represented by this state.
@@ -193,7 +193,7 @@ See all the details in the [State snapshot spec](../../swirlds-state-api/docs/st
 
 ## 4. PCES files
 
-If `selfId != null`, `SignedStateFileWriter` instantiates a `PcesModule` and
+If `selfId != null`, `SignedStateFileWriterUtils` instantiates a `PcesModule` and
 invokes:
 
 ```java
@@ -211,7 +211,7 @@ threshold). File naming follows `PcesFile`:
 <pcesDir>/<ts>_seq<sequenceNumber>_minBR<min>_maxBR<max>_orig<origin>.pces
 ```
 
-`SignedStateFileWriter#copyPcesFiles` explicitly notes this step is a temporary
+`SignedStateFileWriterUtils#copyPcesFiles` explicitly notes this step is a temporary
 arrangement (#23415); PCES file format is out of scope for this document.
 
 ---

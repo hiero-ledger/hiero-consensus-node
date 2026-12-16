@@ -41,7 +41,7 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.concurrent.throttle.RateLimiter;
 import org.hiero.base.crypto.CryptoUtils;
 import org.hiero.consensus.main.model.NodeId;
-import org.hiero.consensus.state.SignedStateFileWriter;
+import org.hiero.consensus.state.SignedStateFileWriterUtils;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.SignedState;
 
@@ -247,7 +247,7 @@ public class BlockStreamRecoveryWorkflow {
                         platformContext.getConfiguration(),
                         platformContext.getFileSystemManager());
         try (final ReservedSignedState reservedSignedState = signedState.reserve("BlockStreamWorkflow.applyBlocks()")) {
-            SignedStateFileWriter.writeSignedStateFilesToDirectory(
+            SignedStateFileWriterUtils.writeSignedStateFilesToDirectory(
                     platformContext.getConfiguration(),
                     platformContext.getFileSystemManager(),
                     selfId,

@@ -8,7 +8,7 @@ components:
   - swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java
   - consensus-pces-impl/src/main/java/org/hiero/consensus/pces/impl/writer/DefaultInlinePcesWriter.java
   - consensus-pces-impl/src/main/java/org/hiero/consensus/pces/impl/common/CommonPcesWriter.java
-  - consensus-state/src/main/java/org/hiero/consensus/state/SignedStateFileWriter.java
+  - consensus-state/src/main/java/org/hiero/consensus/state/SignedStateFileWriterUtils.java
   - consensus-state/src/main/java/org/hiero/consensus/state/persistence/DefaultSavedStateController.java
   - consensus-event-creator-impl/src/main/java/org/hiero/consensus/event/creator/impl/rules/PlatformStatusRule.java
   - consensus-status-monitor/src/main/java/org/hiero/consensus/status/monitor/logic/ReconnectCompleteStatusLogic.java
@@ -79,7 +79,7 @@ persistence path, signed-state saving, and the reconnect gate.
 - **Periodic — a recent on-disk base state.** A signed state is produced at every
   block boundary (and at the freeze round) and marked for saving on a period
   (`DefaultSavedStateController.java#shouldSaveToDisk`), written to disk by
-  `SignedStateFileWriter` (see
+  `SignedStateFileWriterUtils` (see
   [signed-state-management.md](../architecture/topics/signed-state-management.md)).
   This gives the node a recent, complete on-disk state to restart from — the base
   that PCES replay builds on top of — and bounds how far back the stream must be

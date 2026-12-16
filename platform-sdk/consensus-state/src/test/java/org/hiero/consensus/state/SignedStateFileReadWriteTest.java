@@ -10,9 +10,9 @@ import static org.hiero.consensus.state.SignedStateFileUtils.ACTIVE_ROSTER_FILE_
 import static org.hiero.consensus.state.SignedStateFileUtils.CONSENSUS_SNAPSHOT_FILE_NAME;
 import static org.hiero.consensus.state.SignedStateFileUtils.HASH_INFO_FILE_NAME;
 import static org.hiero.consensus.state.SignedStateFileUtils.SIGNATURE_SET_FILE_NAME;
-import static org.hiero.consensus.state.SignedStateFileWriter.writeHashInfoFile;
-import static org.hiero.consensus.state.SignedStateFileWriter.writeSignatureSetFile;
-import static org.hiero.consensus.state.SignedStateFileWriter.writeSignedStateToDisk;
+import static org.hiero.consensus.state.SignedStateFileWriterUtils.writeHashInfoFile;
+import static org.hiero.consensus.state.SignedStateFileWriterUtils.writeSignatureSetFile;
+import static org.hiero.consensus.state.SignedStateFileWriterUtils.writeSignedStateToDisk;
 import static org.hiero.consensus.state.StateFileManagerTests.hashState;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;

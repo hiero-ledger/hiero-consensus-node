@@ -150,7 +150,7 @@ A signed state passes through six phases.
 
    Before the move, the PCES files are copied into the round directory by calling
    `pcesModule.copyPcesFilesRetryOnFailure`
-   ([`SignedStateFileWriter.java#copyPcesFiles`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/SignedStateFileWriter.java#copyPcesFiles)).
+   ([`SignedStateFileWriterUtils.java#copyPcesFiles`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/SignedStateFileWriterUtils.java#copyPcesFiles)).
 
 6. **Reclaim.** `DefaultStateGarbageCollector#heartbeat`
    ([`DefaultStateGarbageCollector.java`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/signed/DefaultStateGarbageCollector.java))
@@ -169,8 +169,8 @@ reproduced here.
 ([`WriteStateTask.java`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/WriteStateTask.java))
 writes a signed state whenever the snapshot manager persists one — periodic
 snapshot, freeze state, or state dump. Offline tools use
-`SignedStateFileWriter#writeSignedStateToDisk`
-([`SignedStateFileWriter.java#writeSignedStateToDisk`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/SignedStateFileWriter.java#writeSignedStateToDisk)),
+`SignedStateFileWriterUtils#writeSignedStateToDisk`
+([`SignedStateFileWriterUtils.java#writeSignedStateToDisk`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/SignedStateFileWriterUtils.java#writeSignedStateToDisk)),
 which always creates the snapshot synchronously. The round
 directory is computed via
 [`SignedStateFilePath`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/persistence/SignedStateFilePath.java):
@@ -349,7 +349,7 @@ reservation and release it themselves
    ([`VirtualMap.java#flush`](../../../../swirlds-virtualmap/src/main/java/com/swirlds/virtualmap/VirtualMap.java#flush)),
    which can only flush the state once it is released.
 
-`SignedStateFileWriter` never releases a reservation.
+`SignedStateFileWriterUtils` never releases a reservation.
 
 ## ISS detection
 

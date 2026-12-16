@@ -137,10 +137,10 @@ public final class WriteStateTask implements AutoCloseable {
             // The snapshot is requested here, while the state is reserved: once it is released, the copy may be
             // flushed at any time, and a snapshot requested after that would never be created.
             pcesLowerBound = ancientThresholdOf(signedState.getState());
-            SignedStateFileWriter.writeSnapshotSupplementalFiles(selfId, tmpDirectory, signedState, configuration);
+            SignedStateFileWriterUtils.writeSnapshotSupplementalFiles(selfId, tmpDirectory, signedState, configuration);
             snapshotFuture = stateLifecycleManager.createSnapshotAsync(signedState.getState(), tmpDirectory);
         } else {
-            SignedStateFileWriter.writeSignedStateFilesToDirectory(
+            SignedStateFileWriterUtils.writeSignedStateFilesToDirectory(
                     configuration, fileSystemManager, selfId, tmpDirectory, reservedSignedState, stateLifecycleManager);
         }
     }
@@ -148,7 +148,7 @@ public final class WriteStateTask implements AutoCloseable {
     /**
      * Waits for an asynchronous snapshot and copies the PCES files, then moves the written state to its directory.
      * Doesn't use the state, which may be released before this call. The PCES files are copied after the snapshot,
-     * see {@link SignedStateFileWriter#writeSignedStateFilesToDirectory} for why.
+     * see {@link SignedStateFileWriterUtils#writeSignedStateFilesToDirectory} for why.
      *
      * @throws IOException if the snapshot fails, times out, or is interrupted, or the files can't be written or moved
      */
@@ -161,7 +161,7 @@ public final class WriteStateTask implements AutoCloseable {
         }
         if (snapshotFuture != null) {
             awaitSnapshot();
-            SignedStateFileWriter.copyPcesFiles(
+            SignedStateFileWriterUtils.copyPcesFiles(
                     selfId, tmpDirectory, configuration, fileSystemManager, pcesLowerBound, round);
         }
         // Move needs to be atomic to guarantee that the directory only exists when its contents are complete

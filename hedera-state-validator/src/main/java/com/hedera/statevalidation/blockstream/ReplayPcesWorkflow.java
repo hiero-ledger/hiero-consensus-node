@@ -50,7 +50,7 @@ import org.hiero.consensus.roster.ReadableRosterStore;
 import org.hiero.consensus.roster.ReadableRosterStoreImpl;
 import org.hiero.consensus.roster.RosterStateId;
 import org.hiero.consensus.state.SignedStateFileReader;
-import org.hiero.consensus.state.SignedStateFileWriter;
+import org.hiero.consensus.state.SignedStateFileWriterUtils;
 import org.hiero.consensus.state.saved.DeserializedSignedState;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.snapshot.StateToDiskReason;
@@ -284,7 +284,7 @@ public final class ReplayPcesWorkflow {
 
     /**
      * Writes the captured final replayed state synchronously to {@code outDir/<round>} via
-     * {@link SignedStateFileWriter#writeSignedStateToDisk}, so when this method returns the state is fully on disk.
+     * {@link SignedStateFileWriterUtils#writeSignedStateToDisk}, so when this method returns the state is fully on disk.
      *
      * <p>The method takes ownership of the reservation and releases it. If
      * {@code capturedState} is null, no round was captured — either nothing reached consensus, or (when a target was
@@ -328,7 +328,7 @@ public final class ReplayPcesWorkflow {
 
             // writeSignedStateToDisk atomically creates the exact destination directory; `destination` already
             // includes the selected round (<out>/<round>).
-            SignedStateFileWriter.writeSignedStateToDisk(
+            SignedStateFileWriterUtils.writeSignedStateToDisk(
                     platformConfig,
                     fileSystemManager,
                     selfId,
