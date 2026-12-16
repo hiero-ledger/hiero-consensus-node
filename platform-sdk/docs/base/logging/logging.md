@@ -159,6 +159,8 @@ A reload will only update levels and markers, all other properties (like new han
 A malformed value does not stop the application. It is reported on standard error.
 
 - If a level, a marker or `logging.reloadConfigPeriod` is malformed, the whole file is rejected.
+  This includes the levels and markers of handlers that are disabled or have no `type`, and a
+  `logging.reloadConfigPeriod` below 1 ms.
   At startup the default configuration is used. At a reload the current configuration stays active, and the failure is
   reported once.
 - A handler that can not be created, for example because of a malformed `file-rolling.maxFileSize`, is skipped.
@@ -200,7 +202,7 @@ Configure your file handlers with these properties to control logging behavior:
 
 - **File Path (`logging.handler.NAME.file`)**: Specifies the file to write logs to.
 - **Append Mode (`logging.handler.NAME.append`)**: If `true` (default), logs are appended to the file; if `false`, the file is overwritten on new logs. With file rolling enabled, an existing file is not overwritten but kept as a rolled file.
-- **Maximum File Size (`logging.handler.NAME.file-rolling.maxFileSize`)**: Enables file rolling. When the file reaches this size, it is moved to a rolled file and a new file is started. The value is a number of bytes, or a number with one of the units `kb`, `mb`, `gb` or `tb`, for example `100MB`. The size is checked after each write, so a file can be larger than the limit.
+- **Maximum File Size (`logging.handler.NAME.file-rolling.maxFileSize`)**: Enables file rolling. When the file reaches this size, it is moved to a rolled file and a new file is started. The value is a number of bytes, or a number with one of the units `kb`, `mb`, `gb` or `tb`, for example `100MB`. The size is checked after each write, so a file can be larger than the limit. A size below 1 is rejected, and the handler is not created.
 - **Maximum Number of Rolled Files (`logging.handler.NAME.file-rolling.maxFiles`)**: How many rolled files are kept besides the current file, from 1 to 100. The default is 1. A value outside this range is replaced by the nearest value inside it.
 
 Rolled files carry an index in their name, for example `logfile.0.log` for the file `logfile.log`.

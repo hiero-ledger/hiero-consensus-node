@@ -63,7 +63,7 @@ public class DefaultLoggingSystem {
     private final LoggingSystem internalLoggingSystem;
 
     /**
-     * The failure that the last reload reported, {@code null} if it reported none.
+     * The failure that the startup or the last reload reported, {@code null} if it reported none.
      */
     private final AtomicReference<String> lastReloadFailure = new AtomicReference<>();
 
@@ -72,7 +72,7 @@ public class DefaultLoggingSystem {
      */
     private DefaultLoggingSystem() {
         try {
-            final Configuration configuration = createConfiguration(configFilePath());
+            final Configuration configuration = createConfiguration(configFilePath(), lastReloadFailure);
             this.internalLoggingSystem = new LoggingSystem(configuration);
             this.internalLoggingSystem.installHandlers();
             this.internalLoggingSystem.installProviders();
@@ -116,7 +116,8 @@ public class DefaultLoggingSystem {
      *
      * @param configFilePath the path of the configuration file
      * @param loggingSystem  the logging system to update
-     * @param lastFailure    the failure that the last reload reported, {@code null} if it reported none
+     * @param lastFailure    the failure that the startup or the last reload reported, {@code null} if it reported
+     *                       none
      */
     static void reload(
             @NonNull final Path configFilePath,
@@ -138,7 +139,8 @@ public class DefaultLoggingSystem {
     }
 
     /**
-     * Returns the description of the given throwable and of all its causes. The cause names the malformed value.
+     * Returns the description of the given throwable and of all its causes. It names the property and the malformed
+     * value.
      *
      * @param throwable the throwable
      * @return the description
@@ -188,13 +190,16 @@ public class DefaultLoggingSystem {
 
     /**
      * Loads the configuration at startup. If the file is missing, can not be read or has a malformed value, this is
-     * reported to the emergency logger and the default configuration is used.
+     * reported to the emergency logger and the default configuration is used. The failure of a file that can not be
+     * read or has a malformed value counts as reported, so the reload does not report it again.
      *
      * @param configFilePath the path of the configuration file
+     * @param lastFailure    takes the failure that this method reported, for the reload
      * @return the configuration of the file, or the default configuration
      */
     @NonNull
-    static Configuration createConfiguration(@NonNull final Path configFilePath) {
+    static Configuration createConfiguration(
+            @NonNull final Path configFilePath, @NonNull final AtomicReference<String> lastFailure) {
         final String message = "Unable to load logging configuration from path: '%s'. Using default configuration."
                 .formatted(configFilePath);
         try {
@@ -209,6 +214,7 @@ public class DefaultLoggingSystem {
             // Running without a configuration file is a normal case, so no stack trace
             EMERGENCY_LOGGER.log(Level.WARN, message);
         } catch (final IOException | RuntimeException e) {
+            lastFailure.set(describe(e));
             EMERGENCY_LOGGER.log(Level.WARN, message, e);
         }
         return ConfigurationBuilder.create()

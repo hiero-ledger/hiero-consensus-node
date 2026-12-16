@@ -53,6 +53,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @WithContext
 @WithSystemError
@@ -1107,7 +1108,9 @@ public class LoggingSystemTest {
         final LoggingSystem loggingSystem = new LoggingSystem(initialConfiguration);
 
         // then
-        Assertions.assertThrows(IllegalArgumentException.class, () -> loggingSystem.update(invalidConfiguration));
+        final IllegalArgumentException exception = Assertions.assertThrows(
+                IllegalArgumentException.class, () -> loggingSystem.update(invalidConfiguration));
+        assertThat(exception).hasMessageContaining("'" + property + "'");
         // the rejected configuration must not become the current one, so it is rejected again
         Assertions.assertThrows(IllegalArgumentException.class, () -> loggingSystem.update(invalidConfiguration));
         assertThat(loggingSystem.isEnabled("com.other.Foo", Level.TRACE, null)).isFalse();
@@ -1115,9 +1118,10 @@ public class LoggingSystemTest {
         assertThat(loggingSystem.isEnabled("com.other.Foo", Level.ERROR, null)).isTrue();
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(strings = {"big", "0", "0kb", "-5"})
     @DisplayName("Test that a handler that can not be created is skipped")
-    void testInstallHandlersSkipsHandlerThatCanNotBeCreated(@TempDir final Path tempDir) {
+    void testInstallHandlersSkipsHandlerThatCanNotBeCreated(final String maxFileSize, @TempDir final Path tempDir) {
         // given
         final Configuration configuration = LoggingTestUtils.getConfigBuilder()
                 .withValue("logging.handler.BROKEN.type", "file")
@@ -1125,7 +1129,7 @@ public class LoggingSystemTest {
                 .withValue(
                         "logging.handler.BROKEN.file",
                         tempDir.resolve("broken.log").toString())
-                .withValue("logging.handler.BROKEN.file-rolling.maxFileSize", "big")
+                .withValue("logging.handler.BROKEN.file-rolling.maxFileSize", maxFileSize)
                 .withValue("logging.handler.CONSOLE.type", "console")
                 .withValue("logging.handler.CONSOLE.enabled", "true")
                 .getOrCreateConfig();

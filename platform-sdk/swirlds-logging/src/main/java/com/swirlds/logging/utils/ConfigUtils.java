@@ -33,7 +33,7 @@ public class ConfigUtils {
      * @param <T>          the generic type of the property
      * @return the value of the property or the given default value if the property does not exist
      * @throws IllegalArgumentException if the raw {@code String} value of the property can not be converted to the
-     *                                  given type
+     *                                  given type. The message names the property.
      */
     @NonNull
     public static <T> T configValueOrElse(
@@ -42,7 +42,11 @@ public class ConfigUtils {
             final @NonNull Class<T> propertyType,
             final @NonNull T orElseValue) {
         Objects.requireNonNull(orElseValue, "orElseValue must not be null");
-        return Objects.requireNonNullElse(configuration.getValue(propertyName, propertyType, null), orElseValue);
+        try {
+            return Objects.requireNonNullElse(configuration.getValue(propertyName, propertyType, null), orElseValue);
+        } catch (final IllegalArgumentException e) {
+            throw new IllegalArgumentException("Malformed value of property '%s'".formatted(propertyName), e);
+        }
     }
 
     /**
@@ -109,6 +113,7 @@ public class ConfigUtils {
          *
          * @param value String value to convert
          * @return an {@link DataSize} instance matching the value
+         * @throws IllegalArgumentException if the value is below 1
          */
         @NonNull
         public static DataSize parseFrom(final @NonNull String value) {
@@ -128,7 +133,11 @@ public class ConfigUtils {
                     yield BYTE;
             };
 
-            return new DataSize(unit.getValueFromString(result), unit);
+            final long size = unit.getValueFromString(result);
+            if (size < 1) {
+                throw new IllegalArgumentException("The data size '%s' must be positive".formatted(value));
+            }
+            return new DataSize(size, unit);
         }
 
         /**

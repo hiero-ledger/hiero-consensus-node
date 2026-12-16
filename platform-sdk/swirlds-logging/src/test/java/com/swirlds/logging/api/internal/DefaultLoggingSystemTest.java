@@ -7,12 +7,14 @@ import static org.junit.jupiter.api.Assertions.assertTimeout;
 import com.swirlds.base.test.fixtures.io.WithSystemError;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.logging.api.Level;
+import com.swirlds.logging.api.extensions.event.LogEvent;
 import com.swirlds.logging.api.internal.emergency.EmergencyLoggerImpl;
 import com.swirlds.logging.test.fixtures.util.LoggingTestUtils;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
@@ -84,12 +86,15 @@ class DefaultLoggingSystemTest {
         final Path file = tempDir.resolve(CONFIG_FILE_NAME);
         Files.writeString(file, "logging.level=TRACE\nlogging.handler.FILE.level=DEBUG\n");
 
+        final AtomicReference<String> lastFailure = new AtomicReference<>();
+
         // when
-        final Configuration configuration = DefaultLoggingSystem.createConfiguration(file);
+        final Configuration configuration = DefaultLoggingSystem.createConfiguration(file, lastFailure);
 
         // then
         assertThat(configuration.getValue("logging.level")).isEqualTo("TRACE");
         assertThat(EmergencyLoggerImpl.getInstance().publishLoggedEvents()).isEmpty();
+        assertThat(lastFailure).hasValue(null);
     }
 
     @ParameterizedTest
@@ -100,7 +105,9 @@ class DefaultLoggingSystemTest {
                 "logging.marker.OTHER=DEFAULT",
                 "logging.handler.FILE.level=DEBG",
                 "logging.handler.FILE.marker.OTHER=DEFAULT",
-                "logging.reloadConfigPeriod=soon"
+                "logging.reloadConfigPeriod=soon",
+                "logging.reloadConfigPeriod=0",
+                "logging.reloadConfigPeriod=500us"
             })
     @DisplayName("Test that the startup uses the default configuration if the file has a malformed value")
     void testStartupWithInvalidFileUsesDefaultConfiguration(final String invalidLine, @TempDir final Path tempDir)
@@ -110,10 +117,39 @@ class DefaultLoggingSystemTest {
         Files.writeString(file, "logging.level.com.other=TRACE\n" + invalidLine + "\n");
 
         // when
-        final Configuration configuration = DefaultLoggingSystem.createConfiguration(file);
+        final Configuration configuration = DefaultLoggingSystem.createConfiguration(file, new AtomicReference<>());
 
         // then
         assertThat(configuration.exists("logging.level.com.other")).isFalse();
+        assertThat(LoggingTestUtils.getEmergencyLoggerEvents(Level.WARN)).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {"logging.level=DEBG", "logging.handler.FILE.marker.OTHER=DEFAULT", "logging.reloadConfigPeriod=0"
+            })
+    @DisplayName("Test that the reload does not report the failure of the startup again")
+    void testReloadDoesNotReportFailureOfStartupAgain(final String invalidLine, @TempDir final Path tempDir)
+            throws IOException {
+        // given
+        final Path file = tempDir.resolve(CONFIG_FILE_NAME);
+        Files.writeString(file, invalidLine + "\n");
+        final AtomicReference<String> lastFailure = new AtomicReference<>();
+
+        // when the startup reports the file
+        final LoggingSystem loggingSystem =
+                new LoggingSystem(DefaultLoggingSystem.createConfiguration(file, lastFailure));
+        assertThat(LoggingTestUtils.getEmergencyLoggerEvents(Level.WARN)).hasSize(1);
+
+        // then the reload of the same file reports nothing
+        DefaultLoggingSystem.reload(file, loggingSystem, lastFailure);
+        assertThat(EmergencyLoggerImpl.getInstance().publishLoggedEvents()).isEmpty();
+
+        // when the file has another malformed value
+        Files.writeString(file, "logging.level=INF0\n");
+        DefaultLoggingSystem.reload(file, loggingSystem, lastFailure);
+
+        // then the new failure is reported
         assertThat(LoggingTestUtils.getEmergencyLoggerEvents(Level.WARN)).hasSize(1);
     }
 
@@ -163,6 +199,61 @@ class DefaultLoggingSystemTest {
     }
 
     @Test
+    @DisplayName("Test that the periodic reload reports the same malformed value of another property")
+    void testReloadReportsSameInvalidValueOfAnotherProperty(@TempDir final Path tempDir) throws IOException {
+        // given
+        final String first = "logging.level.com.first";
+        final String second = "logging.level.com.second";
+        final Path file = tempDir.resolve(CONFIG_FILE_NAME);
+        final LoggingSystem loggingSystem = new LoggingSystem(LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.level", "ERROR")
+                .getOrCreateConfig());
+        final AtomicReference<String> lastFailure = new AtomicReference<>();
+
+        // when two properties have the same malformed value
+        Files.writeString(file, first + "=DEBG\n" + second + "=DEBG\n");
+        DefaultLoggingSystem.reload(file, loggingSystem, lastFailure);
+
+        // then one of them is reported by its name
+        final List<LogEvent> firstReport = LoggingTestUtils.getEmergencyLoggerEvents(Level.WARN);
+        assertThat(firstReport).hasSize(1);
+        final String reported = describe(firstReport.getFirst()).contains("'" + first + "'") ? first : second;
+        final String other = reported.equals(first) ? second : first;
+        assertThat(describe(firstReport.getFirst())).contains("'" + reported + "'");
+
+        // when the reported property is repaired
+        Files.writeString(file, reported + "=DEBUG\n" + other + "=DEBG\n");
+        DefaultLoggingSystem.reload(file, loggingSystem, lastFailure);
+
+        // then the other one is reported, and the configuration is unchanged
+        final List<LogEvent> secondReport = LoggingTestUtils.getEmergencyLoggerEvents(Level.WARN);
+        assertThat(secondReport).hasSize(1);
+        assertThat(describe(secondReport.getFirst())).contains("'" + other + "'");
+        assertThat(loggingSystem.isEnabled("com.first.Foo", Level.WARN, null)).isFalse();
+        assertThat(loggingSystem.isEnabled("com.second.Foo", Level.WARN, null)).isFalse();
+    }
+
+    @Test
+    @DisplayName("Test that the periodic reload rejects a reload period below one millisecond")
+    void testReloadWithTooShortPeriodKeepsConfiguration(@TempDir final Path tempDir) throws IOException {
+        // given
+        final Path file = tempDir.resolve(CONFIG_FILE_NAME);
+        final LoggingSystem loggingSystem = new LoggingSystem(LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.level", "ERROR")
+                .getOrCreateConfig());
+        final AtomicReference<String> lastFailure = new AtomicReference<>();
+
+        // when
+        Files.writeString(file, "logging.level=TRACE\nlogging.reloadConfigPeriod=0\n");
+        DefaultLoggingSystem.reload(file, loggingSystem, lastFailure);
+        DefaultLoggingSystem.reload(file, loggingSystem, lastFailure);
+
+        // then
+        assertThat(loggingSystem.isEnabled("test.Class", Level.WARN, null)).isFalse();
+        assertThat(LoggingTestUtils.getEmergencyLoggerEvents(Level.WARN)).hasSize(1);
+    }
+
+    @Test
     @DisplayName("Test that the periodic reload reports a file that can not be read once")
     void testReloadWithUnreadableFileReportsOnce(@TempDir final Path tempDir) {
         // given
@@ -194,5 +285,16 @@ class DefaultLoggingSystemTest {
         // then
         assertThat(loggingSystem.isEnabled("test.Class", Level.WARN, null)).isFalse();
         assertThat(EmergencyLoggerImpl.getInstance().publishLoggedEvents()).isEmpty();
+    }
+
+    /**
+     * Returns the messages of the throwable of the given event and of all its causes.
+     */
+    private static String describe(final LogEvent event) {
+        final StringBuilder description = new StringBuilder();
+        for (Throwable current = event.throwable(); current != null; current = current.getCause()) {
+            description.append(current.getMessage()).append(System.lineSeparator());
+        }
+        return description.toString();
     }
 }
