@@ -66,6 +66,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongPredicate;
 import java.util.stream.Collectors;
@@ -1290,6 +1291,147 @@ class VirtualMapTests extends VirtualTestBase {
     @DisplayName("Snapshot is not created when the flush is interrupted")
     void snapshotIsNotCreatedWhenFlushIsInterrupted() {
         assertDataSourceCopyIsClosedWhenFlushIsInterrupted(map -> map.createSnapshot(testDirectory));
+    }
+
+    @ParameterizedTest(name = "oldest copy's cache is empty: {0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("A snapshot is written from the data source without a copy, if the data source is up to date")
+    void snapshotIsWrittenWithoutDataSourceCopyIfUpToDate(final boolean emptyCache) throws Exception {
+        final SnapshotRecordingBuilder builder = new SnapshotRecordingBuilder();
+        final List<VirtualMap> copies = createOldestAndMutableCopies(builder, emptyCache);
+        try {
+            assertSnapshot(builder, copies.get(0), emptyCache, APPLE);
+        } finally {
+            copies.forEach(VirtualMap::release);
+        }
+    }
+
+    @Test
+    @DisplayName("A snapshot of the oldest copy is written from a data source copy, if the copy overwrote a value")
+    void snapshotOfOldestCopyWithMutationIsWrittenFromDataSourceCopy() throws Exception {
+        final SnapshotRecordingBuilder builder = new SnapshotRecordingBuilder();
+        final VirtualMap map0 = new VirtualMap(builder, DEFAULT_CONFIGURATION);
+        map0.put(A_KEY, APPLE, TestValueCodec.INSTANCE);
+        final VirtualMap map1 = map0.copy();
+        // An overwrite, so map1 and the data source have the same leaf paths after map0 is flushed
+        map1.put(A_KEY, BANANA, TestValueCodec.INSTANCE);
+        final VirtualMap map2 = map1.copy();
+        map1.getHash(); // hashes map0 too
+        map0.enableFlush();
+        map0.release();
+        map0.waitUntilFlushed();
+        try {
+            // map1 is the oldest copy, only its cache has mutations
+            assertSnapshot(builder, map1, false, BANANA);
+        } finally {
+            map1.release();
+            map2.release();
+        }
+    }
+
+    @Test
+    @DisplayName("A snapshot of a copy without mutations is written from a data source copy, if it's not the oldest")
+    void snapshotOfCopyWithOlderCopiesIsWrittenFromDataSourceCopy() throws Exception {
+        final SnapshotRecordingBuilder builder = new SnapshotRecordingBuilder();
+        final VirtualMap map0 = new VirtualMap(builder, DEFAULT_CONFIGURATION);
+        map0.put(A_KEY, APPLE, TestValueCodec.INSTANCE);
+        final VirtualMap map1 = map0.copy();
+        // An overwrite, so all copies and the data source have the same leaf paths after map0 is flushed
+        map1.put(A_KEY, BANANA, TestValueCodec.INSTANCE);
+        final VirtualMap map2 = map1.copy();
+        final VirtualMap map3 = map2.copy();
+        map2.getHash(); // hashes map0 and map1 too
+        map0.enableFlush();
+        map0.release();
+        map0.waitUntilFlushed();
+        try {
+            // map2 has no mutations, but map1 is older, and its mutation isn't flushed to the data source
+            assertSnapshot(builder, map2, false, BANANA);
+        } finally {
+            map1.release();
+            map2.release();
+            map3.release();
+        }
+    }
+
+    /**
+     * Creates a snapshot of a map copy, checks whether it's written from the data source directly or from a data
+     * source copy, and checks that the snapshot has the expected value for {@code A_KEY}.
+     *
+     * @param builder the builder of the copy's data source
+     * @param copy the immutable and hashed copy to snapshot
+     * @param direct whether the snapshot must be written from the data source directly
+     * @param expected the expected value for {@code A_KEY} in the snapshot
+     */
+    private void assertSnapshot(
+            @NonNull final SnapshotRecordingBuilder builder,
+            @NonNull final VirtualMap copy,
+            final boolean direct,
+            @NonNull final TestValue expected)
+            throws IOException {
+        copy.createSnapshot(testDirectory);
+        assertEquals(
+                direct ? 0 : 1,
+                builder.dataSourceCopies.get(),
+                "A data source copy must be made only if the data source isn't up to date");
+        assertEquals(
+                direct,
+                builder.snapshotted.get() == copy.getDataSource(),
+                "The data source must be snapshotted directly only if it's up to date");
+        final VirtualMap restored =
+                VirtualMap.loadFromDirectory(testDirectory, DEFAULT_CONFIGURATION, InMemoryBuilder::new);
+        try {
+            assertEquals(expected, restored.get(A_KEY, TestValueCodec.INSTANCE), "The snapshot must have the data");
+        } finally {
+            restored.release();
+        }
+    }
+
+    /**
+     * An in-memory data source builder, which counts data source copies and records the last snapshotted data source.
+     */
+    private static final class SnapshotRecordingBuilder extends InMemoryBuilder {
+        private final AtomicInteger dataSourceCopies = new AtomicInteger();
+        private final AtomicReference<VirtualDataSource> snapshotted = new AtomicReference<>();
+
+        @NonNull
+        @Override
+        public InMemoryDataSource copy(@NonNull final VirtualDataSource dataSource, final boolean compactionEnabled) {
+            dataSourceCopies.incrementAndGet();
+            return super.copy(dataSource, compactionEnabled);
+        }
+
+        @NonNull
+        @Override
+        public Path snapshot(@Nullable final Path destinationDir, @NonNull final VirtualDataSource snapshotMe) {
+            snapshotted.set(snapshotMe);
+            return super.snapshot(destinationDir, snapshotMe);
+        }
+    }
+
+    /**
+     * Creates a map with one key, and returns its oldest copy, which is immutable and hashed, and a mutable copy.
+     * If the oldest copy's cache must be empty, the copy with the key is flushed and released first.
+     *
+     * @param builder the data source builder
+     * @param emptyCache whether the oldest copy's cache must have no mutations
+     * @return the oldest copy and the mutable copy, the caller must release them
+     */
+    private static List<VirtualMap> createOldestAndMutableCopies(
+            @NonNull final VirtualDataSourceBuilder builder, final boolean emptyCache) throws InterruptedException {
+        final VirtualMap map0 = new VirtualMap(builder, DEFAULT_CONFIGURATION);
+        map0.put(A_KEY, APPLE, TestValueCodec.INSTANCE);
+        final VirtualMap map1 = map0.copy();
+        if (!emptyCache) {
+            map0.getHash(); // forces copy to become hashed
+            return List.of(map0, map1);
+        }
+        map0.enableFlush();
+        final VirtualMap map2 = map1.copy();
+        map1.getHash(); // hashes map0 too
+        map0.release();
+        map0.waitUntilFlushed();
+        return List.of(map1, map2);
     }
 
     @Test
