@@ -38,7 +38,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.hiero.consensus.adapter.transaction.TransactionPoolNexus;
+import org.hiero.consensus.adapter.common.transaction.TransactionPoolNexus;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.main.model.TimestampedTransaction;
 import org.hiero.consensus.main.model.TransactionLimits;

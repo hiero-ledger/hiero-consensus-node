@@ -101,7 +101,7 @@ module com.hedera.node.app {
     requires transitive com.swirlds.virtualmap;
     requires transitive org.hiero.base.crypto;
     requires transitive org.hiero.base.utility;
-    requires transitive org.hiero.consensus.adapter;
+    requires transitive org.hiero.consensus.adapter.common;
     requires transitive org.hiero.consensus.main.model;
     requires transitive org.hiero.consensus.model;
     requires transitive org.hiero.consensus.platformstate;
@@ -129,6 +129,7 @@ module com.hedera.node.app {
     requires org.hiero.consensus.event.stream;
     requires org.hiero.consensus.fakes;
     requires org.hiero.consensus.metrics;
+    requires org.hiero.consensus.pces;
     requires org.hiero.consensus.roster;
     requires org.hiero.consensus.state;
     requires org.hiero.consensus.utility;
@@ -141,6 +142,7 @@ module com.hedera.node.app {
     requires io.netty.transport.classes.epoll;
     requires io.netty.transport;
     requires org.apache.commons.lang3;
+    requires org.apache.logging.log4j.core;
     requires static transitive com.github.spotbugs.annotations;
     requires static java.compiler;
 

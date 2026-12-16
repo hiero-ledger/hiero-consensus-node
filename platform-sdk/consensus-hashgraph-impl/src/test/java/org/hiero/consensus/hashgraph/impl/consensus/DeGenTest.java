@@ -7,6 +7,7 @@ import org.hiero.consensus.hashgraph.impl.EventImpl;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.graph.SimpleGraph;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.graph.SimpleGraphs;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.graph.internal.SimpleEventImplGraph;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 import org.hiero.consensus.test.fixtures.Randotron;
 import org.junit.jupiter.api.Test;
@@ -30,7 +31,7 @@ class DeGenTest {
         graph = graphs.graph9e3n(randotron);
 
         // We pick 3 & 4 to be judges, they and their descendants will have a round of 1
-        graph.events().subList(3, 9).forEach(event -> event.setRoundCreated(ConsensusConstants.ROUND_FIRST));
+        graph.events().subList(3, 9).forEach(event -> event.setRoundCreated(ConsensusLayerConstants.ROUND_FIRST));
         // Events 0, 1 & 2 are not descendants of the judges, so their round is negative infinity
         graph.events()
                 .subList(0, 3)
@@ -75,7 +76,7 @@ class DeGenTest {
         graph = graphs.mopGraph(randotron);
 
         // We pick 4 & 7 to be judges, they and their descendants will have a round of 1
-        graph.events(4, 7, 8, 9, 10, 11).forEach(event -> event.setRoundCreated(ConsensusConstants.ROUND_FIRST));
+        graph.events(4, 7, 8, 9, 10, 11).forEach(event -> event.setRoundCreated(ConsensusLayerConstants.ROUND_FIRST));
         // Events 0,1,2,3,5,6 are not descendants of the judges, so their round is negative infinity
         graph.events(0, 1, 2, 3, 5, 6)
                 .forEach(event -> event.setRoundCreated(ConsensusConstants.ROUND_NEGATIVE_INFINITY));

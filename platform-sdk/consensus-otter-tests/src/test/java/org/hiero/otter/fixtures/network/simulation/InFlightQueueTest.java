@@ -133,6 +133,18 @@ class InFlightQueueTest {
     }
 
     @Test
+    @DisplayName("iterating hands out everything in the queue and leaves it there")
+    void iteratingLeavesEverythingInTheQueue() {
+        assertThat(queue).isEmpty();
+        final EventWindowInTransit late = add(30);
+        final EventWindowInTransit early = add(10);
+        final EventWindowInTransit middle = add(20);
+
+        assertThat(queue).containsExactlyInAnyOrder(early, middle, late);
+        assertThat(drain()).containsExactly(early, middle, late);
+    }
+
+    @Test
     @DisplayName("clearing discards everything, and the queue can be used again afterwards")
     void clearingEmptiesTheQueueForReuse() {
         add(10);

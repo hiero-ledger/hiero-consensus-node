@@ -24,8 +24,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Objects.requireNonNull;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
+import static org.hiero.consensus.adapter.common.system.SystemExitCode.UPGRADE_FROM_NON_FREEZE_STATE;
+import static org.hiero.consensus.adapter.common.system.SystemExitUtils.exitSystem;
+import static org.hiero.consensus.main.model.ConsensusLayerConstants.GENESIS_ROUND;
 import static org.hiero.consensus.model.status.PlatformStatus.STARTING_UP;
-import static org.hiero.consensus.platformstate.PlatformStateAccessor.GENESIS_ROUND;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.consensusTimestampOf;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.creationSemanticVersionOf;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.freezeTimeOf;
@@ -33,8 +35,6 @@ import static org.hiero.consensus.platformstate.PlatformStateUtils.lastFrozenTim
 import static org.hiero.consensus.platformstate.PlatformStateUtils.roundOf;
 import static org.hiero.consensus.platformstate.V0540PlatformStateSchema.PLATFORM_STATE_STATE_ID;
 import static org.hiero.consensus.roster.RosterUtils.rosterFrom;
-import static org.hiero.consensus.system.SystemExitCode.UPGRADE_FROM_NON_FREEZE_STATE;
-import static org.hiero.consensus.system.SystemExitUtils.exitSystem;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.hedera.cryptography.wraps.WRAPSLibraryBridge;
@@ -191,7 +191,8 @@ import org.hiero.base.constructable.RuntimeConstructable;
 import org.hiero.base.crypto.Hash;
 import org.hiero.base.crypto.Signature;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.adapter.transaction.TransactionPoolNexus;
+import org.hiero.consensus.adapter.common.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.adapter.common.transaction.TransactionPoolNexus;
 import org.hiero.consensus.main.model.Event;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.Round;
@@ -199,7 +200,6 @@ import org.hiero.consensus.main.model.TimestampedTransaction;
 import org.hiero.consensus.main.model.Transaction;
 import org.hiero.consensus.main.model.TransactionLimits;
 import org.hiero.consensus.model.status.PlatformStatus;
-import org.hiero.consensus.model.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.platformstate.PlatformStateService;
 import org.hiero.consensus.platformstate.ReadablePlatformStateStore;
 import org.hiero.consensus.roster.ReadableRosterStore;
@@ -392,10 +392,6 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
      * The id of this node.
      */
     private final NodeId selfId;
-    /**
-     * The current status of the platform.
-     */
-    private PlatformStatus platformStatus = STARTING_UP;
     /**
      * The configuration for this node; non-final because its sources depend on whether
      * we are initializing the first consensus state from genesis or a saved state.
@@ -740,7 +736,6 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
     @Override
     public void newPlatformStatus(@NonNull final PlatformStatus platformStatus) {
         final var app = requireNonNull(daggerApp);
-        this.platformStatus = platformStatus;
         transactionPool.updatePlatformStatus(platformStatus);
         // No-op if quiescence is disabled
         app.quiescenceController().platformStatusUpdate(platformStatus);
@@ -1573,6 +1568,13 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
             if (blockStreamEnabled) {
                 notifications.unregister(StateHashedListener.class, app.blockStreamManager());
                 app.blockNodeConnectionManager().shutdown();
+            }
+            final var blockProvenStateAccessor = app.blockProvenStateAccessor();
+            if (blockProvenStateAccessor != null) {
+                // The node stopped handling rounds before this re-initialization, so the old accessor won't
+                // evict its cached states anymore. Release them, or they keep the old state's data source open
+                notifications.unregister(StateHashedListener.class, blockProvenStateAccessor);
+                blockProvenStateAccessor.close();
             }
         }
         if (trigger == RECONNECT) {

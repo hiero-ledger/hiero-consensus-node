@@ -4,11 +4,15 @@
 > (Bundle Verification Algorithm). This doc covers how verifier resolution and dispatch
 > work in Hiero — i.e. how `ClprSubmitBundleHandler` actually calls a verifier contract.
 
-A verifier is a per-source-ledger EVM contract or native system contract adapter. For a
-generic deployed verifier, Hiero delegates proof verification through `EvmClprVerifier`.
-For first-party proof systems, such as the CLPR Hiero TSS verifier, Besu QBFT verifier,
-and Sei CometBFT verifier, the EVM-facing method dispatches into native system-contract
-logic that understands that source ledger's proof scheme.
+A verifier is a per-source-ledger EVM contract or native system contract adapter. Hiero
+always delegates proof verification through `EvmClprVerifier`, for deployed verifiers and
+built-ins alike. For first-party proof systems, the CLPR Hiero TSS verifier (`0x16e`), Besu
+QBFT verifier (`0x16f`), Ethereum sync-committee verifier (`0x171`) and Canton verifier
+(`0x173`), the EVM-facing method dispatches into native system-contract logic that
+understands that source ledger's proof scheme. (The Sei CometBFT system contract at `0x170`
+exists but halts every call with `NOT_SUPPORTED`.) Because every verifier is an EVM call,
+consensus verification (`verifyBundle`) and local prevalidation of inbound bundles
+(`verifyBundleLocally`, a `ContractCallLocal`) share one code path.
 
 All classes live under
 `hedera-node/hedera-clpr-service-impl/src/main/java/com/hedera/node/app/service/clpr/impl/verifier/`.
@@ -39,10 +43,10 @@ Resolves a verifier from a `ContractID`:
 
 Dispatches each `verifyXxx` call to the deployed EVM contract via a
 `ContractCallTransactionBody` step-dispatch — the standard "internal contract call"
-mechanism used elsewhere in `hedera-app`. The selector + ABI passed to the contract is
-the single-bytes form (`verifyConfig(bytes)` / `verifyBundle(bytes)`); the contract is
-expected to internally call the two-bytes CLPR system precompile (see "System precompile"
-below) with the pinned peer `ledgerId` it was deployed for.
+mechanism used elsewhere in `hedera-app`. The verifier entry points are
+`verifyConfig(bytes,bytes32,bytes)` and `verifyBundle(bytes,bytes,bytes)`.
+The [return ABI below](#verifier-abi-returns) applies to system contracts and deployed
+verifiers.
 
 Gas budget split:
 - `clpr.verifierGasLimit` — gas allowed for the `verifyBundle` / `verifyConfig` call
@@ -53,49 +57,26 @@ of proof data).
 *each* application-message dispatch (downstream of verification). Don't confuse the
 two. (This replaced the former `clpr.appDispatchGasLimit` node-config field, #129.)
 
-Return values are decoded from the EVM call's output bytes back into
-`ClprLedgerConfiguration` / `ClprBundleContent` protos.
-
 ### CLPR system precompile (`0x16e`)
 
-Heavy lifting — TSS aggregate signature verification, Merkle path walking, state-value
-decoding — is exposed to verifier contracts as a native system precompile at address
-`0x16e`. Methods:
-
-```solidity
-function verifyConfig(bytes ledgerId, bytes proofBytes) external returns (bytes);
-function verifyBundle(bytes ledgerId, bytes stateProofBytes) external returns (bytes);
-```
-
-Both compute the block-root hash from the first `state_item_leaf` path in the supplied
-`StateProof`, call `TSS.verifyTSS(ledgerId, signature, blockRootHash)` once via
-`NativeTssVerifier`, then re-verify every remaining path against that root before
-decoding the inner state values and returning a PBJ-encoded
-`ClprLedgerConfiguration` / `ClprBundleContent`. The TSS signature is self-authenticating
-against `ledgerId` (it carries the hinTS verification key plus a WRAPS recursive proof
-binding the key to the ledgerId) — no per-ledger key registry is needed on the verifying
-side.
+The Hiero TSS system verifier uses the same inputs and return tuples as
+`EvmClprVerifier`. The configuration call verifies the proof with the ledger ID
+carried in the config's initial trust anchor. The bundle call uses the channel's
+current trust anchor to verify the block-root signature and checks the Merkle paths
+for the bundle data against that root. The TSS signature carries the hinTS
+verification key and a WRAPS proof binding that key to the ledger ID. Both calls
+return the ABI tuples described below.
 
 Implementations: `VerifyBundleCall`, `VerifyConfigCall`, and `ClprProofExtraction` under
 `hedera-node/hedera-smart-contract-service-impl/.../systemcontracts/clpr/verify/`.
 
 ## Sei / CometBFT source proofs
 
-Hiero exposes a native Sei verifier system contract at `0x170`. It is the CometBFT /
-IAVL analog of the Besu QBFT verifier at `0x16f` and supports:
-
-```solidity
-function verifyConfig(bytes configPayload) external returns (bytes);
-function verifyBundle(bytes bundlePayload, bytes trustAnchor) external returns (bytes);
-```
-
-`verifyConfig` returns PBJ-encoded `ClprLedgerConfiguration` bytes with a verifier-derived
-initial `SeiTrustAnchor`. It does not prove the configuration; it decodes the
-self-describing config payload and seeds the initial trust anchor. `verifyBundle` returns
-PBJ-encoded `ClprBundleContent` bytes. The current implementation delegates bundle proof
-checks to `SeiCometBftProofVerifier`, then the system-contract wrapper validates the
-returned content metadata against the Merkle-proven queue metadata and reconciles any
-trust-anchor rotation.
+The Sei verifier adapter at `0x170` declares the shared CLPR verifier ABI. The
+system contract currently rejects calls with `NOT_SUPPORTED`. The underlying
+configuration verifier derives the initial `SeiTrustAnchor` from the config payload.
+The bundle verifier checks the queue metadata against the state proof and
+reconciles any trust-anchor rotation.
 
 ### Payloads
 
@@ -381,15 +362,6 @@ This keeps source-ledger proof verification and CLPR bundle-content validation t
 the relay provides the bundle content, but the native Sei verifier decides whether the
 metadata and trust-anchor fields are consistent with the authenticated Sei state.
 
-### `ClprLedgerVerifier.sol`
-
-A bundled Solidity verifier
-(`hedera-node/test-clients/src/main/resources/contract/contracts/ClprLedgerVerifier/`)
-that pins a specific peer `ledgerId` at construction and forwards `verifyConfig(bytes)` /
-`verifyBundle(bytes)` calls to the system precompile at `0x16e` with that pinned ledger
-id as the first argument. This is the canonical "Hiero-source" verifier and is what
-`contracts deploy-clpr-verifier` (yahcli) deploys for the end-to-end demo.
-
 ## Where verifier addresses come from
 
 A verifier `ContractID` lives in two places:
@@ -430,47 +402,62 @@ failure → channel moves to `PAUSED` (spec §4.5).
 - **Upgradeability:** spec §8.8 — proxy verifiers are dangerous; the channel
   immutability rule (§5.1.5) does not stop a verifier owner from rotating implementations
   underneath. There is no Hiero-side check for this.
-- **No native-bypass yet:** the built-in registry in `ClprVerifierFactory` is
-  deliberately empty pending CLPR-5.3. All verifications go through `EvmClprVerifier`
-  today, including Hiero-source bundles which thus pay an EVM round-trip.
+- **No native bypass:** `ClprVerifierFactory` has no registry of native verifiers. All
+  verifications go through `EvmClprVerifier`, including the built-in system contracts,
+  which thus pay an EVM round-trip. Canton was briefly a native `ClprVerifier` reached
+  through a `VerifiersRegistry`; that path could not run local prevalidation, so every
+  inbound Canton bundle was dropped before submission. It is now the `0x173` system
+  contract.
 
-## Verifier ABI: returned PBJ wire format
+## Verifier ABI returns
 
-Verifier contracts called by `EvmClprVerifier` must return their result as
-**PBJ-encoded `ClprBundleContent` bytes**. This is the Hiero-specific ABI for the
-`verifyBundle(bytes bundlePayload) returns (bytes)` function.
+[`ClprVerifierAbi`](../../../../hedera-clpr-service-impl/src/main/java/com/hedera/node/app/service/clpr/impl/verifier/ClprVerifierAbi.java)
+defines the return tuples shared by the node and the built-in verifier translators.
 
-`ClprBundleContent` is defined in
-`hapi/.../proto/services/state/clpr/clpr_bundle_content.proto` and carries:
+|           Verifier method           |      Output schema      |                                                     Returned fields                                                      |
+|-------------------------------------|-------------------------|--------------------------------------------------------------------------------------------------------------------------|
+| `verifyConfig(bytes,bytes32,bytes)` | `VERIFY_CONFIG_OUTPUTS` | Channel context, chain ID, service address, timestamp, throttles, initial trust anchor and its ID, and endpoint manifest |
+| `verifyBundle(bytes,bytes,bytes)`   | `VERIFY_BUNDLE_OUTPUTS` | Queue metadata, `bytes[]` message payloads, successor trust anchor and its ID, and endpoint manifest                     |
 
-- **Queue metadata** — the message-ID range and running hash covering this bundle.
-- **`repeated ClprMessagePayload messages`** — one entry per slot in the bundle, in
-  order. Each entry is a proto one-of:
-  - `ClprMessage` — a data payload destined for an application contract.
-  - `ClprMessageReply` — a response to a previously sent data message.
-  - `ClprControlMessage` — a control payload (e.g., `ConfigUpdate`).
-  - *(no one-of set)* — a redacted slot. `ClprSubmitBundleHandler` treats an empty
-    one-of as a redacted message and must emit a `REDACTED` reply for that slot
-    (see C-1 in [DRIFT-REVIEW-2026-05.md](DRIFT-REVIEW-2026-05.md)).
+Each entry in the bundle's message array contains a PBJ-encoded
+`ClprMessagePayload`. `EvmClprVerifier` decodes the outer ABI tuple and uses those
+entries to build a `ClprBundleContent` for the handler. A payload with an empty
+one-of represents a redacted slot, for which the handler emits a `REDACTED`
+reply. A manifest version of zero indicates that the verifier supplied no
+bundle manifest update.
 
-`EvmClprVerifier` decodes the return bytes using `ClprBundleContent.PROTOBUF`. Any
-return value that fails PBJ decoding causes `verifyBundle` to throw, which the handler
-maps to `CLPR_BUNDLE_VERIFICATION_FAILED`.
+Verifier returns must use canonical ABI layout. Encode dynamic values in field or
+array order with contiguous tails and no trailing bytes, and encode strings as
+well-formed UTF-8. Invalid returns yield `CLPR_VERIFIER_CONFIG_FAILED` or
+`CLPR_BUNDLE_VERIFICATION_FAILED`, respectively. The bundle check applies during
+local prevalidation and consensus handling.
 
-Verifier contracts that are Solidity-native must ABI-encode a `bytes` return value
-containing the raw PBJ (not ABI-encoded proto); `EvmClprVerifier` strips the outer
-ABI `bytes` wrapper and feeds the inner bytes directly to PBJ.
+A return must match the declared tuple exactly. An extra trailing field fails like
+any other trailing bytes, so a change to a verifier return ABI needs a new,
+versioned interface rather than an appended field.
 
-**Note:** this format is the de-facto Hiero standard. See E-8 in
-[`clpr-hiero-spec.md`](clpr-hiero-spec.md) and S-10 in the drift review for the
-ongoing effort to promote `ClprBundleContent` to the canonical spec.
+This requirement also applies to existing channels. A channel retains its bound
+verifier, so custom verifier contracts that emit noncanonical returns must use
+canonical encoding to continue verifying bundles.
 
 ## Adding a built-in verifier
 
-(When you want to skip EVM round-trip for a known proof system.)
+Built-in verifiers are system contracts, reached through `EvmClprVerifier` like any
+deployed verifier. Do not implement `ClprVerifier` for them: a native `ClprVerifier` has no
+local-prevalidation path (`verifyBundleLocally` throws by default). Follow the Ethereum
+(`0x171`) and Canton (`0x173`) system contracts in `hedera-smart-contract-service-impl`:
 
-1. Implement `ClprVerifier` (e.g. `HieroStateProofVerifier`) under `verifier/`.
-2. Register it by `ContractID` (or sentinel) inside `ClprVerifierFactory`.
-3. Make sure `ClprChannel.verifier_contract` lookups can dispense it without
-   construction cost (the factory is called per submit-bundle handle).
-4. Add unit tests parallelling `EvmClprVerifier` tests.
+1. Put the proof logic in `hedera-clpr-service-impl` under `verifier/<ledger>/` as plain
+   static or instance methods (not a `ClprVerifier`), and export the package to the
+   smart-contract module.
+2. Add `<Ledger>VerifierSystemContract`, its call factory, call attempt, and
+   `verifyConfig(bytes,bytes32,bytes)` / `verifyBundle(bytes,bytes,bytes)` translators and
+   calls with the return schemas in `ClprVerifierAbi`.
+3. Register it: the `ProcessorModule` system-contract map and module includes, a
+   `<Ledger>VerifierTranslatorsModule`, `SystemContractMethod.SystemContract` and
+   `Category`, and `AbstractNativeSystemContract.isClprVerifierDebugTarget`.
+4. Add the address to `ClprCreateChannelHandler`'s built-in verifier maps, since it has no
+   account record.
+5. If the call reads state, use a typed `HederaNativeOperations` accessor (such as
+   `readableMessageQueueStore()`), never `storeFactory()`, which throws in the query
+   context that local prevalidation uses.

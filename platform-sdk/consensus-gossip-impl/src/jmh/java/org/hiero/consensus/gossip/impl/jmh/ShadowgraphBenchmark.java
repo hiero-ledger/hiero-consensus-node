@@ -3,12 +3,13 @@ package org.hiero.consensus.gossip.impl.jmh;
 
 import com.swirlds.config.api.Configuration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import org.hiero.consensus.benchmark.tools.histogram.LappingLatencyHistogramRecorder;
 import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
-import org.hiero.consensus.benchmark.tools.histogram.LatencyRecorder;
 import org.hiero.consensus.event.DefaultIntakeEventCounter;
 import org.hiero.consensus.gossip.impl.gossip.shadowgraph.Shadowgraph;
 import org.hiero.consensus.main.model.NodeId;
@@ -62,13 +63,15 @@ import org.openjdk.jmh.annotations.Warmup;
  *   <li>{@link #updateEventWindow()} times every call of {@link Shadowgraph#updateEventWindow(EventWindow)}, which
  *   also removes the expired events.</li>
  * </ul>
- * Each method runs the other calls of the replay paused ({@link LatencyRecorder#pause()}), so they count neither in
- * its latencies nor in its allocation.
+ * The replay runs in segments of consecutive calls of one kind. Each method times the segments of its kind, each as one
+ * stretch of laps ({@link LappingLatencyHistogramRecorder#startLaps()}), and runs the other segments outside the laps,
+ * so they count neither in its latencies nor in its allocation.
  *
- * <p>Each latency includes one clock read ({@link LatencyRecorder#lap()}). Adding an event takes well under a
- * microsecond, so the clock read is a noticeable part of its latency. On an Apple M4 laptop, one more clock read after
- * each call added 11 to 12 ns: 4% to 5% of {@link #addEvent()} and under 0.5% of {@link #updateEventWindow()}. It is
- * nearly the same for every call, so it does not hide a regression, but it makes one look slightly smaller.
+ * <p>Each latency includes one clock read ({@link LappingLatencyHistogramRecorder#lap()}). Adding an event takes well
+ * under a microsecond, so the clock read is a noticeable part of its latency. On an Apple M4 laptop, one more clock
+ * read after each call added 11 to 12 ns: 4% to 5% of {@link #addEvent()} and under 0.5% of
+ * {@link #updateEventWindow()}. It is nearly the same for every call, so it does not hide a regression, but it makes
+ * one look slightly smaller.
  *
  * <p>The shadowgraph updates the production metrics implementation, {@link DefaultPlatformMetrics}, and the
  * production {@link DefaultIntakeEventCounter}, which counts the events from each peer by the sender they had in the
@@ -78,14 +81,15 @@ import org.openjdk.jmh.annotations.Warmup;
  * latencies before and after it are not comparable.
  *
  * <p>{@link LatencyProfiler} reports the mean, the percentiles, and the allocation per timed call. JMH's primary score
- * is the time of a whole pass, the paused calls included; the number of timed calls per pass differs between the
- * parameter sets. Each invocation's setup ends with {@code System.gc()}; a pass during which a garbage collection runs
- * is discarded and replaced by the next invocation. The heap is sized for the recording of 28 nodes, which keeps more than
- * 5 GB live while it runs: in a local heap sweep, it needed 27 full collections at 6 GB and none at 8 GB.
+ * is the time of a whole invocation, the untimed calls included; the number of timed calls per invocation differs
+ * between the parameter sets. Each invocation's setup ends with {@code System.gc()}; an invocation during whose
+ * measured part a garbage collection runs is discarded and replaced by the next invocation. The heap of 2 GB is the
+ * default for the consensus-layer benchmarks: in a local heap sweep with the recording of 28 nodes, no invocation was
+ * discarded at 2 GB. The calibration on the benchmark machine discarded no invocation.
  *
  * <p>The two benchmark methods differ in how many calls they time per second, so each has its own {@code @Fork},
  * {@code @Warmup}, and {@code @Measurement}, and its calibration block in its Javadoc. On the benchmark machine, each
- * fork settles at a latency level of its own: the forks differ by 2% to 4%, many times more than the iterations of one
+ * fork settles at a latency level of its own: the forks differ by 2% to 6%, many times more than the iterations of one
  * fork, and that sets how small a regression one night detects. The cause is open (#27940).
  *
  * <p>Run with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}.
@@ -123,6 +127,23 @@ public class ShadowgraphBenchmark {
      */
     private record Call(Kind kind, PlatformEvent event, EventWindow window) {}
 
+    /**
+     * The work of an invocation.
+     *
+     * @param addedEvents      the number of events added after the fill
+     * @param expiredEvents    the number of events that the shadowgraph no longer holds at the end of the invocation
+     * @param expiredThreshold the expired threshold of the shadowgraph's event window at the end of the invocation
+     */
+    private record Result(int addedEvents, int expiredEvents, long expiredThreshold) {}
+
+    /**
+     * Consecutive calls of the replay of one kind.
+     *
+     * @param kind  the kind of all calls
+     * @param calls the calls, in order
+     */
+    private record Segment(Kind kind, Call[] calls) {}
+
     /** The configuration of the recorded node. */
     private Configuration configuration;
 
@@ -138,6 +159,9 @@ public class ShadowgraphBenchmark {
     /** The number of calls that each invocation's setup makes: those before the first events expire. */
     private int numCallsBeforeFirstExpire;
 
+    /** The calls after those of the setup, in segments of consecutive calls of one kind. */
+    private Segment[] segments;
+
     /** The executor the metrics require. It stays idle, because the metrics are not started. */
     private ScheduledExecutorService metricsExecutor;
 
@@ -151,7 +175,7 @@ public class ShadowgraphBenchmark {
     private int addedEvents;
 
     /** The latency recorder of the invocation. */
-    private LatencyRecorder recorder;
+    private LappingLatencyHistogramRecorder recorder;
 
     /**
      * Records the network and turns what the recorded node's gossip gets into the calls of the replay. This method is
@@ -177,6 +201,7 @@ public class ShadowgraphBenchmark {
         }
         calls = callList.toArray(new Call[0]);
         numCallsBeforeFirstExpire = firstExpiringWindow();
+        segments = segmentsFrom(numCallsBeforeFirstExpire);
         metricsExecutor = Executors.newSingleThreadScheduledExecutor();
     }
 
@@ -212,7 +237,7 @@ public class ShadowgraphBenchmark {
             execute(calls[i]);
         }
         addedEvents = 0;
-        recorder = LatencyProfiler.recorder();
+        recorder = LatencyProfiler.lappingRecorder();
 
         // Collect the garbage of the setup and of the previous invocation now, so that it is not collected during the
         // measured calls.
@@ -221,7 +246,7 @@ public class ShadowgraphBenchmark {
 
     /**
      * Verifies the invocation: every event was added, the shadowgraph holds exactly the events that have not expired,
-     * and every event left the intake pipeline. This method is called once per invocation.
+     * every event left the intake pipeline, and it did the expected work. This method is called once per invocation.
      */
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
@@ -242,13 +267,18 @@ public class ShadowgraphBenchmark {
             throw new IllegalStateException(
                     "Expected the event window %s, but got %s".formatted(lastWindow, shadowgraph.getEventWindow()));
         }
+        int expiredEvents = 0;
         for (final Call call : calls) {
             if (call.kind() == Kind.ADD_EVENT) {
                 final PlatformEvent event = call.event();
                 final boolean isExpired = event.getBirthRound() < lastWindow.expiredThreshold();
-                if ((shadowgraph.getEvent(event.getHash()) == null) != isExpired) {
+                final boolean isInShadowgraph = shadowgraph.getEvent(event.getHash()) != null;
+                if (isInShadowgraph == isExpired) {
                     throw new IllegalStateException("Expected event %s %s the shadowgraph"
                             .formatted(event.getDescriptor(), isExpired ? "not in" : "in"));
+                }
+                if (!isInShadowgraph) {
+                    expiredEvents++;
                 }
             }
         }
@@ -258,9 +288,24 @@ public class ShadowgraphBenchmark {
                         .formatted(roster.nodeIdAtIndex(i).id()));
             }
         }
+        final Result actual = new Result(
+                addedEvents, expiredEvents, shadowgraph.getEventWindow().expiredThreshold());
+        final Result expected = expectedResult();
+        if (!actual.equals(expected)) {
+            throw new IllegalStateException("Expected %s, but got %s".formatted(expected, actual));
+        }
         shadowgraph = null;
         intakeEventCounter = null;
         recorder = null;
+    }
+
+    /** The work of an invocation. It depends on the recording. */
+    private Result expectedResult() {
+        return switch (numNodes) {
+            case 10 -> new Result(296_696, 296_919, 5_587);
+            case 28 -> new Result(179_259, 179_439, 1_054);
+            default -> throw new IllegalArgumentException("No expected result for numNodes=" + numNodes);
+        };
     }
 
     /**
@@ -269,15 +314,15 @@ public class ShadowgraphBenchmark {
      *
      * <h2>Calibration</h2>
      * <ul>
-     *   <li>Date / commit: 2026-11-18, e696b4b6f9</li>
-     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms8g -Xmx8g -XX:+AlwaysPreTouch</li>
+     *   <li>Date / commit: 2026-12-14, 40c63211b4</li>
+     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms2g -Xmx2g -XX:+AlwaysPreTouch</li>
      *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
      *   <li>Steady state after: 5 s / 5 s</li>
-     *   <li>Noise (latency.mean, CV): 0.46% / 0.65% per 5 s iteration, 3.82% / 4.21% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
-     *   <li>Expected detectable regression: 3.35% / 3.70% (95 % CI half-width of one run)</li>
-     *   <li>Samples per iteration: 3.9 M / 2.3 M; expected stable: mean, p50, p90, p99, p99.9, p99.99 / mean, p90, p99, p99.9, p99.99</li>
-     *   <li>Runtime: 4.8 / 21.8 min per parameter set</li>
-     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/44132468757, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/44280814515</li>
+     *   <li>Noise (latency.mean, CV): 0.60% / 0.56% per 5 s iteration, 5.64% / 3.72% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+     *   <li>Expected detectable regression: 4.94% / 3.27% (95 % CI half-width of one run)</li>
+     *   <li>Samples per iteration: 4.0 M / 2.4 M; expected stable: p90, p99, p99.9, p99.99 / mean, p50, p90, p99, p99.9, p99.99</li>
+     *   <li>Runtime: 3.0 / 5.2 min per parameter set</li>
+     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48971376342, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/49359299394</li>
      * </ul>
      */
     @Benchmark
@@ -285,7 +330,7 @@ public class ShadowgraphBenchmark {
     @OutputTimeUnit(TimeUnit.MICROSECONDS)
     @Fork(
             value = 5,
-            jvmArgsAppend = {"-Xms8g", "-Xmx8g", "-XX:+AlwaysPreTouch"})
+            jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
     @Warmup(iterations = 1, time = 10)
     @Measurement(iterations = 2, time = 5)
     public void addEvent() {
@@ -306,15 +351,15 @@ public class ShadowgraphBenchmark {
      *
      * <h2>Calibration</h2>
      * <ul>
-     *   <li>Date / commit: 2026-11-18, e696b4b6f9</li>
-     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms8g -Xmx8g -XX:+AlwaysPreTouch</li>
+     *   <li>Date / commit: 2026-12-14, 40c63211b4</li>
+     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms2g -Xmx2g -XX:+AlwaysPreTouch</li>
      *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
      *   <li>Steady state after: 5 s / 5 s</li>
-     *   <li>Noise (latency.mean, CV): 0.46% / 0.40% per 10 s iteration, 1.66% / 9.58% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
-     *   <li>Expected detectable regression: 1.48% / 8.36% (95 % CI half-width of one run)</li>
-     *   <li>Samples per iteration: 147 k / 27 k; expected stable: mean, p50, p90, p99, p99.9 / -; unmeasured: p99.99 / p99.9, p99.99</li>
-     *   <li>Runtime: 5.6 / 22.7 min per parameter set</li>
-     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/44132491036, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/44280831984</li>
+     *   <li>Noise (latency.mean, CV): 0.47% / 0.40% per 10 s iteration, 1.58% / 1.67% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+     *   <li>Expected detectable regression: 1.41% / 1.48% (95 % CI half-width of one run)</li>
+     *   <li>Samples per iteration: 150 k / 28 k; expected stable: mean, p50, p90, p99, p99.9 / mean, p50, p90, p99; unmeasured: p99.99 / p99.9, p99.99</li>
+     *   <li>Runtime: 3.8 / 6.0 min per parameter set</li>
+     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48971376342, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/49359316191</li>
      * </ul>
      */
     @Benchmark
@@ -322,7 +367,7 @@ public class ShadowgraphBenchmark {
     @OutputTimeUnit(TimeUnit.MICROSECONDS)
     @Fork(
             value = 5,
-            jvmArgsAppend = {"-Xms8g", "-Xmx8g", "-XX:+AlwaysPreTouch"})
+            jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
     @Warmup(iterations = 1, time = 10)
     @Measurement(iterations = 2, time = 10)
     public void updateEventWindow() {
@@ -330,32 +375,27 @@ public class ShadowgraphBenchmark {
     }
 
     /**
-     * Replays the calls after the fill, times the calls of the measured kind, and pauses the recorder for the others.
+     * Replays the calls after the fill, segment by segment, and times the calls of the measured kind.
      *
      * @param measured the kind of call to time
      */
     private void replay(final Kind measured) {
-        recorder.startMeasurement();
-        recorder.pause();
-        for (int i = numCallsBeforeFirstExpire; i < calls.length; i++) {
-            final Call call = calls[i];
-            if (call.kind() == measured) {
-                if (recorder.isPaused()) {
-                    recorder.resume();
+        recorder.prepareToMeasure();
+        for (final Segment segment : segments) {
+            if (segment.kind() == measured) {
+                recorder.startLaps();
+                for (final Call call : segment.calls()) {
+                    execute(call);
+                    recorder.lap();
                 }
-                execute(call);
-                recorder.lap();
+                recorder.stopLaps();
             } else {
-                if (!recorder.isPaused()) {
-                    recorder.pause();
+                for (final Call call : segment.calls()) {
+                    execute(call);
                 }
-                execute(call);
             }
         }
-        if (recorder.isPaused()) {
-            recorder.resume();
-        }
-        recorder.stopMeasurement();
+        recorder.finalizeMeasurement();
     }
 
     /** Calls the shadowgraph as the recorded call does. */
@@ -368,6 +408,22 @@ public class ShadowgraphBenchmark {
             }
             case UPDATE_WINDOW -> shadowgraph.updateEventWindow(call.window());
         }
+    }
+
+    /** Splits the calls from the given index on into segments of consecutive calls of one kind. */
+    private Segment[] segmentsFrom(final int from) {
+        final List<Segment> result = new ArrayList<>();
+        int start = from;
+        while (start < calls.length) {
+            final Kind kind = calls[start].kind();
+            int end = start + 1;
+            while (end < calls.length && calls[end].kind() == kind) {
+                end++;
+            }
+            result.add(new Segment(kind, Arrays.copyOfRange(calls, start, end)));
+            start = end;
+        }
+        return result.toArray(new Segment[0]);
     }
 
     /** Returns the index of the first event window that expires events. */

@@ -3,7 +3,6 @@ package org.hiero.sloth.fixtures.app;
 
 import static java.util.Objects.requireNonNull;
 
-import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.base.time.Time;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.concurrent.Executors;
@@ -13,7 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.hiero.consensus.adapter.transaction.TransactionPoolNexus;
+import org.hiero.consensus.adapter.common.transaction.TransactionPoolNexus;
 import org.hiero.sloth.fixtures.SlothTransactionType;
 import org.hiero.sloth.fixtures.TransactionFactory;
 import org.hiero.sloth.fixtures.network.transactions.SlothTransaction;
@@ -116,7 +115,7 @@ public class SlothTransactionGenerator {
             case BENCHMARK ->
                 TransactionFactory.createBenchmarkTransaction(nonceGenerator.incrementAndGet(), time.now());
         };
-        if (transactionPool.submitApplicationTransaction(Bytes.wrap(tx.toByteArray()))) {
+        if (transactionPool.submitApplicationTransaction(SlothTransaction.PROTOBUF.toBytes(tx))) {
             generatedCount.incrementAndGet();
         }
     }

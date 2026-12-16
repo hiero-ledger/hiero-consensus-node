@@ -21,7 +21,7 @@ import static com.hedera.services.bdd.suites.HapiSuite.NONSENSE_KEY;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HBAR;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_MILLION_HBARS;
 import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.GRPC_PROXY_ENDPOINT_IP;
-import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.generateX509Certificates;
+import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.uniqueGossipCertificate;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.GOSSIP_ENDPOINTS_EXCEEDED_LIMIT;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.GOSSIP_ENDPOINT_CANNOT_HAVE_FQDN;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INNER_TRANSACTION_FAILED;
@@ -44,7 +44,6 @@ import com.hedera.services.bdd.junit.LeakyHapiTest;
 import com.hedera.services.bdd.junit.support.TestLifecycle;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.security.cert.CertificateEncodingException;
-import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
@@ -57,14 +56,11 @@ import org.junit.jupiter.api.Tag;
 @HapiTestLifecycle
 class AtomicNodeUpdateTest {
 
-    private static List<X509Certificate> gossipCertificates;
     private static final String BATCH_OPERATOR = "batchOperator";
 
     @BeforeAll
     static void beforeAll(@NonNull final TestLifecycle testLifecycle) {
         testLifecycle.doAdhoc(cryptoCreate(BATCH_OPERATOR).balance(ONE_MILLION_HBARS));
-
-        gossipCertificates = generateX509Certificates(2);
     }
 
     @HapiTest
@@ -92,9 +88,7 @@ class AtomicNodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeDelete("testNode"),
                 atomicBatch(nodeUpdate("testNode")
                                 .hasKnownStatus(INVALID_NODE_ID)
@@ -109,9 +103,7 @@ class AtomicNodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeUpdate("testNode")
                                 .adminKey(NONSENSE_KEY)
                                 .hasPrecheck(KEY_REQUIRED)
@@ -133,9 +125,7 @@ class AtomicNodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeUpdate("testNode")
                                 .gossipCaCertificate(new byte[0])
                                 .hasPrecheck(INVALID_GOSSIP_CA_CERTIFICATE)
@@ -151,9 +141,7 @@ class AtomicNodeUpdateTest {
                 overriding("nodes.updateAccountIdAllowed", "false"),
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeUpdate("testNode")
                                 .accountId("0.0.100")
                                 .hasKnownStatusFrom(UPDATE_NODE_ACCOUNT_NOT_ALLOWED)
@@ -168,9 +156,7 @@ class AtomicNodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeUpdate("testNode")
                                 .adminKey("adminKey")
                                 .gossipEndpoint(List.of(asServiceEndpoint("127.0.0.2:60"), invalidServiceEndpoint()))
@@ -194,9 +180,7 @@ class AtomicNodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeUpdate("testNode")
                                 .adminKey("adminKey")
                                 .serviceEndpoint(List.of(asServiceEndpoint("127.0.0.2:60"), invalidServiceEndpoint()))
@@ -212,9 +196,7 @@ class AtomicNodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeUpdate("testNode")
                                 .adminKey("adminKey")
                                 .grpcProxyEndpoint(invalidServiceEndpoint())
@@ -236,7 +218,7 @@ class AtomicNodeUpdateTest {
                         .adminKey("adminKey")
                         .description(description)
                         .fee(ONE_HBAR)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded())
+                        .gossipCaCertificate(uniqueGossipCertificate())
                         .via("nodeCreation"),
                 atomicBatch(nodeUpdate("ntb")
                                 .payingWith("payer")
@@ -256,9 +238,7 @@ class AtomicNodeUpdateTest {
                 overriding("nodes.maxServiceEndpoint", "2"),
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeUpdate("testNode")
                                 .adminKey("adminKey")
                                 .serviceEndpoint(List.of(
@@ -278,9 +258,7 @@ class AtomicNodeUpdateTest {
                 overriding("nodes.maxGossipEndpoint", "2"),
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeUpdate("testNode")
                                 .adminKey("adminKey")
                                 .gossipEndpoint(List.of(
@@ -300,9 +278,7 @@ class AtomicNodeUpdateTest {
                 overriding("nodes.nodeMaxDescriptionUtf8Bytes", "3"),
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeUpdate("testNode")
                                 .adminKey("adminKey")
                                 .description("toolarge")
@@ -319,9 +295,7 @@ class AtomicNodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 overriding("nodes.enableDAB", "false"),
                 atomicBatch(nodeUpdate("testNode")
                                 .adminKey("adminKey")
@@ -338,9 +312,7 @@ class AtomicNodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeUpdate("testNode")
                                 .signedBy(ADDRESS_BOOK_CONTROL)
                                 .hasKnownStatus(INVALID_SIGNATURE)
@@ -356,9 +328,7 @@ class AtomicNodeUpdateTest {
                 newKeyNamed("adminKey"),
                 cryptoCreate("payer").balance(10_000_000_000L),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeUpdate("testNode")
                                 .payingWith("payer")
                                 .signedBy("payer", "adminKey")
@@ -375,9 +345,7 @@ class AtomicNodeUpdateTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeUpdate("testNode")
                                 .signedByPayerAnd("adminKey")
                                 .grpcProxyEndpoint(CommonPbjConverters.toPbj(GRPC_PROXY_ENDPOINT_IP))

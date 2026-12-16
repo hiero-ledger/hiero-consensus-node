@@ -18,6 +18,7 @@ import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
 import com.hedera.hapi.node.state.clpr.ClprConfigUpdate;
 import com.hedera.hapi.node.state.clpr.ClprControlMessage;
+import com.hedera.hapi.node.state.clpr.ClprEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
 import com.hedera.hapi.node.state.clpr.ClprMessage;
@@ -25,12 +26,14 @@ import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprMessageReply;
 import com.hedera.hapi.node.state.clpr.ClprMessageValue;
 import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
+import com.hedera.hapi.node.state.clpr.ClprServiceEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprThrottles;
 import com.hedera.node.app.service.clpr.ReadableMessageQueueStore;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator.ReplyValidation;
 import com.hedera.node.app.service.clpr.impl.ClprHashUtils;
 import com.hedera.node.app.spi.workflows.PreCheckException;
+import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.util.Collections;
 import java.util.List;
@@ -219,21 +222,17 @@ class ClprBundleValidatorTest {
     }
 
     @Test
-    void enforcesMessageCountBeforeTrimmingReplayPrefix() {
-        final var channel = CHANNEL.copyBuilder().receivedMessageId(2).build();
+    void acceptsMoreMessagesThanMaxMessagesPerBundle() throws PreCheckException {
+        // A peer that has not yet received a lowered limit can send more messages than it allows
         final var messages = List.of(dataPayload(1), dataPayload(1), dataPayload(1));
-        final var content = bundle(channel, List.of(messages.getLast()))
-                .copyBuilder()
-                .messages(messages)
-                .build();
         final var config = LEDGER_CONFIG
                 .copyBuilder()
                 .throttles(THROTTLES.copyBuilder().maxMessagesPerBundle(2))
                 .build();
 
-        assertThatThrownBy(() -> subject.validate(channel, content, config))
-                .isInstanceOf(PreCheckException.class)
-                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+        // The handler, not the validator, leaves the new messages past the limit for a later bundle
+        assertThat(subject.validate(CHANNEL, bundle(CHANNEL, messages), config).newMessages())
+                .isEqualTo(messages);
     }
 
     @Test
@@ -346,6 +345,47 @@ class ClprBundleValidatorTest {
                         .metadata(content.metadataOrThrow().copyBuilder().nextMessageId(1))
                         .build(),
                 CLPR_BUNDLE_VERIFICATION_FAILED);
+    }
+
+    @Test
+    void rejectsBundleOfAlreadyReceivedMessagesAsNoProgress() {
+        // The same bundle submitted again after the channel received its message.
+        final var replay = replayOfOneReceivedMessage();
+
+        assertRejected(RECEIVED_TWO, replay, CLPR_NO_PROGRESS);
+        assertPrevalidationRejected(RECEIVED_TWO, replay, CLPR_NO_PROGRESS);
+    }
+
+    @Test
+    void acceptsBundleOfAlreadyReceivedMessagesWithAckProgress() throws PreCheckException {
+        final var channel = RECEIVED_TWO.copyBuilder().nextMessageId(3).build();
+
+        final var validated = subject.validate(channel, withPeerAck(replayOfOneReceivedMessage(), 1), LEDGER_CONFIG);
+
+        assertThat(validated.newMessages()).isEmpty();
+        assertThat(validated.hasProgressOtherThanAck()).isFalse();
+    }
+
+    @Test
+    void acceptsBundleOfAlreadyReceivedMessagesWithManifestProgress() throws PreCheckException {
+        final var content = replayOfOneReceivedMessage()
+                .copyBuilder()
+                .newEndpointManifest(manifest(3))
+                .build();
+
+        final var validated = subject.validate(RECEIVED_TWO, content, LEDGER_CONFIG);
+
+        assertThat(validated.newMessages()).isEmpty();
+        assertThat(validated.hasProgressOtherThanAck()).isTrue();
+        assertThat(validated.shouldUpdateManifest()).isTrue();
+    }
+
+    /** A bundle whose only message is message 2, which {@link #RECEIVED_TWO} has already received. */
+    private static ClprBundleContent replayOfOneReceivedMessage() {
+        return bundle(RECEIVED_TWO, List.of())
+                .copyBuilder()
+                .messages(dataPayload(1))
+                .build();
     }
 
     @Test
@@ -571,15 +611,26 @@ class ClprBundleValidatorTest {
     }
 
     @Test
-    void acceptsOptionalTrailingRepliesForOneWaySlots() throws PreCheckException {
+    void rejectsRepliesForOneWaySlots() throws PreCheckException {
         final var channel = CHANNEL.copyBuilder().nextMessageId(3).build();
         final var validated =
                 subject.validate(channel, bundle(channel, List.of(replyPayload(1), replyPayload(2))), LEDGER_CONFIG);
         final var queue = queue(Map.of(1L, configPayload(timestamp(11, 0)), 2L, replyPayload(10)));
 
         assertThat(subject.validateReplies(channel, validated, queue, 1000))
-                .isEqualTo(new ReplyValidation.AckedThrough(
-                        0, validated.newMessages().size()));
+                .isEqualTo(new ReplyValidation.OrderingViolated(1, 1));
+    }
+
+    @Test
+    void rejectsReplyForReceivedOneWaySlotAfterDataReplies() throws PreCheckException {
+        final var channel = CHANNEL.copyBuilder().nextMessageId(3).build();
+        // The peer has received both slots, answers DATA 2, then sends a reply for CONTROL 1
+        final var validated = subject.validate(
+                channel, withPeerAck(bundle(channel, List.of(replyPayload(2), replyPayload(1))), 2), LEDGER_CONFIG);
+        final var queue = queue(Map.of(1L, configPayload(timestamp(11, 0)), 2L, dataPayload(1)));
+
+        assertThat(subject.validateReplies(channel, validated, queue, 1000))
+                .isEqualTo(new ReplyValidation.OrderingViolated(3, 1));
     }
 
     @Test
@@ -785,10 +836,10 @@ class ClprBundleValidatorTest {
     }
 
     @Test
-    void prevalidationRejectsMoreMessagesThanMaxMessagesPerBundle() {
+    void prevalidationAcceptsMoreMessagesThanMaxMessagesPerBundle() throws PreCheckException {
         final var messages = Collections.nCopies(THROTTLES.maxMessagesPerBundle() + 1, dataPayload(1));
 
-        assertPrevalidationRejected(CHANNEL, bundle(CHANNEL, messages), CLPR_BUNDLE_VERIFICATION_FAILED);
+        subject.prevalidate(CHANNEL, bundle(CHANNEL, messages), LEDGER_CONFIG);
     }
 
     @Test
@@ -851,6 +902,29 @@ class ClprBundleValidatorTest {
                 CHANNEL,
                 ClprBundleContent.newBuilder().newEndpointManifest(manifest(3)).build(),
                 LEDGER_CONFIG);
+    }
+
+    @Test
+    void malformedManifestHostNeverRejectsTheBundleBeforeConsensus() throws PreCheckException {
+        // A malformed endpoint is dropped from the stored manifest instead of rejecting the bundle. A stale read may
+        // see this manifest as advancing while consensus skips it as superseded and accepts the DATA, so neither
+        // prevalidation step may drop the bundle over it.
+        final var content = bundle(CHANNEL, List.of(dataPayload(1)))
+                .copyBuilder()
+                .newEndpointManifest(manifestWithHost(3, "\u0000"))
+                .build();
+        final var configuration = HederaTestConfigBuilder.create().getOrCreateConfig();
+        final var queue = queue(Map.of());
+
+        final var aligned = subject.prevalidate(CHANNEL, content, LEDGER_CONFIG);
+        assertThat(aligned).isNotNull();
+        assertThat(aligned.shouldUpdateManifest()).isTrue();
+        subject.prevalidateCapacity(CHANNEL, aligned, THROTTLES, configuration, queue);
+
+        final var projected =
+                subject.channelAfterStateUpdates(CHANNEL, aligned, THROTTLES, configuration, queue, false);
+        assertThat(projected.endpointManifestVersion()).isEqualTo(3L);
+        assertThat(projected.endpointManifestOrThrow().endpoints()).isEmpty();
     }
 
     @Test
@@ -990,6 +1064,18 @@ class ClprBundleValidatorTest {
 
     private static ClprEndpointManifest manifest(final long version) {
         return ClprEndpointManifest.newBuilder().version(version).build();
+    }
+
+    private static ClprEndpointManifest manifestWithHost(final long version, final String host) {
+        return manifest(version)
+                .copyBuilder()
+                .endpoints(ClprEndpoint.newBuilder()
+                        .serviceEndpoint(ClprServiceEndpoint.newBuilder()
+                                .ipAddress(host)
+                                .port(50211)
+                                .build())
+                        .build())
+                .build();
     }
 
     private static Timestamp timestamp(final long seconds, final int nanos) {

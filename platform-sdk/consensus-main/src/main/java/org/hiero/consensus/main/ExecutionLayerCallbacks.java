@@ -5,6 +5,7 @@ import com.hedera.hapi.node.state.roster.Roster;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Instant;
 import java.util.List;
+import org.hiero.consensus.main.model.ConsensusLayerStatus;
 import org.hiero.consensus.main.model.Event;
 import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.main.model.TimestampedTransaction;
@@ -32,6 +33,7 @@ public interface ExecutionLayerCallbacks {
      *
      * @return the list of transactions to include in the new event
      */
+    @NonNull
     List<TimestampedTransaction> getTransactionsForNewEvent();
 
     /**
