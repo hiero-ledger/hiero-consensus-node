@@ -17,8 +17,8 @@ on:
         value: ${{ jobs.extract-citr-vars.outputs.adhoc-solo-version }}
       adhoc-xts-solo-version:
         value: ${{ jobs.extract-citr-vars.outputs.adhoc-xts-solo-version }}
-      citr-mirror-node-version:
-        value: ${{ jobs.extract-citr-vars.outputs.citr-mirror-node-version }}
+      mirror-node-version:
+        value: ${{ jobs.extract-citr-vars.outputs.mirror-node-version }}
       citr-solo-version:
         value: ${{ jobs.extract-citr-vars.outputs.citr-solo-version }}
       cutover-solo-version:
@@ -29,8 +29,6 @@ on:
         value: ${{ jobs.extract-citr-vars.outputs.js-sdk-version }}
       bn-release-version:
         value: ${{ jobs.extract-citr-vars.outputs.block-node-version }}
-      bn-mirror-node-version:
-        value: ${{ jobs.extract-citr-vars.outputs.bn-mirror-node-version }}
       json-rpc-relay-version:
         value: ${{ jobs.extract-citr-vars.outputs.json-rpc-relay-version }}
       mirror-node-explorer-version:
@@ -51,13 +49,12 @@ jobs:
     outputs:
       adhoc-solo-version: ${{ steps.get-citr-vars.outputs.adhoc-solo-version }}
       adhoc-xts-solo-version: ${{ steps.get-citr-vars.outputs.adhoc-xts-solo-version }}
-      citr-mirror-node-version: ${{ steps.get-citr-vars.outputs.citr-mirror-node-version }}
+      mirror-node-version: ${{ steps.get-citr-vars.outputs.mirror-node-version }}
       citr-solo-version: ${{ steps.get-citr-vars.outputs.citr-solo-version }}
       cutover-solo-version: ${{ steps.get-citr-vars.outputs.cutover-solo-version }}
       tck-version: ${{ steps.get-citr-vars.outputs.tck-version }}
       js-sdk-version: ${{ steps.get-citr-vars.outputs.js-sdk-version }}
       block-node-version: ${{ steps.get-citr-vars.outputs.block-node-version }}
-      bn-mirror-node-version: ${{ steps.get-citr-vars.outputs.bn-mirror-node-version }}
       json-rpc-relay-version: ${{ steps.get-citr-vars.outputs.json-rpc-relay-version }}
       mirror-node-explorer-version: ${{ steps.get-citr-vars.outputs.mirror-node-explorer-version }}
       nlg-version: ${{ steps.get-citr-vars.outputs.nlg-version }}
@@ -98,13 +95,12 @@ jobs:
           EXPECTED_KEYS=(
             "adhoc-solo-version"
             "adhoc-xts-solo-version"
-            "citr-mirror-node-version"
+            "mirror-node-version"
             "citr-solo-version"
             "cutover-solo-version"
             "tck-version"
             "js-sdk-version"
             "block-node-version"
-            "bn-mirror-node-version"
             "json-rpc-relay-version"
             "mirror-node-explorer-version"
             "nlg-version"
