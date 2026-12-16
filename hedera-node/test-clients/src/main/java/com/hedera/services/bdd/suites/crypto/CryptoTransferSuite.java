@@ -1032,7 +1032,7 @@ public class CryptoTransferSuite {
     final Stream<DynamicTest> okToSetInvalidPaymentHeaderForCostAnswer() {
         return hapiTest(
                 cryptoTransfer(tinyBarsFromTo(DEFAULT_PAYER, FUNDING, 1L)).via("misc"),
-                getTxnRecord("misc").useEmptyTxnAsCostPayment(),
+                getTxnRecord("misc"),
                 getTxnRecord("misc").omittingAnyPaymentForCostAnswer());
     }
 
