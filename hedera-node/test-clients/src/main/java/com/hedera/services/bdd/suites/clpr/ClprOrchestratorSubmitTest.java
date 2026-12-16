@@ -131,7 +131,7 @@ public class ClprOrchestratorSubmitTest {
                                                 .build())
                                         .build();
 
-                                workflow.openStreamingSync()
+                                workflow.openStreamingSync("orchestrator-submit-test", ClprTestPermits.admit(hedera))
                                         .onMessage(ClprStreamingSyncPayload.PROTOBUF.toBytes(syncPayload));
 
                                 // Pump fake-platform time so the fire-and-forget ClprSubmitBundle

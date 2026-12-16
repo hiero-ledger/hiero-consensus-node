@@ -72,6 +72,9 @@ public record ClprConfig(
         @ConfigProperty(defaultValue = "30000") long retryMaxDelayMs,
         @ConfigProperty(defaultValue = "5") @NetworkProperty int retryMaxAttempts,
         @ConfigProperty(defaultValue = "120") int circuitBreakerCooldownSeconds,
+        // Syncs a peer may close for a ClprSyncCloseReason after its last successful sync before each further one
+        // counts as a failure. The peer names the reason, which this node cannot check; zero counts every one.
+        @ConfigProperty(defaultValue = "5") @Min(0) int syncMaxDeferralsWithoutSuccess,
         // Publish address-book domain names in this ledger's endpoint manifest, as Solo needs. It drives deterministic
         // roster reconciliation, so set it through the network properties file (0.0.121), never per node.
         @ConfigProperty(defaultValue = "false") @NetworkProperty
@@ -89,12 +92,19 @@ public record ClprConfig(
         // --- Inbound sync limits (node-local) ---
         // Local resource settings for callers of this node's sync RPC, described in clpr-hiero-endpoint-spec.md
         // §3.3 and listed in §9.2; the throttles a ledger advertises to its peers are separate (§9.5). The node's
-        // own outbound syncs are not counted. A positive limit only delays a refused caller, which retries on its
-        // next sync. Zero inboundSyncMaxStreams turns inbound sync off: peers' bundles then arrive only on syncs
-        // this node starts, which it does only while it has something to send, so if every endpoint a peer can
-        // reach refuses it, that peer's messages wait until then. syncTimeoutSeconds also caps how long an inbound
-        // stream may stay open.
+        // own outbound syncs are not counted. A source address is the caller's IPv4 address or IPv6 /64 as the
+        // transport reports it, so callers behind one proxy or NAT share one; loopback callers skip the
+        // per-source-address limits, and callers the transport reports no IP address for share the "unknown" source
+        // address. A positive limit or budget only delays a refused caller, which retries on its next sync; a zero
+        // one refuses it every time. Zero inboundSyncMaxStreams turns inbound sync off, zero
+        // inboundSyncMaxStreamsPerSourceAddress refuses every caller but loopback, and a zero verification budget
+        // skips every bundle it applies to. Peers' bundles then arrive only on syncs this node starts, which it does
+        // only while it has something to send, so if every endpoint a peer can reach refuses it, that peer's messages
+        // wait until then. With a zero build budget, peers likewise get this node's bundles, and the acknowledgements
+        // they carry, only on syncs this node starts. syncTimeoutSeconds also caps how long an inbound stream may
+        // stay open.
         @ConfigProperty(defaultValue = "32") @Min(0) int inboundSyncMaxStreams,
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundSyncMaxStreamsPerSourceAddress,
         // Longest wait for the caller's first message after its stream is admitted; must be positive and at most
         // Long.MAX_VALUE nanoseconds, the longest delay the deadline timer can take.
         @ConfigProperty(defaultValue = "2s") @ConstraintMethod("inboundSyncFirstFrameTimeoutIsSchedulable")
@@ -103,12 +113,30 @@ public record ClprConfig(
         // must be positive and at most Long.MAX_VALUE nanoseconds.
         @ConfigProperty(defaultValue = "10s") @ConstraintMethod("inboundSyncIdleTimeoutIsSchedulable")
         Duration inboundSyncIdleTimeout,
+        // Local verifier calls per second for bundles received on inbound streams: node-wide, per channel, and per
+        // source address. Each call may use up to verifierGasLimit gas.
+        // A NAT or proxy can put a whole peer ledger behind one source address, so the per-source-address budgets
+        // default to the per-channel ones: such a peer still gets a channel's full budget, and no one address takes
+        // more than half of the node's.
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundVerificationsPerSecond,
+        @ConfigProperty(defaultValue = "2") @Min(0) int inboundVerificationsPerSecondPerChannel,
+        @ConfigProperty(defaultValue = "2") @Min(0) int inboundVerificationsPerSecondPerSourceAddress,
+        // Bundles built per second in reply to inbound streams: node-wide, per channel, and per source address.
+        @ConfigProperty(defaultValue = "20") @Min(0) int inboundBundleBuildsPerSecond,
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundBundleBuildsPerSecondPerChannel,
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundBundleBuildsPerSecondPerSourceAddress,
         // --- Bundle submission (node-local) ---
         // Longest a bundle this node submitted holds back further submissions for its channel that do not go beyond
         // it, described in sync-workflow.md; the hold ends sooner once committed state shows the submission landed.
         // Zero turns the hold off; must not be negative, and at most Long.MAX_VALUE nanoseconds.
         @ConfigProperty(defaultValue = "10s") @ConstraintMethod("bundleSubmissionInFlightWindowIsInRange")
         Duration bundleSubmissionInFlightWindow,
+        // The nodes take turns submitting a peer's bundle, so that normally one of them pays for it. The node of rank r
+        // for a bundle waits r x bundleSubmissionStaggerStep, at most bundleSubmissionStaggerMax, and then submits the
+        // bundle only if its effect has not landed yet. Ranks rotate with the bundle. A zero step or maximum turns the
+        // wait off.
+        @ConfigProperty(defaultValue = "3s") Duration bundleSubmissionStaggerStep,
+        @ConfigProperty(defaultValue = "9s") Duration bundleSubmissionStaggerMax,
         // --- Queue monopolization protection (CLPR-3.5) ---
         @ConfigProperty(defaultValue = "50") @NetworkProperty
         int connectorQueueQuotaPct,

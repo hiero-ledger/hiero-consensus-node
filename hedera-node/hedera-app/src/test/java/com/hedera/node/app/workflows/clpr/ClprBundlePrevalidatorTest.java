@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.workflows.clpr;
 
+import static com.hedera.hapi.node.base.ResponseCodeEnum.BUSY;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_VERIFICATION_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CHANNEL_NOT_FOUND;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INVALID_CHANNEL_STATUS;
@@ -69,11 +70,14 @@ import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierFactory;
 import com.hedera.node.app.service.contract.impl.handlers.ContractCallLocalHandler;
 import com.hedera.node.app.service.contract.impl.handlers.ContractHandlers;
 import com.hedera.node.app.service.entityid.EntityIdService;
+import com.hedera.node.app.spi.fixtures.util.LogCaptor;
 import com.hedera.node.app.spi.records.RecordCache;
 import com.hedera.node.app.spi.workflows.PreCheckException;
 import com.hedera.node.app.spi.workflows.QueryContext;
+import com.hedera.node.config.VersionedConfigImpl;
 import com.hedera.node.config.data.ClprConfig;
 import com.hedera.node.config.data.JumboTransactionsConfig;
+import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.common.utility.AutoCloseableWrapper;
 import com.swirlds.config.api.Configuration;
@@ -84,6 +88,8 @@ import com.swirlds.state.spi.ReadableStates;
 import java.util.List;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
+import org.apache.logging.log4j.LogManager;
+import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -191,7 +197,7 @@ class ClprBundlePrevalidatorTest {
                 .when(configuration.getConfigData(JumboTransactionsConfig.class))
                 .thenReturn(com.hedera.node.config.testfixtures.HederaTestConfigBuilder.createConfig()
                         .getConfigData(JumboTransactionsConfig.class));
-        when(configuration.getConfigData(ClprConfig.class)).thenReturn(config);
+        lenient().when(configuration.getConfigData(ClprConfig.class)).thenReturn(config);
         lenient().when(config.enabled()).thenReturn(true);
         lenient().when(config.verifierGasLimit()).thenReturn(VERIFIER_GAS);
         lenient().when(stateAccessor.get()).thenAnswer(ignored -> new AutoCloseableWrapper<>(state, releaseState));
@@ -499,6 +505,139 @@ class ClprBundlePrevalidatorTest {
     }
 
     @Test
+    void rejectsAPayloadOverTheCallDataLimitBeforeEncodingIt() {
+        final var jumbo = mock(JumboTransactionsConfig.class);
+        when(configuration.getConfigData(JumboTransactionsConfig.class)).thenReturn(jumbo);
+        when(jumbo.ethereumMaxCallDataSize()).thenReturn(Math.toIntExact(PROOF.length()) - 1);
+
+        assertRejected(PAYLOAD, CLPR_BUNDLE_VERIFICATION_FAILED);
+
+        verify(releaseState).run();
+        verifyNoInteractions(verifierFactory, handlersSupplier);
+    }
+
+    @Test
+    void aPayloadFitsTheCallDataLimitUpToItsLastByteWithoutReadingState() {
+        final var jumbo = mock(JumboTransactionsConfig.class);
+        when(configuration.getConfigData(JumboTransactionsConfig.class)).thenReturn(jumbo);
+        final int length = Math.toIntExact(PROOF.length());
+        when(jumbo.ethereumMaxCallDataSize()).thenReturn(length, length - 1);
+
+        assertThat(subject.payloadFitsCallData(PAYLOAD, configuration)).isTrue();
+        assertThat(subject.payloadFitsCallData(PAYLOAD, configuration)).isFalse();
+
+        verifyNoInteractions(stateAccessor, verifierFactory, handlersSupplier);
+    }
+
+    @Test
+    void reportsTheRawPayloadsSizeWhenItIsOverTheCallDataLimit() {
+        final var jumbo = mock(JumboTransactionsConfig.class);
+        when(configuration.getConfigData(JumboTransactionsConfig.class)).thenReturn(jumbo);
+        final int limit = Math.toIntExact(PROOF.length()) - 1;
+        when(jumbo.ethereumMaxCallDataSize()).thenReturn(limit);
+        final var logCaptor = new LogCaptor(LogManager.getLogger(ClprBundlePrevalidator.class));
+        try {
+            assertRejected(PAYLOAD, CLPR_BUNDLE_VERIFICATION_FAILED);
+            assertRejected(PAYLOAD, CLPR_BUNDLE_VERIFICATION_FAILED);
+
+            // Each rejection at DEBUG, but one summary a minute.
+            assertThat(logCaptor.debugLogs())
+                    .filteredOn(line -> line.contains("too large"))
+                    .hasSize(2);
+            assertThat(logCaptor.infoLogs())
+                    .singleElement()
+                    .asString()
+                    .contains(
+                            "raw payload of " + PROOF.length() + " bytes",
+                            "call data limit of " + limit,
+                            CHANNEL_ID.toString());
+        } finally {
+            logCaptor.stopCapture();
+        }
+    }
+
+    @Test
+    void reportsTheEncodedCallDatasSizeWhenOnlyItIsOverTheLimit() {
+        final var jumbo = mock(JumboTransactionsConfig.class);
+        when(configuration.getConfigData(JumboTransactionsConfig.class)).thenReturn(jumbo);
+        final var callDataLength = encodedVerifierCall().length();
+        when(jumbo.ethereumMaxCallDataSize()).thenReturn(Math.toIntExact(callDataLength) - 1);
+        final var logCaptor = new LogCaptor(LogManager.getLogger(ClprBundlePrevalidator.class));
+        try {
+            assertRejected(PAYLOAD, CLPR_BUNDLE_VERIFICATION_FAILED);
+
+            assertThat(logCaptor.infoLogs())
+                    .singleElement()
+                    .asString()
+                    .contains(
+                            "encoded call data of " + callDataLength + " bytes",
+                            "call data limit of " + (callDataLength - 1));
+        } finally {
+            logCaptor.stopCapture();
+        }
+        verifyNoInteractions(localHandler);
+    }
+
+    @Test
+    void refusesWithBusyAndRunsNoVerifierWhenThePermitsBudgetIsSpent() {
+        final var permit = permit("clpr.inboundVerificationsPerSecond", "0");
+
+        assertThatThrownBy(() -> subject.validate(PAYLOAD, configuration, permit))
+                .isInstanceOf(PreCheckException.class)
+                .has(responseCode(BUSY));
+
+        verify(releaseState).run();
+        verifyNoInteractions(localHandler, channelLifecycle);
+    }
+
+    @Test
+    void chargesEachVerifierCallToThePermit() throws PreCheckException {
+        final var permit = permit("clpr.inboundVerificationsPerSecond", "1");
+        givenLocalReturn(bundle(List.of(dataPayload())));
+
+        subject.validate(PAYLOAD, configuration, permit);
+        assertThatThrownBy(() -> subject.validate(PAYLOAD, configuration, permit))
+                .isInstanceOf(PreCheckException.class)
+                .has(responseCode(BUSY));
+
+        verify(localHandler, times(1)).findResponse(any(), any());
+    }
+
+    @Test
+    void chargesNothingForABundleThatFailsBeforeItsVerifierCall() {
+        final var permit = permit("clpr.inboundVerificationsPerSecond", "1");
+        final var jumbo = mock(JumboTransactionsConfig.class);
+        when(configuration.getConfigData(JumboTransactionsConfig.class)).thenReturn(jumbo);
+        when(jumbo.ethereumMaxCallDataSize())
+                .thenReturn(Math.toIntExact(encodedVerifierCall().length()) - 1);
+
+        assertThatThrownBy(() -> subject.validate(PAYLOAD, configuration, permit))
+                .isInstanceOf(PreCheckException.class)
+                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+
+        // The budget's one unit is still there.
+        assertThat(permit.tryStartVerification(CHANNEL_ID)).isTrue();
+    }
+
+    @Test
+    void readsTheCurrentChannelFromTheWorkingStateAndReleasesIt() {
+        assertThat(subject.currentChannel(CHANNEL_ID)).isEqualTo(CHANNEL);
+
+        verify(stateAccessor).get();
+        verify(releaseState).run();
+        verifyNoInteractions(verifierFactory, handlersSupplier, configuration);
+    }
+
+    @Test
+    void readsNoCurrentChannelForAnUnknownIdAndReleasesTheState() {
+        when(channels.get(new ProtoBytes(CHANNEL_ID))).thenReturn(null);
+
+        assertThat(subject.currentChannel(CHANNEL_ID)).isNull();
+
+        verify(releaseState).run();
+    }
+
+    @Test
     void reportsTheChannelAndTheAlignedBundle() throws PreCheckException {
         givenLocalReturn(bundle(List.of(dataPayload())));
 
@@ -689,6 +828,16 @@ class ClprBundlePrevalidatorTest {
                         .throttles(
                                 LEDGER_CONFIG.throttlesOrThrow().copyBuilder().maxQueueDepth(maxQueueDepth))
                         .build());
+    }
+
+    private static ClprInboundSyncLimits.Permit permit(final String key, final String value) {
+        final var config = new VersionedConfigImpl(
+                HederaTestConfigBuilder.create().withValue(key, value).getOrCreateConfig(), 1);
+        if (new ClprInboundSyncLimits(() -> config, new NoOpMetrics()).tryAdmit("192.0.2.1")
+                instanceof ClprInboundSyncLimits.Admitted admitted) {
+            return admitted.permit();
+        }
+        throw new AssertionError("the test stream was not admitted");
     }
 
     private void assertRejected(final ClprSyncPayload payload, final ResponseCodeEnum code) {

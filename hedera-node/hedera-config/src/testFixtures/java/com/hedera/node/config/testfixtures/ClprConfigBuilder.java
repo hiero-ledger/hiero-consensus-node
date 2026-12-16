@@ -32,14 +32,24 @@ public final class ClprConfigBuilder {
     private long retryMaxDelayMs = 30_000L;
     private int retryMaxAttempts = 5;
     private int circuitBreakerCooldownSeconds = 120;
+    private int syncMaxDeferralsWithoutSuccess = 5;
     private boolean publishDnsEndpoints = false;
     private boolean allowDnsPeerEndpoints = false;
     private Set<String> additionalPeerEndpointCidrs = Set.of();
     private boolean syncPeerExclusionEnabled = false;
     private int inboundSyncMaxStreams = 32;
+    private int inboundSyncMaxStreamsPerSourceAddress = 4;
     private Duration inboundSyncFirstFrameTimeout = Duration.ofSeconds(2);
     private Duration inboundSyncIdleTimeout = Duration.ofSeconds(10);
+    private int inboundVerificationsPerSecond = 4;
+    private int inboundVerificationsPerSecondPerChannel = 2;
+    private int inboundVerificationsPerSecondPerSourceAddress = 2;
+    private int inboundBundleBuildsPerSecond = 20;
+    private int inboundBundleBuildsPerSecondPerChannel = 4;
+    private int inboundBundleBuildsPerSecondPerSourceAddress = 4;
     private Duration bundleSubmissionInFlightWindow = Duration.ofSeconds(10);
+    private Duration bundleSubmissionStaggerStep = Duration.ofSeconds(3);
+    private Duration bundleSubmissionStaggerMax = Duration.ofSeconds(9);
     private int connectorQueueQuotaPct = 50;
     private long verifierGasLimit = 300_000L;
     private boolean verifyProofsAtSender = true;
@@ -162,6 +172,11 @@ public final class ClprConfigBuilder {
         return this;
     }
 
+    public ClprConfigBuilder syncMaxDeferralsWithoutSuccess(final int syncMaxDeferralsWithoutSuccess) {
+        this.syncMaxDeferralsWithoutSuccess = syncMaxDeferralsWithoutSuccess;
+        return this;
+    }
+
     public ClprConfigBuilder publishDnsEndpoints(final boolean publishDnsEndpoints) {
         this.publishDnsEndpoints = publishDnsEndpoints;
         return this;
@@ -192,6 +207,11 @@ public final class ClprConfigBuilder {
         return this;
     }
 
+    public ClprConfigBuilder inboundSyncMaxStreamsPerSourceAddress(final int inboundSyncMaxStreamsPerSourceAddress) {
+        this.inboundSyncMaxStreamsPerSourceAddress = inboundSyncMaxStreamsPerSourceAddress;
+        return this;
+    }
+
     public ClprConfigBuilder inboundSyncFirstFrameTimeout(final Duration inboundSyncFirstFrameTimeout) {
         this.inboundSyncFirstFrameTimeout = inboundSyncFirstFrameTimeout;
         return this;
@@ -202,8 +222,51 @@ public final class ClprConfigBuilder {
         return this;
     }
 
+    public ClprConfigBuilder inboundVerificationsPerSecond(final int inboundVerificationsPerSecond) {
+        this.inboundVerificationsPerSecond = inboundVerificationsPerSecond;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundVerificationsPerSecondPerChannel(
+            final int inboundVerificationsPerSecondPerChannel) {
+        this.inboundVerificationsPerSecondPerChannel = inboundVerificationsPerSecondPerChannel;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundVerificationsPerSecondPerSourceAddress(
+            final int inboundVerificationsPerSecondPerSourceAddress) {
+        this.inboundVerificationsPerSecondPerSourceAddress = inboundVerificationsPerSecondPerSourceAddress;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundBundleBuildsPerSecond(final int inboundBundleBuildsPerSecond) {
+        this.inboundBundleBuildsPerSecond = inboundBundleBuildsPerSecond;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundBundleBuildsPerSecondPerChannel(final int inboundBundleBuildsPerSecondPerChannel) {
+        this.inboundBundleBuildsPerSecondPerChannel = inboundBundleBuildsPerSecondPerChannel;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundBundleBuildsPerSecondPerSourceAddress(
+            final int inboundBundleBuildsPerSecondPerSourceAddress) {
+        this.inboundBundleBuildsPerSecondPerSourceAddress = inboundBundleBuildsPerSecondPerSourceAddress;
+        return this;
+    }
+
     public ClprConfigBuilder bundleSubmissionInFlightWindow(final Duration bundleSubmissionInFlightWindow) {
         this.bundleSubmissionInFlightWindow = bundleSubmissionInFlightWindow;
+        return this;
+    }
+
+    public ClprConfigBuilder bundleSubmissionStaggerStep(final Duration bundleSubmissionStaggerStep) {
+        this.bundleSubmissionStaggerStep = bundleSubmissionStaggerStep;
+        return this;
+    }
+
+    public ClprConfigBuilder bundleSubmissionStaggerMax(final Duration bundleSubmissionStaggerMax) {
+        this.bundleSubmissionStaggerMax = bundleSubmissionStaggerMax;
         return this;
     }
 
@@ -275,14 +338,24 @@ public final class ClprConfigBuilder {
                 retryMaxDelayMs,
                 retryMaxAttempts,
                 circuitBreakerCooldownSeconds,
+                syncMaxDeferralsWithoutSuccess,
                 publishDnsEndpoints,
                 allowDnsPeerEndpoints,
                 additionalPeerEndpointCidrs,
                 syncPeerExclusionEnabled,
                 inboundSyncMaxStreams,
+                inboundSyncMaxStreamsPerSourceAddress,
                 inboundSyncFirstFrameTimeout,
                 inboundSyncIdleTimeout,
+                inboundVerificationsPerSecond,
+                inboundVerificationsPerSecondPerChannel,
+                inboundVerificationsPerSecondPerSourceAddress,
+                inboundBundleBuildsPerSecond,
+                inboundBundleBuildsPerSecondPerChannel,
+                inboundBundleBuildsPerSecondPerSourceAddress,
                 bundleSubmissionInFlightWindow,
+                bundleSubmissionStaggerStep,
+                bundleSubmissionStaggerMax,
                 connectorQueueQuotaPct,
                 verifierGasLimit,
                 nodeSubmitBundleMaxFee,
