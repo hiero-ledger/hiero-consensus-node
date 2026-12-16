@@ -17,6 +17,7 @@ import com.hedera.node.app.workflows.clpr.ClprEndpointClientImpl.ClientException
 import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.data.ClprConfig;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
+import com.swirlds.base.time.Time;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import io.grpc.Status;
@@ -26,6 +27,9 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.Marker;
+import org.apache.logging.log4j.MarkerManager;
+import org.hiero.base.concurrent.throttle.RateLimitedLogger;
 
 /**
  * Client side of the streaming sync protocol: one streaming {@code sync} call per call to {@link #synchronize}.
@@ -50,6 +54,11 @@ import org.apache.logging.log4j.Logger;
  * reaches it whenever it opens its own cycle against us, where our session replies with a pure-ACK. Sending one here
  * as well would add a fee-bearing submission on the peer each cycle that is usually rejected as no-progress.
  *
+ * <p><b>Failures.</b> A sync that fails counts against the peer's circuit breaker and reputation, except when the
+ * peer does not have the channel yet ({@code NOT_FOUND}) or closed the stream for a {@link ClprSyncCloseReason}: it
+ * was busy, or this node kept it waiting past one of its deadlines. Those syncs are retried on a later tick as usual.
+ * A deadline this node reaches on its own still counts, since it also covers connection setup.
+ *
  * <p>Holds no mutable state of its own; the per-peer circuit breakers and reputations live in the thread-safe
  * {@link ClprPeerSelector}.
  */
@@ -57,6 +66,11 @@ import org.apache.logging.log4j.Logger;
 public final class ClprStreamingSynchronizer implements ClprSynchronizer {
 
     private static final Logger logger = LogManager.getLogger(ClprStreamingSynchronizer.class);
+    private static final Marker CLPR = MarkerManager.getMarker("CLPR");
+
+    /** Syncs a peer closed without fault, summarized at most once a minute; each one is logged at DEBUG. */
+    private static final RateLimitedLogger DEFERRAL_LOG =
+            new RateLimitedLogger(logger, Time.getCurrent(), Duration.ofMinutes(1));
 
     private final ConfigProvider configProvider;
     private final ClprBundleSubmitter bundleSubmitter;
@@ -166,6 +180,21 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
                 // The peer is reachable but has not registered or completed this channel yet, which is expected
                 // while the two ledgers set the channel up; retry next cycle without counting a peer failure
                 logger.debug("Peer {} does not have channel {} yet: {}", peerId, channelId, e.getMessage());
+                return;
+            }
+            final var closeReason = ClprSyncCloseReason.of(e);
+            if (closeReason.isPresent()) {
+                // The peer is healthy: it was serving its limit of streams, or this node kept it waiting past one of
+                // its deadlines. Retry on a later tick without counting a peer failure.
+                final var reason = closeReason.get().wireName();
+                logger.debug(
+                        "[CLPR-SYNC-OUTBOUND] peer {} closed the sync for channel {}: {}", peerId, channelId, reason);
+                DEFERRAL_LOG.info(
+                        CLPR,
+                        "Deferred CLPR syncs that peers closed without fault (latest: peer {}, channel {}, {})",
+                        peerId,
+                        channelId,
+                        reason);
                 return;
             }
             // ClprSyncException: stream failure. ClientException: destination validation or channel setup failed. Both

@@ -65,11 +65,11 @@ channel setup and the Solidity fixture tests.
 ## Class roles at a glance
 
 ```
-                    ┌─────────────────────┐
-   peer →  gRPC →   │ ClprStreamingSync   │     (Netty server route,
-                    │ Method              │      bidi stream)
-                    └─────────┬───────────┘
-                              │
+                    ┌─────────────────────┐      ┌──────────────────┐
+   peer →  gRPC →   │ ClprStreamingSync   │ ───► │ ClprInbound      │  admits the stream
+                    │ Method              │      │ SyncLimits       │  (node-wide cap)
+                    └─────────┬───────────┘      └──────────────────┘
+                              │ worker lane (off the event loop)
                     ┌─────────▼───────────┐
                     │ ClprStreamingSync   │
                     │ Session (per stream)│
@@ -77,12 +77,6 @@ channel setup and the Solidity fixture tests.
    outbound (read     │           │   inbound bundle ingest
    from latest        │           │
    immutable state)   │           ▼
-                      │      ┌──────────────────┐
-                      │      │ InboundSync      │
-                      │      │ Throttle         │
-                      │      └────────┬─────────┘
-                      │               │ pass
-                      │               ▼
                       │      ┌──────────────────┐
                       │      │ ClprBundle       │  → AppContext.Gossip.submit(
                       │      │ Submitter        │       ClprSubmitBundleTxBody)
@@ -114,6 +108,35 @@ Server routes (in `hedera-app/.../grpc/impl/`) for `proto.ClprEndpointService`:
   asks `ClprSyncWorkflow.openStreamingSync` for a fresh `ClprStreamingSyncSession` per stream. There is no unary
   `sync`: a peer that only speaks the old unary RPC cannot sync with this node.
 
+`ClprStreamingSyncMethod` is a raw `ServerCallHandler`, because the gRPC server calls handlers directly on the Netty
+event loops that also serve HAPI:
+
+- **Admission.** `ClprInboundSyncLimits` must admit a stream before any session opens or state is read. A refused
+  stream is closed with `RESOURCE_EXHAUSTED`. An admitted stream keeps its slot until the call has ended and none of
+  its work is running or queued; a frame not yet handled when the call ends is dropped unread.
+- **Threads.** The gRPC callbacks only copy a frame and queue it, or take a short step such as asking for the next
+  frame or closing the call. Session work (parsing, local verification, bundle builds) runs on a per-stream
+  sequential lane over a two-thread pool shared by every inbound stream, and only session work needs a worker.
+- **Flow control.** The caller's next frame is requested only after the previous one is answered and the transport
+  can take more, so a stream holds at most one inbound frame and one unread reply.
+- **Deadlines.** A stream is closed with `DEADLINE_EXCEEDED` when its caller sends no first frame within
+  `clpr.inboundSyncFirstFrameTimeout`, when it neither sends its next frame nor reads the reply for
+  `clpr.inboundSyncIdleTimeout`, or once it has been open for `clpr.syncTimeoutSeconds`. A frame that arrives in time
+  stops its deadline even while it waits for a worker. The timer closes the call itself, so a deadline holds even
+  while every worker is busy.
+- **Close reasons.** A refusal and a deadline close name their `ClprSyncCloseReason` in the `clpr-sync-close-reason`
+  trailer. `ClprStreamingSynchronizer` retries such a sync on its channel's next tick without recording a failure
+  against the peer; a deadline the client reaches on its own still counts.
+- **Failures.** An unexpected exception while opening a session, starting a stream or handling a frame is logged, at
+  most once a minute, with the call id; an expected status such as `UNAVAILABLE` while CLPR is disabled goes back to
+  the caller as is. A stream that cannot start, for example because a deadline cannot be scheduled, is closed with
+  `UNAVAILABLE`. In each case the call is closed and the stream's slot is returned. An `Error` is then rethrown, and
+  one while answering a frame, such as from the transport, also ends the stream and returns its slot first.
+- **Metrics.** Besides the admission metrics of `ClprInboundSyncLimits`, the handler reports in the `clpr` category
+  the streams closed at each deadline (`inboundSyncFirstFrameDeadlineCloses`, `inboundSyncIdleDeadlineCloses`,
+  `inboundSyncLifetimeDeadlineCloses`), the streams with a frame waiting for a worker (`inboundSyncFramesWaiting`),
+  and the average milliseconds a frame waits for a worker (`inboundSyncFrameWaitMsAvg`).
+
 There is no endpoint-discovery RPC: peers learn each other's endpoints from the on-ledger
 `ClprEndpointManifest` (see `getEndpointManifest`), not by gossiping with each other.
 
@@ -127,13 +150,16 @@ There is no endpoint-discovery RPC: peers learn each other's endpoints from the 
 the peer sends to `ClprBundleSubmitter.submitBundle(...)`, and replies to each non-terminal message until either
 side has nothing left to send.
 
-### `InboundSyncThrottle`
+### `ClprInboundSyncLimits`
 
-`@Singleton`. Sliding-window rate limiter keyed by peer identity. Limit is
-`clpr.maxInboundSyncsPerSec`. When `clpr.syncPeerExclusionEnabled=true`, exceeding it
-puts the peer on a temporary shun list for `clpr.shunDurationSeconds`. When false, all
-requests are allowed and existing shun state is ignored/cleared. This is Hiero's
-app-layer realisation of spec §1.6 (misbehaviour — local-only).
+Node-local limit on the inbound sync streams a node serves at once, created once by `NettyGrpcServerManager` and
+shared by the plain and TLS ports. At most `clpr.inboundSyncMaxStreams` streams are admitted; the node's own outbound
+syncs are not counted. A refused peer retries on its next sync. Zero `clpr.inboundSyncMaxStreams` turns inbound sync
+off: a refused peer's bundles then reach this node only on syncs this node starts, and it starts one for a channel
+only while it has messages queued for the peer, is closing the channel, or has a manifest version the peer has not
+seen. If every endpoint a peer can reach refuses it, messages from that peer wait until one of those holds.
+Admissions and refusals are reported as `clpr` metrics (`inboundSyncStreamsOpen`, `inboundSyncStreamsRejected`);
+each refusal is logged at DEBUG and summarized at WARN at most once a minute.
 
 ### `ClprBundleSubmitter`
 
@@ -177,7 +203,9 @@ apply circuit-breaker / retry policy (`clpr.retryInitialDelayMs`,
 set only when `clpr.syncPeerExclusionEnabled=true`; the default false setting keeps those
 signals observational. Failed syncs still defer the next attempt using capped exponential delay between
 `clpr.retryInitialDelayMs` and `clpr.retryMaxDelayMs`, independently of the exclusion flag. Successful syncs
-reset that delay, so an unavailable endpoint is retried periodically rather than on every scheduler tick.
+reset that delay, so an unavailable endpoint is retried periodically rather than on every scheduler tick. A
+peer's `NOT_FOUND`, or a close that names a `ClprSyncCloseReason` with its status, is not a failure: it leaves the
+breaker, the retry delay and the reputation unchanged, so the channel's next tick tries again.
 - Each bundle the peer streams back is handed to `ClprBundleSubmitter` to ingest the peer's
 outbound (i.e. our inbound) messages.
 
@@ -240,11 +268,11 @@ the requested destination and creating a client under the new setting.
 
 ## Spec-step → code mapping cheat sheet
 
-|           Spec            |                                    Code                                    |
-|---------------------------|----------------------------------------------------------------------------|
-| §1.5 sync RPC             | `ClprStreamingSyncMethod` → `ClprStreamingSyncSession`                     |
-| §1.5 endpoint signature   | platform event-level signature; `ClprBundleSubmitter` empty `SignatureMap` |
-| §1.6 misbehaviour (local) | `InboundSyncThrottle` shun list, gated by `clpr.syncPeerExclusionEnabled`  |
-| §4.2 bundle verification  | `ClprSubmitBundleHandler` (consensus path)                                 |
-| §5.2 endpoint manifests   | `ClprChannelManager` dial targets from `Channel.endpoint_manifest`         |
-| §6.2 lifecycle hooks      | `ClprChannelLifecycle` ↔ `ClprChannelManager`                              |
+|           Spec            |                                              Code                                               |
+|---------------------------|-------------------------------------------------------------------------------------------------|
+| §1.5 sync RPC             | `ClprStreamingSyncMethod` → `ClprStreamingSyncSession`                                          |
+| §1.5 endpoint signature   | platform event-level signature; `ClprBundleSubmitter` empty `SignatureMap`                      |
+| §1.6 misbehaviour (local) | `ClprInboundSyncLimits`; `ClprPeerSelector` exclusion, gated by `clpr.syncPeerExclusionEnabled` |
+| §4.2 bundle verification  | `ClprSubmitBundleHandler` (consensus path)                                                      |
+| §5.2 endpoint manifests   | `ClprChannelManager` dial targets from `Channel.endpoint_manifest`                              |
+| §6.2 lifecycle hooks      | `ClprChannelLifecycle` ↔ `ClprChannelManager`                                                   |
