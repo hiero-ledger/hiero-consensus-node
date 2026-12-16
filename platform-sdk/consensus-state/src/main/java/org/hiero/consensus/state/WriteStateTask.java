@@ -55,7 +55,13 @@ public final class WriteStateTask implements AutoCloseable {
 
     private static final Logger logger = LogManager.getLogger(WriteStateTask.class);
 
+    /** Needed by the writer for settingsUsed.txt and the PCES copy */
     private final Configuration configuration;
+    /** See {@link StateConfig#saveStateAsync()} */
+    private final boolean saveStateAsync;
+    /** See {@link StateConfig#asyncSnapshotTimeout()} */
+    private final long asyncSnapshotTimeout;
+
     private final FileSystemManager fileSystemManager;
     private final NodeId selfId;
     private final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager;
@@ -86,6 +92,9 @@ public final class WriteStateTask implements AutoCloseable {
             @Nullable final NodeId selfId,
             @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager) {
         this.configuration = requireNonNull(configuration);
+        final StateConfig stateConfig = configuration.getConfigData(StateConfig.class);
+        this.saveStateAsync = stateConfig.saveStateAsync();
+        this.asyncSnapshotTimeout = stateConfig.asyncSnapshotTimeout();
         this.fileSystemManager = requireNonNull(fileSystemManager);
         this.selfId = selfId;
         this.stateLifecycleManager = requireNonNull(stateLifecycleManager);
@@ -126,8 +135,7 @@ public final class WriteStateTask implements AutoCloseable {
         Files.createDirectories(tmpDirectory);
         Files.createDirectories(savedStateDirectory.getParent());
 
-        if (configuration.getConfigData(StateConfig.class).saveStateAsync()
-                && StateToDiskReason.PERIODIC_SNAPSHOT.equals(signedState.getStateToDiskReason())) {
+        if (saveStateAsync && StateToDiskReason.PERIODIC_SNAPSHOT.equals(signedState.getStateToDiskReason())) {
             // Creating the snapshot asynchronously is the optimization which allows it to be created faster within
             // the `VirtualMap#flush`, because it is done without one extra data source snapshot as data source and
             // cache are already in place, so the only thing needed is an actual data source snapshot. Sync method
@@ -153,8 +161,11 @@ public final class WriteStateTask implements AutoCloseable {
      * @throws IOException if the snapshot fails, times out, or is interrupted, or the files can't be written or moved
      */
     public void complete() throws IOException {
-        if (tmpDirectory == null || completed) {
-            throw new IllegalStateException("The task hasn't been started, or has already completed");
+        if (tmpDirectory == null) {
+            throw new IllegalStateException("The task hasn't been started");
+        }
+        if (completed) {
+            throw new IllegalStateException("The task has already completed");
         }
         if (snapshotFuture != null) {
             awaitSnapshot();
@@ -171,12 +182,12 @@ public final class WriteStateTask implements AutoCloseable {
     }
 
     private void awaitSnapshot() throws IOException {
-        final long timeout = configuration.getConfigData(StateConfig.class).asyncSnapshotTimeout();
         try {
-            snapshotFuture.get(timeout, TimeUnit.SECONDS);
+            snapshotFuture.get(asyncSnapshotTimeout, TimeUnit.SECONDS);
         } catch (final TimeoutException e) {
             throw new IOException(
-                    "Timed out after " + timeout + " seconds waiting for the snapshot of round " + round, e);
+                    "Timed out after " + asyncSnapshotTimeout + " seconds waiting for the snapshot of round " + round,
+                    e);
         } catch (final ExecutionException e) {
             throw new IOException("The snapshot of round " + round + " failed", e);
         } catch (final InterruptedException e) {
