@@ -9,6 +9,10 @@ import org.hiero.base.crypto.Hash;
 import org.hiero.base.crypto.SignatureType;
 import org.hiero.base.utility.test.fixtures.Randotron;
 
+/**
+ * An extension of the Randotron class that provides additional utility methods for generating random data for
+ * cryptographic structures.
+ */
 public class CryptoRandotron extends Randotron {
 
     /**
