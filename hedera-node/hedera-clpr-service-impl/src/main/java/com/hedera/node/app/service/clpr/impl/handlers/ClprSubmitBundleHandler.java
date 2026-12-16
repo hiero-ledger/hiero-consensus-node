@@ -131,6 +131,9 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
     private final ClprBundleValidator bundleValidator;
     private final RateLimitedLogger oversizedReplyLog =
             new RateLimitedLogger(log, Time.getCurrent(), MESSAGE_WARN_LOG_PERIOD);
+    // Peer manifests come from the channel's verifier, so warnings about them are bounded the same way.
+    private final RateLimitedLogger peerManifestLogger =
+            new RateLimitedLogger(log, Time.getCurrent(), MESSAGE_WARN_LOG_PERIOD);
 
     @Inject
     public ClprSubmitBundleHandler(
@@ -282,7 +285,27 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                     storedManifest =
                             ClprPeerManifestPolicy.boundedManifest(newEndpointManifest, throttles.maxPeerEndpoints());
                 } catch (final IllegalArgumentException e) {
+                    peerManifestLogger.warn(
+                            CLPR_MARKER,
+                            "[ClprSubmitBundle] peer endpoint manifest rejected conn={} version={}->{} entries={} "
+                                    + "reason={}",
+                            channelId,
+                            channel.endpointManifestVersion(),
+                            newEndpointManifest.version(),
+                            newEndpointManifest.endpoints().size(),
+                            e.getMessage());
                     throw new HandleException(CLPR_BUNDLE_VERIFICATION_FAILED);
+                }
+                final long malformedEndpoints = ClprPeerManifestPolicy.malformedEndpointCount(newEndpointManifest);
+                if (malformedEndpoints > 0) {
+                    peerManifestLogger.warn(
+                            CLPR_MARKER,
+                            "[ClprSubmitBundle] dropped peer endpoints with a malformed host conn={} version={} "
+                                    + "dropped={} entries={}",
+                            channelId,
+                            newEndpointManifest.version(),
+                            malformedEndpoints,
+                            newEndpointManifest.endpoints().size());
                 }
                 updatedBuilder = updatedBuilder
                         .endpointManifest(storedManifest)

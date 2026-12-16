@@ -11,6 +11,7 @@ import com.hedera.hapi.node.state.clpr.ClprEndpointPublicationEntry;
 import com.hedera.hapi.node.state.roster.RosterEntry;
 import com.hedera.hapi.services.auxiliary.clpr.ClprEndpointPublicationTransactionBody;
 import com.hedera.node.app.service.clpr.ReadableEndpointManifestStore;
+import com.hedera.node.app.service.clpr.impl.ClprPeerManifestPolicy;
 import com.hedera.node.app.service.clpr.impl.WritableEndpointManifestConstructionStore;
 import com.hedera.node.app.spi.workflows.HandleContext;
 import com.hedera.node.app.spi.workflows.HandleException;
@@ -70,6 +71,11 @@ public class ClprEndpointPublicationHandler extends AbstractClprHandler {
         final var op = context.body().clprEndpointPublicationOrThrow();
         final long publisherNodeId = context.creatorInfo().nodeId();
 
+        if (!ClprPeerManifestPolicy.hasValidHost(op.endpointOrThrow())) {
+            // Peers reject a manifest carrying this host, so it must never reach a construction.
+            log.info("[Clpr] dropped endpoint with a malformed host from node{}", publisherNodeId);
+            return;
+        }
         final var clprConfig = context.configuration().getConfigData(ClprConfig.class);
         final var publication = toStatePublication(op);
         final var constructionStore =
