@@ -33,6 +33,9 @@ public final class ClprConfigBuilder {
     private int circuitBreakerCooldownSeconds = 120;
     private Set<String> additionalPeerEndpointCidrs = Set.of();
     private boolean syncPeerExclusionEnabled = false;
+    private int inboundSyncMaxStreams = 32;
+    private Duration inboundSyncFirstFrameTimeout = Duration.ofSeconds(2);
+    private Duration inboundSyncIdleTimeout = Duration.ofSeconds(10);
     private int connectorQueueQuotaPct = 50;
     private long verifierGasLimit = 300_000L;
     private boolean verifyProofsAtSender = true;
@@ -165,6 +168,21 @@ public final class ClprConfigBuilder {
         return this;
     }
 
+    public ClprConfigBuilder inboundSyncMaxStreams(final int inboundSyncMaxStreams) {
+        this.inboundSyncMaxStreams = inboundSyncMaxStreams;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundSyncFirstFrameTimeout(final Duration inboundSyncFirstFrameTimeout) {
+        this.inboundSyncFirstFrameTimeout = inboundSyncFirstFrameTimeout;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundSyncIdleTimeout(final Duration inboundSyncIdleTimeout) {
+        this.inboundSyncIdleTimeout = inboundSyncIdleTimeout;
+        return this;
+    }
+
     public ClprConfigBuilder verifierGasLimit(final long verifierGasLimit) {
         this.verifierGasLimit = verifierGasLimit;
         return this;
@@ -234,6 +252,9 @@ public final class ClprConfigBuilder {
                 circuitBreakerCooldownSeconds,
                 additionalPeerEndpointCidrs,
                 syncPeerExclusionEnabled,
+                inboundSyncMaxStreams,
+                inboundSyncFirstFrameTimeout,
+                inboundSyncIdleTimeout,
                 connectorQueueQuotaPct,
                 verifierGasLimit,
                 nodeSubmitBundleMaxFee,

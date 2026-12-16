@@ -14,6 +14,7 @@ import com.hedera.node.app.grpc.impl.usage.GrpcUsageTracker;
 import com.hedera.node.app.service.clpr.ClprEndpointServiceDefinition;
 import com.hedera.node.app.services.ServicesRegistry;
 import com.hedera.node.app.spi.RpcService;
+import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits;
 import com.hedera.node.app.workflows.clpr.ClprSyncWorkflow;
 import com.hedera.node.app.workflows.ingest.IngestWorkflow;
 import com.hedera.node.app.workflows.query.QueryWorkflow;
@@ -34,11 +35,11 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import io.grpc.MethodDescriptor;
 import io.grpc.MethodDescriptor.MethodType;
 import io.grpc.Server;
+import io.grpc.ServerCallHandler;
 import io.grpc.ServerServiceDefinition;
 import io.grpc.ServiceDescriptor;
 import io.grpc.netty.GrpcSslContexts;
 import io.grpc.netty.NettyServerBuilder;
-import io.grpc.stub.ServerCalls;
 import io.netty.channel.epoll.EpollEventLoopGroup;
 import io.netty.channel.epoll.EpollServerSocketChannel;
 import io.netty.handler.ssl.SslContextBuilder;
@@ -169,9 +170,12 @@ public final class NettyGrpcServerManager implements GrpcServerManager {
                         .flatMap(s -> s.rpcDefinitions().stream());
 
         // Convert the various RPC service definitions into transaction, query, or CLPR sync endpoints
-        // using the GrpcServiceBuilder. All of them, including CLPR sync, are served on the plain and TLS ports.
+        // using the GrpcServiceBuilder. All of them, including CLPR sync, are served on the plain and TLS ports,
+        // which share one CLPR sync handler, so its admission limits and worker threads cover both.
+        final var clprSyncMethod = new ClprStreamingSyncMethod(
+                clprSyncWorkflow, new ClprInboundSyncLimits(configProvider, metrics), configProvider, metrics);
         services = buildServiceDefinitions(
-                rpcServiceDefinitions, m -> true, ingestWorkflow, userQueryWorkflow, clprSyncWorkflow, metrics);
+                rpcServiceDefinitions, m -> true, ingestWorkflow, userQueryWorkflow, clprSyncMethod, metrics);
 
         final var grpcConfig = configProvider.getConfiguration().getConfigData(GrpcConfig.class);
         if (grpcConfig.nodeOperatorPortEnabled()) {
@@ -456,7 +460,7 @@ public final class NettyGrpcServerManager implements GrpcServerManager {
             @NonNull final Predicate<RpcMethodDefinition> methodFilter,
             @NonNull final IngestWorkflow ingestWorkflow,
             @NonNull final QueryWorkflow queryWorkflow,
-            @Nullable final ClprSyncWorkflow clprSyncWorkflow,
+            @Nullable final ServerCallHandler<BufferedData, BufferedData> clprSyncMethod,
             @NonNull final Metrics metrics) {
 
         final int maxTxnSize = configProvider
@@ -501,7 +505,7 @@ public final class NettyGrpcServerManager implements GrpcServerManager {
                     // build service
                     final var service = builder.build(metrics, configProvider);
                     if (containsSyncEndpoint.get()) {
-                        return addClprStreamingSync(service, requireNonNull(clprSyncWorkflow), jumboBufferMarshaller);
+                        return addClprStreamingSync(service, requireNonNull(clprSyncMethod), jumboBufferMarshaller);
                     }
                     return service;
                 })
@@ -519,11 +523,16 @@ public final class NettyGrpcServerManager implements GrpcServerManager {
      *
      * <p>The method is merged into the existing service definition rather than added as a second one, because a gRPC
      * server keys its registry by service name and a second definition under the same name would displace the first.
+     *
+     * @param service the service definition to add the method to
+     * @param syncMethod the handler for every sync stream, normally a {@link ClprStreamingSyncMethod}
+     * @param marshaller the request and response marshaller for sync frames
+     * @return a copy of {@code service} that also carries the streaming sync method
      */
     @NonNull
     static ServerServiceDefinition addClprStreamingSync(
             @NonNull final ServerServiceDefinition service,
-            @NonNull final ClprSyncWorkflow clprSyncWorkflow,
+            @NonNull final ServerCallHandler<BufferedData, BufferedData> syncMethod,
             @NonNull final DataBufferMarshaller marshaller) {
         final var descriptor = MethodDescriptor.<BufferedData, BufferedData>newBuilder()
                 .setType(MethodType.BIDI_STREAMING)
@@ -534,8 +543,7 @@ public final class NettyGrpcServerManager implements GrpcServerManager {
         final var builder =
                 ServerServiceDefinition.builder(service.getServiceDescriptor().getName());
         service.getMethods().forEach(builder::addMethod);
-        builder.addMethod(
-                descriptor, ServerCalls.asyncBidiStreamingCall(new ClprStreamingSyncMethod(clprSyncWorkflow)));
+        builder.addMethod(descriptor, syncMethod);
         return builder.build();
     }
 }
