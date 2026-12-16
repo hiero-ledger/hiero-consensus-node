@@ -6,7 +6,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.nio.file.Path;
 import java.util.function.Supplier;
 import org.hiero.consensus.PathsConfig_;
-import org.hiero.consensus.adapter.BasicConfig_;
+import org.hiero.consensus.adapter.common.BasicConfig_;
 import org.hiero.consensus.event.stream.config.EventConfig_;
 import org.hiero.consensus.main.ModulesConfig_;
 import org.hiero.consensus.metrics.config.MetricsConfig_;

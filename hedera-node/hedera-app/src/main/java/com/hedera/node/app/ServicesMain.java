@@ -17,8 +17,8 @@ import static java.util.Objects.requireNonNull;
 import static org.hiero.base.concurrent.manager.AdHocThreadManager.getStaticThreadManager;
 import static org.hiero.base.file.FileUtils.getAbsolutePath;
 import static org.hiero.base.file.FileUtils.rethrowIO;
-import static org.hiero.consensus.adapter.system.SystemExitCode.NODE_ID_NOT_PROVIDED;
-import static org.hiero.consensus.adapter.system.SystemExitUtils.exitSystem;
+import static org.hiero.consensus.adapter.common.system.SystemExitCode.NODE_ID_NOT_PROVIDED;
+import static org.hiero.consensus.adapter.common.system.SystemExitUtils.exitSystem;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.creationSemanticVersionOf;
 
 import com.google.common.annotations.VisibleForTesting;

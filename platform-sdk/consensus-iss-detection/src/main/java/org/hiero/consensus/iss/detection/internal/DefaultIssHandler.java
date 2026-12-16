@@ -5,9 +5,9 @@ import com.swirlds.config.api.Configuration;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Objects;
 import org.hiero.base.io.SerializableLong;
-import org.hiero.consensus.adapter.IssNotification;
-import org.hiero.consensus.adapter.scratchpad.Scratchpad;
-import org.hiero.consensus.adapter.system.SystemExitCode;
+import org.hiero.consensus.adapter.common.IssNotification;
+import org.hiero.consensus.adapter.common.scratchpad.Scratchpad;
+import org.hiero.consensus.adapter.common.system.SystemExitCode;
 import org.hiero.consensus.iss.detection.FatalErrorConsumer;
 import org.hiero.consensus.state.config.StateConfig;
 

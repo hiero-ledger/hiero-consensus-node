@@ -63,7 +63,7 @@ module org.hiero.otter.fixtures {
     requires transitive com.swirlds.state.impl;
     requires transitive org.hiero.base.crypto;
     requires transitive org.hiero.base.utility;
-    requires transitive org.hiero.consensus.adapter;
+    requires transitive org.hiero.consensus.adapter.common;
     requires transitive org.hiero.consensus.benchmark.tools;
     requires transitive org.hiero.consensus.gossip.impl;
     requires transitive org.hiero.consensus.gossip;

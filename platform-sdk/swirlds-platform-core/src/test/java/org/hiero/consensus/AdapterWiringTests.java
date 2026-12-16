@@ -45,7 +45,7 @@ import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 import org.hiero.base.crypto.KeyGeneratingException;
 import org.hiero.base.utility.test.fixtures.file.TestFileSystemManager;
-import org.hiero.consensus.adapter.NodeStatusProxy;
+import org.hiero.consensus.adapter.common.NodeStatusProxy;
 import org.hiero.consensus.event.creator.EventCreatorModule;
 import org.hiero.consensus.event.intake.EventIntakeModule;
 import org.hiero.consensus.event.stream.ConsensusEventStream;

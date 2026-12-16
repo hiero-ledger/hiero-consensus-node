@@ -31,7 +31,7 @@ module org.hiero.consensus.pcli {
     requires org.hiero.base.concurrent;
     requires org.hiero.base.crypto;
     requires org.hiero.base.utility;
-    requires org.hiero.consensus.adapter;
+    requires org.hiero.consensus.adapter.common;
     requires org.hiero.consensus.event.creator;
     requires org.hiero.consensus.event.intake;
     requires org.hiero.consensus.event.stream;
