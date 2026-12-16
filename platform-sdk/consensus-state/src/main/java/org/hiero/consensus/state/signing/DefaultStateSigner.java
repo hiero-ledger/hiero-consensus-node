@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.state.signing;
 
+import static java.util.Objects.requireNonNull;
+
 import com.hedera.hapi.platform.event.StateSignatureTransaction;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Objects;
+import org.hiero.base.crypto.BytesSigner;
 import org.hiero.base.crypto.Hash;
+import org.hiero.base.crypto.SigningFactory;
 import org.hiero.consensus.crypto.PlatformSigner;
+import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 
 /**
@@ -18,15 +23,15 @@ public class DefaultStateSigner implements StateSigner {
     /**
      * An object responsible for signing states with this node's key.
      */
-    private final PlatformSigner signer;
+    private final BytesSigner signer;
 
     /**
      * Constructor.
      *
-     * @param signer      an object responsible for signing states with this node's key
+     * @param signer      A signer using this node's keys and certs
      */
-    public DefaultStateSigner(@NonNull final PlatformSigner signer) {
-        this.signer = Objects.requireNonNull(signer);
+    public DefaultStateSigner(@NonNull final BytesSigner signer) {
+        this.signer = requireNonNull(signer);
     }
 
     /**
@@ -46,9 +51,9 @@ public class DefaultStateSigner implements StateSigner {
             }
 
             final Hash stateHash =
-                    Objects.requireNonNull(reservedSignedState.get().getState().getHash());
+                    requireNonNull(reservedSignedState.get().getState().getHash());
             final Bytes signature = signer.sign(stateHash.getBytes());
-            Objects.requireNonNull(signature);
+            requireNonNull(signature);
 
             return StateSignatureTransaction.newBuilder()
                     .round(reservedSignedState.get().getRound())

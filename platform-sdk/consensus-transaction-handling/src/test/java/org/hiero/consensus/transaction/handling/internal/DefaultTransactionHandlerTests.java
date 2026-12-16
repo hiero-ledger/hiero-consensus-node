@@ -145,7 +145,7 @@ class DefaultTransactionHandlerTests {
                             .get()
                             .isPcesRound(),
                     "the state should match the PCES boolean");
-            verify(tester.getStateEventHandler())
+            verify(tester.getTransactionCallbacks())
                     .onSealConsensusRound(
                             consensusRound, tester.getStateLifecycleManager().getLatestImmutableState());
         }

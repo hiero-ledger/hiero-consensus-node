@@ -15,9 +15,10 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.List;
 import java.util.Queue;
 import java.util.function.UnaryOperator;
+import org.hiero.base.crypto.BytesSigner;
+import org.hiero.base.crypto.SigningFactory;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.consensus.adapter.common.transaction.ScopedSystemTransaction;
-import org.hiero.consensus.crypto.PlatformSigner;
 import org.hiero.consensus.main.model.ConsensusLayerStatus;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
@@ -229,7 +230,8 @@ public class StateModule {
         stateHasherWiring.bind(stateHasher);
         final HashLogger hashLogger = new DefaultHashLogger(configuration);
         hashLoggerWiring.bind(hashLogger);
-        final StateSigner stateSigner = new DefaultStateSigner(new PlatformSigner(keysAndCerts));
+        final BytesSigner bytesSigner = SigningFactory.createSigner(keysAndCerts.sigKeyPair());
+        final StateSigner stateSigner = new DefaultStateSigner(bytesSigner);
         stateSignerWiring.bind(stateSigner);
         final SignedStateMetrics signedStateMetrics = new SignedStateMetrics(metrics);
         final StateSignatureCollector stateSignatureCollector =

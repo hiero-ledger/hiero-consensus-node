@@ -15,7 +15,6 @@ import com.swirlds.base.time.Time;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
 import com.swirlds.metrics.api.Metrics;
-import com.swirlds.platform.state.ConsensusStateEventHandler;
 import com.swirlds.state.State;
 import com.swirlds.state.StateLifecycleManager;
 import com.swirlds.state.merkle.VirtualMapState;
@@ -36,6 +35,7 @@ import org.hiero.consensus.platformstate.PlatformStateUtils;
 import org.hiero.consensus.platformstate.PlatformStateValueAccumulator;
 import org.hiero.consensus.state.signed.SignedState;
 import org.hiero.consensus.state.test.fixtures.RandomSignedStateGenerator;
+import org.hiero.consensus.transaction.handling.TransactionCallbacks;
 
 /**
  * A helper class for testing the {@link DefaultTransactionHandler}.
@@ -46,7 +46,7 @@ public class TransactionHandlerTester implements AutoCloseable {
     private final DefaultTransactionHandler defaultTransactionHandler;
     private final NodeStatusProxy nodeStatusProxy;
     private final List<Round> handledRounds = new ArrayList<>();
-    private final ConsensusStateEventHandler consensusStateEventHandler;
+    private final TransactionCallbacks transactionCallbacks;
     private final Instant freezeTime;
     private final Instant consensusTimestamp;
 
@@ -84,16 +84,16 @@ public class TransactionHandlerTester implements AutoCloseable {
 
         nodeStatusProxy = mock(NodeStatusProxy.class);
 
-        consensusStateEventHandler = mock(ConsensusStateEventHandler.class);
+        transactionCallbacks = mock(TransactionCallbacks.class);
 
-        when(consensusStateEventHandler.onSealConsensusRound(any(), any())).thenReturn(true);
+        when(transactionCallbacks.onSealConsensusRound(any(), any())).thenReturn(true);
         stateLifecycleManager = new VirtualMapStateLifecycleManager(metrics, time, configuration, fileSystemManager);
         stateLifecycleManager.initWithState(state.getState());
         doAnswer(i -> {
                     handledRounds.add(i.getArgument(0));
                     return null;
                 })
-                .when(consensusStateEventHandler)
+                .when(transactionCallbacks)
                 .onHandleConsensusRound(any(), same(stateLifecycleManager.getMutableState()), any());
         defaultTransactionHandler = new DefaultTransactionHandler(
                 time,
@@ -102,7 +102,7 @@ public class TransactionHandlerTester implements AutoCloseable {
                 stateLifecycleManager,
                 nodeStatusProxy,
                 SemanticVersion.DEFAULT,
-                consensusStateEventHandler,
+                transactionCallbacks,
                 NodeId.of(1));
     }
 
@@ -142,10 +142,10 @@ public class TransactionHandlerTester implements AutoCloseable {
     }
 
     /**
-     * @return the {@link ConsensusStateEventHandler} used by this tester
+     * @return the {@link TransactionCallbacks} used by this tester
      */
-    public ConsensusStateEventHandler getStateEventHandler() {
-        return consensusStateEventHandler;
+    public TransactionCallbacks getTransactionCallbacks() {
+        return transactionCallbacks;
     }
 
     /**

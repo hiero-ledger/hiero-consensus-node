@@ -11,7 +11,6 @@ mainModuleInfo { annotationProcessor("com.swirlds.config.processor") }
 testModuleInfo {
     requires("com.swirlds.config.extensions.test.fixtures")
     requires("com.swirlds.merkledb.test.fixtures")
-    requires("com.swirlds.platform.core")
     requires("org.hiero.base.crypto.test.fixtures")
     requires("org.hiero.base.utility")
     requires("org.hiero.base.utility.test.fixtures")
