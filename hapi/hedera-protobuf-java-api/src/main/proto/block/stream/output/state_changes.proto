@@ -690,10 +690,11 @@ message SingletonUpdateChange {
     repeated ListSplice list_splices = 10003;
 
     /**
-     * Appends to top-level bytes fields of new_value, as defined for
-     * MapUpdateChange.bytes_appends. Valid only when partial is true.
+     * Sorted, unique top-level bytes fields of new_value whose bytes are
+     * appended, as defined for MapUpdateChange.appended_fields. Valid only
+     * when partial is true.
      */
-    repeated BytesAppend bytes_appends = 10004;
+    repeated uint32 appended_fields = 10004;
 
     // Field numbers 24 through 10000 are intentionally left unused so that
     // they remain available for future `new_value` singleton oneof members.
@@ -902,7 +903,7 @@ message MapUpdateChange {
      * _after_ the asserted update.<br/>
      * If `partial` is true, this value carries only the top-level fields
      * that changed; together with `cleared_fields`, `list_splices`,
-     * `bytes_appends` and the preceding value it determines the complete
+     * `appended_fields` and the preceding value it determines the complete
      * value _after_ the update.<br/>
      * This field is REQUIRED.
      */
@@ -923,7 +924,7 @@ message MapUpdateChange {
      * False means a complete replacement. True means a sparse top-level value,
      * applied against the preceding value for this state and key. Supplied fields
      * replace entire fields, including messages, bytes and repeated lists, unless
-     * list_splices or bytes_appends names the field; then the supplied field holds
+     * list_splices or appended_fields names the field; then the supplied field holds
      * only the inserted elements or appended bytes. Omitted fields remain unchanged
      * unless listed in cleared_fields or named by a list splice. A prior value is
      * REQUIRED for partial updates. An empty partial with no clears or edits is a
@@ -944,7 +945,7 @@ message MapUpdateChange {
      * A reader that does not implement partial updates MUST reject an update
      * with `partial` set, rather than treat the sparse value as complete.
      * Implementing partial updates includes applying list_splices and
-     * bytes_appends.
+     * appended_fields.
      * <p>
      * Producers MAY emit any update in full, and MAY replace any edited field
      * whole instead; when to emit a partial or an edit is producer policy, not
@@ -970,21 +971,25 @@ message MapUpdateChange {
      * Splices MUST be sorted by field, then by index. For each field named here,
      * value carries only the inserted elements, which the splices on that field
      * consume in order; see `ListSplice`.<br/>
-     * A field named here MUST NOT be listed in cleared_fields or named in
-     * bytes_appends. A producer SHOULD clear a field that an edit would leave empty.
+     * A field named here MUST NOT be listed in cleared_fields or appended_fields.
+     * A producer SHOULD clear a field that an edit would leave empty.
      */
     repeated ListSplice list_splices = 6;
 
     /**
-     * Appends to top-level bytes fields of the entity value. Valid only for
-     * partial updates.
+     * Sorted, unique top-level field numbers of `bytes` fields in the entity
+     * value whose bytes are appended. Valid only for partial updates.
      * <p>
-     * Appends MUST be sorted by field, with at most one per field. For each field
-     * named here, value carries only the appended bytes; see `BytesAppend`.<br/>
-     * A field named here MUST NOT be listed in cleared_fields or named in
+     * The new value of each field listed here is its preceding value followed by
+     * the bytes of the same field in value, so value carries only the appended
+     * bytes. Bytes fields support appends only; no edit removes or replaces bytes
+     * within a bytes field.<br/>
+     * Each field listed here MUST name a top-level, singular `bytes` field that is
+     * not a member of a oneof, and MUST be present and non-empty in value.<br/>
+     * A field listed here MUST NOT be listed in cleared_fields or named in
      * list_splices.
      */
-    repeated BytesAppend bytes_appends = 7;
+    repeated uint32 appended_fields = 7;
 }
 
 /**
@@ -1028,32 +1033,6 @@ message ListSplice {
      * `index`.
      */
     uint32 insert_count = 4;
-}
-
-/**
- * An append to a top-level bytes field of a partial value.
- *
- * The new value of the field is its preceding value followed by the bytes of
- * the same field in the partial value. Bytes fields support appends only; no
- * edit removes or replaces bytes within a bytes field.
- * <p>
- * `field` MUST name a top-level, singular `bytes` field that is not a member
- * of a oneof.<br/>
- * The field MUST be present and non-empty in the partial value.
- */
-message BytesAppend {
-    /**
-     * The top-level field number of the bytes field.
-     */
-    uint32 field = 1;
-
-    /**
-     * The byte length of the preceding value of the field.
-     * <p>
-     * A reader whose preceding value has a different length MUST reject the
-     * update, because its preceding value has drifted.
-     */
-    uint32 prior_length = 2;
 }
 
 /**
