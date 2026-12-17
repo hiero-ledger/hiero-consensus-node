@@ -14,7 +14,7 @@ import java.util.List;
 import java.util.Set;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.hiero.consensus.test.fixtures.Randotron;
+import org.hiero.base.utility.test.fixtures.Randotron;
 import org.hiero.otter.fixtures.MiniNode;
 import org.hiero.otter.fixtures.Network;
 import org.hiero.otter.fixtures.network.Partition;

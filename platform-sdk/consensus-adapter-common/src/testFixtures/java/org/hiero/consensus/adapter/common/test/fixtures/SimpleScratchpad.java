@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.consensus.test.fixtures.scratchpad;
+package org.hiero.consensus.adapter.common.test.fixtures;
 
 import static com.swirlds.logging.legacy.LogMarker.STARTUP;
 

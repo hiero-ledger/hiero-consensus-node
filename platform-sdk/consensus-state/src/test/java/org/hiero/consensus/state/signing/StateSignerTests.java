@@ -11,11 +11,11 @@ import static org.mockito.Mockito.when;
 
 import com.hedera.hapi.platform.event.StateSignatureTransaction;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
+import org.hiero.base.crypto.test.fixtures.CryptoRandotron;
 import org.hiero.consensus.crypto.PlatformSigner;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.SignedState;
 import org.hiero.consensus.state.test.fixtures.RandomSignedStateGenerator;
-import org.hiero.consensus.test.fixtures.Randotron;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -42,7 +42,7 @@ public class StateSignerTests {
 
     @Test
     void signRegularState() {
-        final Randotron randotron = Randotron.create();
+        final CryptoRandotron randotron = CryptoRandotron.create();
 
         final SignedState signedState =
                 new RandomSignedStateGenerator().setPcesRound(false).build();

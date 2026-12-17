@@ -1,19 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.consensus.test.fixtures;
+package org.hiero.base.utility.test.fixtures;
 
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Random;
-import org.hiero.base.crypto.DigestType;
-import org.hiero.base.crypto.Hash;
-import org.hiero.base.crypto.SignatureType;
 
 /**
  * An extension of the Random class that provides additional utility methods for generating random data.
  */
-public final class Randotron extends Random {
+public class Randotron extends Random {
     private final long seed;
 
     /**
@@ -44,7 +41,7 @@ public final class Randotron extends Random {
      *
      * @param seed the random seed
      */
-    private Randotron(final long seed) {
+    protected Randotron(final long seed) {
         super(seed);
         this.seed = seed;
     }
@@ -123,46 +120,6 @@ public final class Randotron extends Random {
      */
     public int nextPositiveInt() {
         return nextPositiveInt(Integer.MAX_VALUE);
-    }
-
-    /**
-     * Generates a random hash
-     *
-     * @return a random hash
-     */
-    @NonNull
-    public Hash nextHash() {
-        return nextHash(DigestType.SHA_384);
-    }
-    /**
-     *
-     * Generates a random hash
-     *
-     * @return a random hash
-     */
-    @NonNull
-    public Hash nextHash(@NonNull final DigestType digestType) {
-        return new Hash(nextByteArray(digestType.digestLength()), digestType);
-    }
-
-    /**
-     * Generates Bytes with random data that is the same length as a SHA-384 hash
-     *
-     * @return random Bytes
-     */
-    @NonNull
-    public Bytes nextHashBytes() {
-        return Bytes.wrap(nextByteArray(DigestType.SHA_384.digestLength()));
-    }
-
-    /**
-     * Get random signature bytes that is the same length as a RSA signature
-     *
-     * @return random signature bytes
-     */
-    @NonNull
-    public Bytes nextSignatureBytes() {
-        return randomBytes(SignatureType.RSA.signatureLength());
     }
 
     /**

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.consensus.test.fixtures;
+package org.hiero.consensus.main.model.test.fixtures;
 
 import java.util.List;
 

@@ -40,9 +40,9 @@ module org.hiero.sloth.fixtures {
     requires transitive org.hiero.consensus.adapter.common;
     requires transitive org.hiero.consensus.adapter;
     requires transitive org.hiero.consensus.gossip;
+    requires transitive org.hiero.consensus.main.model.test.fixtures;
     requires transitive org.hiero.consensus.main.model;
     requires transitive org.hiero.consensus.model;
-    requires transitive org.hiero.consensus.utility.test.fixtures;
     requires transitive org.hiero.consensus.wiring.framework;
     requires transitive org.apache.logging.log4j.core;
     requires transitive org.apache.logging.log4j;

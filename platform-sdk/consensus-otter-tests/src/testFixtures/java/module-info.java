@@ -62,16 +62,17 @@ module org.hiero.otter.fixtures {
     requires transitive com.swirlds.state.api;
     requires transitive com.swirlds.state.impl;
     requires transitive org.hiero.base.crypto;
+    requires transitive org.hiero.base.utility.test.fixtures;
     requires transitive org.hiero.base.utility;
     requires transitive org.hiero.consensus.adapter.common;
     requires transitive org.hiero.consensus.adapter;
     requires transitive org.hiero.consensus.benchmark.tools;
     requires transitive org.hiero.consensus.gossip.impl;
     requires transitive org.hiero.consensus.gossip;
+    requires transitive org.hiero.consensus.main.model.test.fixtures;
     requires transitive org.hiero.consensus.main.model;
     requires transitive org.hiero.consensus.model;
     requires transitive org.hiero.consensus.status.monitor;
-    requires transitive org.hiero.consensus.utility.test.fixtures;
     requires transitive org.hiero.consensus.utility;
     requires transitive org.hiero.consensus.wiring.framework;
     requires transitive org.apache.logging.log4j.core;
@@ -105,6 +106,7 @@ module org.hiero.otter.fixtures {
     requires org.hiero.consensus.reconnect;
     requires org.hiero.consensus.roster;
     requires org.hiero.consensus.state;
+    requires org.hiero.consensus.utility.test.fixtures;
     requires com.fasterxml.jackson.annotation;
     requires com.fasterxml.jackson.core;
     requires com.fasterxml.jackson.databind;

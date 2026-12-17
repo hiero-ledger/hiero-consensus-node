@@ -7,13 +7,13 @@ import static org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactor
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.util.Random;
 import java.util.stream.IntStream;
+import org.hiero.base.utility.test.fixtures.Randotron;
 import org.hiero.consensus.crypto.DefaultEventHasher;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.EventOrigin;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.test.fixtures.event.TestingEventBuilder;
-import org.hiero.consensus.test.fixtures.Randotron;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

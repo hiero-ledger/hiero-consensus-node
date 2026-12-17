@@ -12,13 +12,14 @@ import java.security.PublicKey;
 import java.util.List;
 import org.hiero.base.crypto.CryptoUtils;
 import org.hiero.base.crypto.Signature;
+import org.hiero.base.crypto.test.fixtures.CryptoRandotron;
+import org.hiero.base.utility.test.fixtures.Randotron;
 import org.hiero.consensus.crypto.PlatformSigner;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerators;
 import org.hiero.consensus.model.test.fixtures.roster.RosterWithKeys;
 import org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory;
-import org.hiero.consensus.test.fixtures.Randotron;
-import org.hiero.consensus.test.fixtures.WeightGenerators;
 import org.junit.jupiter.api.Test;
 
 class RosterWrapperFactoryTests {
@@ -47,7 +48,7 @@ class RosterWrapperFactoryTests {
      */
     @Test
     void validDeterministicKeysTest() {
-        final Randotron randotron = Randotron.create();
+        final CryptoRandotron randotron = CryptoRandotron.create();
 
         // Only generate small address book (it's expensive to generate signatures)
         final int size = 3;

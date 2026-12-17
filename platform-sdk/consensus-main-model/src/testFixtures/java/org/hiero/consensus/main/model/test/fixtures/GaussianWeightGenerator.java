@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.consensus.test.fixtures;
+package org.hiero.consensus.main.model.test.fixtures;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.random.RandomGenerator;
+import org.hiero.base.utility.test.fixtures.Randotron;
 
 /**
  * Generates weights for nodes using a Gaussian distribution.
