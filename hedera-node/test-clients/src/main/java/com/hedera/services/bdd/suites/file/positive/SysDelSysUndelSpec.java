@@ -4,7 +4,9 @@ package com.hedera.services.bdd.suites.file.positive;
 import static com.hedera.services.bdd.spec.HapiSpec.hapiTest;
 import static com.hedera.services.bdd.spec.queries.QueryVerbs.getFileContents;
 import static com.hedera.services.bdd.spec.queries.QueryVerbs.getFileInfo;
+import static com.hedera.services.bdd.spec.transactions.TxnVerbs.fileAppend;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.fileCreate;
+import static com.hedera.services.bdd.spec.transactions.TxnVerbs.fileDelete;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.systemFileDelete;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.systemFileUndelete;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.submitModifiedWithFixedPayer;
@@ -16,6 +18,7 @@ import static com.hedera.services.bdd.suites.HapiSuite.SYSTEM_UNDELETE_ADMIN;
 import static com.hedera.services.bdd.suites.HapiSuite.THREE_MONTHS_IN_SECONDS;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.AUTHORIZATION_FAILED;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.ENTITY_NOT_ALLOWED_TO_DELETE;
+import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.FILE_DELETED;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_FILE_ID;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.NOT_SUPPORTED;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.OK;
@@ -34,8 +37,9 @@ public class SysDelSysUndelSpec {
     final Stream<DynamicTest> sysDelIdVariantsTreatedAsExpected() {
         return hapiTest(
                 fileCreate("misc").contents(ORIG_FILE),
-                submitModifiedWithFixedPayer(withSuccessivelyVariedBodyIds(), () -> systemFileDelete("misc")
-                        .payingWith(SYSTEM_DELETE_ADMIN)));
+                submitModifiedWithFixedPayer(
+                        withSuccessivelyVariedBodyIds(),
+                        () -> systemFileDelete("misc").payingWith(SYSTEM_DELETE_ADMIN)));
     }
 
     @HapiTest
@@ -43,8 +47,9 @@ public class SysDelSysUndelSpec {
         return hapiTest(
                 fileCreate("misc").contents(ORIG_FILE),
                 systemFileDelete("misc").payingWith(SYSTEM_DELETE_ADMIN),
-                submitModifiedWithFixedPayer(withSuccessivelyVariedBodyIds(), () -> systemFileUndelete("misc")
-                        .payingWith(SYSTEM_UNDELETE_ADMIN)));
+                submitModifiedWithFixedPayer(
+                        withSuccessivelyVariedBodyIds(),
+                        () -> systemFileUndelete("misc").payingWith(SYSTEM_UNDELETE_ADMIN)));
     }
 
     @HapiTest
@@ -87,5 +92,39 @@ public class SysDelSysUndelSpec {
                 systemFileUndelete("misc").payingWith(SYSTEM_UNDELETE_ADMIN).fee(0L),
                 getFileContents("misc").hasContents(ignore -> ORIG_FILE),
                 getFileInfo("misc").hasExpiry(initExpiry::get));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> systemUndeleteOfNeverDeletedFileIsRejectedAndLeavesFileUnchanged() {
+        final var lifetime = THREE_MONTHS_IN_SECONDS;
+        final AtomicLong initExpiry = new AtomicLong();
+
+        return hapiTest(
+                fileCreate("misc").lifetime(lifetime).contents(ORIG_FILE),
+                UtilVerbs.withOpContext((spec, opLog) ->
+                        initExpiry.set(spec.registry().getTimestamp("misc").getSeconds())),
+                systemFileUndelete("misc").payingWith(SYSTEM_UNDELETE_ADMIN).hasKnownStatus(INVALID_FILE_ID),
+                getFileInfo("misc").hasDeleted(false).hasExpiry(initExpiry::get),
+                getFileContents("misc").hasContents(ignore -> ORIG_FILE),
+                // A repeated attempt is rejected the same way and the file is still there
+                systemFileUndelete("misc").payingWith(SYSTEM_UNDELETE_ADMIN).hasKnownStatus(INVALID_FILE_ID),
+                getFileInfo("misc").hasDeleted(false).hasExpiry(initExpiry::get),
+                getFileContents("misc").hasContents(ignore -> ORIG_FILE));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> systemUndeleteOfOwnerDeletedFileIsRejectedAndFileStaysDeleted() {
+        final var lifetime = THREE_MONTHS_IN_SECONDS;
+        final AtomicLong initExpiry = new AtomicLong();
+
+        return hapiTest(
+                fileCreate("misc").lifetime(lifetime).contents(ORIG_FILE),
+                UtilVerbs.withOpContext((spec, opLog) ->
+                        initExpiry.set(spec.registry().getTimestamp("misc").getSeconds())),
+                fileDelete("misc"),
+                getFileInfo("misc").hasDeleted(true),
+                systemFileUndelete("misc").payingWith(SYSTEM_UNDELETE_ADMIN).hasKnownStatus(INVALID_FILE_ID),
+                getFileInfo("misc").hasDeleted(true).hasExpiry(initExpiry::get),
+                fileAppend("misc").content("AGAIN").hasKnownStatus(FILE_DELETED));
     }
 }

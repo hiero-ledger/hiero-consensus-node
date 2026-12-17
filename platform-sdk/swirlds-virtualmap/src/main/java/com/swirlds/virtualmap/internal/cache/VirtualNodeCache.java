@@ -1462,6 +1462,23 @@ public final class VirtualNodeCache {
     }
 
     /**
+     * Checks whether this cache copy has no leaf, leaf path, or hash chunk mutations, including mutations
+     * merged into it from older copies. Flushing such a copy wouldn't change a data source.
+     *
+     * @return true if this cache copy has no mutations, false if it has some or is already released
+     */
+    public boolean isEmpty() {
+        final ConcurrentArray<Mutation<Bytes, VirtualLeafBytes>> leaves = dirtyLeaves;
+        final ConcurrentArray<Mutation<Long, Bytes>> leafPaths = dirtyLeafPaths;
+        final ConcurrentArray<Mutation<Long, VirtualHashChunk>> hashChunks = dirtyHashChunks;
+        // A released copy's mutations were flushed, it isn't known whether it had any
+        if ((leaves == null) || (leafPaths == null) || (hashChunks == null)) {
+            return false;
+        }
+        return (leaves.size() == 0) && (leafPaths.size() == 0) && (hashChunks.size() == 0);
+    }
+
+    /**
      * Helper method that throws a MutabilityException if the leaf is immutable.
      */
     private void throwIfLeafImmutable() {

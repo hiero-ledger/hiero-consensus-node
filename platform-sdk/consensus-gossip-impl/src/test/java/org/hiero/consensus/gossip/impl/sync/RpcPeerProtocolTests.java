@@ -577,9 +577,18 @@ public class RpcPeerProtocolTests {
     /**
      * Hands out the two ends of a local connection pair. Valid only for two nodes: the first caller creates the pair
      * and takes one end, the second caller takes the other.
+     *
+     * <p>The same node may ask twice in a row: its end can be disconnected (e.g. by {@link #disconnectBoth()}) while
+     * the other node is still winding down its previous conversation and has not yet taken its end. The unclaimed end
+     * is then dead, so it is discarded and a fresh pair is created, like a real reconnect.
      */
     private synchronized Connection connect(@NonNull final NodeId selfId, @NonNull final NodeId otherPeer)
             throws IOException {
+
+        if (selfId.equals(alreadyAsked)) {
+            otherConnection.disconnect();
+            alreadyAsked = null;
+        }
 
         if (alreadyAsked == null) {
             final Pair<Connection, Connection> connections =
@@ -590,10 +599,6 @@ public class RpcPeerProtocolTests {
             return connections.left();
         }
 
-        if (selfId.equals(alreadyAsked)) {
-            throw new IllegalStateException(
-                    "Node " + selfId + " asked for a connection twice before the other node did");
-        }
         final Connection connection = otherConnection;
         alreadyAsked = null;
         return connection;
