@@ -659,6 +659,63 @@ class ClprBundleValidatorTest {
                         1, validated.newMessages().size()));
     }
 
+    @Test
+    void anAcknowledgementPastADataMessageNeedsItsReply() {
+        final var channel = CHANNEL.copyBuilder().nextMessageId(2).build();
+
+        assertThat(ClprBundleValidator.acknowledgementNeedsReply(channel, queue(Map.of(1L, dataPayload(1)))))
+                .isTrue();
+    }
+
+    @Test
+    void anAcknowledgementPastAControlOrReplyMessageNeedsNoReply() {
+        final var channel = CHANNEL.copyBuilder().nextMessageId(2).build();
+
+        assertThat(ClprBundleValidator.acknowledgementNeedsReply(
+                        channel, queue(Map.of(1L, configPayload(timestamp(11, 0))))))
+                .isFalse();
+        assertThat(ClprBundleValidator.acknowledgementNeedsReply(channel, queue(Map.of(1L, replyPayload(10)))))
+                .isFalse();
+    }
+
+    @Test
+    void onlyTheNextMessageToAcknowledgeDecidesWhetherAReplyIsNeeded() {
+        // Message 1, a DATA message, is acknowledged already; message 2, a reply, is next.
+        final var channel =
+                CHANNEL.copyBuilder().nextMessageId(3).ackedMessageId(1).build();
+
+        assertThat(ClprBundleValidator.acknowledgementNeedsReply(
+                        channel, queue(Map.of(1L, dataPayload(1), 2L, replyPayload(10)))))
+                .isFalse();
+    }
+
+    @Test
+    void aMessageMissingFromTheQueueLeavesTheDecisionToConsensus() {
+        final var channel = CHANNEL.copyBuilder().nextMessageId(2).build();
+
+        assertThat(ClprBundleValidator.acknowledgementNeedsReply(channel, queue(Map.of())))
+                .isFalse();
+    }
+
+    @Test
+    void aStoredMessageWithoutAPayloadNeedsAReplyAsInValidateReplies() {
+        final var channel = CHANNEL.copyBuilder().nextMessageId(2).build();
+        final var queue = new ReadableMessageQueueStore() {
+            @Override
+            public ClprMessageValue getMessage(final Bytes channelId, final long messageId) {
+                return messageId == 1 ? ClprMessageValue.DEFAULT : null;
+            }
+
+            @Override
+            public long sizeOfState() {
+                return 1;
+            }
+        };
+
+        assertThat(ClprBundleValidator.acknowledgementNeedsReply(channel, queue))
+                .isTrue();
+    }
+
     private static ReadableMessageQueueStore queue(final Map<Long, ClprMessagePayload> messages) {
         return new ReadableMessageQueueStore() {
             @Override
