@@ -81,7 +81,8 @@ message ClprLedgerConfiguration {
  * On Hiero, max_message_payload_bytes, max_sync_bytes, max_messages_per_bundle
  * and max_queue_depth can only grow. Peers can continue to deliver messages
  * and bundles admitted under any configuration published since this rule took effect.
- * Hiero rejects an inbound ConfigUpdate that lowers any of these four advertised limits.
+ * Hiero accepts an inbound ConfigUpdate that lowers a peer's limits and applies
+ * the lower values to what it sends from then on.
  */
 message ClprThrottles {
     /**

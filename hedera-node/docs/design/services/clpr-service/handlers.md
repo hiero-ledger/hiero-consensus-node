@@ -98,9 +98,9 @@ recipient. The channel and connector ID pair stays recorded after deletion or a 
   2. Call `ClprVerifier.verifyBundle` (see [`verifier.md`](verifier.md)) → `ClprBundleContent`.
   3. Check monotonic & contiguous message IDs vs. channel's `acked_message_id`.
   4. Recompute received running hash with `ClprHashUtils.computeRunningHash`; compare.
-  5. Validate all incoming `ConfigUpdate` messages before application dispatch. A decrease in any
-     previously advertised delivery limit rejects the whole bundle. Apply accepted updates in
-     message order so later callbacks see the updated limits.
+  5. Validate all incoming `ConfigUpdate` messages before application dispatch. An update may lower
+     any previously advertised delivery limit. Apply accepted updates in message order so later
+     callbacks see the updated limits.
   6. Dispatch each data message to its `targetApplication` via a child contract call;
      charge the connector and bookkeep replies (`ClprMessageReply`). A successful
      `onClprMessage` call must return ABI-encoded `bytes`. An encoded empty byte string is valid.

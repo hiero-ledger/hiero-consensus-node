@@ -1027,7 +1027,8 @@ class ClprBundleValidatorTest {
 
     @ParameterizedTest
     @MethodSource("reducedAdvertisements")
-    void rejectsEachReducedPeerDeliveryLimitBeforeSubmissionAndAtConsensus(final ClprThrottles reduced) {
+    void acceptsEachReducedPeerDeliveryLimitBeforeSubmissionAndAtConsensus(final ClprThrottles reduced)
+            throws PreCheckException {
         final var channel = CHANNEL.copyBuilder().peerThrottles(ADVERTISED).build();
         final var config = LEDGER_CONFIG
                 .copyBuilder()
@@ -1035,12 +1036,14 @@ class ClprBundleValidatorTest {
                 .throttles(reduced)
                 .build();
         final var content = bundle(channel, List.of(configPayload(config)));
-        assertPrevalidationRejected(channel, content, CLPR_BUNDLE_VERIFICATION_FAILED);
-        assertRejected(channel, content, CLPR_BUNDLE_VERIFICATION_FAILED);
+        // Every later bundle from the peer carries this update, so rejecting it would stop the channel.
+        subject.prevalidate(channel, content, LEDGER_CONFIG);
+        assertThat(subject.validate(channel, content, LEDGER_CONFIG).newMessages())
+                .hasSize(1);
     }
 
     @Test
-    void comparesWithTheLatestAdvertisementAcrossUpdatesWithoutThrottles() throws PreCheckException {
+    void acceptsUpdatesThatRaiseOmitAndThenLowerThrottlesInOneBundle() throws PreCheckException {
         final var channel = CHANNEL.copyBuilder().peerThrottles(ADVERTISED).build();
         final var raised = ADVERTISED
                 .copyBuilder()
@@ -1070,8 +1073,9 @@ class ClprBundleValidatorTest {
                         first,
                         omitted,
                         configPayload(later.throttles(ADVERTISED).build())));
-        assertPrevalidationRejected(channel, lowered, CLPR_BUNDLE_VERIFICATION_FAILED);
-        assertRejected(channel, lowered, CLPR_BUNDLE_VERIFICATION_FAILED);
+        subject.prevalidate(channel, lowered, LEDGER_CONFIG);
+        assertThat(subject.validate(channel, lowered, LEDGER_CONFIG).newMessages())
+                .hasSize(3);
     }
 
     private static ClprBundleContent anchorBundle(final boolean hasAnchor, final boolean hasId) {
