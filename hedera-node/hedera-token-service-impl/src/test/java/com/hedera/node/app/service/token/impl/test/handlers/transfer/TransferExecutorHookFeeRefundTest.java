@@ -3,8 +3,11 @@ package com.hedera.node.app.service.token.impl.test.handlers.transfer;
 
 import static com.hedera.hapi.node.base.HederaFunctionality.CRYPTO_TRANSFER;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.AMOUNT_EXCEEDS_ALLOWANCE;
+import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.EMPTY_METADATA;
+import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.ATTEMPTED_HOOK_CALL_GAS_LIMITS;
 import static org.hiero.hapi.support.fees.Extra.GAS;
 import static org.hiero.hapi.support.fees.Extra.HOOK_EXECUTION;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -32,6 +35,7 @@ import com.hedera.node.app.spi.fees.FeeCharging;
 import com.hedera.node.app.spi.fees.FeeContext;
 import com.hedera.node.app.spi.fees.Fees;
 import com.hedera.node.app.spi.workflows.HandleContext;
+import com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata;
 import com.hedera.node.app.spi.workflows.HandleException;
 import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import org.hiero.hapi.support.fees.ExtraFeeDefinition;
@@ -78,6 +82,7 @@ class TransferExecutorHookFeeRefundTest {
     @Mock
     private FeeCharging.Context feeChargingContext;
 
+    private final DispatchMetadata metadata = new DispatchMetadata(EMPTY_METADATA);
     private HandleContext context;
     private Subject subject;
 
@@ -101,6 +106,7 @@ class TransferExecutorHookFeeRefundTest {
         final long chargedForHooks = 3 * HOOK_EXECUTION_FEE + (PRE_ONLY_GAS + 2 * PRE_POST_GAS) * GAS_FEE;
         verify(feeChargingContext).refund(PAYER, new Fees(0, 0, chargedForHooks / TINYCENTS_PER_TINYBAR));
         verifyNoInteractions(hookCallsFactory);
+        assertArrayEquals(new long[0], metadata.getMetadataIfPresent(ATTEMPTED_HOOK_CALL_GAS_LIMITS, long[].class));
     }
 
     @Test
@@ -130,6 +136,7 @@ class TransferExecutorHookFeeRefundTest {
 
     private void givenRefundContext(final boolean feesAreFree) {
         given(context.payer()).willReturn(PAYER);
+        given(context.dispatchMetadata()).willReturn(metadata);
         given(context.configuration())
                 .willReturn(HederaTestConfigBuilder.create()
                         .withValue("fees.simpleFeesAreFree", feesAreFree)

@@ -220,6 +220,12 @@ public interface HandleContext {
             /** Caller-owned billed-gas report that remains available after child-dispatch rollback. */
             CONTRACT_GAS_USAGE,
             /**
+             * The gas limits, as a {@code long[]}, of the hook calls a crypto transfer attempted before it failed, in
+             * the order they ran. Set by the token service so the app can give back the gas it reserved for the hook
+             * calls that never ran.
+             */
+            ATTEMPTED_HOOK_CALL_GAS_LIMITS,
+            /**
              * Boolean marker set by the app when dispatching a trusted internal system transaction.
              * Never populate this from a submitted transaction or propagate it to child dispatches.
              */

@@ -11,11 +11,13 @@ import static com.hedera.hapi.node.base.HederaFunctionality.HOOK_DISPATCH;
 import static com.hedera.hapi.node.base.HederaFunctionality.TOKEN_ASSOCIATE_TO_ACCOUNT;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CONSENSUS_GAS_EXHAUSTED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_ACCOUNT_AMOUNTS;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.REJECTED_BY_ACCOUNT_ALLOWANCE_HOOK;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.THROTTLED_AT_CONSENSUS;
 import static com.hedera.node.app.spi.workflows.HandleContext.ConsensusThrottling.OFF;
 import static com.hedera.node.app.spi.workflows.HandleContext.ConsensusThrottling.ON;
 import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.EMPTY_METADATA;
+import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.ATTEMPTED_HOOK_CALL_GAS_LIMITS;
 import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.CLPR_GAS_RESERVATION;
 import static com.hedera.node.app.throttle.ThrottleAccumulator.ThrottleType.BACKEND_THROTTLE;
 import static java.util.Objects.requireNonNull;
@@ -157,6 +159,32 @@ class DispatchUsageManagerTest {
             SignatureMap.DEFAULT,
             Bytes.EMPTY,
             CONSENSUS_SUBMIT_MESSAGE,
+            null);
+    private static final TransactionInfo HOOKED_TRANSFER_TXN_INFO = new TransactionInfo(
+            SignedTransaction.DEFAULT,
+            TransactionBody.newBuilder()
+                    .transactionID(TransactionID.newBuilder()
+                            .accountID(PAYER_ACCOUNT_ID)
+                            .build())
+                    .cryptoTransfer(CryptoTransferTransactionBody.newBuilder()
+                            .transfers(TransferList.newBuilder()
+                                    .accountAmounts(
+                                            AccountAmount.newBuilder()
+                                                    .accountID(HOOK_OWNER_ID)
+                                                    .amount(-1L)
+                                                    .preTxAllowanceHook(hookCallWithGas(40_000L))
+                                                    .build(),
+                                            AccountAmount.newBuilder()
+                                                    .accountID(OTHER_HOOK_OWNER_ID)
+                                                    .amount(+1L)
+                                                    .prePostTxAllowanceHook(hookCallWithGas(30_000L))
+                                                    .build())
+                                    .build())
+                            .build())
+                    .build(),
+            SignatureMap.DEFAULT,
+            Bytes.EMPTY,
+            CRYPTO_TRANSFER,
             null);
 
     @Mock
@@ -513,37 +541,7 @@ class DispatchUsageManagerTest {
     @Test
     void transferReservesHookGasAndItsHookDispatchesLeakTheirUnusedGas() throws ThrottleException {
         final var gasThrottle = givenBackendGasThrottleWithUsage(0L);
-        final var transferBody = TransactionBody.newBuilder()
-                .transactionID(
-                        TransactionID.newBuilder().accountID(PAYER_ACCOUNT_ID).build())
-                .cryptoTransfer(CryptoTransferTransactionBody.newBuilder()
-                        .transfers(TransferList.newBuilder()
-                                .accountAmounts(
-                                        AccountAmount.newBuilder()
-                                                .accountID(HOOK_OWNER_ID)
-                                                .amount(-1L)
-                                                .preTxAllowanceHook(hookCallWithGas(40_000L))
-                                                .build(),
-                                        AccountAmount.newBuilder()
-                                                .accountID(OTHER_HOOK_OWNER_ID)
-                                                .amount(+1L)
-                                                .prePostTxAllowanceHook(hookCallWithGas(30_000L))
-                                                .build())
-                                .build())
-                        .build())
-                .build();
-        given(dispatch.throttleStrategy()).willReturn(ON);
-        given(dispatch.txnInfo())
-                .willReturn(new TransactionInfo(
-                        SignedTransaction.DEFAULT,
-                        transferBody,
-                        SignatureMap.DEFAULT,
-                        Bytes.EMPTY,
-                        CRYPTO_TRANSFER,
-                        null));
-        given(dispatch.consensusNow()).willReturn(CONSENSUS_NOW);
-        given(dispatch.stack()).willReturn(stack);
-        given(stack.getReadableStates(any())).willReturn(readableStates);
+        givenScreenedHookedTransfer();
 
         subject.screenForCapacity(dispatch);
 
@@ -558,6 +556,69 @@ class DispatchUsageManagerTest {
         subject.finalizeAndSaveUsage(dispatch);
 
         Assertions.assertThat(gasThrottle.used()).isEqualTo(10_000L + 5_000L + 7_000L);
+    }
+
+    @Test
+    void failedTransferLeaksTheGasReservedForTheHookCallsItNeverAttempted() throws ThrottleException {
+        final var gasThrottle = givenBackendGasThrottleWithUsage(0L);
+        givenScreenedHookedTransfer();
+        subject.screenForCapacity(dispatch);
+        // The pre-only hook used 10,000 of its 40,000 gas and rejected, so the pre-post hook never ran
+        givenRefundMetadata(EMPTY_METADATA);
+        givenFinishedHookDispatch(40_000L, 10_000L);
+        subject.finalizeAndSaveUsage(dispatch);
+
+        given(dispatch.txnInfo()).willReturn(HOOKED_TRANSFER_TXN_INFO);
+        given(dispatch.txnCategory()).willReturn(HandleContext.TransactionCategory.USER);
+        given(recordBuilder.status()).willReturn(REJECTED_BY_ACCOUNT_ALLOWANCE_HOOK);
+        given(dispatch.readableStoreFactory()).willReturn(readableStoreFactory);
+        given(handleContext.dispatchMetadata())
+                .willReturn(new DispatchMetadata(ATTEMPTED_HOOK_CALL_GAS_LIMITS, new long[] {40_000L}));
+        subject.finalizeAndSaveUsage(dispatch);
+
+        Assertions.assertThat(gasThrottle.used()).isEqualTo(10_000L);
+    }
+
+    @Test
+    void transferLeaksNoHookGasWithoutConsensusThrottling() {
+        given(dispatch.throttleStrategy()).willReturn(OFF);
+        given(dispatch.txnInfo()).willReturn(HOOKED_TRANSFER_TXN_INFO);
+        given(dispatch.txnCategory()).willReturn(HandleContext.TransactionCategory.SCHEDULED);
+        given(dispatch.stack()).willReturn(stack);
+
+        subject.finalizeAndSaveUsage(dispatch);
+
+        verify(dispatch, never()).handleContext();
+        verifyNoInteractions(networkUtilizationManager);
+    }
+
+    @Test
+    void transferLeaksNoHookGasWhenGasIsNotThrottled() {
+        given(dispatch.throttleStrategy()).willReturn(ON);
+        given(dispatch.config())
+                .willReturn(HederaTestConfigBuilder.create()
+                        .withValue("contracts.throttle.throttleByGas", false)
+                        .getOrCreateConfig());
+        given(dispatch.txnInfo()).willReturn(HOOKED_TRANSFER_TXN_INFO);
+        given(dispatch.txnCategory()).willReturn(HandleContext.TransactionCategory.CHILD);
+        given(dispatch.stack()).willReturn(stack);
+
+        subject.finalizeAndSaveUsage(dispatch);
+
+        verify(dispatch, never()).handleContext();
+        verifyNoInteractions(networkUtilizationManager);
+    }
+
+    /**
+     * Stubs a dispatch of a transfer with a pre-only hook of 40,000 gas and a pre-post hook of 30,000 gas, ready to be
+     * screened for capacity.
+     */
+    private void givenScreenedHookedTransfer() {
+        given(dispatch.throttleStrategy()).willReturn(ON);
+        given(dispatch.txnInfo()).willReturn(HOOKED_TRANSFER_TXN_INFO);
+        given(dispatch.consensusNow()).willReturn(CONSENSUS_NOW);
+        given(dispatch.stack()).willReturn(stack);
+        given(stack.getReadableStates(any())).willReturn(readableStates);
     }
 
     private LeakyBucketDeterministicThrottle givenBackendGasThrottleWithUsage(final long gasInUse) {

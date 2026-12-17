@@ -6,14 +6,17 @@ import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_SUBMIT_BUNDLE;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONTRACT_CALL;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONTRACT_CREATE;
 import static com.hedera.hapi.node.base.HederaFunctionality.CRYPTO_CREATE;
+import static com.hedera.hapi.node.base.HederaFunctionality.CRYPTO_TRANSFER;
 import static com.hedera.hapi.node.base.HederaFunctionality.ETHEREUM_TRANSACTION;
 import static com.hedera.hapi.node.base.HederaFunctionality.HOOK_DISPATCH;
 import static com.hedera.hapi.node.base.HederaFunctionality.TOKEN_ASSOCIATE_TO_ACCOUNT;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
 import static com.hedera.node.app.hapi.utils.ethereum.EthTxData.populateEthTxData;
 import static com.hedera.node.app.service.contract.impl.utils.ValidationUtils.getMaxGasLimit;
+import static com.hedera.node.app.service.token.impl.handlers.CryptoTransferHandler.getHookInfo;
 import static com.hedera.node.app.service.token.impl.handlers.CryptoTransferHandler.reservableGasLimit;
 import static com.hedera.node.app.spi.workflows.HandleContext.ConsensusThrottling.ON;
+import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.ATTEMPTED_HOOK_CALL_GAS_LIMITS;
 import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.CLPR_GAS_RESERVATION;
 import static com.hedera.node.app.spi.workflows.HandleContext.TransactionCategory.NODE;
 import static com.hedera.node.app.spi.workflows.HandleContext.TransactionCategory.USER;
@@ -29,7 +32,9 @@ import com.hedera.hapi.node.contract.ContractCallTransactionBody;
 import com.hedera.hapi.node.contract.ContractCreateTransactionBody;
 import com.hedera.hapi.node.contract.EthereumTransactionBody;
 import com.hedera.hapi.node.hooks.HookExecution;
+import com.hedera.hapi.node.token.CryptoTransferTransactionBody;
 import com.hedera.hapi.node.transaction.TransactionBody;
+import com.hedera.node.app.hapi.utils.CommonUtils;
 import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.service.token.ReadableTokenRelationStore;
 import com.hedera.node.app.spi.info.NetworkInfo;
@@ -43,8 +48,10 @@ import com.hedera.node.config.data.ClprConfig;
 import com.hedera.node.config.data.ContractsConfig;
 import com.hedera.node.config.data.EntitiesConfig;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.Set;
+import java.util.function.LongUnaryOperator;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 
@@ -114,6 +121,8 @@ public class DispatchUsageManager {
         final var function = dispatch.txnInfo().functionality();
         if (CONTRACT_OPERATIONS.contains(function)) {
             leakUnusedGas(dispatch);
+        } else if (function == CRYPTO_TRANSFER) {
+            leakGasOfUnattemptedHookCalls(dispatch);
         }
         if ((dispatch.txnCategory() == USER || dispatch.txnCategory() == NODE)
                 && dispatch.streamBuilder().status() != SUCCESS) {
@@ -166,6 +175,39 @@ public class DispatchUsageManager {
                         .orElse(txnInfo);
                 networkUtilizationManager.leakUnusedGasPreviouslyReserved(reservation, excessAmount);
             }
+        }
+    }
+
+    /**
+     * Leaks the gas a crypto transfer reserved when screened for the hook calls it never attempted before it failed.
+     * The dispatch of each attempted hook call leaks its own unused gas.
+     *
+     * @param dispatch the dispatch
+     */
+    private void leakGasOfUnattemptedHookCalls(@NonNull final Dispatch dispatch) {
+        if (dispatch.throttleStrategy() != ON) {
+            return;
+        }
+        final var contractsConfig = dispatch.config().getConfigData(ContractsConfig.class);
+        if (!contractsConfig.throttleThrottleByGas()) {
+            return;
+        }
+        final var attemptedGasLimits = dispatch.handleContext()
+                .dispatchMetadata()
+                .getMetadataIfPresent(ATTEMPTED_HOOK_CALL_GAS_LIMITS, long[].class);
+        if (attemptedGasLimits == null) {
+            return;
+        }
+        final long maxGasLimit = getMaxGasLimit(contractsConfig);
+        final LongUnaryOperator reservableGas = gasLimit -> reservableGasLimit(gasLimit, maxGasLimit);
+        final var txnInfo = dispatch.txnInfo();
+        final long reservedGas = getHookInfo(
+                        txnInfo.txBody().cryptoTransferOrElse(CryptoTransferTransactionBody.DEFAULT), reservableGas)
+                .totalGasLimitOfHooks();
+        final long attemptedGas =
+                Arrays.stream(attemptedGasLimits).map(reservableGas).reduce(0L, CommonUtils::clampedAdd);
+        if (reservedGas > attemptedGas) {
+            networkUtilizationManager.leakUnusedGasPreviouslyReserved(txnInfo, reservedGas - attemptedGas);
         }
     }
 
