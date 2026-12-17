@@ -12,9 +12,8 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.ParentCommand;
 
 /**
- * Submits a {@code ClprDeleteChannel} HAPI transaction to request deletion of a
- * cross-ledger channel. Required input is the hex-encoded {@code --channel-id}; the
- * channel drains outstanding messages before reaching {@code CLOSED}.
+ * Submits a {@code ClprDeleteChannel} HAPI transaction to initiate graceful closure
+ * of a cross-ledger channel.
  */
 @Command(
         name = "delete-channel",
@@ -39,6 +38,6 @@ public class DeleteChannelCommand implements Callable<Integer> {
         final var delegate = new ClprTxnSuite(config, "ClprDeleteChannel", op);
         delegate.runSuiteSync();
         return ClprOutcome.reportTxn(
-                config, delegate, op, "submitted CLPR channel deletion", "could not delete CLPR channel");
+                config, delegate, op, "requested graceful CLPR channel closure", "could not close CLPR channel");
     }
 }

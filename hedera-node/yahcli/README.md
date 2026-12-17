@@ -1021,7 +1021,9 @@ yahcli -n "$NETWORK_A" clpr create-channel --channel-id "$(jq -r .channelId chan
   --peer-verifier "$VERIFIER_B" --config-proof peer-config.bin --endpoint-manifest-proof peer-manifest.bin
 ```
 
-Admin may close a channel with `clpr delete-channel --channel-id <hex>`.
+`clpr delete-channel --channel-id <hex>` requests graceful closure and lets the queues drain.
+The payer must be the treasury, system admin, or local account selected by
+`accounts.clprAdmin`; see the [CLPR admin role](../docs/privileged-transactions.md#authorization-privileges-for-clpr-transactions).
 
 ### Connector lifecycle
 

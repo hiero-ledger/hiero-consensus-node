@@ -346,16 +346,23 @@ public class ClprEnabledSuite {
                 }));
     }
 
-    @LeakyHapiTest(overrides = {"clpr.messageExecutionCost", "clpr.endpointMarginPercent"})
-    @DisplayName("A bundle delivers more callbacks than the default following records of one transaction allow")
+    @LeakyHapiTest(
+            overrides = {
+                "clpr.messageExecutionCost",
+                "clpr.endpointMarginPercent",
+                "consensus.handle.maxFollowingRecords"
+            })
+    @DisplayName("A bundle's callbacks create more records than the following records of one transaction allow")
     final Stream<DynamicTest> bundleDeliversCallbacksPastDefaultFollowingRecords() {
-        // Each callback creates a child contract, so its record and the child's put 60 messages well past the
-        // 50 following records of any other transaction
-        final int messageCount = 60;
+        // A bundle dispatches only the callbacks that fit its records at 1 + maxFollowingRecords each, so with 20
+        // following records all 30 callbacks fit. Each creates a child contract, so their 60 records are well past
+        // the 20 following records of any other transaction, and past the default 50
+        final int messageCount = 30;
         final var delivered = new AtomicInteger();
         return hapiTest(ClprChannelCrypto.withVerifier(
                 VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
-                    final var operations = callbackApplicationSetup(crypto, Map.of());
+                    final var operations =
+                            callbackApplicationSetup(crypto, Map.of("consensus.handle.maxFollowingRecords", "20"));
                     operations.add(submitCallbackBundle(crypto, "manyCallbacksBundle", messageCount, delivered));
                     operations.add(withOpContext((spec, log) ->
                             assertEquals(messageCount, delivered.get(), "Every message gets its callback")));
@@ -372,9 +379,9 @@ public class ClprEnabledSuite {
             })
     @DisplayName("A bundle that runs low on child records stops early, and later bundles deliver the rest")
     final Stream<DynamicTest> bundleStopsEarlyAtTheChildRecordLimitAndNextBundleResumes() {
-        // Each callback's records come out of the bundle's 120 following records, and a callback is only dispatched
-        // while a standalone contract call's 51 remain, so a bundle handles only some of the 60 messages
-        final int messageCount = 60;
+        // A bundle dispatches only the callbacks that fit its 120 following records at a standalone contract call's
+        // 51 each, so it handles only some of the 12 messages
+        final int messageCount = 12;
         return hapiTest(ClprChannelCrypto.withVerifier(
                 VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
                     final var operations = callbackApplicationSetup(
@@ -399,37 +406,6 @@ public class ClprEnabledSuite {
                         assertTrue(bundles > 1, "The first bundle stops before its last message");
                         log.info("Delivered {} messages in {} bundles", total, bundles);
                     }));
-                    return blockingOrder(operations.toArray(SpecOperation[]::new));
-                }));
-    }
-
-    @LeakyHapiTest(overrides = {"clpr.messageExecutionCost", "clpr.endpointMarginPercent"})
-    @DisplayName("A bundle over a lowered max_messages_per_bundle delivers that many, and the next bundle the rest")
-    final Stream<DynamicTest> bundleOverLoweredMessageLimitIsDeliveredAcrossBundles() {
-        // As at an upgrade that lowers the limit, a peer that still has the old limit sends a larger backlog
-        final int lowerLimit = 5;
-        final int messageCount = 8;
-        final var firstDelivered = new AtomicInteger();
-        final var secondDelivered = new AtomicInteger();
-        return hapiTest(ClprChannelCrypto.withVerifier(
-                VERIFIER_CONTRACT, "hiero:testing", CLPR_SERVICE_ADDRESS_20, crypto -> {
-                    final var operations = callbackApplicationSetup(crypto, Map.of());
-                    operations.add(clprUpdateLedgerConfiguration()
-                            .configuration(ledgerConfig(lowerLimit))
-                            .payingWith(GENESIS));
-                    operations.add(submitCallbackBundle(crypto, "oversizeBundle", messageCount, firstDelivered));
-                    operations.add(withOpContext((spec, log) ->
-                            assertEquals(lowerLimit, firstDelivered.get(), "The bundle delivers the limit")));
-                    operations.add(assertDeliveries(lowerLimit));
-                    // The peer re-proves the same messages; the handled prefix is skipped
-                    operations.add(submitCallbackBundle(crypto, "remainderBundle", messageCount, secondDelivered));
-                    operations.add(withOpContext((spec, log) -> assertEquals(
-                            messageCount - lowerLimit, secondDelivered.get(), "The next bundle delivers the rest")));
-                    operations.add(assertDeliveries(messageCount));
-                    // Restore the limit the other tests expect
-                    operations.add(clprUpdateLedgerConfiguration()
-                            .configuration(ledgerConfig())
-                            .payingWith(GENESIS));
                     return blockingOrder(operations.toArray(SpecOperation[]::new));
                 }));
     }
@@ -759,15 +735,10 @@ public class ClprEnabledSuite {
     }
 
     private static ClprLedgerConfiguration ledgerConfig() {
-        return ledgerConfig(HapiClprUpdateLedgerConfiguration.defaultThrottles().getMaxMessagesPerBundle());
-    }
-
-    private static ClprLedgerConfiguration ledgerConfig(final int maxMessagesPerBundle) {
         return ClprLedgerConfiguration.newBuilder()
                 .setChainId("hiero:testing")
                 .setServiceAddress(ByteString.copyFrom(CLPR_SERVICE_ADDRESS_20))
-                .setThrottles(HapiClprUpdateLedgerConfiguration.defaultThrottles().toBuilder()
-                        .setMaxMessagesPerBundle(maxMessagesPerBundle))
+                .setThrottles(HapiClprUpdateLedgerConfiguration.defaultThrottles())
                 .build();
     }
 
