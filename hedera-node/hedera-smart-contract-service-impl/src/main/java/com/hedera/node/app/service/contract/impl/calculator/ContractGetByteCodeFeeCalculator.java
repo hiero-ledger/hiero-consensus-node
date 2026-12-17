@@ -29,10 +29,12 @@ public class ContractGetByteCodeFeeCalculator implements QueryFeeCalculator {
             @NonNull FeeSchedule feeSchedule) {
         final var serviceDef = requireNonNull(lookupServiceFee(feeSchedule, HederaFunctionality.CONTRACT_GET_BYTECODE));
         feeResult.setServiceBaseFeeTinycents(serviceDef.baseFee());
-        if (simpleFeeContext.queryContext() != null) {
+        final var op = query.contractGetBytecodeOrThrow();
+        // Without a contract ID there is nothing to price beyond the base fee; the handler's validate() rejects the
+        // query
+        if (simpleFeeContext.queryContext() != null && op.hasContractID()) {
             final var queryContext = simpleFeeContext.queryContext();
             final var contractStore = queryContext.createStore(ContractStateStore.class);
-            final var op = query.contractGetBytecodeOrThrow();
             final var bytecode = contractStore.getBytecode(numericIdOf(queryContext, op.contractIDOrThrow()));
             if (bytecode != null) {
                 addExtraFee(
