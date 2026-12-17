@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.services.bdd.suites.contract.gasbaseline;
 
+import static com.hedera.node.app.hapi.utils.EthSigsUtils.recoverAddressFromPrivateKey;
 import static com.hedera.services.bdd.junit.TestTags.SMART_CONTRACT;
 import static com.hedera.services.bdd.spec.HapiSpec.hapiTest;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.contractCall;
@@ -19,9 +20,11 @@ import static com.hedera.services.bdd.spec.transactions.token.TokenMovement.movi
 import static com.hedera.services.bdd.spec.transactions.token.TokenMovement.movingUnique;
 import static com.hedera.services.bdd.spec.utilops.CustomSpecAssert.allRunFor;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.doingContextual;
+import static com.hedera.services.bdd.spec.utilops.UtilVerbs.getEcdsaPrivateKeyFromSpec;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.newKeyNamed;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HBAR;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HUNDRED_HBARS;
+import static com.hedera.services.bdd.suites.HapiSuite.SECP_256K1_SHAPE;
 import static com.hedera.services.bdd.suites.contract.Utils.idAsHeadlongAddress;
 import static com.hedera.services.bdd.suites.contract.gasbaseline.GasBaseline.ENOUGH_GAS;
 import static com.hedera.services.bdd.suites.contract.gasbaseline.GasBaseline.withOps;
@@ -39,6 +42,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
@@ -74,9 +78,7 @@ public class HtsTransferGasBaselineTest {
     private static final String COLLECTOR = "htsTransferCollector";
     private static final String FT_FEE = "htsTransferFtFee";
     private static final String NFT_FEE = "htsTransferNftFee";
-    // The addresses of accounts that do not exist, so that a transfer to them creates the account
-    private static final Address NEW_ACCOUNT_1 = asHeadlongAddress("0xa0b0c0d0e0f00102030405060708090a0b0c0d0e");
-    private static final Address NEW_ACCOUNT_2 = asHeadlongAddress("0xb1c1d1e1f1011112131415161718191a1b1c1d1e");
+    private static final String NEW_ACCOUNT_KEY = "htsTransferNewAccountKey";
 
     private static volatile Address contract;
     private static volatile Address receiver;
@@ -223,6 +225,13 @@ public class HtsTransferGasBaselineTest {
 
     // The token and account addresses in the call data differ from run to run, and so do the numbers in the events
     private static final Mask[] MASKS = {Mask.CALL_DATA_GAS, Mask.LOGS};
+
+    private static List<SpecOperation> newAccountAddress(final AtomicReference<Address> address) {
+        return List.of(
+                newKeyNamed(NEW_ACCOUNT_KEY).shape(SECP_256K1_SHAPE),
+                doingContextual(spec -> address.set(asHeadlongAddress(
+                        recoverAddressFromPrivateKey(getEcdsaPrivateKeyFromSpec(spec, NEW_ACCOUNT_KEY))))));
+    }
 
     private static List<SpecOperation> sweeps(final TransferCall call) {
         return GasBaseline.sweep(
@@ -422,14 +431,15 @@ public class HtsTransferGasBaselineTest {
 
     @HapiTest
     final Stream<DynamicTest> cryptoTransferV2LazyCreation() {
+        final var newAccount = new AtomicReference<Address>();
         return hapiTest(withOps(
-                List.of(),
+                newAccountAddress(newAccount),
                 sweeps(new TransferCall(
                         "crypto-transfer-v2-lazy-creation",
                         "cryptoTransferV2Call",
                         () -> new Object[] {
                             Tuple.singleton(
-                                    new Tuple[] {accountAmountV2(contract, -1), accountAmountV2(NEW_ACCOUNT_1, 1)}),
+                                    new Tuple[] {accountAmountV2(contract, -1), accountAmountV2(newAccount.get(), 1)}),
                             new Tuple[0]
                         },
                         new long[] {746000, ENOUGH_GAS}))));
@@ -437,12 +447,13 @@ public class HtsTransferGasBaselineTest {
 
     @HapiTest
     final Stream<DynamicTest> transferTokenLazyCreation() {
+        final var newAccount = new AtomicReference<Address>();
         return hapiTest(withOps(
-                List.of(),
+                newAccountAddress(newAccount),
                 sweeps(new TransferCall(
                         "transfer-token-lazy-creation",
                         "transferTokenCall",
-                        () -> new Object[] {ft, contract, NEW_ACCOUNT_2, 5L},
+                        () -> new Object[] {ft, contract, newAccount.get(), 5L},
                         new long[] {1450000, ENOUGH_GAS}))));
     }
 }

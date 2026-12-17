@@ -95,7 +95,7 @@ public final class GasBaseline {
     /**
      * Returns the operation that queries the parent record of the transaction {@code txnName} and all its child
      * records, and compares their snapshot with the baseline {@code baselineName} (or writes it, see
-     * {@link #RECORD_ENV}). The empty placeholder record and the staking period records are left out.
+     * {@link #RECORD_ENV}).
      *
      * @param txnName the name given to the transaction with {@code via()}
      * @param baselineName the name of the baseline, relative to {@code src/main/resources/gas-baseline}
