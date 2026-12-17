@@ -9,7 +9,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Set;
 import org.hiero.consensus.FallenBehindConfig;
 import org.hiero.consensus.PathsConfig;
-import org.hiero.consensus.adapter.BasicConfig;
+import org.hiero.consensus.adapter.common.BasicConfig;
 import org.hiero.consensus.main.ModulesConfig;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.wiring.framework.WiringConfig;

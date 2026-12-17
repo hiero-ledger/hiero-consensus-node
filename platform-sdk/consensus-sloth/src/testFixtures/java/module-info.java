@@ -37,6 +37,7 @@ module org.hiero.sloth.fixtures {
     requires transitive com.swirlds.platform.core;
     requires transitive com.swirlds.state.api;
     requires transitive com.swirlds.state.impl;
+    requires transitive org.hiero.consensus.adapter.common;
     requires transitive org.hiero.consensus.adapter;
     requires transitive org.hiero.consensus.gossip;
     requires transitive org.hiero.consensus.main.model;
@@ -72,6 +73,7 @@ module org.hiero.sloth.fixtures {
     requires io.helidon.common.tls;
     requires io.helidon.common;
     requires io.helidon.webclient.api;
+    requires io.helidon.webserver.http2;
     requires io.helidon.webserver;
     requires java.net.http;
     requires org.antlr.antlr4.runtime;
