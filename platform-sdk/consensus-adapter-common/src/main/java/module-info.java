@@ -8,6 +8,7 @@ module org.hiero.consensus.adapter.common {
     exports org.hiero.consensus.adapter.common.transaction;
     exports org.hiero.consensus.adapter.common;
 
+    requires transitive com.hedera.node.hapi;
     requires transitive com.hedera.pbj.runtime;
     requires transitive com.swirlds.config.api;
     requires transitive com.swirlds.metrics.api;
