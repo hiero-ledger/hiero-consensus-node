@@ -12,7 +12,6 @@ import static com.hedera.hapi.node.base.HederaFunctionality.HOOK_DISPATCH;
 import static com.hedera.hapi.node.base.HederaFunctionality.TOKEN_ASSOCIATE_TO_ACCOUNT;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
 import static com.hedera.node.app.hapi.utils.ethereum.EthTxData.populateEthTxData;
-import static com.hedera.node.app.service.contract.impl.utils.ValidationUtils.getMaxGasLimit;
 import static com.hedera.node.app.service.token.impl.handlers.CryptoTransferHandler.getHookInfo;
 import static com.hedera.node.app.service.token.impl.handlers.CryptoTransferHandler.reservableGasLimit;
 import static com.hedera.node.app.spi.workflows.HandleContext.ConsensusThrottling.ON;
@@ -159,7 +158,8 @@ public class DispatchUsageManager {
                 final var gasLimitForContractTx = getGasLimitForContractTx(txnInfo.txBody(), txnInfo.functionality());
                 final long excessAmount;
                 if (txnInfo.functionality() == HOOK_DISPATCH) {
-                    final var reservedGas = reservableGasLimit(gasLimitForContractTx, getMaxGasLimit(contractsConfig));
+                    final var reservedGas =
+                            reservableGasLimit(gasLimitForContractTx, contractsConfig.effectiveMaxGasPerTransaction());
                     excessAmount = Math.max(0L, reservedGas - gasUsed);
                     if (excessAmount == 0L) {
                         return;
@@ -198,7 +198,7 @@ public class DispatchUsageManager {
         if (attemptedGasLimits == null) {
             return;
         }
-        final long maxGasLimit = getMaxGasLimit(contractsConfig);
+        final long maxGasLimit = contractsConfig.effectiveMaxGasPerTransaction();
         final LongUnaryOperator reservableGas = gasLimit -> reservableGasLimit(gasLimit, maxGasLimit);
         final var txnInfo = dispatch.txnInfo();
         final long reservedGas = getHookInfo(

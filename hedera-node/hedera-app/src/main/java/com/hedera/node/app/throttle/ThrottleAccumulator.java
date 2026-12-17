@@ -17,7 +17,6 @@ import static com.hedera.node.app.hapi.utils.CommonPbjConverters.fromPbj;
 import static com.hedera.node.app.hapi.utils.ethereum.EthTxData.populateEthTxData;
 import static com.hedera.node.app.hapi.utils.sysfiles.domain.throttling.ScaleFactor.ONE_TO_ONE;
 import static com.hedera.node.app.hapi.utils.throttles.LeakyBucketThrottle.DEFAULT_BURST_SECONDS;
-import static com.hedera.node.app.service.contract.impl.utils.ValidationUtils.getMaxGasLimit;
 import static com.hedera.node.app.service.schedule.impl.handlers.HandlerUtility.childAsOrdinary;
 import static com.hedera.node.app.service.token.AliasUtils.isAlias;
 import static com.hedera.node.app.service.token.AliasUtils.isEntityNumAlias;
@@ -887,7 +886,8 @@ public class ThrottleAccumulator {
             }
             return answer;
         } else if (txnInfo.functionality() == CRYPTO_TRANSFER) {
-            final long maxGasLimit = getMaxGasLimit(configuration.getConfigData(ContractsConfig.class));
+            final long maxGasLimit =
+                    configuration.getConfigData(ContractsConfig.class).effectiveMaxGasPerTransaction();
             final long amount = getHookInfo(
                             txnInfo.txBody().cryptoTransferOrElse(CryptoTransferTransactionBody.DEFAULT),
                             gas -> reservableGasLimit(gas, maxGasLimit))
