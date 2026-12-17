@@ -33,24 +33,22 @@ import java.util.Objects;
  * with the hash prefix sent by the learner), or not. For every dirty leaf, the response includes a
  * {@link VirtualLeafBytes}. The response to the root request also includes the first and last leaf paths.
  *
- * <p>Most nodes are clean, so a clean node is the default and takes no bits: the response only tells the dirty
- * nodes, in two masks. Dirty leaves are in {@code leafMask}, and their data follows. Other dirty nodes, internal
- * nodes including the root, are in {@code dirtyInternalMask}. The masks use the bits of {@link NodeGroup#mask()},
- * and a fully clean group sends neither. A null value is sent without the value field, and an empty value as an
- * empty field. The leaf paths of the root response are -1 for an empty tree, sent as the largest uint64.
+ * <p>Most nodes are clean, so a clean node is the default and takes no bits: the response only marks the dirty
+ * nodes, in {@code dirtyMask}, which uses the bits of {@link NodeGroup#mask()}. A group holds either leaves only
+ * or internal nodes only, so the response has either no leaves, or a leaf for every dirty node. A null value is
+ * sent without the value field, and an empty value as an empty field. The leaf paths of the root response are -1
+ * for an empty tree, sent as the largest uint64.
  *
  * <p>Protobuf schema:
  *
  * <pre>
  * message PullVirtualTreeResponse {
- *     uint64 path = 1;                    // see NodeGroup.path()
- *     uint32 depth = 2;                   // see NodeGroup.depth()
- *     uint32 mask = 3;                    // see NodeGroup.mask(). Not sent for depth 0, where it's 1
- *     uint32 dirtyInternalMask = 4;       // dirty nodes without leaf data, a subset of mask
- *     uint32 leafMask = 5;                // dirty leaves, a subset of mask
- *     optional uint64 firstLeafPath = 6;  // only for the root
- *     optional uint64 lastLeafPath = 7;   // only for the root
- *     repeated Leaf leaves = 8;           // a leaf for every bit in leafMask, in path order
+ *     uint64 path = 1;                    // see NodeGroup.firstPath()
+ *     uint32 mask = 2;                    // see NodeGroup.mask(). Not sent for a single node, where it's 1
+ *     uint32 dirtyMask = 3;               // the dirty nodes, a subset of mask
+ *     optional uint64 firstLeafPath = 4;  // only for the root
+ *     optional uint64 lastLeafPath = 5;   // only for the root
+ *     repeated Leaf leaves = 6;           // none for internal nodes, or a leaf for every dirty node, in path order
  * }
  *
  * message Leaf {
@@ -60,30 +58,30 @@ import java.util.Objects;
  * </pre>
  *
  * @param group the nodes the response is for
- * @param cleanMask the clean nodes, in {@link NodeGroup#mask()} bits
+ * @param dirtyMask the dirty nodes, in {@link NodeGroup#mask()} bits
  * @param firstLeafPath the first leaf path on the teacher, only meaningful for the root
  * @param lastLeafPath the last leaf path on the teacher, only meaningful for the root
- * @param leaves the dirty leaves of the group, in path order
+ * @param leaves the dirty leaves: empty for internal nodes, or a leaf for every dirty node, in path order
  */
 public record PullVirtualTreeResponse(
         @NonNull NodeGroup group,
-        int cleanMask,
+        int dirtyMask,
         long firstLeafPath,
         long lastLeafPath,
         @NonNull List<VirtualLeafBytes<?>> leaves) {
 
     static final FieldDefinition FIELD_PULLRESPONSE_PATH = new FieldDefinition("path", FieldType.UINT64, false, 1);
-    static final FieldDefinition FIELD_PULLRESPONSE_DEPTH = new FieldDefinition("depth", FieldType.UINT32, false, 2);
-    static final FieldDefinition FIELD_PULLRESPONSE_MASK = new FieldDefinition("mask", FieldType.UINT32, false, 3);
-    static final FieldDefinition FIELD_PULLRESPONSE_DIRTY_INTERNAL_MASK =
-            new FieldDefinition("dirtyInternalMask", FieldType.UINT32, false, 4);
-    static final FieldDefinition FIELD_PULLRESPONSE_LEAF_MASK =
-            new FieldDefinition("leafMask", FieldType.UINT32, false, 5);
+    static final FieldDefinition FIELD_PULLRESPONSE_MASK = new FieldDefinition("mask", FieldType.UINT32, false, 2);
+    static final FieldDefinition FIELD_PULLRESPONSE_DIRTY_MASK =
+            new FieldDefinition("dirtyMask", FieldType.UINT32, false, 3);
     static final FieldDefinition FIELD_PULLRESPONSE_FIRST_LEAF_PATH =
-            new FieldDefinition("firstLeafPath", FieldType.UINT64, false, false, false, 6);
+            new FieldDefinition("firstLeafPath", FieldType.UINT64, false, false, false, 4);
     static final FieldDefinition FIELD_PULLRESPONSE_LAST_LEAF_PATH =
-            new FieldDefinition("lastLeafPath", FieldType.UINT64, false, false, false, 7);
-    static final FieldDefinition FIELD_PULLRESPONSE_LEAVES = new FieldDefinition("leaves", FieldType.MESSAGE, true, 8);
+            new FieldDefinition("lastLeafPath", FieldType.UINT64, false, false, false, 5);
+    static final FieldDefinition FIELD_PULLRESPONSE_LEAVES = new FieldDefinition("leaves", FieldType.MESSAGE, true, 6);
+
+    /** The group of the root node alone. */
+    private static final NodeGroup ROOT = NodeGroup.single(MerklePathUtils.ROOT_PATH);
 
     static final FieldDefinition FIELD_LEAF_KEY_BYTES = new FieldDefinition("keyBytes", FieldType.BYTES, false, 1);
     static final FieldDefinition FIELD_LEAF_VALUE_BYTES = new FieldDefinition("valueBytes", FieldType.BYTES, false, 2);
@@ -106,26 +104,27 @@ public record PullVirtualTreeResponse(
     /**
      * Creates a response.
      *
-     * @throws IllegalArgumentException if a clean node isn't in the group, or a leaf isn't a dirty node of the
-     *     group, or the leaves aren't in path order
+     * @throws IllegalArgumentException if a dirty node isn't in the group, or the leaves aren't empty and don't
+     *     match the dirty nodes
      */
     public PullVirtualTreeResponse {
         Objects.requireNonNull(group, "group");
         Objects.requireNonNull(leaves, "leaves");
-        if ((cleanMask & ~group.mask()) != 0) {
-            throw new IllegalArgumentException("Clean mask " + cleanMask + " isn't a subset of mask " + group.mask());
+        if ((dirtyMask & ~group.mask()) != 0) {
+            throw new IllegalArgumentException("Dirty mask " + dirtyMask + " isn't a subset of mask " + group.mask());
         }
-        final long firstPath = group.firstPath();
-        long previous = -1;
-        for (final VirtualLeafBytes<?> leaf : leaves) {
-            final long bit = leaf.path() - firstPath;
-            if ((bit < 0)
-                    || (bit >= (1L << group.depth()))
-                    || (((group.mask() & ~cleanMask) & (1 << bit)) == 0)
-                    || (leaf.path() <= previous)) {
-                throw new IllegalArgumentException("Leaf path " + leaf.path() + " isn't a dirty node of " + group);
+        if (!leaves.isEmpty()) {
+            if (leaves.size() != Integer.bitCount(dirtyMask)) {
+                throw new IllegalArgumentException(
+                        leaves.size() + " leaves for " + Integer.bitCount(dirtyMask) + " dirty nodes of " + group);
             }
-            previous = leaf.path();
+            int leafIndex = 0;
+            for (int bit = 0; bit < NodeGroup.MAX_SIZE; bit++) {
+                if (((dirtyMask & (1 << bit)) != 0) && (leaves.get(leafIndex++).path() != group.firstPath() + bit)) {
+                    throw new IllegalArgumentException(
+                            "Leaf " + (leafIndex - 1) + " isn't at path " + (group.firstPath() + bit));
+                }
+            }
         }
     }
 
@@ -147,7 +146,7 @@ public record PullVirtualTreeResponse(
             @Nullable final VirtualLeafBytes<?> leafData) {
         return new PullVirtualTreeResponse(
                 NodeGroup.single(path),
-                isClean ? 1 : 0,
+                isClean ? 0 : 1,
                 firstLeafPath,
                 lastLeafPath,
                 (leafData == null) ? List.of() : List.of(leafData));
@@ -159,7 +158,7 @@ public record PullVirtualTreeResponse(
      * @return true if the group is the root node alone
      */
     public boolean isRoot() {
-        return (group.path() == MerklePathUtils.ROOT_PATH) && (group.depth() == 0);
+        return group.equals(ROOT);
     }
 
     /**
@@ -168,31 +167,15 @@ public record PullVirtualTreeResponse(
      * @param consumer the node consumer
      */
     public void forEachNode(@NonNull final NodeConsumer consumer) {
-        final long firstPath = group.firstPath();
         int leafIndex = 0;
-        for (int bit = 0; bit < (1 << group.depth()); bit++) {
-            if ((group.mask() & (1 << bit)) == 0) {
+        for (int bit = 0; bit < NodeGroup.MAX_SIZE; bit++) {
+            if (!group.contains(bit)) {
                 continue;
             }
-            final long path = firstPath + bit;
-            VirtualLeafBytes<?> leafData = null;
-            if ((leafIndex < leaves.size()) && (leaves.get(leafIndex).path() == path)) {
-                leafData = leaves.get(leafIndex++);
-            }
-            consumer.accept(path, (cleanMask & (1 << bit)) != 0, leafData);
+            final boolean isDirty = (dirtyMask & (1 << bit)) != 0;
+            final VirtualLeafBytes<?> leafData = (isDirty && !leaves.isEmpty()) ? leaves.get(leafIndex++) : null;
+            consumer.accept(group.firstPath() + bit, !isDirty, leafData);
         }
-    }
-
-    /**
-     * Returns the dirty leaves, in {@link NodeGroup#mask()} bits.
-     */
-    private int leafMask() {
-        final long firstPath = group.firstPath();
-        int leafMask = 0;
-        for (final VirtualLeafBytes<?> leaf : leaves) {
-            leafMask |= 1 << (leaf.path() - firstPath);
-        }
-        return leafMask;
     }
 
     /**
@@ -214,12 +197,9 @@ public record PullVirtualTreeResponse(
      * @return the number of bytes this message will occupy when serialized
      */
     public int getSizeInBytes() {
-        final int leafMask = leafMask();
-        int size = sizeOfLong(FIELD_PULLRESPONSE_PATH, group.path())
-                + sizeOfInteger(FIELD_PULLRESPONSE_DEPTH, group.depth())
+        int size = sizeOfLong(FIELD_PULLRESPONSE_PATH, group.firstPath())
                 + sizeOfInteger(FIELD_PULLRESPONSE_MASK, ReconnectProto.maskField(group))
-                + sizeOfInteger(FIELD_PULLRESPONSE_DIRTY_INTERNAL_MASK, group.mask() & ~cleanMask & ~leafMask)
-                + sizeOfInteger(FIELD_PULLRESPONSE_LEAF_MASK, leafMask);
+                + sizeOfInteger(FIELD_PULLRESPONSE_DIRTY_MASK, dirtyMask);
         if (isRoot()) {
             size += sizeOfLong(FIELD_PULLRESPONSE_FIRST_LEAF_PATH, firstLeafPath);
             size += sizeOfLong(FIELD_PULLRESPONSE_LAST_LEAF_PATH, lastLeafPath);
@@ -236,12 +216,9 @@ public record PullVirtualTreeResponse(
      * @param out the sequential data to write to
      */
     public void writeTo(@NonNull final WritableSequentialData out) {
-        final int leafMask = leafMask();
-        writeLong(out, FIELD_PULLRESPONSE_PATH, group.path());
-        writeInteger(out, FIELD_PULLRESPONSE_DEPTH, group.depth());
+        writeLong(out, FIELD_PULLRESPONSE_PATH, group.firstPath());
         writeInteger(out, FIELD_PULLRESPONSE_MASK, ReconnectProto.maskField(group));
-        writeInteger(out, FIELD_PULLRESPONSE_DIRTY_INTERNAL_MASK, group.mask() & ~cleanMask & ~leafMask);
-        writeInteger(out, FIELD_PULLRESPONSE_LEAF_MASK, leafMask);
+        writeInteger(out, FIELD_PULLRESPONSE_DIRTY_MASK, dirtyMask);
         if (isRoot()) {
             writeLong(out, FIELD_PULLRESPONSE_FIRST_LEAF_PATH, firstLeafPath);
             writeLong(out, FIELD_PULLRESPONSE_LAST_LEAF_PATH, lastLeafPath);
@@ -268,13 +245,11 @@ public record PullVirtualTreeResponse(
     @NonNull
     public static PullVirtualTreeResponse parseFrom(@NonNull final ReadableSequentialData in) {
         long path = 0;
-        int depth = 0;
         int mask = 0;
-        int dirtyInternalMask = 0;
-        int leafMask = 0;
+        int dirtyMask = 0;
         long firstLeafPath = 0;
         long lastLeafPath = 0;
-        // Leaf keys and values, in path order. Their paths are known from leafMask, which may come after them
+        // Leaf keys and values, in path order. Their paths are known from the dirty mask, which may come after them
         final List<Bytes> keys = new ArrayList<>();
         final List<Bytes> values = new ArrayList<>();
 
@@ -284,18 +259,12 @@ public record PullVirtualTreeResponse(
             if (number == FIELD_PULLRESPONSE_PATH.number()) {
                 ReconnectProto.checkWireType(tag, FIELD_PULLRESPONSE_PATH);
                 path = readUint64(in);
-            } else if (number == FIELD_PULLRESPONSE_DEPTH.number()) {
-                ReconnectProto.checkWireType(tag, FIELD_PULLRESPONSE_DEPTH);
-                depth = readUint32(in);
             } else if (number == FIELD_PULLRESPONSE_MASK.number()) {
                 ReconnectProto.checkWireType(tag, FIELD_PULLRESPONSE_MASK);
                 mask = readUint32(in);
-            } else if (number == FIELD_PULLRESPONSE_DIRTY_INTERNAL_MASK.number()) {
-                ReconnectProto.checkWireType(tag, FIELD_PULLRESPONSE_DIRTY_INTERNAL_MASK);
-                dirtyInternalMask = readUint32(in);
-            } else if (number == FIELD_PULLRESPONSE_LEAF_MASK.number()) {
-                ReconnectProto.checkWireType(tag, FIELD_PULLRESPONSE_LEAF_MASK);
-                leafMask = readUint32(in);
+            } else if (number == FIELD_PULLRESPONSE_DIRTY_MASK.number()) {
+                ReconnectProto.checkWireType(tag, FIELD_PULLRESPONSE_DIRTY_MASK);
+                dirtyMask = readUint32(in);
             } else if (number == FIELD_PULLRESPONSE_FIRST_LEAF_PATH.number()) {
                 ReconnectProto.checkWireType(tag, FIELD_PULLRESPONSE_FIRST_LEAF_PATH);
                 firstLeafPath = readUint64(in);
@@ -310,23 +279,25 @@ public record PullVirtualTreeResponse(
             }
         }
 
-        final NodeGroup group = ReconnectProto.group(path, depth, mask);
-        if ((((dirtyInternalMask | leafMask) & ~group.mask()) != 0)
-                || ((dirtyInternalMask & leafMask) != 0)
-                || (Integer.bitCount(leafMask) != keys.size())) {
-            throw new IllegalArgumentException("Wrong dirty internal mask " + dirtyInternalMask + " or leaf mask "
-                    + leafMask + " for mask " + group.mask() + " and " + keys.size() + " leaves, path=" + path);
+        final NodeGroup group = ReconnectProto.group(path, mask);
+        if ((dirtyMask & ~group.mask()) != 0) {
+            throw new IllegalArgumentException(
+                    "Dirty mask " + dirtyMask + " isn't a subset of mask " + group.mask() + ", path=" + path);
+        }
+        if (keys.isEmpty()) {
+            return new PullVirtualTreeResponse(group, dirtyMask, firstLeafPath, lastLeafPath, List.of());
+        }
+        if (keys.size() != Integer.bitCount(dirtyMask)) {
+            throw new IllegalArgumentException(keys.size() + " leaves for dirty mask " + dirtyMask + ", path=" + path);
         }
         final List<VirtualLeafBytes<?>> leaves = new ArrayList<>(keys.size());
-        final long firstPath = group.firstPath();
-        for (int bit = 0; bit < (1 << group.depth()); bit++) {
-            if ((leafMask & (1 << bit)) != 0) {
+        for (int bit = 0; bit < NodeGroup.MAX_SIZE; bit++) {
+            if ((dirtyMask & (1 << bit)) != 0) {
                 final int i = leaves.size();
-                leaves.add(new VirtualLeafBytes<>(firstPath + bit, keys.get(i), values.get(i)));
+                leaves.add(new VirtualLeafBytes<>(group.firstPath() + bit, keys.get(i), values.get(i)));
             }
         }
-        final int cleanMask = group.mask() & ~(dirtyInternalMask | leafMask);
-        return new PullVirtualTreeResponse(group, cleanMask, firstLeafPath, lastLeafPath, leaves);
+        return new PullVirtualTreeResponse(group, dirtyMask, firstLeafPath, lastLeafPath, leaves);
     }
 
     /**

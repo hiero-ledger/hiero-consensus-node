@@ -1011,9 +1011,9 @@ class TopToBottomTraversalOrderTest {
                         // group in one request
                         NodeGroup group;
                         while ((group = order.getNextInternalGroupToSend()) != null) {
-                            for (int bit = 0; bit < (1 << group.depth()); bit++) {
+                            for (int bit = 0; bit < NodeGroup.MAX_SIZE; bit++) {
                                 final long p = group.firstPath() + bit;
-                                if (((group.mask() & (1 << bit)) != 0) && !collected.add(p)) {
+                                if (group.contains(bit) && !collected.add(p)) {
                                     duplicates.add(p);
                                 }
                             }
@@ -2008,8 +2008,8 @@ class TopToBottomTraversalOrderTest {
         }
 
         private static void forEachPath(final NodeGroup group, final LongConsumer consumer) {
-            for (int bit = 0; bit < (1 << group.depth()); bit++) {
-                if ((group.mask() & (1 << bit)) != 0) {
+            for (int bit = 0; bit < NodeGroup.MAX_SIZE; bit++) {
+                if (group.contains(bit)) {
                     consumer.accept(group.firstPath() + bit);
                 }
             }
@@ -2022,7 +2022,7 @@ class TopToBottomTraversalOrderTest {
         }
 
         @Test
-        @DisplayName("Leaves are sent in groups of 8 under the parent 3 ranks above")
+        @DisplayName("Leaves are sent in groups of 8 consecutive paths")
         void simpleModeLeafGroups() {
             final var order = new TopToBottomTraversalOrder();
             order.start(SIMPLE_FIRST, SIMPLE_LAST, SIMPLE_FIRST, SIMPLE_LAST);
@@ -2031,13 +2031,12 @@ class TopToBottomTraversalOrderTest {
 
             assertEquals(64, groups.size());
             for (int i = 0; i < groups.size(); i++) {
-                // Leaves 511 to 518 are the grand children of path 63, 3 ranks above
-                assertEquals(new NodeGroup(63 + i, 3, 0xFF), groups.get(i));
+                assertEquals(new NodeGroup(SIMPLE_FIRST + 8L * i, 0xFF), groups.get(i));
             }
         }
 
         @Test
-        @DisplayName("A leaf group doesn't cross ranks, and the last group ends at the last leaf")
+        @DisplayName("A leaf group may cross ranks, and the last group ends at the last leaf")
         void leafGroupsAtTheEdges() {
             // 510 leaves: 509 and 510 at rank 8, then 511 to 1018 at rank 9
             final var order = new TopToBottomTraversalOrder();
@@ -2045,12 +2044,12 @@ class TopToBottomTraversalOrderTest {
 
             final List<NodeGroup> groups = leafGroupsAllDirty(order);
 
-            // Leaves 509 and 510 are the last 2 of the 8 grand children of path 62
-            assertEquals(new NodeGroup(62, 3, 0b1100_0000), groups.getFirst());
-            assertEquals(new NodeGroup(63, 3, 0xFF), groups.get(1));
-            // Leaves 1015 to 1018 are the first 4 of the 8 grand children of path 126
-            assertEquals(new NodeGroup(126, 3, 0b0000_1111), groups.getLast());
-            assertEquals(1 + 63 + 1, groups.size());
+            // Leaves 509 and 510 at rank 8, and 511 to 516 at rank 9
+            assertEquals(new NodeGroup(509, 0xFF), groups.getFirst());
+            assertEquals(new NodeGroup(517, 0xFF), groups.get(1));
+            // Leaves 1013 to 1018
+            assertEquals(new NodeGroup(1013, 0b0011_1111), groups.getLast());
+            assertEquals(64, groups.size());
             assertEquals(rangeClosed(509, 1018), paths(groups));
         }
 
@@ -2067,7 +2066,7 @@ class TopToBottomTraversalOrderTest {
         }
 
         @Test
-        @DisplayName("Internal nodes are requested in groups: seeds under a common parent, then 8 grand children")
+        @DisplayName("Internal nodes are requested in groups: consecutive seeds, then 8 grand children")
         void internalGroups() {
             final var order = new TopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
@@ -2081,9 +2080,9 @@ class TopToBottomTraversalOrderTest {
             assertEquals(rangeClosed(CHUNK1_INIT_LO, CHUNK1_INIT_HI), paths(seeds));
             assertEquals(2, seeds.size());
 
-            // A dirty node: its 8 grand children 3 ranks below are requested in one group
+            // A dirty node: its 8 grand children 3 ranks below, 255 to 262, are requested in one group
             order.nodeReceived(31, false);
-            assertEquals(new NodeGroup(31, 3, 0xFF), order.getNextInternalGroupToSend());
+            assertEquals(new NodeGroup(255, 0xFF), order.getNextInternalGroupToSend());
             assertNull(order.getNextInternalGroupToSend());
         }
     }

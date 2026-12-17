@@ -204,7 +204,9 @@ public final class LearnerTreeExchanger {
      * @return true if the group holds leaves, false if internal nodes
      */
     private boolean isLeafGroup(final NodeGroup group) {
-        return isLeafOnTeacher(group.firstPath() + Integer.numberOfTrailingZeros(group.mask()));
+        final boolean isLeaf = isLeafOnTeacher(group.firstPath());
+        assert isLeaf == isLeafOnTeacher(group.lastPath()) : "Group of both leaves and internal nodes: " + group;
+        return isLeaf;
     }
 
     /**

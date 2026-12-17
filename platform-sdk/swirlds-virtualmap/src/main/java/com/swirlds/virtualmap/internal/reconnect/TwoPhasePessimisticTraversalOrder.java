@@ -4,6 +4,7 @@ package com.swirlds.virtualmap.internal.reconnect;
 import static com.swirlds.virtualmap.MerklePathUtils.ROOT_PATH;
 
 import com.swirlds.virtualmap.MerklePathUtils;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Deque;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -155,7 +156,18 @@ public class TwoPhasePessimisticTraversalOrder implements NodeTraversalOrder {
     }
 
     @Override
-    public long getNextInternalPathToSend() {
+    @Nullable
+    public NodeGroup getNextInternalGroupToSend() {
+        return NodeGroup.ofPath(getNextInternalPath());
+    }
+
+    @Override
+    @Nullable
+    public NodeGroup getNextLeafGroupToSend() {
+        return NodeGroup.ofPath(getNextLeafPath());
+    }
+
+    private long getNextInternalPath() {
         while (true) {
             final Long pathToCheck = internalsToCheck.pollFirst();
             if (pathToCheck == null) {
@@ -178,7 +190,7 @@ public class TwoPhasePessimisticTraversalOrder implements NodeTraversalOrder {
         return MerklePathUtils.INVALID_PATH;
     }
 
-    public long getNextLeafPathToSend() {
+    private long getNextLeafPath() {
         long path = lastLeafPath == MerklePathUtils.INVALID_PATH ? reconnectFirstLeafPath : lastLeafPath + 1;
         if ((path > reconnectLastLeafPath) || (reconnectFirstLeafPath < 0)) {
             return MerklePathUtils.INVALID_PATH;

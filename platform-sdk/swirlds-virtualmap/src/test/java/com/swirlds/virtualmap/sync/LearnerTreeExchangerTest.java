@@ -144,9 +144,9 @@ class LearnerTreeExchangerTest {
     @Test
     @DisplayName("All leaves of a group are applied from one response, and count towards the backlog")
     void leafGroupAppliedFromOneResponse() throws InterruptedException {
-        // Leaves 7 to 10, the grand children of path 1 two ranks below, then leaves 11 to 14
-        final NodeGroup first = new NodeGroup(1, 2, 0b1111);
-        final NodeGroup second = new NodeGroup(2, 2, 0b1111);
+        // Leaves 7 to 10, then leaves 11 to 14
+        final NodeGroup first = new NodeGroup(7, 0b1111);
+        final NodeGroup second = new NodeGroup(11, 0b1111);
         when(traversalOrder.getNextLeafGroupToSend()).thenReturn(first, second, null);
         // A group may take the backlog over the threshold
         final LearnerTreeExchanger exchanger = createExchanger(2);
@@ -159,7 +159,7 @@ class LearnerTreeExchangerTest {
             // Leaves 7 and 9 are clean, 8 and 10 are dirty
             final VirtualLeafBytes<?> leaf8 = new VirtualLeafBytes<>(8, Bytes.wrap(new byte[] {8}), Bytes.EMPTY);
             final VirtualLeafBytes<?> leaf10 = new VirtualLeafBytes<>(10, Bytes.wrap(new byte[] {10}), null);
-            exchanger.responseReceived(new PullVirtualTreeResponse(first, 0b0101, 0, 0, List.of(leaf8, leaf10)));
+            exchanger.responseReceived(new PullVirtualTreeResponse(first, 0b1010, 0, 0, List.of(leaf8, leaf10)));
             verify(learner).storeDirtyLeaf(leaf8);
             verify(learner).storeDirtyLeaf(leaf10);
             final InOrder applied = inOrder(learner);

@@ -425,8 +425,8 @@ class TopToBottomTraversalOrderPrefetchTest {
             assertNotNull(chunk);
             // Invariant: every seeded internal has at least one leaf within the old range.
             for (final NodeGroup group : chunk.internals) {
-                for (int bit = 0; bit < (1 << group.depth()); bit++) {
-                    if ((group.mask() & (1 << bit)) == 0) {
+                for (int bit = 0; bit < NodeGroup.MAX_SIZE; bit++) {
+                    if (!group.contains(bit)) {
                         continue;
                     }
                     final long internal = group.firstPath() + bit;
@@ -847,7 +847,7 @@ class TopToBottomTraversalOrderPrefetchTest {
 
             // Now the sender falls through to leaves — this clears currentChunkStalled
             final NodeGroup leaves = order.getNextLeafGroupToSend();
-            assertEquals(new NodeGroup(127L, 3, 0xFF), leaves, "Leaves 1023–1030 must be sent after stall resolves");
+            assertEquals(new NodeGroup(1023L, 0xFF), leaves, "Leaves 1023–1030 must be sent after stall resolves");
 
             // After the flag is cleared: chunk 2's queue still has internals (the grand children of its dirty
             // seed 47), but getNextInternalGroupToSend must return null (skip pre-fetch).

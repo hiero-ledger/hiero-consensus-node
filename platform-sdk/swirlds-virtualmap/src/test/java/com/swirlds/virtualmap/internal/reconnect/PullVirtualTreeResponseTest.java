@@ -90,10 +90,10 @@ class PullVirtualTreeResponseTest {
     @Test
     @DisplayName("Round-trip: a group of internal nodes")
     void roundTripInternalGroup() {
-        // Grand children of path 3, 3 ranks below: paths 31 to 38. Paths 32 and 36 aren't in the group
-        final NodeGroup group = new NodeGroup(3, 3, 0b1101_1101);
+        // Paths 31 to 38, but paths 32 and 36 aren't in the group. Paths 34, 35 and 38 are dirty
+        final NodeGroup group = new NodeGroup(31, 0b1101_1101);
         final PullVirtualTreeResponse deserialized =
-                roundTrip(new PullVirtualTreeResponse(group, 0b0100_0101, 0, 0, List.of()));
+                roundTrip(new PullVirtualTreeResponse(group, 0b1001_1000, 0, 0, List.of()));
 
         assertEquals(group, deserialized.group());
         assertEquals(
@@ -110,17 +110,17 @@ class PullVirtualTreeResponseTest {
     @Test
     @DisplayName("Round-trip: a group of leaves, clean and dirty, with and without values")
     void roundTripLeafGroup() {
-        // Grand children of path 3, 3 ranks below: paths 31 to 38
-        final NodeGroup group = new NodeGroup(3, 3, 0b1111_1110);
+        // Paths 32 to 38. Paths 32, 34, 35 and 38 are dirty
+        final NodeGroup group = new NodeGroup(32, 0b0111_1111);
         final VirtualLeafBytes<?> leaf32 = leaf(32, "key32", "value32");
         final VirtualLeafBytes<?> leaf34 = leaf(34, "key34", null);
         final VirtualLeafBytes<?> leaf35 = leaf(35, "key35", "");
         final VirtualLeafBytes<?> leaf38 = leaf(38, "key38", "value38");
         final PullVirtualTreeResponse deserialized = roundTrip(
-                new PullVirtualTreeResponse(group, 0b0110_0100, 0, 0, List.of(leaf32, leaf34, leaf35, leaf38)));
+                new PullVirtualTreeResponse(group, 0b0100_1101, 0, 0, List.of(leaf32, leaf34, leaf35, leaf38)));
 
         assertEquals(group, deserialized.group());
-        assertEquals(0b0110_0100, deserialized.cleanMask());
+        assertEquals(0b0100_1101, deserialized.dirtyMask());
         assertEquals(
                 List.of(
                         new Node(32, false, leaf32),
@@ -140,7 +140,7 @@ class PullVirtualTreeResponseTest {
     void onlyRootHasLeafPaths() {
         // root path isn't written; first leaf path 1; last leaf path 100
         assertArrayEquals(
-                HexFormat.of().parseHex("3001" + "3864"),
+                HexFormat.of().parseHex("2001" + "2864"),
                 write(PullVirtualTreeResponse.single(MerklePathUtils.ROOT_PATH, true, 1, 100, null)));
         // path 5, and no leaf paths
         assertArrayEquals(
@@ -201,79 +201,77 @@ class PullVirtualTreeResponseTest {
     }
 
     @Test
-    @DisplayName("A response has a clean mask within the group, and dirty leaves of the group in path order")
+    @DisplayName("A response has a dirty mask within the group, and no leaves or a leaf for every dirty node")
     void wrongResponseRejected() {
-        // Children of path 2: paths 5 and 6
-        final NodeGroup group = new NodeGroup(2, 1, 0b11);
-        // The clean mask has a node that isn't in the group
+        // Paths 5 and 6
+        final NodeGroup group = new NodeGroup(5, 0b11);
+        // The dirty mask has a node that isn't in the group
         assertThrows(IllegalArgumentException.class, () -> new PullVirtualTreeResponse(group, 0b100, 0, 0, List.of()));
+        // Fewer leaves than dirty nodes
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new PullVirtualTreeResponse(group, 0b11, 0, 0, List.of(leaf(5, "k", "v"))));
+        // A leaf for a clean node
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new PullVirtualTreeResponse(group, 0b10, 0, 0, List.of(leaf(5, "k", "v"))));
         // A leaf that isn't in the group
         assertThrows(
                 IllegalArgumentException.class,
-                () -> new PullVirtualTreeResponse(group, 0, 0, 0, List.of(leaf(7, "k", "v"))));
-        // A clean leaf
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> new PullVirtualTreeResponse(group, 0b01, 0, 0, List.of(leaf(5, "k", "v"))));
+                () -> new PullVirtualTreeResponse(group, 0b01, 0, 0, List.of(leaf(7, "k", "v"))));
         // Leaves out of order
         assertThrows(
                 IllegalArgumentException.class,
-                () -> new PullVirtualTreeResponse(group, 0, 0, 0, List.of(leaf(6, "k", "v"), leaf(5, "k", "v"))));
+                () -> new PullVirtualTreeResponse(group, 0b11, 0, 0, List.of(leaf(6, "k", "v"), leaf(5, "k", "v"))));
     }
 
     @Test
-    @DisplayName("A response is the group, the masks of dirty nodes, the leaf paths for the root, then the leaves")
+    @DisplayName("A response is the group, the mask of dirty nodes, the leaf paths for the root, then the leaves")
     void layout() {
         // path 300: tag and 2-byte varint. A clean single node has nothing else
         assertArrayEquals(
                 HexFormat.of().parseHex("08AC02"), write(PullVirtualTreeResponse.single(300, true, -1, -1, null)));
-        // path 2; depth 1; mask: both children, paths 5 and 6; path 5 is clean; leaf mask: path 6; a 6-byte leaf with
-        // key "k" and value "v"
+        // path 5; mask: paths 5 and 6; dirty mask: path 6; a 6-byte leaf with key "k" and value "v"
         assertArrayEquals(
-                HexFormat.of().parseHex("0802" + "1001" + "1803" + "2802" + "4206" + "0A016B" + "120176"),
-                write(new PullVirtualTreeResponse(
-                        new NodeGroup(2, 1, 0b11), 0b01, -1, -1, List.of(leaf(6, "k", "v")))));
-        // a fully clean group has no masks of dirty nodes
+                HexFormat.of().parseHex("0805" + "1003" + "1802" + "3206" + "0A016B" + "120176"),
+                write(new PullVirtualTreeResponse(new NodeGroup(5, 0b11), 0b10, -1, -1, List.of(leaf(6, "k", "v")))));
+        // a fully clean group has no dirty mask
         assertArrayEquals(
-                HexFormat.of().parseHex("0802" + "1001" + "1803"),
-                write(new PullVirtualTreeResponse(new NodeGroup(2, 1, 0b11), 0b11, -1, -1, List.of())));
+                HexFormat.of().parseHex("0805" + "1003"),
+                write(new PullVirtualTreeResponse(new NodeGroup(5, 0b11), 0, -1, -1, List.of())));
         // a dirty leaf without a value has no value field
         assertArrayEquals(
-                HexFormat.of().parseHex("0807" + "2801" + "4203" + "0A016B"),
+                HexFormat.of().parseHex("0807" + "1801" + "3203" + "0A016B"),
                 write(PullVirtualTreeResponse.single(7, false, -1, -1, leaf(7, "k", null))));
-        // root path isn't written; dirty internal mask; leaf paths -1 as the largest uint64, 10-byte varints
+        // root path isn't written; dirty mask; leaf paths -1 as the largest uint64, 10-byte varints
         assertArrayEquals(
-                HexFormat.of().parseHex("2001" + "30" + "FFFFFFFFFFFFFFFFFF01" + "38" + "FFFFFFFFFFFFFFFFFF01"),
+                HexFormat.of().parseHex("1801" + "20" + "FFFFFFFFFFFFFFFFFF01" + "28" + "FFFFFFFFFFFFFFFFFF01"),
                 write(PullVirtualTreeResponse.single(MerklePathUtils.ROOT_PATH, false, -1, -1, null)));
     }
 
     @ParameterizedTest
     @ValueSource(
             strings = {
-                // depth 4
-                "0805" + "1004" + "18FF01",
-                // no mask for a group
-                "0805" + "1001",
-                // mask bits beyond the depth
-                "0805" + "1001" + "1804",
-                // dirty internal mask beyond the mask
-                "0805" + "2002",
-                // leaf mask beyond the mask
-                "0805" + "2802",
-                // a node in both the dirty internal mask and the leaf mask
-                "0805" + "2001" + "2801" + "4203" + "0A016B",
-                // a leaf in the leaf mask, but no leaf data
-                "0805" + "2801",
-                // leaf data without a leaf in the leaf mask
-                "0805" + "4203" + "0A016B",
+                // a mask bit beyond 8 paths
+                "0805" + "108002",
+                // the largest uint64 path, parsed as -1
+                "08" + "FFFFFFFFFFFFFFFFFF01",
+                // the second path is beyond the largest long
+                "08" + "FFFFFFFFFFFFFFFF7F" + "1002",
+                // dirty mask beyond the mask
+                "0805" + "1802",
+                // leaf data, but no dirty node
+                "0805" + "3203" + "0A016B",
+                // two dirty nodes, but one leaf
+                "0805" + "1003" + "1803" + "3203" + "0A016B",
                 // a leaf without a key
-                "0805" + "2801" + "4203" + "120176",
+                "0805" + "1801" + "3203" + "120176",
                 // a key longer than the leaf
-                "0805" + "2801" + "4203" + "0A056B",
+                "0805" + "1801" + "3203" + "0A056B",
                 // a leaf longer than the response
-                "0805" + "2801" + "4209" + "0A016B",
+                "0805" + "1801" + "3209" + "0A016B",
                 // an unknown leaf field
-                "0805" + "2801" + "4205" + "0A016B" + "1801",
+                "0805" + "1801" + "3205" + "0A016B" + "1801",
                 // an unknown field
                 "0805" + "4801",
                 // a fixed64 path

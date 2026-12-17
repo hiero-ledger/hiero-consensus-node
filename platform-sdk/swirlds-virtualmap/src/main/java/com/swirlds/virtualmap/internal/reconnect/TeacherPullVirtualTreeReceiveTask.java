@@ -93,21 +93,19 @@ public class TeacherPullVirtualTreeReceiveTask implements Runnable {
      *
      * @param request the request from the learner
      * @return the response for the same group
+     * @throws MerkleSynchronizationException if a node doesn't exist on the teacher, or the group has both dirty
+     *     leaves and dirty internal nodes
      */
     private PullVirtualTreeResponse createResponse(final PullVirtualTreeRequest request) {
         final NodeGroup group = request.group();
-        if (group.path() < 0) {
-            throw new IllegalStateException("Invalid path received from learner: " + group.path());
-        }
-        final long firstPath = group.firstPath();
-        int cleanMask = 0;
+        int dirtyMask = 0;
         final List<VirtualLeafBytes<?>> leaves = new ArrayList<>(0);
         int index = 0;
-        for (int bit = 0; bit < (1 << group.depth()); bit++) {
-            if ((group.mask() & (1 << bit)) == 0) {
+        for (int bit = 0; bit < NodeGroup.MAX_SIZE; bit++) {
+            if (!group.contains(bit)) {
                 continue;
             }
-            final long path = firstPath + bit;
+            final long path = group.firstPath() + bit;
             final int nodeIndex = index++;
             final Hash teacherHash = teacherView.findHash(path);
             // The only valid scenario, when teacherHash may be null, is the empty tree
@@ -115,13 +113,17 @@ public class TeacherPullVirtualTreeReceiveTask implements Runnable {
                 throw new MerkleSynchronizationException(
                         "Cannot load node hash (bad request from learner?), path=" + path);
             }
-            if ((teacherHash == null) || request.matches(nodeIndex, teacherHash)) {
-                cleanMask |= 1 << bit;
-            } else if (teacherView.isLeaf(path)) {
-                leaves.add(teacherView.findLeafRecord(path));
+            if ((teacherHash != null) && !request.matches(nodeIndex, teacherHash)) {
+                dirtyMask |= 1 << bit;
+                if (teacherView.isLeaf(path)) {
+                    leaves.add(teacherView.findLeafRecord(path));
+                }
             }
         }
-        return new PullVirtualTreeResponse(group, cleanMask, 0, 0, leaves);
+        if (!leaves.isEmpty() && (leaves.size() != Integer.bitCount(dirtyMask))) {
+            throw new MerkleSynchronizationException("Request for both leaves and internal nodes: " + group);
+        }
+        return new PullVirtualTreeResponse(group, dirtyMask, 0, 0, leaves);
     }
 
     /**

@@ -1,24 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.swirlds.virtualmap.internal.reconnect;
 
-import com.swirlds.virtualmap.MerklePathUtils;
 import edu.umd.cs.findbugs.annotations.Nullable;
 
 /**
  * Defines which nodes the learner requests from the teacher, and in which order.
  *
  * <p>The learner sends requests for groups of nodes, see {@link #getNextInternalGroupToSend()} and
- * {@link #getNextLeafGroupToSend()}. An implementation either returns groups, or single paths from
- * {@link #getNextInternalPathToSend()} and {@link #getNextLeafPathToSend()}, which the default group methods
- * send as groups of one node.
+ * {@link #getNextLeafGroupToSend()}. A traversal order that requests single nodes returns groups of one node, see
+ * {@link NodeGroup#ofPath(long)}.
  */
 public interface NodeTraversalOrder {
 
     /**
-     * This path may be returned by {@link #getNextInternalPathToSend()} or {@link
-     * #getNextLeafPathToSend()} to indicate that no path to send is available at the
-     * moment. The learning will not be terminated, and the traversal order will be
-     * asked for a path to send again shortly.
+     * The path of {@link NodeGroup#NOT_AVAILABLE_YET}. A traversal order that requests single nodes may use it to
+     * indicate that no path to send is available at the moment, see {@link NodeGroup#ofPath(long)}.
      */
     long PATH_NOT_AVAILABLE_YET = -2L;
 
@@ -35,69 +31,30 @@ public interface NodeTraversalOrder {
             final long oldFirstLeafPath, final long oldLastLeafPath, final long firstLeafPath, final long lastLeafPath);
 
     /**
-     * Returns the next internal path to send to the teacher. This method may be called in
-     * parallel on multiple threads.
+     * Returns the next group of internal nodes to send to the teacher. This method may be called in parallel on
+     * multiple threads.
      *
-     * <p>This method may return {@link MerklePathUtils#INVALID_PATH}, to indicate that there is no
-     * internal node to send at the moment. The learner may decide to proceed with sending
-     * leaves and / or call this method again later.
-     *
-     * @return The next internal path to send to the teacher, or {@link MerklePathUtils#INVALID_PATH} if
-     *          no internal path to send is known at the moment
-     * @throws UnsupportedOperationException if this traversal order returns groups instead
-     */
-    default long getNextInternalPathToSend() {
-        throw new UnsupportedOperationException("This traversal order returns node groups");
-    }
-
-    /**
-     * Returns the next leaf path to send to the teacher. This method may be called on
-     * multiple threads, but not simultaneously.
-     *
-     * <p>Once this method returns {@link MerklePathUtils#INVALID_PATH}, it indicates no more requests
-     * will be sent to the teacher. All requests currently in flught will be processed by the
-     * receiving threads, and reconnects will complete.
-     *
-     * @return The next leaf path to send to the teacher, or {@link MerklePathUtils#INVALID_PATH} to indicate
-     *          there are no more nodes to synchronize from the teacher
-     * @throws UnsupportedOperationException if this traversal order returns groups instead
-     */
-    default long getNextLeafPathToSend() {
-        throw new UnsupportedOperationException("This traversal order returns node groups");
-    }
-
-    /**
-     * Returns the next group of internal nodes to send to the teacher. Same as {@link #getNextInternalPathToSend()},
-     * but for a group of nodes. The default implementation sends the path returned by that method as a group of one
-     * node.
+     * <p>This method may return null, to indicate that there is no internal node to send at the moment. The
+     * learner may decide to proceed with sending leaves and / or call this method again later.
      *
      * @return the next group of internal nodes, {@link NodeGroup#NOT_AVAILABLE_YET}, or null if no internal node to
      *     send is known at the moment
      */
     @Nullable
-    default NodeGroup getNextInternalGroupToSend() {
-        return toGroup(getNextInternalPathToSend());
-    }
+    NodeGroup getNextInternalGroupToSend();
 
     /**
-     * Returns the next group of leaves to send to the teacher. Same as {@link #getNextLeafPathToSend()}, but for a
-     * group of leaves, which are sent in path order. The default implementation sends the path returned by that
-     * method as a group of one node.
+     * Returns the next group of leaves to send to the teacher. Leaves are sent in path order. This method may be
+     * called on multiple threads, but not simultaneously.
+     *
+     * <p>Once this method returns null, it indicates no more requests will be sent to the teacher. All requests
+     * currently in flight will be processed by the receiving threads, and reconnects will complete.
      *
      * @return the next group of leaves, {@link NodeGroup#NOT_AVAILABLE_YET}, or null to indicate there are no more
      *     nodes to synchronize from the teacher
      */
     @Nullable
-    default NodeGroup getNextLeafGroupToSend() {
-        return toGroup(getNextLeafPathToSend());
-    }
-
-    private static NodeGroup toGroup(final long path) {
-        if (path == MerklePathUtils.INVALID_PATH) {
-            return null;
-        }
-        return (path == PATH_NOT_AVAILABLE_YET) ? NodeGroup.NOT_AVAILABLE_YET : NodeGroup.single(path);
-    }
+    NodeGroup getNextLeafGroupToSend();
 
     /**
      * Notifies this object that a node response is received from the teacher. This method may be called

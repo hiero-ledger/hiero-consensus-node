@@ -41,10 +41,9 @@ import org.hiero.base.crypto.Hash;
  *
  * <pre>
  * message PullVirtualTreeRequest {
- *     uint64 path = 1;         // see NodeGroup.path()
- *     uint32 depth = 2;        // see NodeGroup.depth()
- *     uint32 mask = 3;         // see NodeGroup.mask(). Not sent for depth 0, where it's 1
- *     bytes hashPrefixes = 4;  // a hash prefix for every node in the group, in path order
+ *     uint64 path = 1;         // see NodeGroup.firstPath()
+ *     uint32 mask = 2;         // see NodeGroup.mask(). Not sent for a single node, where it's 1
+ *     bytes hashPrefixes = 3;  // a hash prefix for every node in the group, in path order
  * }
  * </pre>
  *
@@ -61,10 +60,9 @@ public record PullVirtualTreeRequest(
         @NonNull NodeGroup group, @NonNull Bytes hashPrefixes, int hashPrefixLength) {
 
     static final FieldDefinition FIELD_PULLREQUEST_PATH = new FieldDefinition("path", FieldType.UINT64, false, 1);
-    static final FieldDefinition FIELD_PULLREQUEST_DEPTH = new FieldDefinition("depth", FieldType.UINT32, false, 2);
-    static final FieldDefinition FIELD_PULLREQUEST_MASK = new FieldDefinition("mask", FieldType.UINT32, false, 3);
+    static final FieldDefinition FIELD_PULLREQUEST_MASK = new FieldDefinition("mask", FieldType.UINT32, false, 2);
     static final FieldDefinition FIELD_PULLREQUEST_HASH_PREFIXES =
-            new FieldDefinition("hashPrefixes", FieldType.BYTES, false, 4);
+            new FieldDefinition("hashPrefixes", FieldType.BYTES, false, 3);
 
     /** The longest hash prefix accepted from the learner, which is a full hash. */
     static final int MAX_HASH_PREFIX_LENGTH = Cryptography.DEFAULT_DIGEST_TYPE.digestLength();
@@ -158,8 +156,7 @@ public record PullVirtualTreeRequest(
      * @return the number of bytes this message will occupy when serialized
      */
     public int getSizeInBytes() {
-        return sizeOfLong(FIELD_PULLREQUEST_PATH, group.path())
-                + sizeOfInteger(FIELD_PULLREQUEST_DEPTH, group.depth())
+        return sizeOfLong(FIELD_PULLREQUEST_PATH, group.firstPath())
                 + sizeOfInteger(FIELD_PULLREQUEST_MASK, ReconnectProto.maskField(group))
                 + sizeOfDelimited(FIELD_PULLREQUEST_HASH_PREFIXES, Math.toIntExact(hashPrefixes.length()));
     }
@@ -170,8 +167,7 @@ public record PullVirtualTreeRequest(
      * @param out the sequential data to write to
      */
     public void writeTo(@NonNull final WritableSequentialData out) {
-        writeLong(out, FIELD_PULLREQUEST_PATH, group.path());
-        writeInteger(out, FIELD_PULLREQUEST_DEPTH, group.depth());
+        writeLong(out, FIELD_PULLREQUEST_PATH, group.firstPath());
         writeInteger(out, FIELD_PULLREQUEST_MASK, ReconnectProto.maskField(group));
         ReconnectProto.writeDelimited(out, FIELD_PULLREQUEST_HASH_PREFIXES, hashPrefixes);
     }
@@ -186,7 +182,6 @@ public record PullVirtualTreeRequest(
     @NonNull
     public static PullVirtualTreeRequest parseFrom(@NonNull final ReadableSequentialData in) {
         long path = 0;
-        int depth = 0;
         int mask = 0;
         Bytes hashPrefixes = null;
 
@@ -196,9 +191,6 @@ public record PullVirtualTreeRequest(
             if (number == FIELD_PULLREQUEST_PATH.number()) {
                 ReconnectProto.checkWireType(tag, FIELD_PULLREQUEST_PATH);
                 path = readUint64(in);
-            } else if (number == FIELD_PULLREQUEST_DEPTH.number()) {
-                ReconnectProto.checkWireType(tag, FIELD_PULLREQUEST_DEPTH);
-                depth = readUint32(in);
             } else if (number == FIELD_PULLREQUEST_MASK.number()) {
                 ReconnectProto.checkWireType(tag, FIELD_PULLREQUEST_MASK);
                 mask = readUint32(in);
@@ -210,7 +202,7 @@ public record PullVirtualTreeRequest(
             }
         }
 
-        final NodeGroup group = ReconnectProto.group(path, depth, mask);
+        final NodeGroup group = ReconnectProto.group(path, mask);
         final long prefixesLength = (hashPrefixes == null) ? 0 : hashPrefixes.length();
         final int nodes = group.size();
         // Our learner never sends an empty prefix, which would match every hash, or one longer than a hash

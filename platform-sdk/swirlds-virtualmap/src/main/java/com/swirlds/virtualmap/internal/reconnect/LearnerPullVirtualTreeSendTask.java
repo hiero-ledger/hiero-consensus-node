@@ -91,10 +91,9 @@ public class LearnerPullVirtualTreeSendTask implements Runnable {
      */
     private List<Hash> nodeHashes(final NodeGroup group) {
         final List<Hash> hashes = new ArrayList<>(group.size());
-        final long firstPath = group.firstPath();
-        for (int bit = 0; bit < (1 << group.depth()); bit++) {
-            if ((group.mask() & (1 << bit)) != 0) {
-                hashes.add(treeExchanger.getNodeHash(firstPath + bit));
+        for (int bit = 0; bit < NodeGroup.MAX_SIZE; bit++) {
+            if (group.contains(bit)) {
+                hashes.add(treeExchanger.getNodeHash(group.firstPath() + bit));
             }
         }
         return hashes;

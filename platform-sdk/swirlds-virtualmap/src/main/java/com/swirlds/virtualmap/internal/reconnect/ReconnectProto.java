@@ -12,8 +12,8 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 /**
  * Protobuf helpers shared by {@link PullVirtualTreeRequest} and {@link PullVirtualTreeResponse}.
  *
- * <p>Both messages carry a {@link NodeGroup} as three fields: path, depth and mask. A single node has depth 0
- * and mask 1, so neither is sent: depth 0 is the default, and a missing mask means 1 for depth 0.
+ * <p>Both messages carry a {@link NodeGroup} as two fields: the first path and the mask. A single node has mask 1,
+ * which isn't sent: a missing mask means 1.
  */
 final class ReconnectProto {
 
@@ -26,21 +26,25 @@ final class ReconnectProto {
      * @return the mask field value
      */
     static int maskField(@NonNull final NodeGroup group) {
-        return (group.depth() == 0) ? 0 : group.mask();
+        return (group.mask() == 1) ? 0 : group.mask();
     }
 
     /**
-     * Creates a group from parsed fields. A missing mask is 1 for depth 0, see {@link #maskField(NodeGroup)}.
+     * Creates a group from parsed fields. A missing mask is 1, see {@link #maskField(NodeGroup)}.
      *
-     * @param path the path field
-     * @param depth the depth field
+     * @param firstPath the first path field, a uint64
      * @param mask the mask field
      * @return the group
-     * @throws IllegalArgumentException if the fields aren't a valid group
+     * @throws IllegalArgumentException if the fields aren't a valid group, or a path in the group is negative
      */
     @NonNull
-    static NodeGroup group(final long path, final int depth, final int mask) {
-        return new NodeGroup(path, depth, ((depth == 0) && (mask == 0)) ? 1 : mask);
+    static NodeGroup group(final long firstPath, final int mask) {
+        final NodeGroup group = new NodeGroup(firstPath, (mask == 0) ? 1 : mask);
+        // A uint64 above Long.MAX_VALUE is parsed as a negative path
+        if ((group.firstPath() < 0) || (group.lastPath() < 0)) {
+            throw new IllegalArgumentException("Wrong group path: " + Long.toUnsignedString(firstPath));
+        }
+        return group;
     }
 
     /**

@@ -17,7 +17,6 @@ class FlatTopToBottomTraversalOrder extends TopToBottomTraversalOrder {
     private final Queue<Long> internals = new ArrayDeque<>();
     private final Queue<Long> leaves = new ArrayDeque<>();
 
-    @Override
     public long getNextInternalPathToSend() {
         if (internals.isEmpty()) {
             final long result = takeGroup(getNextInternalGroupToSend(), internals);
@@ -28,7 +27,6 @@ class FlatTopToBottomTraversalOrder extends TopToBottomTraversalOrder {
         return internals.remove();
     }
 
-    @Override
     public long getNextLeafPathToSend() {
         if (leaves.isEmpty()) {
             final long result = takeGroup(getNextLeafGroupToSend(), leaves);
@@ -46,10 +44,9 @@ class FlatTopToBottomTraversalOrder extends TopToBottomTraversalOrder {
         if (group == NodeGroup.NOT_AVAILABLE_YET) {
             return PATH_NOT_AVAILABLE_YET;
         }
-        final long firstPath = group.firstPath();
-        for (int bit = 0; bit < (1 << group.depth()); bit++) {
-            if ((group.mask() & (1 << bit)) != 0) {
-                paths.add(firstPath + bit);
+        for (int bit = 0; bit < NodeGroup.MAX_SIZE; bit++) {
+            if (group.contains(bit)) {
+                paths.add(group.firstPath() + bit);
             }
         }
         return 0;

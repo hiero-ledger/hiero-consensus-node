@@ -53,9 +53,9 @@ import org.apache.logging.log4j.Logger;
  * all leaves in range [2N+1, 2N+2X] are known to be dirty, no need to send any
  * internals in the corresponding sub-tree.
  *
- * <p>Nodes are requested in groups (see {@link NodeGroup}), which this class decides on together anyway:
- * the grand children of a dirty node, a block of seeded internals under one parent, and consecutive leaves
- * under one parent {@link NodeGroup#MAX_DEPTH} ranks above them.
+ * <p>Nodes are requested in groups of consecutive paths (see {@link NodeGroup}), which this class decides on
+ * together anyway: the grand children of a dirty node, consecutive seeded internals, and consecutive dirty
+ * leaves.
  */
 public class TopToBottomTraversalOrder implements NodeTraversalOrder {
 
@@ -64,6 +64,13 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
      * teacher. This means, all grand children at node's rank + RANK_STEP are sent.
      */
     private static final int RANK_STEP = 3;
+
+    static {
+        // The grand children of a dirty node are requested in one group
+        if ((1 << RANK_STEP) > NodeGroup.MAX_SIZE) {
+            throw new IllegalStateException("2^RANK_STEP grand children don't fit in a node group");
+        }
+    }
 
     /**
      * Default chunk height. If the tree is large enough, the chunk root rank is the last
@@ -253,23 +260,21 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             final int chunkHeight = chunkLastRank - chunkRootRank;
             final int skipRanks = seedRankOffset(chunkHeight);
             this.chunkFirstCheckedRank = chunkRootRank + skipRanks;
-            // Seeds are grouped under their parents a few ranks up, which are all within the chunk
-            final int groupDepth = Math.min(NodeGroup.MAX_DEPTH, skipRanks);
-            final long firstParent = MerklePathUtils.getLeftGrandChildPath(chunkRootPath, skipRanks - groupDepth);
-            final long lastParent = MerklePathUtils.getRightGrandChildPath(chunkRootPath, skipRanks - groupDepth);
-            for (long parent = firstParent; parent <= lastParent; parent++) {
-                final long firstPath = MerklePathUtils.getLeftGrandChildPath(parent, groupDepth);
+            // Seeds are consecutive paths, which are requested in groups
+            final long firstPath = MerklePathUtils.getLeftGrandChildPath(chunkRootPath, skipRanks);
+            final long lastPath = MerklePathUtils.getRightGrandChildPath(chunkRootPath, skipRanks);
+            for (long groupPath = firstPath; groupPath <= lastPath; groupPath += NodeGroup.MAX_SIZE) {
                 int mask = 0;
-                for (int bit = 0; bit < (1 << groupDepth); bit++) {
+                for (int bit = 0; (bit < NodeGroup.MAX_SIZE) && (groupPath + bit <= lastPath); bit++) {
                     // Seed an internal only if part of its leaf subtree is within the old range. If its
                     // leaves are entirely before oldFirstLeafPath or after oldLastLeafPath they are sent
                     // dirty by position (fast path) and this internal's response is never consulted.
-                    if (!allLeavesOutsideOldRange(firstPath + bit, chunkLastRank, oldFirstLeafPath, oldLastLeafPath)) {
+                    if (!allLeavesOutsideOldRange(groupPath + bit, chunkLastRank, oldFirstLeafPath, oldLastLeafPath)) {
                         mask |= 1 << bit;
                     }
                 }
                 if (mask != 0) {
-                    internals.add(new NodeGroup(parent, groupDepth, mask));
+                    internals.add(new NodeGroup(groupPath, mask));
                 }
             }
         }
@@ -554,7 +559,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
                 }
             }
             if (mask != 0) {
-                chunk.internals.add(new NodeGroup(path, RANK_STEP, mask));
+                chunk.internals.add(new NodeGroup(left, mask));
             }
         }
     }
@@ -610,10 +615,9 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
     /**
      * {@inheritDoc}
      *
-     * <p>Leaves are sent in groups of consecutive leaves under one parent up to {@link NodeGroup#MAX_DEPTH}
-     * ranks above them. A group starts at the first leaf known to be dirty and takes the following leaves of
-     * the same parent while their status is known: dirty leaves are added to the group, clean ones are left
-     * out. The group ends at the first leaf whose status isn't known yet.
+     * <p>Leaves are sent in groups of up to {@link NodeGroup#MAX_SIZE} consecutive paths. A group starts at the
+     * first leaf known to be dirty and takes the following leaves while their status is known: dirty leaves are
+     * added to the group, clean ones are left out. The group ends at the first leaf whose status isn't known yet.
      */
     @Override
     @Nullable
@@ -689,10 +693,10 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
 
     /**
      * Returns a group of leaves, which starts at the given leaf, and moves {@link #currentLeafPath} past it.
-     * The group takes the following leaves under the same parent up to {@link NodeGroup#MAX_DEPTH} ranks
-     * above, but not past the limit. If a chunk is given, the following leaves are classified with the
-     * chunk's clean and dirty internals: clean leaves are left out of the group, and the group ends at the
-     * first leaf whose status is unknown. Without a chunk, all leaves up to the limit are dirty.
+     * The group takes the following leaves up to {@link NodeGroup#MAX_SIZE} paths from the first one, but not
+     * past the limit. If a chunk is given, the following leaves are classified with the chunk's clean and dirty
+     * internals: clean leaves are left out of the group, and the group ends at the first leaf whose status is
+     * unknown. Without a chunk, all leaves up to the limit are dirty.
      *
      * @param firstLeaf the first leaf of the group, known to be dirty
      * @param limit the last leaf the group may take
@@ -700,13 +704,8 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
      * @return the leaf group
      */
     private NodeGroup takeLeafGroup(final long firstLeaf, final long limit, @Nullable final ChunkState chunk) {
-        final int depth = Math.min(NodeGroup.MAX_DEPTH, MerklePathUtils.getRank(firstLeaf));
-        final long parent = MerklePathUtils.getGrandParentPath(firstLeaf, depth);
-        final long firstPath = MerklePathUtils.getLeftGrandChildPath(parent, depth);
-        // The rightmost grand child of the parent is the last one at its rank under the parent, so a group
-        // never crosses ranks or chunks
-        final long last = Math.min(firstPath + (1L << depth) - 1, limit);
-        int mask = 1 << (firstLeaf - firstPath);
+        final long last = Math.min(firstLeaf + NodeGroup.MAX_SIZE - 1, limit);
+        int mask = 1;
         long next = firstLeaf + 1;
         for (; next <= last; next++) {
             if (chunk != null) {
@@ -719,10 +718,10 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
                     break;
                 }
             }
-            mask |= 1 << (next - firstPath);
+            mask |= 1 << (next - firstLeaf);
         }
         currentLeafPath.set(next);
-        return new NodeGroup(parent, depth, mask);
+        return new NodeGroup(firstLeaf, mask);
     }
 
     // ═══════════════════════════════════════════════════════════════════════

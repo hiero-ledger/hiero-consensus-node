@@ -29,8 +29,8 @@ class PullVirtualTreeRequestTest {
     private static final int PREFIX_LENGTH = 16;
     private static final int FULL_HASH_LENGTH = Cryptography.DEFAULT_DIGEST_TYPE.digestLength();
 
-    /** 5 of the 8 grand children of path 10, 3 ranks below: paths 87, 88, 90, 91 and 93. */
-    private static final NodeGroup GROUP = new NodeGroup(10, 3, 0b0101_1011);
+    /** 5 of the 8 paths from 87: paths 87, 88, 90, 91 and 93. */
+    private static final NodeGroup GROUP = new NodeGroup(87, 0b0101_1011);
 
     private static List<Hash> randomHashes(final Random random, final int count) {
         final List<Hash> hashes = new ArrayList<>(count);
@@ -101,7 +101,7 @@ class PullVirtualTreeRequestTest {
     }
 
     @Test
-    @DisplayName("A single node request carries the path and one prefix, but no depth or mask")
+    @DisplayName("A single node request carries the path and one prefix, but no mask")
     void singleSize() {
         final PullVirtualTreeRequest request =
                 single(1, randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE), PREFIX_LENGTH);
@@ -112,13 +112,13 @@ class PullVirtualTreeRequestTest {
     }
 
     @Test
-    @DisplayName("A group request carries the path, the depth, the mask and a prefix for every node")
+    @DisplayName("A group request carries the path, the mask and a prefix for every node")
     void groupSize() {
         final PullVirtualTreeRequest request =
                 new PullVirtualTreeRequest(GROUP, randomHashes(new Random(), GROUP.size()), PREFIX_LENGTH);
 
-        // path, depth and mask: tag and 1-byte varint each; prefixes: tag, length and 5 prefixes
-        assertEquals(2 + 2 + 2 + 2 + 5 * PREFIX_LENGTH, request.getSizeInBytes());
+        // path and mask: tag and 1-byte varint each; prefixes: tag, length and 5 prefixes
+        assertEquals(2 + 2 + 2 + 5 * PREFIX_LENGTH, request.getSizeInBytes());
         assertEquals(request.getSizeInBytes(), write(request).length);
     }
 
@@ -179,9 +179,9 @@ class PullVirtualTreeRequestTest {
             final byte[] prefixes = new byte[2 * length];
             hashes.get(0).getBytes().getBytes(0, prefixes, 0, length);
             hashes.get(1).getBytes().getBytes(0, prefixes, length, length);
-            // path 3, depth 1, both children
-            final PullVirtualTreeRequest request = PullVirtualTreeRequest.parseFrom(requestBytes(3, 1, 0b11, prefixes));
-            assertEquals(new NodeGroup(3, 1, 0b11), request.group());
+            // paths 3 and 4
+            final PullVirtualTreeRequest request = PullVirtualTreeRequest.parseFrom(requestBytes(3, 0b11, prefixes));
+            assertEquals(new NodeGroup(3, 0b11), request.group());
             assertEquals(length, request.hashPrefixLength());
             assertTrue(request.matches(0, hashes.get(0)));
             assertTrue(request.matches(1, hashes.get(1)));
@@ -193,26 +193,24 @@ class PullVirtualTreeRequestTest {
     @ValueSource(ints = {0, 1, 97, 98})
     @DisplayName("Parsing rejects prefixes that can't be split between the nodes, or are longer than a hash")
     void wrongPrefixesLength(final int prefixesLength) {
-        // path 3, depth 1, both children
-        final BufferedData in = requestBytes(3, 1, 0b11, new byte[prefixesLength]);
+        // paths 3 and 4
+        final BufferedData in = requestBytes(3, 0b11, new byte[prefixesLength]);
         assertThrows(IllegalArgumentException.class, () -> PullVirtualTreeRequest.parseFrom(in));
     }
 
     @ParameterizedTest
     @CsvSource({
-        // depth 4
-        "4, 255",
-        // no mask for a group
-        "1, 0",
-        // mask bits beyond the depth
-        "1, 4",
-        "2, 16",
-        // a mask other than 1 for a single node
-        "0, 2"
+        // a mask bit beyond 8 paths
+        "3, 256",
+        // the largest uint64, parsed as -1
+        "-1, 1",
+        // the second path, or the last one, is beyond the largest long
+        "9223372036854775807, 2",
+        "9223372036854775806, 5"
     })
-    @DisplayName("Parsing rejects a wrong depth or mask")
-    void wrongGroup(final int depth, final int mask) {
-        final BufferedData in = requestBytes(3, depth, mask, new byte[PREFIX_LENGTH]);
+    @DisplayName("Parsing rejects a wrong mask, or a path that isn't a non-negative long")
+    void wrongGroup(final long path, final int mask) {
+        final BufferedData in = requestBytes(path, mask, new byte[PREFIX_LENGTH * Integer.bitCount(mask)]);
         assertThrows(IllegalArgumentException.class, () -> PullVirtualTreeRequest.parseFrom(in));
     }
 
@@ -222,11 +220,13 @@ class PullVirtualTreeRequestTest {
                 // no hash prefixes
                 "0803",
                 // a fixed64 path
-                "090300000000000000" + "2201FF",
+                "090300000000000000" + "1A01FF",
                 // a hash prefixes length beyond the end
-                "0803" + "2202FF",
+                "0803" + "1A02FF",
+                // a fixed32 mask
+                "0803" + "1503000000" + "1A02FFFF",
                 // an unknown field
-                "0803" + "2201FF" + "2801"
+                "0803" + "1A01FF" + "2801"
             })
     @DisplayName("Parsing rejects malformed requests")
     void malformedRequestRejected(final String hex) {
@@ -305,29 +305,33 @@ class PullVirtualTreeRequestTest {
         assertEquals(1 + pathSize + 2 + PREFIX_LENGTH, bytes.length);
 
         final PullVirtualTreeRequest deserialized = PullVirtualTreeRequest.parseFrom(BufferedData.wrap(bytes));
-        assertEquals(path, deserialized.group().path());
+        assertEquals(path, deserialized.group().firstPath());
         assertTrue(deserialized.matches(0, hash));
     }
 
     @Test
-    @DisplayName("A request is the path, the depth and the mask as varints, then the prefixes as one bytes field")
+    @DisplayName("A request is the path and the mask as varints, then the prefixes as one bytes field")
     void layout() {
         final List<Hash> hashes = randomHashes(new Random(), 2);
         final byte[] prefixes = new byte[2 * PREFIX_LENGTH];
         hashes.get(0).getBytes().getBytes(0, prefixes, 0, PREFIX_LENGTH);
         hashes.get(1).getBytes().getBytes(0, prefixes, PREFIX_LENGTH, PREFIX_LENGTH);
 
-        // path 300 = 0b10_0101100: the low 7 bits with the continuation bit, then the rest; depth 3; mask 0x81, a
-        // 2-byte varint; prefixes: 32 bytes
+        // path 300 = 0b10_0101100: the low 7 bits with the continuation bit, then the rest; mask 0x81, a 2-byte
+        // varint; prefixes: 32 bytes
         assertArrayEquals(
-                concat("08AC02" + "1003" + "188101" + "2220", prefixes),
-                write(new PullVirtualTreeRequest(new NodeGroup(300, 3, 0x81), hashes, PREFIX_LENGTH)));
-        // depth 0 and mask 1 aren't written
+                concat("08AC02" + "108101" + "1A20", prefixes),
+                write(new PullVirtualTreeRequest(new NodeGroup(300, 0x81), hashes, PREFIX_LENGTH)));
+        // mask 1 isn't written
         final byte[] prefix = hashes.get(0).getBytes().slice(0, PREFIX_LENGTH).toByteArray();
-        assertArrayEquals(concat("08AC02" + "2210", prefix), write(single(300, hashes.get(0), PREFIX_LENGTH)));
+        assertArrayEquals(concat("08AC02" + "1A10", prefix), write(single(300, hashes.get(0), PREFIX_LENGTH)));
         // the root path isn't written either
         assertArrayEquals(
-                concat("2210", prefix), write(single(MerklePathUtils.ROOT_PATH, hashes.get(0), PREFIX_LENGTH)));
+                concat("1A10", prefix), write(single(MerklePathUtils.ROOT_PATH, hashes.get(0), PREFIX_LENGTH)));
+        // a group is normalized: path 299 with mask 0b10 is path 300 alone
+        assertArrayEquals(
+                concat("08AC02" + "1A10", prefix),
+                write(new PullVirtualTreeRequest(new NodeGroup(299, 0b10), List.of(hashes.get(0)), PREFIX_LENGTH)));
     }
 
     private static byte[] concat(final String hex, final byte[] bytes) {
@@ -341,10 +345,9 @@ class PullVirtualTreeRequestTest {
     /**
      * Writes a request with the given fields. A 0 field isn't written, as in a real request.
      */
-    private static BufferedData requestBytes(final long path, final int depth, final int mask, final byte[] prefixes) {
+    private static BufferedData requestBytes(final long path, final int mask, final byte[] prefixes) {
         final BufferedData out = BufferedData.allocate(32 + prefixes.length);
         ProtoWriterTools.writeLong(out, PullVirtualTreeRequest.FIELD_PULLREQUEST_PATH, path);
-        ProtoWriterTools.writeInteger(out, PullVirtualTreeRequest.FIELD_PULLREQUEST_DEPTH, depth);
         ProtoWriterTools.writeInteger(out, PullVirtualTreeRequest.FIELD_PULLREQUEST_MASK, mask);
         ReconnectProto.writeDelimited(
                 out, PullVirtualTreeRequest.FIELD_PULLREQUEST_HASH_PREFIXES, Bytes.wrap(prefixes));
