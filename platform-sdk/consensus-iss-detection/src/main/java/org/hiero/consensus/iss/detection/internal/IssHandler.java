@@ -2,7 +2,7 @@
 package org.hiero.consensus.iss.detection.internal;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
-import org.hiero.consensus.adapter.IssNotification;
+import org.hiero.consensus.adapter.common.IssNotification;
 
 /**
  * This component is responsible for handling the response to an ISS event.

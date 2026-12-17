@@ -5,7 +5,7 @@ import com.swirlds.common.notification.DispatchMode;
 import com.swirlds.common.notification.DispatchModel;
 import com.swirlds.common.notification.DispatchOrder;
 import com.swirlds.common.notification.Listener;
-import org.hiero.consensus.adapter.IssNotification;
+import org.hiero.consensus.adapter.common.IssNotification;
 
 /**
  * A method that listens for an ISS event. This listener provides no ordering guarantees with respect to

@@ -14,7 +14,7 @@ import static org.hiero.otter.fixtures.assertions.StatusProgressionStep.targets;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
-import org.hiero.consensus.adapter.system.SystemExitUtils;
+import org.hiero.consensus.adapter.common.system.SystemExitUtils;
 import org.hiero.consensus.state.config.StateConfig_;
 import org.hiero.otter.fixtures.Capability;
 import org.hiero.otter.fixtures.Network;

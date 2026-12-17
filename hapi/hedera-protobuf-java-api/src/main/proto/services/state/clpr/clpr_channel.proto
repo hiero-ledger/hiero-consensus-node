@@ -206,11 +206,4 @@ message ClprChannel {
 
     /** The 32-byte salt used to derive a channel opened with ClprCreateChannel. */
     bytes salt = 23;
-
-    /**
-     * Next outbound message ID to discard after administrative force-close.
-     * Zero until force-close starts. Cleanup is complete when this cursor
-     * reaches next_message_id (or 1 if no IDs were ever assigned).
-     */
-    uint64 queue_purge_cursor = 24;
 }
