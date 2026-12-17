@@ -410,8 +410,7 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
 
         @Override
         public void onMessage(@NonNull final BufferedData frame) {
-            // Event loop: copy the frame and queue it, nothing else. The marshaller reuses a thread-local buffer, so
-            // the copy must be made before this call returns.
+            // Event loop: copy the frame and queue it, nothing else.
             final var bytes = frame.getBytes(0, frame.length());
             synchronized (this) {
                 if (closed) {

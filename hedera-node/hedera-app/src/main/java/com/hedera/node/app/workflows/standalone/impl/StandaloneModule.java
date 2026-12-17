@@ -142,9 +142,6 @@ public interface StandaloneModule {
             public void onChannelActivated(@NonNull final Bytes channelId) {}
 
             @Override
-            public void onChannelClosed(@NonNull final Bytes channelId) {}
-
-            @Override
             public void recordPeerObservedManifestVersion(
                     @NonNull final Bytes channelId, final long peerObservedVersion) {}
         };

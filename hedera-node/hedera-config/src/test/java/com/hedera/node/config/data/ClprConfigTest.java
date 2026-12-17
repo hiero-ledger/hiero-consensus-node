@@ -14,6 +14,30 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class ClprConfigTest {
+    @Test
+    void queueDepthCeilingMatchesBundledDefault() {
+        assertThat(HederaTestConfigBuilder.createConfig()
+                        .getConfigData(ClprConfig.class)
+                        .maxQueueDepthCeiling())
+                .isEqualTo(10_000);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1, Integer.MIN_VALUE})
+    void queueDepthCeilingMustBePositive(final int ceiling) {
+        final var builder = HederaTestConfigBuilder.create().withValue("clpr.maxQueueDepthCeiling", ceiling);
+        assertThatThrownBy(builder::getOrCreateConfig).isInstanceOf(ConfigViolationException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 10_000, Integer.MAX_VALUE})
+    void positiveQueueDepthCeilingsAreAccepted(final int ceiling) {
+        final var configuration = HederaTestConfigBuilder.create()
+                .withValue("clpr.maxQueueDepthCeiling", ceiling)
+                .getOrCreateConfig();
+        assertThat(configuration.getConfigData(ClprConfig.class).maxQueueDepthCeiling())
+                .isEqualTo(ceiling);
+    }
 
     @Test
     void enabledByDefault() {
@@ -43,9 +67,8 @@ class ClprConfigTest {
     @Test
     void verifierGasLimitCoversCalldataFloorOfHieroStateProofs() {
         final var config = HederaTestConfigBuilder.createConfig().getConfigData(ClprConfig.class);
-        // A verifyConfig call with an endpoint manifest proof carries two ~15 KB Hiero state proofs, which
-        // need ~1.2M gas to cover their EIP-7623 calldata floor
-        assertThat(config.verifierGasLimit()).isGreaterThanOrEqualTo(1_200_000L);
+        // EIP-7623 charges at most 40 gas per calldata byte, plus base gas and verifier execution.
+        assertThat(config.verifierGasLimit()).isGreaterThan(21_000L + 40L * (128 * 1024));
     }
 
     @Test

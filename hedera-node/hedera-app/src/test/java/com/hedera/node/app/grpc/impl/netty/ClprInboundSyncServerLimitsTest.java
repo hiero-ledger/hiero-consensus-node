@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.grpc.impl.netty;
 
+import static com.hedera.node.app.service.clpr.ClprEndpointServiceDefinition.parseSyncPayload;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
@@ -455,11 +456,7 @@ class ClprInboundSyncServerLimitsTest {
         final var syncService = NettyGrpcServerManager.addClprStreamingSync(
                 ServerServiceDefinition.builder(ClprEndpointServiceDefinition.SERVICE_NAME)
                         .build(),
-                syncMethod,
-                new DataBufferMarshaller(
-                        new ThreadLocal<>(),
-                        NettyGrpcServerManager.MAX_TRANSACTION_SIZE + 1,
-                        NettyGrpcServerManager.MAX_TRANSACTION_SIZE));
+                syncMethod);
         final var sync =
                 syncInterceptor == null ? syncService : ServerInterceptors.intercept(syncService, syncInterceptor);
         boss = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
@@ -499,7 +496,7 @@ class ClprInboundSyncServerLimitsTest {
     private static ClprStreamingSyncPayload read(@NonNull final BlockingClientCall<byte[], byte[]> call)
             throws Exception {
         final var response = call.read();
-        return response == null ? null : ClprStreamingSyncPayload.PROTOBUF.parse(Bytes.wrap(response));
+        return response == null ? null : parseSyncPayload(Bytes.wrap(response));
     }
 
     @NonNull
