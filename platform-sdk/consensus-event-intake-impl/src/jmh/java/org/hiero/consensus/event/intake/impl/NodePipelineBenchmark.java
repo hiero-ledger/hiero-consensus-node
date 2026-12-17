@@ -162,7 +162,7 @@ public class NodePipelineBenchmark {
     private Path pcesDirectory;
 
     /** The number of rounds the engine has decided in the current replay. */
-    private AtomicLong decidedRounds;
+    private AtomicLong numDecidedRounds;
 
     /** Replays the recording into the node of the current replay and records the latencies. */
     private PipelineTimer timer;
@@ -246,8 +246,8 @@ public class NodePipelineBenchmark {
         final OutputWire<ConsensusRound> rounds = hashgraph.consensusRoundOutputWire();
         rounds.solderTo(intake.consensusRoundInputWire(), INJECT);
         rounds.solderTo(pces.consensusRoundInputWire(), INJECT);
-        decidedRounds = new AtomicLong();
-        rounds.solderForMonitoring(round -> decidedRounds.incrementAndGet());
+        numDecidedRounds = new AtomicLong();
+        rounds.solderForMonitoring(round -> numDecidedRounds.incrementAndGet());
 
         // The exit point must be attached before the wiring model starts.
         timer = PipelineTimer.builder(nodeRecording.steps())
@@ -290,9 +290,9 @@ public class NodePipelineBenchmark {
             throw new IllegalStateException(
                     "Expected " + EXPECTED_NUM_CONSENSUS_EVENTS + " arrivals, but got " + timer.arrivals());
         }
-        if (decidedRounds.get() != EXPECTED_DECIDED_ROUNDS) {
+        if (numDecidedRounds.get() != EXPECTED_DECIDED_ROUNDS) {
             throw new IllegalStateException(
-                    "Expected " + EXPECTED_DECIDED_ROUNDS + " decided rounds, but got " + decidedRounds.get());
+                    "Expected " + EXPECTED_DECIDED_ROUNDS + " decided rounds, but got " + numDecidedRounds.get());
         }
         context.stop();
         pces.destroy();
@@ -316,9 +316,9 @@ public class NodePipelineBenchmark {
     private void drain() {
         long roundsBeforeFlush;
         do {
-            roundsBeforeFlush = decidedRounds.get();
+            roundsBeforeFlush = numDecidedRounds.get();
             flush();
-        } while (decidedRounds.get() != roundsBeforeFlush);
+        } while (numDecidedRounds.get() != roundsBeforeFlush);
     }
 
     /**
