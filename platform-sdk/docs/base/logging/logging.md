@@ -157,7 +157,20 @@ logging.marker.CONFIG = ENABLED
 The logging framework will automatically reload the configuration file periodically.
 By default, the configuration file is reloaded every 10 seconds.
 This can be changed by setting the `logging.reloadConfigPeriod` property in the configuration file.
-A reload will only update levels and markers, all other properties (like new handlers) will be ignored today.
+The period is read at startup only.
+
+A reload applies levels, markers and handlers:
+
+- Levels and markers are applied to the running handlers.
+- A handler that is new in the file is created.
+- A handler that is removed from the file, or whose `enabled` property is set to `false`, is stopped and removed.
+- A handler with another changed property, for example `file`, is stopped and created again.
+  Events that are logged in between do not reach this handler.
+  A file handler passes an event that arrives after it was stopped to the emergency logger, which prints it on standard error.
+  A file handler with `append` set to `false` overwrites its file when it is created again.
+
+If the configuration file is missing at startup, the application does not wait for it.
+It starts with the default configuration, and a later reload applies the file as soon as it appears.
 
 ### Malformed values
 

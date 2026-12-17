@@ -19,7 +19,10 @@ import com.swirlds.logging.api.internal.event.SimpleLogEventFactory;
 import com.swirlds.logging.api.internal.level.HandlerLoggingLevelConfig;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -79,6 +82,18 @@ public class LoggingSystem implements LogEventConsumer {
     private final LogEventFactory logEventFactory = new SimpleLogEventFactory();
 
     /**
+     * The factories of the handler types, by type name. {@code null} until {@link #installHandlers()} ran. Guarded by
+     * {@code this}.
+     */
+    private Map<String, LogHandlerFactory> handlerFactories;
+
+    /**
+     * The handlers that were created from the configuration, by handler name. Handlers that were added with
+     * {@link #addHandler(LogHandler)} are not part of it. Guarded by {@code this}.
+     */
+    private final Map<String, LogHandler> configuredHandlers = new HashMap<>();
+
+    /**
      * Creates a new logging system.
      *
      * @param configuration the configuration of the logging system
@@ -112,11 +127,18 @@ public class LoggingSystem implements LogEventConsumer {
     /**
      * Updates the logging system with the given configuration. The levels and markers of the configuration are checked
      * first. If one of them is malformed, nothing changes and the current configuration stays active.
+     * <p>
+     * If the handlers were installed with {@link #installHandlers()}, they follow the configuration:
+     * <ul>
+     *     <li>A handler that the configuration adds is created.</li>
+     *     <li>A handler that the configuration no longer defines, or that it disables, is stopped and removed.</li>
+     *     <li>A handler with a changed setting is stopped and created again. It gets no events in between. Levels and
+     *     markers are not such a setting, they are applied to the running handler.</li>
+     * </ul>
+     * Handlers that were added with {@link #addHandler(LogHandler)} are never removed.
      *
      * @param configuration the configuration to update the logging system with
      * @throws IllegalArgumentException if a level or a marker of the configuration is malformed
-     * @implNote Currently only the level and marker configuration is updated. New handlers are not added and existing
-     * handlers are not removed for now.
      */
     public synchronized void update(final @NonNull Configuration configuration) {
         Objects.requireNonNull(configuration, "configuration must not be null");
@@ -124,9 +146,133 @@ public class LoggingSystem implements LogEventConsumer {
             return;
         }
         validate(configuration);
+        final Configuration previousConfiguration = this.configuration;
         this.configuration = configuration;
         this.levelConfig.set(HandlerLoggingLevelConfig.create(configuration, null));
+        if (handlerFactories != null) {
+            updateConfiguredHandlers(previousConfiguration, configuration);
+        }
         this.handlers.forEach(handler -> handler.update(configuration));
+    }
+
+    /**
+     * Brings the handlers that were created from the configuration in line with the new configuration. Only a handler
+     * with a changed setting is touched.
+     *
+     * @param previousConfiguration the configuration that the current handlers were created from
+     * @param configuration         the new configuration
+     */
+    private void updateConfiguredHandlers(
+            @NonNull final Configuration previousConfiguration, @NonNull final Configuration configuration) {
+        final Set<String> definedHandlers = handlerNames(configuration);
+        final Set<String> handlerNames = new HashSet<>(handlerNames(previousConfiguration));
+        handlerNames.addAll(definedHandlers);
+
+        boolean changed = false;
+        for (final String handlerName : handlerNames) {
+            if (handlerSettings(previousConfiguration, handlerName)
+                    .equals(handlerSettings(configuration, handlerName))) {
+                continue;
+            }
+            // The old handler is stopped first. Two handlers must never write to the same file at the same time.
+            final LogHandler previousHandler = configuredHandlers.remove(handlerName);
+            if (previousHandler != null) {
+                handlers.remove(previousHandler);
+                stopHandler(previousHandler);
+                changed = true;
+            }
+            if (definedHandlers.contains(handlerName)) {
+                final LogHandler handler = createHandler(handlerName, configuration);
+                if (handler != null) {
+                    configuredHandlers.put(handlerName, handler);
+                    handlers.add(handler);
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            EMERGENCY_LOGGER.log(
+                    Level.DEBUG,
+                    configuredHandlers.size() + " logging handlers installed after a configuration update: "
+                            + configuredHandlers.values());
+        }
+    }
+
+    /**
+     * Returns the settings of the given handler that are read when the handler is created. Levels and markers are not
+     * part of them, because {@link LogHandler#update(Configuration)} applies them to a running handler.
+     *
+     * @param configuration the configuration
+     * @param handlerName   the name of the handler
+     * @return the settings, by property name
+     */
+    @NonNull
+    private static Map<String, String> handlerSettings(
+            @NonNull final Configuration configuration, @NonNull final String handlerName) {
+        final String handlerProperty = LOGGING_HANDLER_PREFIX + handlerName;
+        final String prefix = handlerProperty + ".";
+        final Map<String, String> settings = new HashMap<>();
+        configuration
+                .getPropertyNames()
+                .filter(property -> property.equals(handlerProperty) || property.startsWith(prefix))
+                .filter(property -> !HandlerLoggingLevelConfig.isLevelProperty(handlerName, property))
+                .forEach(property -> settings.put(property, configuration.getValue(property)));
+        return settings;
+    }
+
+    /**
+     * Creates the handler with the given name. A handler that can not be created is reported to the emergency logger.
+     *
+     * @param handlerName   the name of the handler
+     * @param configuration the configuration
+     * @return the handler, or {@code null} if it can not be created or is not active
+     */
+    @Nullable
+    private LogHandler createHandler(@NonNull final String handlerName, @NonNull final Configuration configuration) {
+        try {
+            final String handlerType =
+                    configuration.getValue(LOGGING_HANDLER_TYPE.formatted(handlerName), (String) null);
+            if (handlerType == null) {
+                EMERGENCY_LOGGER.log(
+                        Level.ERROR, "No 'type' attribute for logging handler '%s' found".formatted(handlerName));
+                return null;
+            }
+            final LogHandlerFactory handlerFactory = handlerFactories.get(handlerType);
+            if (handlerFactory == null) {
+                EMERGENCY_LOGGER.log(
+                        Level.ERROR,
+                        "No handler type '%s' found for logging handler '%s'".formatted(handlerType, handlerName));
+                return null;
+            }
+            if (Boolean.FALSE.equals(configuration.getValue(
+                    LogHandler.PROPERTY_HANDLER_ENABLED.formatted(handlerName), Boolean.class, null))) {
+                // Do not create it at all. A file handler creates or overwrites its file when it is created.
+                return null;
+            }
+            final LogHandler handler = handlerFactory.create(handlerName, configuration);
+            if (handler.isActive()) {
+                return handler;
+            }
+            // The handler is not used, so it must not keep a resource such as an open file
+            handler.stopAndFinalize();
+            return null;
+        } catch (final RuntimeException e) {
+            EMERGENCY_LOGGER.log(Level.ERROR, "Unable to create logging handler '%s'".formatted(handlerName), e);
+            return null;
+        }
+    }
+
+    /**
+     * Stops the given handler. A failure is reported to the emergency logger.
+     *
+     * @param handler the handler to stop
+     */
+    private static void stopHandler(@NonNull final LogHandler handler) {
+        try {
+            handler.stopAndFinalize();
+        } catch (final RuntimeException e) {
+            EMERGENCY_LOGGER.log(Level.WARN, "Unable to stop logging handler '%s'".formatted(handler.getName()), e);
+        }
     }
 
     /**
@@ -299,42 +445,26 @@ public class LoggingSystem implements LogEventConsumer {
 
     /**
      * Loads all {@link LogHandlerFactory} instances by SPI / {@link ServiceLoader} and installs them into the logging
-     * system. A handler that can not be created is reported to the emergency logger and skipped.
+     * system. A handler that can not be created is reported to the emergency logger and skipped. From now on
+     * {@link #update(Configuration)} keeps the installed handlers in line with the configuration.
      */
-    public void installHandlers() {
-        final Map<String, LogHandlerFactory> servicesMap = ServiceLoader.load(LogHandlerFactory.class).stream()
+    public synchronized void installHandlers() {
+        // Loaded once: a later update may run on a thread with another context class loader
+        handlerFactories = ServiceLoader.load(LogHandlerFactory.class).stream()
                 .map(Provider::get)
                 .collect(Collectors.toUnmodifiableMap(LogHandlerFactory::getTypeName, Function.identity()));
-        final Set<String> handlerNames = handlerNames(configuration);
 
-        final List<LogHandler> handlers = handlerNames.stream()
-                .map(handlerName -> {
-                    final String handlerType =
-                            configuration.getValue(LOGGING_HANDLER_TYPE.formatted(handlerName), (String) null);
-                    if (handlerType != null) {
-                        final LogHandlerFactory handlerFactory = servicesMap.get(handlerType);
-                        if (handlerFactory != null) {
-                            try {
-                                return handlerFactory.create(handlerName, configuration);
-                            } catch (final RuntimeException e) {
-                                EMERGENCY_LOGGER.log(
-                                        Level.ERROR, "Unable to create logging handler '%s'".formatted(handlerName), e);
-                                return null;
-                            }
-                        }
-                        EMERGENCY_LOGGER.log(
-                                Level.ERROR,
-                                "No handler type '%s' found for logging handler '%s'"
-                                        .formatted(handlerType, handlerName));
-                        return null;
-                    }
-                    EMERGENCY_LOGGER.log(
-                            Level.ERROR, "No 'type' attribute for logging handler '%s' found".formatted(handlerName));
-                    return null;
-                })
-                .filter(Objects::nonNull)
-                .filter(LogHandler::isActive)
-                .toList();
+        final List<LogHandler> handlers = new ArrayList<>();
+        for (final String handlerName : handlerNames(configuration)) {
+            if (configuredHandlers.containsKey(handlerName)) {
+                continue;
+            }
+            final LogHandler handler = createHandler(handlerName, configuration);
+            if (handler != null) {
+                configuredHandlers.put(handlerName, handler);
+                handlers.add(handler);
+            }
+        }
 
         handlers.forEach(this::addHandler);
 
