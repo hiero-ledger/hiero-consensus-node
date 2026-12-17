@@ -110,9 +110,11 @@ public class LoggingSystem implements LogEventConsumer {
     }
 
     /**
-     * Updates the logging system with the given configuration.
+     * Updates the logging system with the given configuration. The levels and markers of the configuration are checked
+     * first. If one of them is malformed, nothing changes and the current configuration stays active.
      *
      * @param configuration the configuration to update the logging system with
+     * @throws IllegalArgumentException if a level or a marker of the configuration is malformed
      * @implNote Currently only the level and marker configuration is updated. New handlers are not added and existing
      * handlers are not removed for now.
      */
@@ -121,9 +123,41 @@ public class LoggingSystem implements LogEventConsumer {
         if (ConfigUtils.haveEqualProperties(this.configuration, configuration)) {
             return;
         }
+        validate(configuration);
         this.configuration = configuration;
         this.levelConfig.set(HandlerLoggingLevelConfig.create(configuration, null));
         this.handlers.forEach(handler -> handler.update(configuration));
+    }
+
+    /**
+     * Checks the levels and markers of the given configuration, both the global ones and the ones of every handler.
+     *
+     * @param configuration the configuration to check
+     * @throws IllegalArgumentException if a level or a marker is malformed
+     */
+    static void validate(@NonNull final Configuration configuration) {
+        HandlerLoggingLevelConfig.create(configuration, null);
+        handlerNames(configuration)
+                .forEach(handlerName -> HandlerLoggingLevelConfig.create(configuration, handlerName));
+    }
+
+    /**
+     * Returns the names of all handlers that the given configuration defines.
+     *
+     * @param configuration the configuration
+     * @return the handler names
+     */
+    @NonNull
+    private static Set<String> handlerNames(@NonNull final Configuration configuration) {
+        return configuration
+                .getPropertyNames()
+                .filter(property -> property.startsWith(LOGGING_HANDLER_PREFIX))
+                .map(property -> {
+                    // "logging.handler.NAME" without an attribute has no second separator
+                    final int index = property.indexOf('.', LOGGING_HANDLER_PREFIX_LENGTH);
+                    return property.substring(LOGGING_HANDLER_PREFIX_LENGTH, index < 0 ? property.length() : index);
+                })
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     /**
@@ -265,20 +299,13 @@ public class LoggingSystem implements LogEventConsumer {
 
     /**
      * Loads all {@link LogHandlerFactory} instances by SPI / {@link ServiceLoader} and installs them into the logging
-     * system.
+     * system. A handler that can not be created is reported to the emergency logger and skipped.
      */
     public void installHandlers() {
         final Map<String, LogHandlerFactory> servicesMap = ServiceLoader.load(LogHandlerFactory.class).stream()
                 .map(Provider::get)
                 .collect(Collectors.toUnmodifiableMap(LogHandlerFactory::getTypeName, Function.identity()));
-        final Set<String> handlerNames = configuration
-                .getPropertyNames()
-                .filter(property -> property.startsWith(LOGGING_HANDLER_PREFIX))
-                .map(property -> {
-                    final int index = property.indexOf('.', LOGGING_HANDLER_PREFIX_LENGTH);
-                    return property.substring(LOGGING_HANDLER_PREFIX_LENGTH, index);
-                })
-                .collect(Collectors.toUnmodifiableSet());
+        final Set<String> handlerNames = handlerNames(configuration);
 
         final List<LogHandler> handlers = handlerNames.stream()
                 .map(handlerName -> {
@@ -287,7 +314,13 @@ public class LoggingSystem implements LogEventConsumer {
                     if (handlerType != null) {
                         final LogHandlerFactory handlerFactory = servicesMap.get(handlerType);
                         if (handlerFactory != null) {
-                            return handlerFactory.create(handlerName, configuration);
+                            try {
+                                return handlerFactory.create(handlerName, configuration);
+                            } catch (final RuntimeException e) {
+                                EMERGENCY_LOGGER.log(
+                                        Level.ERROR, "Unable to create logging handler '%s'".formatted(handlerName), e);
+                                return null;
+                            }
                         }
                         EMERGENCY_LOGGER.log(
                                 Level.ERROR,
