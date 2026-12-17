@@ -1399,6 +1399,7 @@ class ClprSubmitBundleHandlerTest {
                 replyPayload(3),
                 replyPayload(4));
         final var lowerCeiling = HederaTestConfigBuilder.create()
+                .withValue("clpr.enabled", true)
                 .withValue("clpr.maxQueueDepthCeiling", 2)
                 .getOrCreateConfig();
         int received = 0;

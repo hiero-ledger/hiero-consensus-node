@@ -40,10 +40,10 @@ class ClprConfigTest {
     }
 
     @Test
-    void enabledByDefault() {
+    void disabledByDefault() {
         final var config = HederaTestConfigBuilder.createConfig().getConfigData(ClprConfig.class);
 
-        assertThat(config.enabled()).isTrue();
+        assertThat(config.enabled()).isFalse();
     }
 
     @Test

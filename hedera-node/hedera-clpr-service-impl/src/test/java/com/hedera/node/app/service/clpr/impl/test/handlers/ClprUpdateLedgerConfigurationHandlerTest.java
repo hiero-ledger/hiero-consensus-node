@@ -535,6 +535,7 @@ class ClprUpdateLedgerConfigurationHandlerTest {
 
     private static Configuration configWithMaxGasPerTransaction() {
         return HederaTestConfigBuilder.create()
+                .withValue("clpr.enabled", true)
                 .withValue("contracts.maxGasPerTransaction", MAX_GAS_PER_TRANSACTION)
                 .getOrCreateConfig();
     }
