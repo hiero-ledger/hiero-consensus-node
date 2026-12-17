@@ -8,8 +8,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
-import org.hiero.consensus.adapter.IssNotification;
-import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.adapter.common.IssNotification;
+import org.hiero.consensus.adapter.common.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 
 /**

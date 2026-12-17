@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.workflows.clpr;
 
+import static com.hedera.hapi.node.base.ResponseCodeEnum.BUSY;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_VERIFICATION_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CHANNEL_NOT_FOUND;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INVALID_CHANNEL_STATUS;
@@ -23,10 +24,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -36,6 +39,7 @@ import com.esaulpaugh.headlong.abi.Tuple;
 import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.base.ResponseHeader;
+import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.contract.ContractCallLocalResponse;
 import com.hedera.hapi.node.contract.ContractFunctionResult;
 import com.hedera.hapi.node.state.clpr.ClprBundleContent;
@@ -66,11 +70,14 @@ import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierFactory;
 import com.hedera.node.app.service.contract.impl.handlers.ContractCallLocalHandler;
 import com.hedera.node.app.service.contract.impl.handlers.ContractHandlers;
 import com.hedera.node.app.service.entityid.EntityIdService;
+import com.hedera.node.app.spi.fixtures.util.LogCaptor;
 import com.hedera.node.app.spi.records.RecordCache;
 import com.hedera.node.app.spi.workflows.PreCheckException;
 import com.hedera.node.app.spi.workflows.QueryContext;
+import com.hedera.node.config.VersionedConfigImpl;
 import com.hedera.node.config.data.ClprConfig;
 import com.hedera.node.config.data.JumboTransactionsConfig;
+import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.common.utility.AutoCloseableWrapper;
 import com.swirlds.config.api.Configuration;
@@ -81,11 +88,14 @@ import com.swirlds.state.spi.ReadableStates;
 import java.util.List;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
+import org.apache.logging.log4j.LogManager;
+import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
@@ -117,6 +127,10 @@ class ClprBundlePrevalidatorTest {
                     .maxMessagesPerBundle(10)
                     .maxMessagePayloadBytes(1024))
             .build();
+    private static final Timestamp EARLIER_CONFIG =
+            Timestamp.newBuilder().seconds(100).nanos(1).build();
+    private static final Timestamp LATER_CONFIG =
+            Timestamp.newBuilder().seconds(100).nanos(2).build();
     private static final ClprSyncPayload PAYLOAD = ClprSyncPayload.newBuilder()
             .channelId(CHANNEL_ID)
             .bundlePayload(PROOF)
@@ -183,7 +197,7 @@ class ClprBundlePrevalidatorTest {
                 .when(configuration.getConfigData(JumboTransactionsConfig.class))
                 .thenReturn(com.hedera.node.config.testfixtures.HederaTestConfigBuilder.createConfig()
                         .getConfigData(JumboTransactionsConfig.class));
-        when(configuration.getConfigData(ClprConfig.class)).thenReturn(config);
+        lenient().when(configuration.getConfigData(ClprConfig.class)).thenReturn(config);
         lenient().when(config.enabled()).thenReturn(true);
         lenient().when(config.verifierGasLimit()).thenReturn(VERIFIER_GAS);
         lenient().when(stateAccessor.get()).thenAnswer(ignored -> new AutoCloseableWrapper<>(state, releaseState));
@@ -369,7 +383,8 @@ class ClprBundlePrevalidatorTest {
                 .build());
 
         subject.validate(PAYLOAD, configuration);
-        verify(queue).get(new ClprMessageKey(CHANNEL_ID, 1));
+        // Read by the capacity check, and by the check whether the acknowledgement waits for a reply.
+        verify(queue, times(2)).get(new ClprMessageKey(CHANNEL_ID, 1));
     }
 
     @Test
@@ -489,6 +504,342 @@ class ClprBundlePrevalidatorTest {
         verify(releaseState).run();
     }
 
+    @Test
+    void rejectsAPayloadOverTheCallDataLimitBeforeEncodingIt() {
+        final var jumbo = mock(JumboTransactionsConfig.class);
+        when(configuration.getConfigData(JumboTransactionsConfig.class)).thenReturn(jumbo);
+        when(jumbo.ethereumMaxCallDataSize()).thenReturn(Math.toIntExact(PROOF.length()) - 1);
+
+        assertRejected(PAYLOAD, CLPR_BUNDLE_VERIFICATION_FAILED);
+
+        verify(releaseState).run();
+        verifyNoInteractions(verifierFactory, handlersSupplier);
+    }
+
+    @Test
+    void aPayloadFitsTheCallDataLimitUpToItsLastByteWithoutReadingState() {
+        final var jumbo = mock(JumboTransactionsConfig.class);
+        when(configuration.getConfigData(JumboTransactionsConfig.class)).thenReturn(jumbo);
+        final int length = Math.toIntExact(PROOF.length());
+        when(jumbo.ethereumMaxCallDataSize()).thenReturn(length, length - 1);
+
+        assertThat(subject.payloadFitsCallData(PAYLOAD, configuration)).isTrue();
+        assertThat(subject.payloadFitsCallData(PAYLOAD, configuration)).isFalse();
+
+        verifyNoInteractions(stateAccessor, verifierFactory, handlersSupplier);
+    }
+
+    @Test
+    void reportsTheRawPayloadsSizeWhenItIsOverTheCallDataLimit() {
+        final var jumbo = mock(JumboTransactionsConfig.class);
+        when(configuration.getConfigData(JumboTransactionsConfig.class)).thenReturn(jumbo);
+        final int limit = Math.toIntExact(PROOF.length()) - 1;
+        when(jumbo.ethereumMaxCallDataSize()).thenReturn(limit);
+        final var logCaptor = new LogCaptor(LogManager.getLogger(ClprBundlePrevalidator.class));
+        try {
+            assertRejected(PAYLOAD, CLPR_BUNDLE_VERIFICATION_FAILED);
+            assertRejected(PAYLOAD, CLPR_BUNDLE_VERIFICATION_FAILED);
+
+            // Each rejection at DEBUG, but one summary a minute.
+            assertThat(logCaptor.debugLogs())
+                    .filteredOn(line -> line.contains("too large"))
+                    .hasSize(2);
+            assertThat(logCaptor.infoLogs())
+                    .singleElement()
+                    .asString()
+                    .contains(
+                            "raw payload of " + PROOF.length() + " bytes",
+                            "call data limit of " + limit,
+                            CHANNEL_ID.toString());
+        } finally {
+            logCaptor.stopCapture();
+        }
+    }
+
+    @Test
+    void reportsTheEncodedCallDatasSizeWhenOnlyItIsOverTheLimit() {
+        final var jumbo = mock(JumboTransactionsConfig.class);
+        when(configuration.getConfigData(JumboTransactionsConfig.class)).thenReturn(jumbo);
+        final var callDataLength = encodedVerifierCall().length();
+        when(jumbo.ethereumMaxCallDataSize()).thenReturn(Math.toIntExact(callDataLength) - 1);
+        final var logCaptor = new LogCaptor(LogManager.getLogger(ClprBundlePrevalidator.class));
+        try {
+            assertRejected(PAYLOAD, CLPR_BUNDLE_VERIFICATION_FAILED);
+
+            assertThat(logCaptor.infoLogs())
+                    .singleElement()
+                    .asString()
+                    .contains(
+                            "encoded call data of " + callDataLength + " bytes",
+                            "call data limit of " + (callDataLength - 1));
+        } finally {
+            logCaptor.stopCapture();
+        }
+        verifyNoInteractions(localHandler);
+    }
+
+    @Test
+    void refusesWithBusyAndRunsNoVerifierWhenThePermitsBudgetIsSpent() {
+        final var permit = permit("clpr.inboundVerificationsPerSecond", "0");
+
+        assertThatThrownBy(() -> subject.validate(PAYLOAD, configuration, permit))
+                .isInstanceOf(PreCheckException.class)
+                .has(responseCode(BUSY));
+
+        verify(releaseState).run();
+        verifyNoInteractions(localHandler, channelLifecycle);
+    }
+
+    @Test
+    void chargesEachVerifierCallToThePermit() throws PreCheckException {
+        final var permit = permit("clpr.inboundVerificationsPerSecond", "1");
+        givenLocalReturn(bundle(List.of(dataPayload())));
+
+        subject.validate(PAYLOAD, configuration, permit);
+        assertThatThrownBy(() -> subject.validate(PAYLOAD, configuration, permit))
+                .isInstanceOf(PreCheckException.class)
+                .has(responseCode(BUSY));
+
+        verify(localHandler, times(1)).findResponse(any(), any());
+    }
+
+    @Test
+    void chargesNothingForABundleThatFailsBeforeItsVerifierCall() {
+        final var permit = permit("clpr.inboundVerificationsPerSecond", "1");
+        final var jumbo = mock(JumboTransactionsConfig.class);
+        when(configuration.getConfigData(JumboTransactionsConfig.class)).thenReturn(jumbo);
+        when(jumbo.ethereumMaxCallDataSize())
+                .thenReturn(Math.toIntExact(encodedVerifierCall().length()) - 1);
+
+        assertThatThrownBy(() -> subject.validate(PAYLOAD, configuration, permit))
+                .isInstanceOf(PreCheckException.class)
+                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+
+        // The budget's one unit is still there.
+        assertThat(permit.tryStartVerification(CHANNEL_ID)).isTrue();
+    }
+
+    @Test
+    void readsTheCurrentChannelFromTheWorkingStateAndReleasesIt() {
+        assertThat(subject.currentChannel(CHANNEL_ID)).isEqualTo(CHANNEL);
+
+        verify(stateAccessor).get();
+        verify(releaseState).run();
+        verifyNoInteractions(verifierFactory, handlersSupplier, configuration);
+    }
+
+    @Test
+    void readsNoCurrentChannelForAnUnknownIdAndReleasesTheState() {
+        when(channels.get(new ProtoBytes(CHANNEL_ID))).thenReturn(null);
+
+        assertThat(subject.currentChannel(CHANNEL_ID)).isNull();
+
+        verify(releaseState).run();
+    }
+
+    @Test
+    void reportsTheChannelAndTheAlignedBundle() throws PreCheckException {
+        givenLocalReturn(bundle(List.of(dataPayload())));
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.channel()).isEqualTo(CHANNEL);
+        assertThat(result.aligned()).isNotNull();
+        assertThat(result.aligned().newMessages()).hasSize(1);
+        assertThat(result.advancesChannel()).isTrue();
+    }
+
+    @Test
+    void anAcknowledgementWithoutNewMessagesWaitsForTheReplyToTheNextDataMessage() throws PreCheckException {
+        givenLocalReturn(acknowledgingThrough(2));
+        when(queue.get(new ClprMessageKey(CHANNEL_ID, 1)))
+                .thenReturn(ClprMessageValue.newBuilder().payload(dataPayload()).build());
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.ackWaitsForReply()).isTrue();
+        assertThat(result.advancesChannel()).isFalse();
+    }
+
+    @Test
+    void anAcknowledgementWithoutNewMessagesPassesAReplyMessage() throws PreCheckException {
+        givenLocalReturn(acknowledgingThrough(2));
+        final var oneWay = ClprMessagePayload.newBuilder()
+                .messageReply(ClprMessageReply.DEFAULT)
+                .build();
+        when(queue.get(new ClprMessageKey(CHANNEL_ID, 1)))
+                .thenReturn(ClprMessageValue.newBuilder().payload(oneWay).build());
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.ackWaitsForReply()).isFalse();
+        assertThat(result.advancesChannel()).isTrue();
+    }
+
+    @Test
+    void aMessageMissingFromTheQueueLeavesTheAcknowledgementToConsensus() throws PreCheckException {
+        givenLocalReturn(acknowledgingThrough(2));
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        verify(queue).get(new ClprMessageKey(CHANNEL_ID, 1));
+        assertThat(result.ackWaitsForReply()).isFalse();
+        assertThat(result.advancesChannel()).isTrue();
+    }
+
+    @Test
+    void anAcknowledgementWhoseNewMessagesCarryNoReplyWaitsForTheReplyToTheNextDataMessage() throws PreCheckException {
+        givenLocalReturn(acknowledgingThrough(2, List.of(dataPayload())));
+        when(queue.get(new ClprMessageKey(CHANNEL_ID, 1)))
+                .thenReturn(ClprMessageValue.newBuilder().payload(dataPayload()).build());
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.ackWaitsForReply()).isTrue();
+        assertThat(result.acknowledgedThrough()).isZero();
+        assertThat(result.advancesChannel()).isTrue();
+    }
+
+    @Test
+    void aReplyAmongTheNewMessagesLetsTheAcknowledgementPassTheNextDataMessage() throws PreCheckException {
+        final var reply = ClprMessagePayload.newBuilder()
+                .messageReply(ClprMessageReply.newBuilder().messageId(1L))
+                .build();
+        givenLocalReturn(acknowledgingThrough(2, List.of(reply)));
+        // The DATA message the reply answers; with the reply in the bundle, it need not be read.
+        lenient()
+                .when(queue.get(new ClprMessageKey(CHANNEL_ID, 1)))
+                .thenReturn(ClprMessageValue.newBuilder().payload(dataPayload()).build());
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.ackWaitsForReply()).isFalse();
+        assertThat(result.acknowledgedThrough()).isEqualTo(2);
+    }
+
+    @Test
+    void reportsABundleAheadOfTheChannelWithoutCheckingCapacity() throws PreCheckException {
+        givenLocalReturn(bundle(List.of(dataPayload())));
+        doReturn(null).when(validator).prevalidate(any(), any(), any());
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.aligned()).isNull();
+        assertThat(result.advancesChannel()).isFalse();
+        verify(validator, never()).prevalidateCapacity(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void reportsAConfigurationNewerThanTheOneLastSentOnTheChannel() throws PreCheckException {
+        givenConfigurations(EARLIER_CONFIG, LATER_CONFIG, 10);
+        givenLocalReturn(bundle(List.of(dataPayload())));
+
+        assertThat(subject.validate(PAYLOAD, configuration).pendingConfigTimestamp())
+                .isEqualTo(LATER_CONFIG);
+    }
+
+    @Test
+    void reportsTheConfigurationToAChannelNeverSentOne() throws PreCheckException {
+        givenConfigurations(null, LATER_CONFIG, 10);
+        givenLocalReturn(bundle(List.of(dataPayload())));
+
+        assertThat(subject.validate(PAYLOAD, configuration).pendingConfigTimestamp())
+                .isEqualTo(LATER_CONFIG);
+    }
+
+    @Test
+    void reportsNoConfigurationTheChannelWasAlreadySent() throws PreCheckException {
+        givenConfigurations(LATER_CONFIG, LATER_CONFIG, 10);
+        givenLocalReturn(bundle(List.of(dataPayload())));
+
+        assertThat(subject.validate(PAYLOAD, configuration).pendingConfigTimestamp())
+                .isNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2,false", "3,true"})
+    void reportsAConfigurationOnlyWhileTheOutboundQueueHasRoomForIt(final int maxQueueDepth, final boolean reported)
+            throws PreCheckException {
+        // Messages 1 and 2 are queued, and the bundle acknowledges neither
+        givenConfigurations(EARLIER_CONFIG, LATER_CONFIG, maxQueueDepth);
+        givenLocalReturn(bundle(List.of(dataPayload())));
+
+        assertThat(subject.validate(PAYLOAD, configuration).pendingConfigTimestamp())
+                .isEqualTo(reported ? LATER_CONFIG : null);
+    }
+
+    @Test
+    void theBundlesAcknowledgementMakesRoomForTheConfiguration() throws PreCheckException {
+        // Messages 1 and 2 fill a queue of depth one until the bundle acknowledges them
+        givenConfigurations(EARLIER_CONFIG, LATER_CONFIG, 1);
+        givenLocalReturn(acknowledgingThrough(2));
+        final var oneWay = ClprMessagePayload.newBuilder()
+                .messageReply(ClprMessageReply.DEFAULT)
+                .build();
+        when(queue.get(new ClprMessageKey(CHANNEL_ID, 1)))
+                .thenReturn(ClprMessageValue.newBuilder().payload(oneWay).build());
+
+        assertThat(subject.validate(PAYLOAD, configuration).pendingConfigTimestamp())
+                .isEqualTo(LATER_CONFIG);
+    }
+
+    @Test
+    void anAcknowledgementThatWaitsForAReplyMakesNoRoomForTheConfiguration() throws PreCheckException {
+        givenConfigurations(EARLIER_CONFIG, LATER_CONFIG, 1);
+        givenLocalReturn(acknowledgingThrough(2));
+        when(queue.get(new ClprMessageKey(CHANNEL_ID, 1)))
+                .thenReturn(ClprMessageValue.newBuilder().payload(dataPayload()).build());
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.ackWaitsForReply()).isTrue();
+        assertThat(result.pendingConfigTimestamp()).isNull();
+    }
+
+    @Test
+    void reportsNoConfigurationForABundleWithoutQueueMetadata() throws PreCheckException {
+        // Consensus stops after such a bundle's trust anchor or manifest, before sending a configuration
+        givenConfigurations(EARLIER_CONFIG, LATER_CONFIG, 10);
+        givenLocalReturn(ClprBundleContent.newBuilder()
+                .newTrustAnchor(Bytes.fromHex("0102"))
+                .newTrustAnchorId(Bytes.fromHex("02"))
+                .build());
+
+        final var result = subject.validate(PAYLOAD, configuration);
+
+        assertThat(result.advancesChannel()).isTrue();
+        assertThat(result.pendingConfigTimestamp()).isNull();
+    }
+
+    /**
+     * Has this ledger's configuration of {@code current}, with outbound queues of {@code maxQueueDepth}, and the channel
+     * last sent the one of {@code lastSent}, if any.
+     */
+    private void givenConfigurations(final Timestamp lastSent, final Timestamp current, final int maxQueueDepth) {
+        final var channel = CHANNEL.copyBuilder();
+        if (lastSent != null) {
+            channel.lastConfigTimestamp(lastSent);
+        }
+        when(channels.get(new ProtoBytes(CHANNEL_ID))).thenReturn(channel.build());
+        when(ledgerConfig.get())
+                .thenReturn(LEDGER_CONFIG
+                        .copyBuilder()
+                        .timestamp(current)
+                        .throttles(
+                                LEDGER_CONFIG.throttlesOrThrow().copyBuilder().maxQueueDepth(maxQueueDepth))
+                        .build());
+    }
+
+    private static ClprInboundSyncLimits.Permit permit(final String key, final String value) {
+        final var config = new VersionedConfigImpl(
+                HederaTestConfigBuilder.create().withValue(key, value).getOrCreateConfig(), 1);
+        if (new ClprInboundSyncLimits(() -> config, new NoOpMetrics()).tryAdmit("192.0.2.1")
+                instanceof ClprInboundSyncLimits.Admitted admitted) {
+            return admitted.permit();
+        }
+        throw new AssertionError("the test stream was not admitted");
+    }
+
     private void assertRejected(final ClprSyncPayload payload, final ResponseCodeEnum code) {
         assertThatThrownBy(() -> subject.validate(payload, configuration))
                 .isInstanceOf(PreCheckException.class)
@@ -544,6 +895,20 @@ class ClprBundlePrevalidatorTest {
                         .sentRunningHash(hash)
                         .status(ClprChannelStatus.ACTIVE)
                         .endpointManifestVersion(9))
+                .build();
+    }
+
+    /** A bundle without messages that acknowledges this ledger's messages through {@code messageId}. */
+    private static ClprBundleContent acknowledgingThrough(final long messageId) {
+        return acknowledgingThrough(messageId, List.of());
+    }
+
+    /** A bundle of {@code messages} that acknowledges this ledger's messages through {@code messageId}. */
+    private static ClprBundleContent acknowledgingThrough(
+            final long messageId, final List<ClprMessagePayload> messages) {
+        final var content = bundle(messages);
+        return content.copyBuilder()
+                .metadata(content.metadataOrThrow().copyBuilder().receivedMessageId(messageId))
                 .build();
     }
 

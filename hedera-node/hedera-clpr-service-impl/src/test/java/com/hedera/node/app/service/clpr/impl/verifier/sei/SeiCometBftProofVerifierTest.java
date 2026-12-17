@@ -52,7 +52,7 @@ class SeiCometBftProofVerifierTest {
     /** {@code keccak256(CHANNEL_ID || uint256(11))}: base of the {@code _channels[CHANNEL_ID]} struct. */
     private static final BigInteger CHANNEL_BASE_SLOT = new BigInteger(1, mappingSlot(CHANNEL_ID, 11));
     /** Running-hash slot of message 41, the last message when {@code nextMessageId = 42} (see queueSlotValues). */
-    private static final byte[] LAST_MESSAGE_RUNNING_HASH_SLOT = lastMessageRunningHashSlot(CHANNEL_ID, 42L);
+    private static final byte[] LAST_MESSAGE_RUNNING_HASH_SLOT = messageRunningHashSlot(CHANNEL_ID, 41L);
 
     // ── slot fixtures ──
 
@@ -85,10 +85,10 @@ class SeiCometBftProofVerifierTest {
         return MiscCryptoUtils.keccak256DigestOf(preimage);
     }
 
-    /** {@code keccak256(uint256(nextMessageId - 1) || keccak256(channelId || uint256(1))) + 1}. */
-    private static byte[] lastMessageRunningHashSlot(final byte[] channelId, final long nextMessageId) {
+    /** {@code keccak256(uint256(messageId) || keccak256(channelId || uint256(1))) + 1}. */
+    private static byte[] messageRunningHashSlot(final byte[] channelId, final long messageId) {
         final byte[] preimage = new byte[64];
-        System.arraycopy(slot(BigInteger.valueOf(nextMessageId - 1)), 0, preimage, 0, 32);
+        System.arraycopy(slot(BigInteger.valueOf(messageId)), 0, preimage, 0, 32);
         System.arraycopy(mappingSlot(channelId, 1), 0, preimage, 32, 32);
         return slot(new BigInteger(1, MiscCryptoUtils.keccak256DigestOf(preimage)).add(BigInteger.ONE));
     }
@@ -165,6 +165,16 @@ class SeiCometBftProofVerifierTest {
         return ClprSeiBundlePayload.PROTOBUF.toBytes(builder.build()).toByteArray();
     }
 
+    /** A bundle carrying {@code stateProof}, with no rotation. */
+    private static byte[] bundlePayload(final SeiStateProof stateProof) {
+        return ClprSeiBundlePayload.PROTOBUF
+                .toBytes(ClprSeiBundlePayload.newBuilder()
+                        .stateProof(stateProof)
+                        .bundleContent(Bytes.wrap(new byte[] {1, 2, 3, 4}))
+                        .build())
+                .toByteArray();
+    }
+
     /** A bundle with a chain of prior updates, a content state proof, and no current rotation. */
     private static byte[] bundlePayloadWithPriorUpdates(
             final SyntheticSeiChain.Chain chain, final List<SeiValidatorSetUpdate> priorUpdates) {
@@ -225,6 +235,12 @@ class SeiCometBftProofVerifierTest {
     private static byte[] nonExistenceCommitmentProof(final byte[] key, final byte[] leftCommitmentProof) {
         return messageField(
                 2, concat(bytesField(1, key), messageField(2, existenceBodyFromCommitment(leftCommitmentProof))));
+    }
+
+    private static byte[] nonExistenceCommitmentProofWithRightNeighbor(
+            final byte[] key, final byte[] rightCommitmentProof) {
+        return messageField(
+                2, concat(bytesField(1, key), messageField(3, existenceBodyFromCommitment(rightCommitmentProof))));
     }
 
     private static byte[] existenceBodyFromCommitment(final byte[] commitmentProof) {
@@ -435,6 +451,7 @@ class SeiCometBftProofVerifierTest {
             assertThat(metadata.nextMessageId()).isEqualTo(42L);
             assertThat(metadata.status()).isEqualTo(3);
             assertThat(metadata.receivedMessageId()).isEqualTo(17L);
+            assertThat(metadata.lastBundleMessageId()).isEqualTo(41L);
             assertThat(metadata.lastMessageRunningHash())
                     .isEqualTo(SyntheticSeiChain.hash32("last-msg").toByteArray());
             assertThat(metadata.sentRunningHash())
@@ -456,15 +473,76 @@ class SeiCometBftProofVerifierTest {
                     .storageProofs(oldRelayOrder)
                     .build();
 
-            final var proven = SeiCometBftProofVerifier.verifyStateProof(
-                    stateProof, SyntheticSeiChain.toProtoSet(VALIDATORS), SERVICE);
-            final var metadata = SeiCometBftProofVerifier.decodeQueueMetadata(proven.slotValues());
+            final var verified = verifyForChannel(bundlePayload(stateProof), anchorBytes());
 
+            final var metadata = verified.queueMetadata();
             assertThat(metadata.nextMessageId()).isEqualTo(42L);
             assertThat(metadata.lastMessageRunningHash())
                     .isEqualTo(SyntheticSeiChain.hash32("last-msg").toByteArray());
             assertThat(metadata.receivedRunningHash())
                     .isEqualTo(SyntheticSeiChain.hash32("received-running").toByteArray());
+        }
+
+        @Test
+        void partialBundleProvesItsLastMessage() {
+            // The bundle stops at message 30, before the last queued message 41 (nextMessageId = 42).
+            final var slots = queueStorageSlotsInVerifierOrder();
+            slots[0] = messageRunningHashSlot(CHANNEL_ID, 30L);
+            final var chain =
+                    SyntheticSeiChain.stateProof(VALIDATORS, VALIDATORS, VALIDATORS, slots, queueSlotValues());
+
+            final var verified = verifyForChannel(bundlePayload(chain, null), anchorBytes());
+
+            assertThat(verified.queueMetadata().lastBundleMessageId()).isEqualTo(30L);
+            assertThat(verified.queueMetadata().lastMessageRunningHash())
+                    .isEqualTo(SyntheticSeiChain.hash32("last-msg").toByteArray());
+            assertThat(verified.queueMetadata().nextMessageId()).isEqualTo(42L);
+        }
+
+        @Test
+        void runningHashSlotOfAMessageNotQueuedRejected() {
+            // Message 42 is nextMessageId: it is not queued yet, so no bundle can end at it.
+            final var slots = queueStorageSlotsInVerifierOrder();
+            slots[0] = messageRunningHashSlot(CHANNEL_ID, 42L);
+            final var chain =
+                    SyntheticSeiChain.stateProof(VALIDATORS, VALIDATORS, VALIDATORS, slots, queueSlotValues());
+
+            assertThatThrownBy(() -> verifyForChannel(bundlePayload(chain, null), anchorBytes()))
+                    .isInstanceOf(ProofException.class)
+                    .hasMessageContaining("no message running hash matches the proven last-message running-hash slot:"
+                            + " tried last queued message 41");
+        }
+
+        @Test
+        void emptiedSlotOfAnAcknowledgedLastMessageMapsToZeroRunningHash() {
+            // The sender deletes acknowledged messages: with message 41 acked, its running-hash slot is proven absent.
+            final var slots = queueStorageSlotsInVerifierOrder();
+            final var values = queueSlotValues();
+            ByteBuffer.wrap(values[2], 24, 8).putLong(41L); // ackedMessageId
+            final var chain = SyntheticSeiChain.stateProof(
+                    VALIDATORS,
+                    VALIDATORS,
+                    VALIDATORS,
+                    Arrays.copyOfRange(slots, 1, slots.length),
+                    Arrays.copyOfRange(values, 1, values.length));
+            final var entries = new ArrayList<>(chain.stateProof().storageProofs());
+            // The slot of message 41 sorts before every Channel slot, so its neighbor is the left-most proven slot.
+            final var rightNeighbor = entries.getFirst();
+            final byte[] missingKey = concat(new byte[] {0x03}, SERVICE, LAST_MESSAGE_RUNNING_HASH_SLOT);
+            entries.add(SeiStorageProofEntry.newBuilder()
+                    .key(Bytes.wrap(missingKey))
+                    .value(Bytes.EMPTY)
+                    .iavlProof(Bytes.wrap(nonExistenceCommitmentProofWithRightNeighbor(
+                            missingKey, rightNeighbor.iavlProof().toByteArray())))
+                    .build());
+            final var stateProof =
+                    chain.stateProof().copyBuilder().storageProofs(entries).build();
+
+            final var metadata =
+                    verifyForChannel(bundlePayload(stateProof), anchorBytes()).queueMetadata();
+
+            assertThat(metadata.lastBundleMessageId()).isEqualTo(41L);
+            assertThat(metadata.lastMessageRunningHash()).isEqualTo(new byte[32]);
         }
 
         @Test
@@ -482,7 +560,7 @@ class SeiCometBftProofVerifierTest {
 
             assertThat(verified.queueMetadata().nextMessageId()).isEqualTo(42L);
             assertThat(verified.queueMetadata().receivedMessageId()).isEqualTo(17L);
-            assertThat(verified.queueMetadata().hasLastMessageProof()).isFalse();
+            assertThat(verified.queueMetadata().lastBundleMessageId()).isZero();
             assertThat(verified.queueMetadata().lastMessageRunningHash()).isEqualTo(new byte[32]);
         }
 
@@ -491,7 +569,7 @@ class SeiCometBftProofVerifierTest {
             final var slots = queueStorageSlotsInVerifierOrder();
             final var values = queueSlotValues();
             // Prove the last-message hash + the four queue fields {1,2,4,5}; the endpointManifestVersion
-            // slot (offset 15) is proven non-existent, so it maps to the zero word (canonical index 4).
+            // slot (offset 15), appended last, is proven non-existent, so it maps to the zero word.
             final var chain = SyntheticSeiChain.stateProof(
                     VALIDATORS, VALIDATORS, VALIDATORS, Arrays.copyOf(slots, 5), Arrays.copyOf(values, 5));
             final var entries = new ArrayList<>(chain.stateProof().storageProofs());
@@ -509,7 +587,8 @@ class SeiCometBftProofVerifierTest {
                     SyntheticSeiChain.toProtoSet(VALIDATORS),
                     SERVICE);
 
-            assertThat(proven.slotValues()[4]).isEqualTo(new byte[32]);
+            assertThat(proven.slotKeys()[5]).isEqualTo(slots[5]);
+            assertThat(proven.slotValues()[5]).isEqualTo(new byte[32]);
         }
 
         @Test
@@ -611,7 +690,7 @@ class SeiCometBftProofVerifierTest {
             final byte[] anchor = anchorBytes();
             assertThatThrownBy(() -> verifyForChannel(payload, anchor))
                     .isInstanceOf(ProofException.class)
-                    .hasMessageContaining("invalid channel queue storage proof shape");
+                    .hasMessageContaining("expected 5 or 6 slots, but found 2");
         }
 
         @Test
@@ -970,9 +1049,6 @@ class SeiCometBftProofVerifierTest {
 
         @Test
         void stateProofRecordsRequireNonNullComponents() {
-            assertThatThrownBy(() ->
-                            new SeiCometBftProofVerifier.QueueMetadata(1, null, 2, new byte[32], 1, new byte[32], 0L))
-                    .isInstanceOf(NullPointerException.class);
             assertThatThrownBy(() -> new SeiCometBftProofVerifier.VerifiedConfig(null, new byte[0]))
                     .isInstanceOf(NullPointerException.class);
         }
@@ -1430,6 +1506,30 @@ class SeiCometBftProofVerifierTest {
             assertThatThrownBy(() -> verifyForChannel(payload, anchor))
                     .isInstanceOf(ProofException.class)
                     .hasMessageContaining("does not match the proven commitment");
+        }
+
+        @Test
+        void manifestOnlyBundleRejectsStorageSlots() {
+            final byte[] preimage = preimageOf(manifest(5L, SERVICE));
+            final var chain = SyntheticSeiChain.stateProof(
+                    VALIDATORS, VALIDATORS, VALIDATORS, new byte[][] {endpointManifestCommitmentSlot()}, new byte[][] {
+                        MiscCryptoUtils.keccak256DigestOf(preimage)
+                    });
+            // Unlike manifestOnlyBundle, the state proof keeps its storage proof.
+            final byte[] payload = ClprSeiBundlePayload.PROTOBUF
+                    .toBytes(ClprSeiBundlePayload.newBuilder()
+                            .stateProof(chain.stateProof())
+                            .bundleContent(Bytes.EMPTY)
+                            .manifestStorageProof(
+                                    chain.stateProof().storageProofs().getFirst())
+                            .endpointManifest(Bytes.wrap(preimage))
+                            .build())
+                    .toByteArray();
+            final byte[] anchor = anchorBytes();
+
+            assertThatThrownBy(() -> verifyForChannel(payload, anchor))
+                    .isInstanceOf(ProofException.class)
+                    .hasMessageContaining("manifest-only bundle must prove no queue storage slots, got 1");
         }
 
         /**

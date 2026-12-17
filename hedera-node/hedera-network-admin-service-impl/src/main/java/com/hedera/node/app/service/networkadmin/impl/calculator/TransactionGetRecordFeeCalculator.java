@@ -32,7 +32,8 @@ public class TransactionGetRecordFeeCalculator implements QueryFeeCalculator {
             final var recordCache = queryContext.recordCache();
             final var op = queryContext.query().transactionGetRecordOrThrow();
             int recordCount = 1;
-            if (op.includeDuplicates() || op.includeChildRecords()) {
+            // Without a transaction ID there are no extra records to price; the handler's validate() rejects the query
+            if ((op.includeDuplicates() || op.includeChildRecords()) && op.hasTransactionID()) {
                 final var history = recordCache.getHistory(op.transactionIDOrThrow());
                 if (history != null) {
                     recordCount += op.includeDuplicates() ? history.duplicateCount() : 0;

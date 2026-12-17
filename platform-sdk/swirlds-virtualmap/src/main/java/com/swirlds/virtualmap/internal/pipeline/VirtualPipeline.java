@@ -124,6 +124,19 @@ public class VirtualPipeline {
     }
 
     /**
+     * Checks whether the given copy is the oldest copy in this pipeline. All older copies were flushed to
+     * the data source or merged into this copy then. A true result stays valid until the copy is destroyed:
+     * only destroyed copies are removed from the pipeline, and new copies are always newer.
+     *
+     * @param copy the copy to check
+     * @return true if the copy is the oldest copy in this pipeline
+     */
+    public boolean isOldestCopy(@NonNull final VirtualRoot copy) {
+        final PipelineListNode<VirtualRoot> first = copies.getFirst();
+        return (first != null) && (first.getValue() == copy);
+    }
+
+    /**
      * Slow down the fast copy operation if total size of all (unreleased) virtual root copies
      * in this pipeline exceeds {@link VirtualMapConfig#getFamilyThrottleThreshold()}.
      */

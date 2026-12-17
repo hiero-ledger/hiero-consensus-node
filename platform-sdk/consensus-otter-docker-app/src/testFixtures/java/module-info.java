@@ -21,6 +21,7 @@ module org.hiero.consensus.otter.docker.app {
     requires com.swirlds.virtualmap;
     requires org.hiero.base.concurrent;
     requires org.hiero.base.utility;
+    requires org.hiero.consensus.adapter;
     requires org.hiero.consensus.hashgraph;
     requires org.hiero.consensus.platformstate;
     requires org.hiero.consensus.roster;
@@ -29,6 +30,7 @@ module org.hiero.consensus.otter.docker.app {
     requires org.hiero.consensus.utility;
     requires org.hiero.consensus.wiring.framework;
     requires io.helidon.common;
+    requires io.helidon.webserver.http2;
     requires io.helidon.webserver;
     requires org.apache.logging.log4j;
     requires static transitive com.github.spotbugs.annotations;

@@ -10,6 +10,8 @@ import static org.hiero.hapi.fees.FeeScheduleUtils.makeService;
 import static org.hiero.hapi.fees.FeeScheduleUtils.makeServiceFee;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.hedera.hapi.node.base.AccountID;
@@ -337,6 +339,39 @@ class FileServiceFeeCalculatorsTest {
 
         assertThat(feeResult.getNodeTotalTinycents()).isEqualTo(0L);
         assertThat(feeResult.getNetworkTotalTinycents()).isEqualTo(0L);
+        assertThat(feeResult.getServiceTotalTinycents()).isEqualTo(7L);
+    }
+
+    @Test
+    void testGetContentQueryCalculatorWithoutFileIdChargesOnlyTheBaseFee() {
+        final var mockQueryContext = mock(QueryContext.class);
+
+        final var query = Query.newBuilder()
+                .fileGetContents(FileGetContentsQuery.newBuilder().build())
+                .build();
+        final var fileGetContentsFeeCalculator = new FileGetContentsFeeCalculator();
+        final var feeResult = new FeeResult();
+
+        fileGetContentsFeeCalculator.accumulateNodePayment(
+                query, new SimpleFeeContextImpl(null, mockQueryContext), feeResult, createTestFeeSchedule());
+
+        assertThat(feeResult.getServiceTotalTinycents()).isEqualTo(7L);
+        verify(mockQueryContext, never()).createStore(ReadableFileStore.class);
+    }
+
+    @Test
+    void testGetContentQueryCalculatorWithoutQueryContextChargesOnlyTheBaseFee() {
+        final var query = Query.newBuilder()
+                .fileGetContents(FileGetContentsQuery.newBuilder()
+                        .fileID(FileID.newBuilder().fileNum(1001L).build())
+                        .build())
+                .build();
+        final var fileGetContentsFeeCalculator = new FileGetContentsFeeCalculator();
+        final var feeResult = new FeeResult();
+
+        fileGetContentsFeeCalculator.accumulateNodePayment(
+                query, new SimpleFeeContextImpl(null, null), feeResult, createTestFeeSchedule());
+
         assertThat(feeResult.getServiceTotalTinycents()).isEqualTo(7L);
     }
 

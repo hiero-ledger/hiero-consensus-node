@@ -3,7 +3,7 @@ package com.hedera.node.app;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.hiero.consensus.adapter.system.SystemExitCode.UPGRADE_FROM_NON_FREEZE_STATE;
+import static org.hiero.consensus.adapter.common.system.SystemExitCode.UPGRADE_FROM_NON_FREEZE_STATE;
 import static org.hiero.consensus.platformstate.V0540PlatformStateSchema.PLATFORM_STATE_STATE_ID;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -18,7 +18,7 @@ import com.swirlds.state.State;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
-import org.hiero.consensus.adapter.system.SystemExitUtils;
+import org.hiero.consensus.adapter.common.system.SystemExitUtils;
 import org.hiero.consensus.platformstate.PlatformStateService;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
