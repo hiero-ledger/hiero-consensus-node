@@ -202,7 +202,7 @@ public final class DiagramCommand extends AbstractCommand {
         final TransactionHandlingModule transactionHandlingModule =
                 createNoOpTransactionHandlingModule(model, configuration, metrics, time, stateLifecycleManager, null);
         final StateModule statemanagementModule = createNoOpStateManagementModule(
-                model, configuration, fileSystemManager, metrics, time, stateLifecycleManager);
+                model, configuration, fileSystemManager, metrics, time, stateLifecycleManager, null);
 
         final EventStreamWiringConfig eventStreamConfig = configuration.getConfigData(EventStreamWiringConfig.class);
         final ComponentWiring<ConsensusEventStream, Void> eventStreamWiring =

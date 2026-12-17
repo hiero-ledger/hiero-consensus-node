@@ -161,7 +161,7 @@ class AdapterWiringTests {
         final TransactionHandlingModule transactionHandlingModule = createNoOpTransactionHandlingModule(
                 model, configuration, metrics, time, stateLifecycleManager, nodeStatusProxy);
         final StateModule stateModule = createNoOpStateManagementModule(
-                model, configuration, fileSystemManager, metrics, time, stateLifecycleManager);
+                model, configuration, fileSystemManager, metrics, time, stateLifecycleManager, consensusLayer);
         when(consensusLayer.getStatusMonitorModule()).thenReturn(statusMonitorModule);
 
         final AdapterBuildingBlocks buildingBlocks = new AdapterBuildingBlocks(

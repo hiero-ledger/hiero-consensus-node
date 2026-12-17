@@ -88,7 +88,13 @@ public class GenesisPlatformStateCommand extends AbstractCommand {
         reservedSignedState.get().getState().getHash(); // calculate hash
         System.out.printf("Writing modified state to %s %n", outputDir.toAbsolutePath());
         writeSignedStateFilesToDirectory(
-                configuration, fileSystemManager, NO_NODE_ID, outputDir, reservedSignedState, stateLifecycleManager);
+                configuration,
+                fileSystemManager,
+                NO_NODE_ID,
+                outputDir,
+                reservedSignedState,
+                stateLifecycleManager,
+                null);
 
         return 0;
     }

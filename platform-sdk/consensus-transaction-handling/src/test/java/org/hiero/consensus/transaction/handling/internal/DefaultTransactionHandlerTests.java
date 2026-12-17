@@ -2,7 +2,7 @@
 package org.hiero.consensus.transaction.handling.internal;
 
 import static com.swirlds.merkledb.test.fixtures.MerkleDbTestUtils.assertAllDatabasesClosed;
-import static org.hiero.consensus.model.PbjConverters.toPbjTimestamp;
+import static org.hiero.consensus.adapter.common.PbjConverters.toPbjTimestamp;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.eventCutoverMinBirthRoundOf;
 import static org.hiero.consensus.state.test.fixtures.RandomSignedStateGenerator.releaseAllBuiltSignedStates;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -145,7 +145,7 @@ class DefaultTransactionHandlerTests {
                             .get()
                             .isPcesRound(),
                     "the state should match the PCES boolean");
-            verify(tester.getStateEventHandler())
+            verify(tester.getTransactionCallbacks())
                     .onSealConsensusRound(
                             consensusRound, tester.getStateLifecycleManager().getLatestImmutableState());
         }
