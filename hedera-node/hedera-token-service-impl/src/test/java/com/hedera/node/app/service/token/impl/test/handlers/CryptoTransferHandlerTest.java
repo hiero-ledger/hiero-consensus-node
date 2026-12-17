@@ -13,6 +13,7 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.TOKEN_TRANSFER_LIST_SIZ
 import static com.hedera.hapi.node.base.ResponseCodeEnum.TRANSFER_LIST_SIZE_LIMIT_EXCEEDED;
 import static com.hedera.node.app.service.token.impl.handlers.BaseCryptoHandler.asAccount;
 import static com.hedera.node.app.service.token.impl.handlers.BaseTokenHandler.asToken;
+import static com.hedera.node.app.service.token.impl.handlers.CryptoTransferHandler.reservableGasLimit;
 import static com.hedera.node.app.service.token.impl.test.handlers.transfer.AccountAmountUtils.aaWith;
 import static com.hedera.node.app.service.token.impl.test.handlers.transfer.AccountAmountUtils.nftTransferWith;
 import static com.hedera.node.app.spi.fixtures.workflows.ExceptionConditions.responseCode;
@@ -30,7 +31,9 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.hedera.hapi.node.base.AccountAmount;
 import com.hedera.hapi.node.base.AccountID;
+import com.hedera.hapi.node.base.EvmHookCall;
 import com.hedera.hapi.node.base.HookCall;
 import com.hedera.hapi.node.base.Key;
 import com.hedera.hapi.node.base.TokenID;
@@ -47,6 +50,7 @@ import com.hedera.node.app.service.token.ReadableTokenStore;
 import com.hedera.node.app.service.token.impl.WritableAccountStore;
 import com.hedera.node.app.service.token.impl.WritableTokenRelationStore;
 import com.hedera.node.app.service.token.impl.handlers.CryptoTransferHandler;
+import com.hedera.node.app.service.token.impl.handlers.CryptoTransferHandler.HookInfo;
 import com.hedera.node.app.service.token.impl.handlers.transfer.AssociateTokenRecipientsStep;
 import com.hedera.node.app.service.token.impl.handlers.transfer.EnsureAliasesStep;
 import com.hedera.node.app.service.token.impl.handlers.transfer.ReplaceAliasesWithIDsInOp;
@@ -83,6 +87,9 @@ class CryptoTransferHandlerTest extends CryptoTransferHandlerTestBase {
 
     private static final TokenID TOKEN_1357 = asToken(1357);
     private static final TokenID TOKEN_9191 = asToken(9191);
+    private static final long MAX_HOOK_GAS_LIMIT = 100_000L;
+    private static final AccountID HOOK_OWNER_ID = asAccount(0L, 0L, 1_001L);
+    private static final AccountID OTHER_HOOK_OWNER_ID = asAccount(0L, 0L, 1_002L);
     private Configuration config;
 
     @Override
@@ -557,6 +564,136 @@ class CryptoTransferHandlerTest extends CryptoTransferHandlerTestBase {
         Assertions.assertThatThrownBy(() -> subject.preHandle(preHandleContext))
                 .isInstanceOf(PreCheckException.class)
                 .has(responseCode(INVALID_ACCOUNT_ID));
+    }
+
+    @Test
+    void preHookReservesItsGasLimit() {
+        final var op = hbarTransferOf(
+                withPreHook(aaWith(HOOK_OWNER_ID, -1_000), 30_000L), aaWith(OTHER_HOOK_OWNER_ID, +1_000));
+
+        assertThat(reservableHookInfo(op)).isEqualTo(new HookInfo(1, 30_000L));
+    }
+
+    @Test
+    void prePostHookReservesItsGasLimitTwice() {
+        final var op = hbarTransferOf(
+                withPrePostHook(aaWith(HOOK_OWNER_ID, -1_000), 30_000L), aaWith(OTHER_HOOK_OWNER_ID, +1_000));
+
+        assertThat(reservableHookInfo(op)).isEqualTo(new HookInfo(2, 60_000L));
+    }
+
+    @Test
+    void overCapHookReservesNoGas() {
+        final var op = hbarTransferOf(
+                withPreHook(aaWith(HOOK_OWNER_ID, -1_000), MAX_HOOK_GAS_LIMIT + 1),
+                withPrePostHook(aaWith(OTHER_HOOK_OWNER_ID, +1_000), 20_000L));
+
+        assertThat(reservableHookInfo(op)).isEqualTo(new HookInfo(3, 40_000L));
+    }
+
+    @Test
+    void negativeGasHookReservesNoGas() {
+        final var op = hbarTransferOf(
+                withPrePostHook(aaWith(HOOK_OWNER_ID, -1_000), -1L),
+                withPreHook(aaWith(OTHER_HOOK_OWNER_ID, +1_000), 20_000L));
+
+        assertThat(reservableHookInfo(op)).isEqualTo(new HookInfo(3, 20_000L));
+    }
+
+    @Test
+    void fungibleTokenHooksReserveTheirGasLimits() {
+        final var op = CryptoTransferTransactionBody.newBuilder()
+                .tokenTransfers(TokenTransferList.newBuilder()
+                        .token(TOKEN_1357)
+                        .transfers(
+                                withPreHook(aaWith(HOOK_OWNER_ID, -10), 10_000L),
+                                withPrePostHook(aaWith(OTHER_HOOK_OWNER_ID, +10), 15_000L))
+                        .build())
+                .build();
+
+        assertThat(reservableHookInfo(op)).isEqualTo(new HookInfo(3, 10_000L + 2 * 15_000L));
+    }
+
+    @Test
+    void nftSenderAndReceiverHooksReserveTheirGasLimits() {
+        final var op = CryptoTransferTransactionBody.newBuilder()
+                .tokenTransfers(TokenTransferList.newBuilder()
+                        .token(TOKEN_9191)
+                        .nftTransfers(
+                                nftTransferWith(HOOK_OWNER_ID, OTHER_HOOK_OWNER_ID, 1)
+                                        .copyBuilder()
+                                        .preTxSenderAllowanceHook(hookCallWithGas(10_000L))
+                                        .prePostTxReceiverAllowanceHook(hookCallWithGas(20_000L))
+                                        .build(),
+                                nftTransferWith(OTHER_HOOK_OWNER_ID, HOOK_OWNER_ID, 2)
+                                        .copyBuilder()
+                                        .prePostTxSenderAllowanceHook(hookCallWithGas(5_000L))
+                                        .preTxReceiverAllowanceHook(hookCallWithGas(1_000L))
+                                        .build())
+                        .build())
+                .build();
+
+        assertThat(reservableHookInfo(op)).isEqualTo(new HookInfo(6, 10_000L + 2 * 20_000L + 2 * 5_000L + 1_000L));
+    }
+
+    @Test
+    void transferWithoutHooksReservesNoGas() {
+        final var op = hbarTransferOf(aaWith(HOOK_OWNER_ID, -1_000), aaWith(OTHER_HOOK_OWNER_ID, +1_000));
+
+        assertThat(reservableHookInfo(op)).isEqualTo(HookInfo.NO_HOOKS);
+    }
+
+    @Test
+    void hookInfoForFeesClampsEachGasLimitToMaxGasPerTransaction() {
+        final var op = hbarTransferOf(
+                withPreHook(aaWith(HOOK_OWNER_ID, -1_000), MAX_HOOK_GAS_LIMIT + 1),
+                withPrePostHook(aaWith(OTHER_HOOK_OWNER_ID, +1_000), -1L));
+
+        assertThat(CryptoTransferHandler.getHookInfo(op, MAX_HOOK_GAS_LIMIT))
+                .isEqualTo(new HookInfo(3, MAX_HOOK_GAS_LIMIT));
+        assertThat(reservableHookInfo(op)).isEqualTo(new HookInfo(3, 0L));
+    }
+
+    @Test
+    void reservableGasLimitIsNominalGasLimitOnlyFromZeroToMax() {
+        assertThat(reservableGasLimit(0L, MAX_HOOK_GAS_LIMIT)).isZero();
+        assertThat(reservableGasLimit(1L, MAX_HOOK_GAS_LIMIT)).isEqualTo(1L);
+        assertThat(reservableGasLimit(MAX_HOOK_GAS_LIMIT, MAX_HOOK_GAS_LIMIT)).isEqualTo(MAX_HOOK_GAS_LIMIT);
+        assertThat(reservableGasLimit(MAX_HOOK_GAS_LIMIT + 1, MAX_HOOK_GAS_LIMIT))
+                .isZero();
+        assertThat(reservableGasLimit(-1L, MAX_HOOK_GAS_LIMIT)).isZero();
+        assertThat(reservableGasLimit(Long.MIN_VALUE, MAX_HOOK_GAS_LIMIT)).isZero();
+    }
+
+    private static HookInfo reservableHookInfo(final CryptoTransferTransactionBody op) {
+        return CryptoTransferHandler.getHookInfo(op, gas -> reservableGasLimit(gas, MAX_HOOK_GAS_LIMIT));
+    }
+
+    private static CryptoTransferTransactionBody hbarTransferOf(final AccountAmount... adjustments) {
+        return CryptoTransferTransactionBody.newBuilder()
+                .transfers(TransferList.newBuilder().accountAmounts(adjustments).build())
+                .build();
+    }
+
+    private static AccountAmount withPreHook(final AccountAmount adjustment, final long gasLimit) {
+        return adjustment
+                .copyBuilder()
+                .preTxAllowanceHook(hookCallWithGas(gasLimit))
+                .build();
+    }
+
+    private static AccountAmount withPrePostHook(final AccountAmount adjustment, final long gasLimit) {
+        return adjustment
+                .copyBuilder()
+                .prePostTxAllowanceHook(hookCallWithGas(gasLimit))
+                .build();
+    }
+
+    private static HookCall hookCallWithGas(final long gasLimit) {
+        return HookCall.newBuilder()
+                .hookId(1L)
+                .evmHookCall(EvmHookCall.newBuilder().gasLimit(gasLimit).build())
+                .build();
     }
 
     private HandleContext mockContext(final TransactionBody txn) {
