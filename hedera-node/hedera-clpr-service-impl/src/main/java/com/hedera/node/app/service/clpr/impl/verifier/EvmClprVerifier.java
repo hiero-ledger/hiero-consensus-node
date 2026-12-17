@@ -399,13 +399,14 @@ public class EvmClprVerifier implements ClprVerifier {
             final HookDispatchStreamBuilder result;
             try {
                 result = context.dispatch(stepDispatch(
-                        context.payer(),
-                        syntheticBody,
-                        HookDispatchStreamBuilder.class,
-                        NOOP_SIGNED_TX_CUSTOMIZER,
-                        REMOVABLE,
-                        dispatchMetadata,
-                        DISPATCH_ONLY_NOOP_FEE_CHARGING));
+                                context.payer(),
+                                syntheticBody,
+                                HookDispatchStreamBuilder.class,
+                                NOOP_SIGNED_TX_CUSTOMIZER,
+                                REMOVABLE,
+                                dispatchMetadata,
+                                DISPATCH_ONLY_NOOP_FEE_CHARGING)
+                        .withNoAuthorizedKeys());
             } finally {
                 // The savepoint only caps the records; the dispatch has already rolled back its own failure
                 savepointStack.commit();

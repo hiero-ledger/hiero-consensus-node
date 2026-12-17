@@ -131,6 +131,31 @@ public record DispatchOptions<T extends StreamBuilder>(
     }
 
     /**
+     * Returns a copy of these options in which no cryptographic key counts as signed. Use it for a dispatch
+     * that runs contract code chosen by a user, with no transaction signatures behind it, so a key check
+     * made inside that code fails instead of passing. Authorization from the contract's own id still applies.
+     *
+     * @return the options with no authorized keys
+     */
+    public DispatchOptions<T> withNoAuthorizedKeys() {
+        return new DispatchOptions<>(
+                commit,
+                payerId,
+                body,
+                usePresetTxnId,
+                NO_AUTHORIZED_KEYS,
+                authorizingKeys,
+                category,
+                throttling,
+                streamBuilderType,
+                reversingBehavior,
+                signedTxCustomizer,
+                dispatchMetadata,
+                customFeeCharging,
+                requirementVerifier);
+    }
+
+    /**
      * Returns options for a dispatch that is part of the parent dispatch's transactional unit, but in a setup role
      * that logically precedes the parent transaction's effects. Use cases include,
      * <ul>
@@ -508,6 +533,9 @@ public record DispatchOptions<T extends StreamBuilder>(
     /**
      * Returns options for a dispatch that is a step in the parent dispatch's business logic, but only appropriate
      * to externalize if the parent succeeds. This is used for hook dispatches.
+     * <p>
+     * The hook's code is chosen by the hook owner, and no transaction signature authorizes it; so no cryptographic
+     * key counts as signed while it runs. Authority from contract ids and the hook owner's account still applies.
      *
      * @param <T> the type of stream builder to use for the dispatch
      * @param payerId the account to pay for the dispatch
@@ -524,6 +552,7 @@ public record DispatchOptions<T extends StreamBuilder>(
             @NonNull final StreamBuilder.SignedTxCustomizer signedTxCustomizer,
             @NonNull final DispatchMetadata metadata) {
         return stepDispatch(
-                payerId, body, streamBuilderType, signedTxCustomizer, ReversingBehavior.REVERSIBLE, metadata);
+                        payerId, body, streamBuilderType, signedTxCustomizer, ReversingBehavior.REVERSIBLE, metadata)
+                .withNoAuthorizedKeys();
     }
 }
