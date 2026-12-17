@@ -25,7 +25,7 @@ import java.nio.file.Path;
 import java.util.List;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.hiero.consensus.adapter.BasicConfig;
+import org.hiero.consensus.adapter.common.BasicConfig;
 
 /**
  * Performs setup that should be done only once per JVM.

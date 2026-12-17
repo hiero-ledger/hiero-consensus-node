@@ -81,7 +81,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import org.hiero.base.concurrent.config.BasicCommonConfig;
 import org.hiero.base.crypto.config.CryptoConfig;
 import org.hiero.consensus.PathsConfig;
-import org.hiero.consensus.adapter.BasicConfig;
+import org.hiero.consensus.adapter.common.BasicConfig;
 import org.hiero.consensus.event.stream.config.EventConfig;
 import org.hiero.consensus.gossip.config.SocketConfig;
 import org.hiero.consensus.metrics.config.MetricsConfig;

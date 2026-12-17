@@ -43,7 +43,7 @@ import org.hiero.base.file.FileSystemManager;
 import org.hiero.base.file.FileUtils;
 import org.hiero.consensus.PathsConfig;
 import org.hiero.consensus.PathsConfig_;
-import org.hiero.consensus.adapter.BasicConfig;
+import org.hiero.consensus.adapter.common.BasicConfig;
 import org.hiero.consensus.constructable.ConstructableRegistration;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.io.RecycleBin;

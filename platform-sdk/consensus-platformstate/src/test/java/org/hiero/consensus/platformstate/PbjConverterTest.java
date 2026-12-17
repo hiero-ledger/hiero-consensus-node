@@ -20,7 +20,7 @@ import com.hedera.hapi.platform.state.MinimumJudgeInfo;
 import java.time.Instant;
 import org.assertj.core.api.recursive.comparison.RecursiveComparisonConfiguration;
 import org.hiero.base.crypto.test.fixtures.CryptoRandomUtils;
-import org.hiero.consensus.test.fixtures.Randotron;
+import org.hiero.base.utility.test.fixtures.Randotron;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

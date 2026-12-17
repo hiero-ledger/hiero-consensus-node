@@ -9,12 +9,12 @@ import com.swirlds.config.api.Configuration;
 import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.hiero.base.io.SerializableLong;
-import org.hiero.consensus.adapter.IssNotification;
-import org.hiero.consensus.adapter.IssNotification.IssType;
-import org.hiero.consensus.adapter.scratchpad.Scratchpad;
+import org.hiero.consensus.adapter.common.IssNotification;
+import org.hiero.consensus.adapter.common.IssNotification.IssType;
+import org.hiero.consensus.adapter.common.scratchpad.Scratchpad;
+import org.hiero.consensus.adapter.common.test.fixtures.SimpleScratchpad;
 import org.hiero.consensus.iss.detection.FatalErrorConsumer;
 import org.hiero.consensus.state.config.StateConfig_;
-import org.hiero.consensus.test.fixtures.scratchpad.SimpleScratchpad;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

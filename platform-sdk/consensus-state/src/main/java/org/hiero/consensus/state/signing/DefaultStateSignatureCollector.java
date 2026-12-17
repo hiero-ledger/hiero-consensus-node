@@ -27,7 +27,7 @@ import org.hiero.base.crypto.Signature;
 import org.hiero.base.crypto.SignatureType;
 import org.hiero.base.sequence.set.SequenceSet;
 import org.hiero.base.sequence.set.StandardSequenceSet;
-import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.adapter.common.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.state.config.StateConfig;

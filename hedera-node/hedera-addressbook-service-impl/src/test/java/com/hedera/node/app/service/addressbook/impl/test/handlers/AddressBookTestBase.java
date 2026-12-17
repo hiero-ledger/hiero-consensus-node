@@ -12,7 +12,7 @@ import static com.hedera.node.app.service.entityid.impl.schemas.V0590EntityIdSch
 import static com.hedera.node.app.service.entityid.impl.schemas.V0590EntityIdSchema.ENTITY_COUNTS_STATE_LABEL;
 import static com.hedera.node.app.service.entityid.impl.schemas.V0730EntityIdSchema.HIGHEST_NODE_ID_STATE_ID;
 import static com.hedera.node.app.service.entityid.impl.schemas.V0730EntityIdSchema.HIGHEST_NODE_ID_STATE_LABEL;
-import static org.hiero.consensus.test.fixtures.WeightGenerators.GAUSSIAN;
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.GAUSSIAN;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 

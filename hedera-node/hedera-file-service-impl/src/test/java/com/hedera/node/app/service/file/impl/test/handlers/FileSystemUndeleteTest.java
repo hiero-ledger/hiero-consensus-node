@@ -83,6 +83,8 @@ class FileSystemUndeleteTest extends FileTestBase {
     @Mock
     private TransactionChecker transactionChecker;
 
+    private static final long PRE_SYSTEM_DELETE_EXPIRY = 2_345_678L;
+
     protected Configuration testConfig;
 
     @BeforeEach
@@ -180,10 +182,11 @@ class FileSystemUndeleteTest extends FileTestBase {
     @DisplayName("Handle works as expected and file  deleted when time is expired(less than epoch second)")
     void handleWorksAsExpectedWhenExpirationTimeIsExpired() {
         given(handleContext.body()).willReturn(newFileUnDeleteTxn());
+        givenFileInStore(systemDeletedFile());
 
         final var existingFile = writableStore.get(fileId);
         assertThat(existingFile).isPresent();
-        assertThat(existingFile.get().deleted()).isFalse();
+        assertThat(existingFile.get().deleted()).isTrue();
         given(storeFactory.writableStore(WritableFileStore.class)).willReturn(writableStore);
 
         lenient().when(handleContext.consensusNow()).thenReturn(instant);
@@ -196,23 +199,89 @@ class FileSystemUndeleteTest extends FileTestBase {
     }
 
     @Test
-    @DisplayName("Handle works as expected and the system file marked as undeleted")
+    @DisplayName("Handle works as expected and the system-deleted file is marked as undeleted")
     void handleWorksAsExpectedWhenExpirationTimeIsNotExpired() {
         given(handleContext.body()).willReturn(newFileUnDeleteTxn());
+        givenFileInStore(systemDeletedFile());
 
-        final var existingFile = writableStore.get(fileSystemFileId);
+        final var existingFile = writableStore.get(fileId);
         assertThat(existingFile).isPresent();
-        assertThat(existingFile.get().deleted()).isFalse();
+        assertThat(existingFile.get().deleted()).isTrue();
         given(storeFactory.writableStore(WritableFileStore.class)).willReturn(writableStore);
 
         lenient().when(handleContext.consensusNow()).thenReturn(instant);
         lenient().when(instant.getEpochSecond()).thenReturn(existingFile.get().expirationSecond() - 100);
         subject.handle(handleContext);
 
-        final var changedFile = writableStore.get(fileSystemFileId);
+        final var changedFile = writableStore.get(fileId);
 
         assertThat(changedFile).isPresent();
         assertThat(changedFile.get().deleted()).isFalse();
+        assertThat(changedFile.get().expirationSecond()).isEqualTo(PRE_SYSTEM_DELETE_EXPIRY);
+        assertThat(changedFile.get().preSystemDeleteExpirationSecond()).isZero();
+        assertThat(changedFile.get().contents()).isEqualTo(Bytes.wrap(contents));
+        assertThat(changedFile.get().keys()).isEqualTo(keys);
+        assertThat(changedFile.get().memo()).isEqualTo(memo);
+    }
+
+    @Test
+    @DisplayName("Fails handle and leaves the file unchanged if the file was never deleted")
+    void rejectsFileThatWasNeverDeleted() {
+        given(handleContext.body()).willReturn(newFileUnDeleteTxn());
+
+        final var existingFile = writableStore.get(fileId);
+        assertThat(existingFile).isPresent();
+        assertThat(existingFile.get().deleted()).isFalse();
+        assertThat(existingFile.get().preSystemDeleteExpirationSecond()).isZero();
+        given(storeFactory.writableStore(WritableFileStore.class)).willReturn(writableStore);
+
+        lenient().when(handleContext.consensusNow()).thenReturn(instant);
+        lenient().when(instant.getEpochSecond()).thenReturn(existingFile.get().expirationSecond() - 100);
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .extracting(e -> ((HandleException) e).getStatus())
+                .isEqualTo(INVALID_FILE_ID);
+        assertThat(writableStore.get(fileId)).isEqualTo(existingFile);
+        assertThat(writableStore.modifiedFiles()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Fails handle and leaves the file deleted if the file was deleted by its owner")
+    void rejectsFileDeletedByItsOwner() {
+        given(handleContext.body()).willReturn(newFileUnDeleteTxn());
+        // An owner delete marks the file deleted, clears its contents and records no pre-delete expiration time
+        givenFileInStore(new File(fileId, expirationTime, keys, Bytes.EMPTY, memo, true, 0L));
+
+        final var existingFile = writableStore.get(fileId);
+        assertThat(existingFile).isPresent();
+        assertThat(existingFile.get().deleted()).isTrue();
+        given(storeFactory.writableStore(WritableFileStore.class)).willReturn(writableStore);
+
+        lenient().when(handleContext.consensusNow()).thenReturn(instant);
+        lenient().when(instant.getEpochSecond()).thenReturn(existingFile.get().expirationSecond() - 100);
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .extracting(e -> ((HandleException) e).getStatus())
+                .isEqualTo(INVALID_FILE_ID);
+        assertThat(writableStore.get(fileId)).isEqualTo(existingFile);
+        assertThat(writableStore.modifiedFiles()).isEmpty();
+    }
+
+    /**
+     * Returns the file as a system delete leaves it: marked deleted, contents kept, and the expiration time it
+     * had before the delete recorded.
+     */
+    private File systemDeletedFile() {
+        return new File(fileId, expirationTime, keys, Bytes.wrap(contents), memo, true, PRE_SYSTEM_DELETE_EXPIRY);
+    }
+
+    private void givenFileInStore(final File fileInState) {
+        file = fileInState;
+        writableFileState = writableFileStateWithOneKey();
+        given(writableStates.<FileID, File>get(FILES_STATE_ID)).willReturn(writableFileState);
+        writableStore = new WritableFileStore(writableStates, writableEntityCounters);
     }
 
     private Key mockPayerLookup() throws PreCheckException {

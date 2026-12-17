@@ -11,9 +11,12 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -28,6 +31,7 @@ import com.hedera.hapi.node.state.clpr.ClprBundleResponse;
 import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
 import com.hedera.hapi.node.state.clpr.ClprEndpoint;
+import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.hapi.node.state.clpr.ClprServiceEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprStreamingSyncPayload;
 import com.hedera.hapi.node.state.clpr.ClprSyncPayload;
@@ -37,9 +41,12 @@ import com.hedera.hapi.platform.state.StateItem;
 import com.hedera.hapi.platform.state.StateKey;
 import com.hedera.hapi.platform.state.StateValue;
 import com.hedera.node.app.hapi.utils.blocks.TssVerifier;
+import com.hedera.node.app.service.clpr.ReadableChannelStore;
 import com.hedera.node.app.service.clpr.impl.ClprStateProofManager;
+import com.hedera.node.app.service.clpr.impl.ReadableEndpointManifestStoreImpl;
 import com.hedera.node.app.spi.state.BlockProvenSnapshot;
 import com.hedera.node.app.spi.state.BlockProvenSnapshotProvider;
+import com.hedera.node.app.store.ReadableStoreFactoryImpl;
 import com.hedera.node.app.workflows.clpr.ClprEndpointClient.ClprSyncException;
 import com.hedera.node.app.workflows.clpr.ClprEndpointClientImpl.ClientException;
 import com.hedera.node.app.workflows.clpr.ClprPeerSelector.SelectedPeer;
@@ -51,6 +58,9 @@ import com.hedera.node.config.data.JumboTransactionsConfig;
 import com.hedera.node.config.testfixtures.ClprConfigBuilder;
 import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
+import com.swirlds.common.utility.AutoCloseableWrapper;
+import com.swirlds.metrics.api.Counter;
+import com.swirlds.metrics.api.Metrics;
 import com.swirlds.state.BinaryState;
 import com.swirlds.state.State;
 import com.swirlds.state.binary.MerkleProof;
@@ -58,9 +68,15 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import io.grpc.Deadline;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.RejectedExecutionException;
+import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -88,6 +104,7 @@ class ClprStreamingSynchronizerTest {
     private static final String PEER_HOST = "10.0.0.1";
     private static final int PEER_PORT = 50211;
     private static final String PEER_ID = PEER_HOST + ":" + PEER_PORT;
+    private static final String DEFERRALS_COUNTED_AS_FAILURES = "outboundSyncDeferralsCountedAsFailures";
 
     @Mock
     private ConfigProvider configProvider;
@@ -112,6 +129,11 @@ class ClprStreamingSynchronizerTest {
 
     @Mock
     private ClprPeerSelector peerSelector;
+
+    @Mock
+    private Metrics metrics;
+
+    private final Map<String, Counter> counters = new HashMap<>();
 
     private ClprStreamingSynchronizer subject;
 
@@ -138,8 +160,12 @@ class ClprStreamingSynchronizerTest {
                 .thenReturn(client);
         lenient().when(client.sync(any())).thenReturn(streamingCall);
         lenient().when(bundleSubmitter.submitBundle(any())).thenReturn(true);
+        lenient()
+                .when(metrics.getOrCreate(any(Counter.Config.class)))
+                .thenAnswer(inv -> counters.computeIfAbsent(
+                        inv.<Counter.Config>getArgument(0).getName(), name -> mock(Counter.class)));
         subject = new ClprStreamingSynchronizer(
-                configProvider, bundleSubmitter, stateProofManager, clientCache, peerSelector);
+                configProvider, bundleSubmitter, stateProofManager, clientCache, peerSelector, metrics);
     }
 
     @Test
@@ -202,6 +228,7 @@ class ClprStreamingSynchronizerTest {
                     new ClprStateProofManager(snapshotProvider, tssVerifier, configProvider, (proof, anchor) -> false),
                     clientCache,
                     peerSelector,
+                    metrics,
                     3);
         }
 
@@ -499,6 +526,85 @@ class ClprStreamingSynchronizerTest {
             verifyNoInteractions(bundleSubmitter);
         }
 
+        @ParameterizedTest
+        @EnumSource(ClprSyncCloseReason.class)
+        @DisplayName("given the peer closes the stream for a close reason it names, then the sync is recorded as a "
+                + "deferral and counted under that reason")
+        void givenPeerNamesACloseReason_thenDeferralIsRecorded(final ClprSyncCloseReason reason) throws Exception {
+            given(streamingCall.read())
+                    .willThrow(new ClprSyncException(
+                            "Streaming sync read failed", reason.status().asException(reason.trailers())));
+
+            synchronize(channel(6L, 0L, 0L));
+
+            verify(streamingCall).close();
+            thenDeferralIsRecorded();
+            verifyNoInteractions(bundleSubmitter);
+            for (final var other : ClprSyncCloseReason.values()) {
+                verify(deferralCounter(other), times(other == reason ? 1 : 0)).increment();
+            }
+            verify(counter(DEFERRALS_COUNTED_AS_FAILURES), never()).increment();
+        }
+
+        @Test
+        @DisplayName("given the peer's refusal surfaces on our first write, then the sync is recorded as a deferral")
+        void givenRefusalSurfacesOnWrite_thenDeferralIsRecorded() throws Exception {
+            final var busy = ClprSyncCloseReason.BUSY;
+            willThrow(new ClprSyncException(
+                            "Streaming sync write failed", busy.status().asException(busy.trailers())))
+                    .given(streamingCall)
+                    .write(any());
+
+            synchronize(channel(6L, 0L, 0L));
+
+            thenDeferralIsRecorded();
+        }
+
+        @Test
+        @DisplayName("given the selector counts the deferral as a failure, then it is counted once, by the selector")
+        void givenDeferralCountsAsFailure_thenItIsCountedOnce() throws Exception {
+            final var busy = ClprSyncCloseReason.BUSY;
+            given(streamingCall.read())
+                    .willThrow(new ClprSyncException(
+                            "Streaming sync read failed", busy.status().asException(busy.trailers())));
+            given(peerSelector.recordDeferral(PEER_ID)).willReturn(true);
+
+            synchronize(channel(6L, 0L, 0L));
+
+            // The selector records the failure itself; recording it here as well would count it twice.
+            thenDeferralIsRecorded();
+            verify(deferralCounter(busy)).increment();
+            verify(counter(DEFERRALS_COUNTED_AS_FAILURES)).increment();
+        }
+
+        @ParameterizedTest
+        @EnumSource(
+                value = Status.Code.class,
+                names = {"RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED"})
+        @DisplayName("given the same status with no close reason, as from our own deadline, then the peer is penalized")
+        void givenStatusWithoutCloseReason_thenPeerIsPenalized(final Status.Code code) throws Exception {
+            given(streamingCall.read())
+                    .willThrow(new ClprSyncException(
+                            "Streaming sync read failed", code.toStatus().asException()));
+
+            synchronize(channel(6L, 0L, 0L));
+
+            thenFailureIsRecorded();
+        }
+
+        @Test
+        @DisplayName("given a close reason with a status it does not use, then the peer is penalized")
+        void givenCloseReasonWithMismatchedStatus_thenPeerIsPenalized() throws Exception {
+            given(streamingCall.read())
+                    .willThrow(new ClprSyncException(
+                            "Streaming sync read failed",
+                            Status.UNAVAILABLE.asException(ClprSyncCloseReason.BUSY.trailers())));
+
+            synchronize(channel(6L, 0L, 0L));
+
+            thenFailureIsRecorded();
+        }
+
         @Test
         @DisplayName("given the peer closes before replying, then the peer is penalized")
         void givenPeerClosesBeforeReplying_thenPeerIsPenalized() throws Exception {
@@ -538,15 +644,18 @@ class ClprStreamingSynchronizerTest {
         @Test
         @DisplayName("given a peer that never goes terminal, then the stream is cut off at the inbound message limit")
         void givenPeerNeverGoesTerminal_thenStreamIsCutAtInboundLimit() throws Exception {
-            subject = newSubject(Integer.MAX_VALUE);
+            final int maxBundlesPerCycle = 3;
+            subject = newSubject(maxBundlesPerCycle);
             givenBundleWithMessageCount(1);
             given(streamingCall.read()).willReturn(payload(request(0L), INBOUND_BUNDLE), payload(null, INBOUND_BUNDLE));
 
             synchronize(channel(1_000L, 0L, 0L));
 
-            verify(streamingCall, times(ClprStreamingSyncSession.MAX_INBOUND_MESSAGES + 1))
-                    .read();
-            verify(streamingCall, never()).halfClose();
+            // The peer may send its opening, one answer per bundle of ours, and a terminal message; it is cut off at
+            // the next message, which is never submitted.
+            verify(streamingCall, times(maxBundlesPerCycle + 3)).read();
+            verify(bundleSubmitter, times(maxBundlesPerCycle + 2)).submitBundle(any());
+            verify(streamingCall).halfClose();
             verify(streamingCall).close();
             thenFailureIsRecorded();
         }
@@ -561,7 +670,8 @@ class ClprStreamingSynchronizerTest {
             synchronize(channel(1L, 0L, 0L));
 
             verify(streamingCall).halfClose();
-            verify(streamingCall, times(ClprStreamingSyncSession.MAX_INBOUND_MESSAGES + 1))
+            // The production limit: the opening, one answer per bundle exchange, a terminal message, then one more.
+            verify(streamingCall, times(ClprBundleProducer.MAX_BUNDLE_EXCHANGES + 3))
                     .read();
             verify(streamingCall).close();
             thenFailureIsRecorded();
@@ -583,8 +693,7 @@ class ClprStreamingSynchronizerTest {
             given(clientCache.clientFor(any(), anyInt(), anyBoolean(), any()))
                     .willThrow(new RejectedExecutionException("DNS resolver busy"));
             synchronize(channel(6L, 0L, 0L));
-            verify(peerSelector, never()).recordFailure(any());
-            verify(peerSelector, never()).recordSuccess(any());
+            thenNoOutcomeIsRecorded();
             verifyNoInteractions(client);
         }
 
@@ -598,7 +707,7 @@ class ClprStreamingSynchronizerTest {
             given(peerSelector.selectEndpoint(any(), any())).willReturn(new SelectedPeer(PEER_ID, localEndpoint));
             final var realCache = new ClprEndpointClientCache(configProvider);
             subject = new ClprStreamingSynchronizer(
-                    configProvider, bundleSubmitter, stateProofManager, realCache, peerSelector);
+                    configProvider, bundleSubmitter, stateProofManager, realCache, peerSelector, metrics);
 
             try (final var transport = mockStatic(ClprEndpointClientImpl.class)) {
                 synchronize(channel(6L, 0L, 0L));
@@ -650,9 +759,157 @@ class ClprStreamingSynchronizerTest {
         }
     }
 
+    /**
+     * Runs the client against this node's own server-side session, as another Hiero node would answer it, to show
+     * what a client that sends more per stream than this node's receiver limits allow sees.
+     */
+    @Nested
+    @DisplayName("a client that runs longer sessions than this node's receiver limits")
+    class LongerSessionClient {
+        private final State receiverState = mock(State.class);
+        private final ReadableChannelStore receiverChannels = mock(ReadableChannelStore.class);
+        private final ClprBundleSubmitter receiverSubmitter = mock(ClprBundleSubmitter.class);
+        // The receiver has nothing queued for the client, so its builder finds no bundle to send back.
+        private final ClprStateProofManager receiverProofs = mock(ClprStateProofManager.class);
+
+        @BeforeEach
+        void connectEachStreamToANewReceiverSession() {
+            lenient().when(receiverSubmitter.submitInboundBundle(any(), any())).thenReturn(true);
+            given(client.sync(any())).willAnswer(ignored -> streamTo(newReceiverSession()));
+        }
+
+        @Test
+        @DisplayName("given it sends as many bundles as the receiver allows, then its cycle completes")
+        void atTheLimit_thenTheCycleCompletes() {
+            subject = newSubject(ClprStreamingSyncSession.MAX_INBOUND_BUNDLES);
+            givenOneBundlePerMessageThrough(2L);
+
+            // Messages 1 and 2 are queued; the receiver has none of them.
+            withReceiverAt(0L, () -> synchronize(channel(3L, 0L, 0L)));
+
+            verify(receiverSubmitter, times(2)).submitInboundBundle(any(), any());
+            thenSuccessIsRecorded();
+        }
+
+        @Test
+        @DisplayName("given it sends one bundle more, then the receiver closes the stream without penalty, "
+                + "and the next stream resumes where it stopped")
+        void justOverTheLimit_thenTheNextStreamResumesWithoutPenalty() {
+            subject = newSubject(ClprStreamingSyncSession.MAX_INBOUND_BUNDLES + 1);
+            givenOneBundlePerMessageThrough(3L);
+
+            // Messages 1 to 3 are queued; the receiver takes the two bundles within its limits and closes the stream
+            // at the third with RESOURCE_EXHAUSTED and a close reason, which the client defers on.
+            withReceiverAt(0L, () -> synchronize(channel(4L, 0L, 0L)));
+            verify(receiverSubmitter, times(2)).submitInboundBundle(any(), any());
+            thenDeferralIsRecorded();
+            // The third bundle is the fourth message, so the message limit is the one it goes over.
+            verify(deferralCounter(ClprSyncCloseReason.MESSAGE_LIMIT)).increment();
+
+            // Those two bundles landed, so the receiver now asks from message 3, and a new stream carries the rest.
+            withReceiverAt(2L, () -> synchronize(channel(4L, 0L, 0L)));
+
+            verify(client, times(2)).sync(any());
+            verify(receiverSubmitter, times(3)).submitInboundBundle(any(), any());
+            verify(peerSelector).recordSuccess(PEER_ID);
+            verify(peerSelector).recordDeferral(PEER_ID);
+            verify(peerSelector, never()).recordFailure(any());
+        }
+
+        private ClprStreamingSyncSession newReceiverSession() {
+            final var limits =
+                    new ClprInboundSyncLimits(HederaTestConfigBuilder.createConfigProvider(), new NoOpMetrics());
+            if (!(limits.tryAdmit(null) instanceof ClprInboundSyncLimits.Admitted admitted)) {
+                throw new AssertionError("the test stream was not admitted");
+            }
+            return new ClprStreamingSyncSession(
+                    () -> new AutoCloseableWrapper<>(receiverState, () -> {}),
+                    receiverSubmitter,
+                    receiverProofs,
+                    ignored -> 0L,
+                    "receiver",
+                    admitted.permit());
+        }
+
+        /**
+         * Stubs the client's builder to pack one message per bundle, from wherever it is asked to start, until it
+         * passes {@code lastQueuedMessageId} and reports the queue empty.
+         */
+        private void givenOneBundlePerMessageThrough(final long lastQueuedMessageId) {
+            given(stateProofManager.buildBundleProof(any(), anyLong(), any(), anyBoolean(), anyBoolean()))
+                    .willAnswer(inv -> {
+                        final long firstMessageId = inv.getArgument(1);
+                        return firstMessageId > lastQueuedMessageId
+                                ? null
+                                : new ClprStateProofManager.BundleProof(OUTBOUND_BUNDLE, 1, firstMessageId);
+                    });
+        }
+
+        /**
+         * A stream whose writes go to {@code session}: each reply is read in turn, and a stream the session ends with
+         * an exception fails the next read with its status and trailers, as the transport would.
+         */
+        private ClprStreamingSyncCall streamTo(final ClprStreamingSyncSession session) throws ClprSyncException {
+            final var call = mock(ClprStreamingSyncCall.class);
+            final Deque<Object> fromReceiver = new ArrayDeque<>();
+            willAnswer(invocation -> {
+                        try {
+                            final var reply = session.onMessage(
+                                    ClprStreamingSyncPayload.PROTOBUF.toBytes(invocation.getArgument(0)));
+                            if (reply != null) {
+                                fromReceiver.add(reply);
+                            }
+                        } catch (final StatusRuntimeException e) {
+                            fromReceiver.add(e);
+                        }
+                        return null;
+                    })
+                    .given(call)
+                    .write(any());
+            given(call.read()).willAnswer(invocation -> {
+                final var next = fromReceiver.poll();
+                if (next instanceof StatusRuntimeException e) {
+                    throw new ClprSyncException("Streaming sync read failed", e);
+                }
+                return next;
+            });
+            return call;
+        }
+
+        /** Runs {@code body} with the receiver's channel at {@code receivedMessageId}, with nothing to send back. */
+        private void withReceiverAt(final long receivedMessageId, final Runnable body) {
+            lenient()
+                    .when(receiverChannels.getChannel(CHANNEL_ID))
+                    .thenReturn(channel(1L, 0L, receivedMessageId)
+                            .copyBuilder()
+                            .endpointManifestVersion(0L)
+                            .build());
+            try (var stores = mockConstruction(
+                            ReadableStoreFactoryImpl.class,
+                            (mock, context) -> lenient()
+                                    .when(mock.readableStore(ReadableChannelStore.class))
+                                    .thenReturn(receiverChannels));
+                    var manifests = mockConstruction(
+                            ReadableEndpointManifestStoreImpl.class,
+                            (mock, context) -> lenient()
+                                    .when(mock.get())
+                                    .thenReturn(ClprEndpointManifest.newBuilder()
+                                            .version(0L)
+                                            .build()))) {
+                body.run();
+            }
+        }
+    }
+
     private ClprStreamingSynchronizer newSubject(final int maxBundlesPerCycle) {
         return new ClprStreamingSynchronizer(
-                configProvider, bundleSubmitter, stateProofManager, clientCache, peerSelector, maxBundlesPerCycle);
+                configProvider,
+                bundleSubmitter,
+                stateProofManager,
+                clientCache,
+                peerSelector,
+                metrics,
+                maxBundlesPerCycle);
     }
 
     private void synchronize(final ClprChannel channel) {
@@ -662,16 +919,38 @@ class ClprStreamingSynchronizerTest {
     private void thenSuccessIsRecorded() {
         verify(peerSelector).recordSuccess(PEER_ID);
         verify(peerSelector, never()).recordFailure(any());
+        verify(peerSelector, never()).recordDeferral(any());
     }
 
     private void thenFailureIsRecorded() {
         verify(peerSelector).recordFailure(PEER_ID);
         verify(peerSelector, never()).recordSuccess(any());
+        verify(peerSelector, never()).recordDeferral(any());
+    }
+
+    /**
+     * The peer closed the sync for a close reason; whether that counts as a failure is the selector's decision.
+     */
+    private void thenDeferralIsRecorded() {
+        verify(peerSelector).recordDeferral(PEER_ID);
+        verify(peerSelector, never()).recordSuccess(any());
+        verify(peerSelector, never()).recordFailure(any());
     }
 
     private void thenNoOutcomeIsRecorded() {
         verify(peerSelector, never()).recordSuccess(any());
         verify(peerSelector, never()).recordFailure(any());
+        verify(peerSelector, never()).recordDeferral(any());
+    }
+
+    private Counter deferralCounter(final ClprSyncCloseReason reason) {
+        return counter("outboundSyncsDeferred_" + reason.name().toLowerCase(Locale.ROOT));
+    }
+
+    private Counter counter(final String name) {
+        final var counter = counters.get(name);
+        assertNotNull(counter, "no counter named " + name);
+        return counter;
     }
 
     /**

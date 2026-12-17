@@ -8,11 +8,11 @@ import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
 import java.util.List;
 import java.util.Random;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.flicker.FlickerIntake;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerators;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.model.test.fixtures.event.TestingEventBuilder;
 import org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory;
-import org.hiero.consensus.test.fixtures.WeightGenerators;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

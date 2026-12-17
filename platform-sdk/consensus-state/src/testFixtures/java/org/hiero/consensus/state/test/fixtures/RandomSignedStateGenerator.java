@@ -45,6 +45,7 @@ import org.hiero.base.crypto.Signature;
 import org.hiero.base.crypto.SignatureVerifier;
 import org.hiero.base.utility.test.fixtures.RandomUtils;
 import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerators;
 import org.hiero.consensus.roster.RosterStateId;
 import org.hiero.consensus.roster.RosterUtils;
 import org.hiero.consensus.roster.WritableRosterStore;
@@ -53,7 +54,6 @@ import org.hiero.consensus.state.config.StateConfig;
 import org.hiero.consensus.state.signed.SignedState;
 import org.hiero.consensus.state.signed.StateGarbageCollector;
 import org.hiero.consensus.state.test.fixtures.manager.SignatureVerificationTestUtils;
-import org.hiero.consensus.test.fixtures.WeightGenerators;
 
 /**
  * A utility for generating random signed states.
