@@ -33,7 +33,6 @@ jmhModuleInfo {
     requires("org.hiero.consensus.pces")
     requires("org.hiero.consensus.status.monitor")
     requires("org.hiero.consensus.utility")
-
     requires("org.hiero.otter.fixtures")
     requires("jmh.core")
 
