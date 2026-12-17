@@ -9,6 +9,5 @@ module org.hiero.consensus.platformstate {
     requires transitive org.hiero.consensus.main.model;
     requires com.hedera.pbj.runtime;
     requires com.swirlds.base;
-    requires org.hiero.consensus.model;
-    requires static transitive com.github.spotbugs.annotations;
+    requires static transitive com.github.spotbugs.annotations; requires org.hiero.consensus.adapter.common;
 }
