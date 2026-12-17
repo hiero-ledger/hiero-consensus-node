@@ -182,4 +182,122 @@ class ClprConfigTest {
         assertThat(config.inboundSyncIdleTimeout()).isEqualTo(Duration.ofSeconds(45));
         assertThat(config.syncTimeoutSeconds()).isEqualTo(1);
     }
+
+    @Test
+    void inboundLimitDefaults() {
+        final var config = HederaTestConfigBuilder.createConfig().getConfigData(ClprConfig.class);
+        assertThat(config.inboundSyncMaxStreamsPerSourceAddress()).isEqualTo(4);
+        assertThat(config.inboundVerificationsPerSecond()).isEqualTo(4);
+        assertThat(config.inboundVerificationsPerSecondPerChannel()).isEqualTo(2);
+        assertThat(config.inboundVerificationsPerSecondPerSourceAddress()).isEqualTo(2);
+        assertThat(config.inboundBundleBuildsPerSecond()).isEqualTo(20);
+        assertThat(config.inboundBundleBuildsPerSecondPerChannel()).isEqualTo(4);
+        assertThat(config.inboundBundleBuildsPerSecondPerSourceAddress()).isEqualTo(4);
+    }
+
+    @Test
+    void aSourceAddressGetsAtLeastAChannelsBudgetButNotTheWholeNodes() {
+        // One source address can stand for a whole peer ledger behind a NAT or proxy
+        final var config = HederaTestConfigBuilder.createConfig().getConfigData(ClprConfig.class);
+        assertThat(config.inboundVerificationsPerSecondPerSourceAddress())
+                .isGreaterThanOrEqualTo(config.inboundVerificationsPerSecondPerChannel())
+                .isLessThan(config.inboundVerificationsPerSecond());
+        assertThat(config.inboundBundleBuildsPerSecondPerSourceAddress())
+                .isGreaterThanOrEqualTo(config.inboundBundleBuildsPerSecondPerChannel())
+                .isLessThan(config.inboundBundleBuildsPerSecond());
+        assertThat(config.inboundSyncMaxStreamsPerSourceAddress()).isLessThan(config.inboundSyncMaxStreams());
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "clpr.inboundSyncMaxStreams",
+                "clpr.inboundSyncMaxStreamsPerSourceAddress",
+                "clpr.inboundVerificationsPerSecond",
+                "clpr.inboundVerificationsPerSecondPerChannel",
+                "clpr.inboundVerificationsPerSecondPerSourceAddress",
+                "clpr.inboundBundleBuildsPerSecond",
+                "clpr.inboundBundleBuildsPerSecondPerChannel",
+                "clpr.inboundBundleBuildsPerSecondPerSourceAddress"
+            })
+    void inboundLimitsAcceptZeroButNotANegativeValue(final String property) {
+        assertThat(HederaTestConfigBuilder.create().withValue(property, 0).getOrCreateConfig())
+                .isNotNull();
+        final var negative = HederaTestConfigBuilder.create().withValue(property, -1);
+        assertThatThrownBy(negative::getOrCreateConfig)
+                .isInstanceOf(ConfigViolationException.class)
+                .satisfies(e -> assertThat(((ConfigViolationException) e).getViolations())
+                        .extracting(ConfigViolation::getPropertyName)
+                        .containsExactly(property));
+    }
+
+    @Test
+    void fiveSyncsClosedWithACloseReasonAreAllowedBetweenSuccessesByDefault() {
+        assertThat(HederaTestConfigBuilder.createConfig()
+                        .getConfigData(ClprConfig.class)
+                        .syncMaxDeferralsWithoutSuccess())
+                .isEqualTo(5);
+    }
+
+    @Test
+    void deferralAllowanceAcceptsZeroButNotANegativeValue() {
+        final var property = "clpr.syncMaxDeferralsWithoutSuccess";
+        assertThat(HederaTestConfigBuilder.create()
+                        .withValue(property, 0)
+                        .getOrCreateConfig()
+                        .getConfigData(ClprConfig.class)
+                        .syncMaxDeferralsWithoutSuccess())
+                .isZero();
+        final var negative = HederaTestConfigBuilder.create().withValue(property, -1);
+        assertThatThrownBy(negative::getOrCreateConfig)
+                .isInstanceOf(ConfigViolationException.class)
+                .satisfies(e -> assertThat(((ConfigViolationException) e).getViolations())
+                        .extracting(ConfigViolation::getPropertyName)
+                        .containsExactly(property));
+    }
+
+    @Test
+    void bundleSubmissionInFlightWindowDefaultsToTenSeconds() {
+        final var config = HederaTestConfigBuilder.createConfig().getConfigData(ClprConfig.class);
+        assertThat(config.bundleSubmissionInFlightWindow()).isEqualTo(Duration.ofSeconds(10));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0s,0", "250ms,250", "1m,60000"})
+    void bundleSubmissionInFlightWindowAcceptsZeroAndPositiveValues(final String value, final long expectedMillis) {
+        // Zero turns the hold off
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("clpr.bundleSubmissionInFlightWindow", value)
+                .getOrCreateConfig()
+                .getConfigData(ClprConfig.class);
+        assertThat(config.bundleSubmissionInFlightWindow()).isEqualTo(Duration.ofMillis(expectedMillis));
+    }
+
+    @Test
+    void negativeBundleSubmissionInFlightWindowIsRefused() {
+        // As for the inbound deadlines, the duration converter refuses this form of a negative value
+        final var builder = HederaTestConfigBuilder.create().withValue("clpr.bundleSubmissionInFlightWindow", "-1s");
+        assertThatThrownBy(builder::getOrCreateConfig).isInstanceOf(RuntimeException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PT-1S", "-PT0.000000001S", "106752d", "9223372037s"})
+    void bundleSubmissionInFlightWindowOutOfRangeIsRejected(final String value) {
+        // The converter falls back to ISO-8601, which allows a negative value; the others exceed Long.MAX_VALUE ns
+        final var builder = HederaTestConfigBuilder.create().withValue("clpr.bundleSubmissionInFlightWindow", value);
+        assertThatThrownBy(builder::getOrCreateConfig)
+                .isInstanceOf(ConfigViolationException.class)
+                .satisfies(e -> assertThat(((ConfigViolationException) e).getViolations())
+                        .extracting(ConfigViolation::getPropertyName)
+                        .containsExactly("clpr.bundleSubmissionInFlightWindow"));
+    }
+
+    @Test
+    void bundleSubmissionInFlightWindowUpToLongMaxValueNanosecondsIsAccepted() {
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("clpr.bundleSubmissionInFlightWindow", "9223372036854775807ns")
+                .getOrCreateConfig()
+                .getConfigData(ClprConfig.class);
+        assertThat(config.bundleSubmissionInFlightWindow().toNanos()).isEqualTo(Long.MAX_VALUE);
+    }
 }

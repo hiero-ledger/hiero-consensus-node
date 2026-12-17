@@ -1054,6 +1054,23 @@ public abstract class HieroToHieroBase implements LifecycleTest {
     }
 
     /**
+     * Restarts node {@code nodeId} of {@code network}, stopped while the rest of the ledger kept running, on its same
+     * ports and the version the ledger runs, and waits until it is active again, so the whole ledger is up for the
+     * validation of its logs and streams. Runs outside a spec, as {@link #restartLedger} does.
+     */
+    static DynamicTest restartStoppedNode(final SubProcessNetwork network, final long nodeId) {
+        return DynamicTest.dynamicTest("Restart node " + nodeId + " of " + network.name(), () -> {
+            final var node = network.nodes().stream()
+                    .filter(candidate -> candidate.getNodeId() == nodeId)
+                    .findFirst()
+                    .orElseThrow();
+            awaitPortsFree(List.of(node));
+            ((SubProcessNode) node).startWithConfigVersion(CONFIG_VERSIONS.getOrDefault(network.name(), 0));
+            awaitStatus(node, RESTART_TO_ACTIVE_TIMEOUT, ACTIVE);
+        });
+    }
+
+    /**
      * Blocks until every TCP port the given nodes rebind on a same-port restart (gRPC, node-operator gRPC,
      * internal/external gossip, prometheus) is actually releasable, so the restarted process can bind without a
      * {@link java.net.BindException}. Probes each port by attempting a throwaway bind and returns as soon as all

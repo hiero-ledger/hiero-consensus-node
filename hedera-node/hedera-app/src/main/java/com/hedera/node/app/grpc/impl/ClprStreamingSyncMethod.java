@@ -7,6 +7,8 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.hedera.hapi.node.state.clpr.ClprStreamingSyncPayload;
 import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits;
+import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits.Admitted;
+import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits.Refused;
 import com.hedera.node.app.workflows.clpr.ClprStreamingSyncSession;
 import com.hedera.node.app.workflows.clpr.ClprSyncCloseReason;
 import com.hedera.node.app.workflows.clpr.ClprSyncWorkflow;
@@ -20,6 +22,7 @@ import com.swirlds.metrics.api.IntegerGauge;
 import com.swirlds.metrics.api.Metrics;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
+import io.grpc.Grpc;
 import io.grpc.Metadata;
 import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;
@@ -52,8 +55,10 @@ import org.hiero.consensus.metrics.RunningAverageMetric;
  * stream.
  *
  * <p><b>Admission.</b> {@link ClprInboundSyncLimits} admits a stream before any session is opened or any state is
- * read; a refused stream is closed with {@code RESOURCE_EXHAUSTED}. An admitted stream holds its slot until the call
- * has ended and none of its work is running or queued. A frame not yet handled when the call ends is dropped unread.
+ * read, by the node-wide limit and the limit for the caller's source address, the transport's view of its address; a
+ * refused stream is closed with {@code RESOURCE_EXHAUSTED}. An admitted stream holds its slot until the call has ended
+ * and none of its work is running or queued, and its session charges local verification and bundle builds to the same
+ * permit. A frame not yet handled when the call ends is dropped unread.
  *
  * <p><b>Threads.</b> The gRPC server runs every handler on its Netty event loops, which also serve HAPI. Session work
  * (parsing, local verification, building a bundle) must never run there, so a gRPC callback below only copies a frame
@@ -71,8 +76,10 @@ import org.hiero.consensus.metrics.RunningAverageMetric;
  * as arrived even while it waits for a worker. The timer closes the call itself, so a deadline holds even while every
  * worker is busy.
  *
- * <p><b>Close reasons.</b> A refusal and a deadline close name their {@link ClprSyncCloseReason} in a trailer, so a
- * Hiero sync client can tell them from a failing endpoint.
+ * <p><b>Close reasons.</b> A refusal, a deadline close, and a close because the caller went over its session's
+ * receiver limits name their {@link ClprSyncCloseReason} in a trailer, so a Hiero sync client can tell them from a
+ * failing endpoint. The session reports going over a limit as a {@link StatusRuntimeException} with that status and
+ * trailer, which closes the stream as it is.
  *
  * <p><b>Failures.</b> If opening a session, starting a stream or the session itself throws, the call is closed and the
  * stream's slot goes back; an {@link Error} is then rethrown. A stream that cannot start, for example because a
@@ -134,7 +141,7 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
      * Creates the handler with its own worker pool and timer, whose threads are daemons that exit when idle.
      *
      * @param workflow opens a session per admitted stream
-     * @param limits admits streams
+     * @param limits admits streams and budgets their work
      * @param configProvider supplies the stream deadlines
      * @param metrics where the handler reports deadline closes and frames waiting for a worker
      */
@@ -199,16 +206,21 @@ public final class ClprStreamingSyncMethod implements ServerCallHandler<Buffered
     public ServerCall.Listener<BufferedData> startCall(
             @NonNull final ServerCall<BufferedData, BufferedData> call, @NonNull final Metadata headers) {
         // Runs on a Netty event loop: no state read and no session before the stream is admitted.
-        final var permit = limits.tryAdmit();
-        if (permit == null) {
-            final var busy = ClprSyncCloseReason.BUSY;
-            call.close(busy.status(), busy.trailers());
-            return CLOSED_CALL;
+        final var sourceAddress =
+                ClprInboundSyncLimits.sourceAddressOf(call.getAttributes().get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR));
+        final ClprInboundSyncLimits.Permit permit;
+        switch (limits.tryAdmit(sourceAddress)) {
+            case Admitted admitted -> permit = admitted.permit();
+            case Refused refused -> {
+                final ClprSyncCloseReason reason = refused.reason();
+                call.close(reason.status(), reason.trailers());
+                return CLOSED_CALL;
+            }
         }
         final String correlationId = "clpr-sync[" + CALL_COUNTER.incrementAndGet() + "]";
         final ClprStreamingSyncSession session;
         try {
-            session = workflow.openStreamingSync(correlationId);
+            session = workflow.openStreamingSync(correlationId, permit);
         } catch (final RuntimeException | Error e) {
             // An expected refusal, such as UNAVAILABLE while CLPR is disabled, carries its own status; anything else
             // is this node's fault and is logged here, since the caller learns only its status.
