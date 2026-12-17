@@ -10,14 +10,15 @@ import static org.hiero.consensus.state.SignedStateFileUtils.ACTIVE_ROSTER_FILE_
 import static org.hiero.consensus.state.SignedStateFileUtils.CONSENSUS_SNAPSHOT_FILE_NAME;
 import static org.hiero.consensus.state.SignedStateFileUtils.HASH_INFO_FILE_NAME;
 import static org.hiero.consensus.state.SignedStateFileUtils.SIGNATURE_SET_FILE_NAME;
-import static org.hiero.consensus.state.SignedStateFileWriter.writeHashInfoFile;
-import static org.hiero.consensus.state.SignedStateFileWriter.writeSignatureSetFile;
-import static org.hiero.consensus.state.SignedStateFileWriter.writeSignedStateToDisk;
+import static org.hiero.consensus.state.SignedStateFileWriterUtils.writeHashInfoFile;
+import static org.hiero.consensus.state.SignedStateFileWriterUtils.writeSignatureSetFile;
+import static org.hiero.consensus.state.SignedStateFileWriterUtils.writeSignedStateToDisk;
 import static org.hiero.consensus.state.StateFileManagerTests.hashState;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.spy;
@@ -36,9 +37,9 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
-import org.apache.logging.log4j.Level;
-import org.apache.logging.log4j.core.config.Configurator;
+import java.util.concurrent.atomic.AtomicReference;
 import org.hiero.base.constructable.ConstructableRegistryException;
 import org.hiero.base.crypto.Mnemonics;
 import org.hiero.base.crypto.Signature;
@@ -62,9 +63,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.stubbing.Answer;
 
 @DisplayName("SignedState Read/Write Test")
 class SignedStateFileReadWriteTest {
+
+    /** A file written by the state snapshot */
+    private static final String STATE_METADATA_FILE = "data/state/table_metadata.pbj";
 
     @TempDir
     Path testDirectory;
@@ -189,17 +194,19 @@ class SignedStateFileReadWriteTest {
         throwIfFileExists(hashInfoFile, settingsUsedFile, directory);
         final Configuration configuration = new TestConfigBuilder().getOrCreateConfig();
 
-        // Async snapshot requires all references to the state being written to disk to be released
+        // Leave the signed state as the only holder of the state, so the state is released along with it
         stateLifecycleManager.getLatestImmutableState().release();
 
-        writeSignedStateToDisk(
-                configuration,
-                fileSystemManager,
-                NodeId.of(0),
-                directory,
-                StateToDiskReason.PERIODIC_SNAPSHOT,
-                signedState.reserve("test"),
-                stateLifecycleManager);
+        try (final ReservedSignedState reservedSignedState = signedState.reserve("test")) {
+            writeSignedStateToDisk(
+                    configuration,
+                    fileSystemManager,
+                    NodeId.of(0),
+                    directory,
+                    StateToDiskReason.PERIODIC_SNAPSHOT,
+                    reservedSignedState,
+                    stateLifecycleManager);
+        }
 
         assertTrue(exists(hashInfoFile), "hash info file should exist");
         assertTrue(exists(settingsUsedFile), "settings used file should exist");
@@ -210,46 +217,111 @@ class SignedStateFileReadWriteTest {
     }
 
     @Test
-    @DisplayName("writeSignedStateToDisk() doesn't read the state after an async snapshot releases it")
-    void writeSignedStateToDiskDoesNotReadReleasedStateTest() throws IOException {
-        // After the write, the round is only read by an INFO log message
-        Configurator.setLevel(SignedStateFileWriter.class.getName(), Level.INFO);
-        try {
-            final SignedState signedState = spy(new RandomSignedStateGenerator()
-                    .setSoftwareVersion(platformVersion)
-                    .build());
-            stateLifecycleManager.initWithState(signedState.getState());
-            // Async snapshot requires all references to the state being written to disk to be released
-            stateLifecycleManager.getLatestImmutableState().release();
+    @DisplayName("writeSignedStateToDisk() snapshots a periodic state synchronously and leaves the reservation open")
+    void writeSignedStateToDiskKeepsReservationTest() throws IOException {
+        final SignedState signedState = new RandomSignedStateGenerator()
+                .setSoftwareVersion(platformVersion)
+                .build();
+        signedState.markAsStateToSave(StateToDiskReason.PERIODIC_SNAPSHOT);
+        stateLifecycleManager.initWithState(signedState.getState());
+        stateLifecycleManager.getLatestImmutableState().release();
+        final Path directory = testDirectory.resolve("state");
 
-            // Once released, the state may be the last copy of its virtual map, and then its data source
-            // is closed right after the snapshot is written
-            final ReservedSignedState reservedSignedState = signedState.reserve("test");
-            final AtomicBoolean readAfterRelease = new AtomicBoolean();
-            doAnswer(invocation -> {
-                        if (reservedSignedState.isClosed()) {
-                            readAfterRelease.set(true);
-                        }
-                        return invocation.callRealMethod();
-                    })
-                    .when(signedState)
-                    .getRound();
-
+        // An asynchronous snapshot couldn't complete while the state is reserved, so this would time out
+        try (final ReservedSignedState reservedSignedState = signedState.reserve("test")) {
             writeSignedStateToDisk(
                     new TestConfigBuilder().getOrCreateConfig(),
                     fileSystemManager,
                     NodeId.of(0),
-                    testDirectory.resolve("state"),
+                    directory,
                     StateToDiskReason.PERIODIC_SNAPSHOT,
                     reservedSignedState,
                     stateLifecycleManager);
 
-            assertTrue(reservedSignedState.isClosed(), "the reservation should be released");
-            assertFalse(readAfterRelease.get(), "the round should not be read after the reservation is released");
-
-            stateLifecycleManager.getMutableState().release();
-        } finally {
-            Configurator.reconfigure();
+            assertFalse(reservedSignedState.isClosed(), "the reservation should be left to the caller");
         }
+
+        assertTrue(exists(directory.resolve(STATE_METADATA_FILE)), "the state snapshot should exist");
+        stateLifecycleManager.getMutableState().release();
+    }
+
+    @Test
+    @DisplayName("WriteStateTask completes an async snapshot without the state once it is released")
+    void writeStateTaskAsyncTest() throws IOException {
+        final SignedState signedState = spy(new RandomSignedStateGenerator()
+                .setSoftwareVersion(platformVersion)
+                .build());
+        signedState.markAsStateToSave(StateToDiskReason.PERIODIC_SNAPSHOT);
+        stateLifecycleManager.initWithState(signedState.getState());
+        // The async snapshot is written when the state is flushed, which needs every reference to it released
+        stateLifecycleManager.getLatestImmutableState().release();
+        final Path directory = testDirectory.resolve("state");
+
+        // Once released, the state may be the last copy of its virtual map, and then its data source
+        // is closed right after the snapshot is written
+        final ReservedSignedState reservedSignedState = signedState.reserve("test");
+        final AtomicBoolean readAfterRelease = new AtomicBoolean();
+        final Answer<?> recordReadAfterRelease = invocation -> {
+            if (reservedSignedState.isClosed()) {
+                readAfterRelease.set(true);
+            }
+            return invocation.callRealMethod();
+        };
+        doAnswer(recordReadAfterRelease).when(signedState).getRound();
+        doAnswer(recordReadAfterRelease).when(signedState).getState();
+
+        try (final WriteStateTask writeStateTask = new WriteStateTask(
+                new TestConfigBuilder().getOrCreateConfig(), fileSystemManager, NodeId.of(0), stateLifecycleManager)) {
+            try (reservedSignedState) {
+                writeStateTask.start(reservedSignedState, directory, StateToDiskReason.PERIODIC_SNAPSHOT);
+            }
+            writeStateTask.complete();
+        }
+
+        assertFalse(readAfterRelease.get(), "the state should not be read after the reservation is released");
+        assertTrue(exists(directory.resolve(HASH_INFO_FILE_NAME)), "hash info file should exist");
+        assertTrue(exists(directory.resolve(STATE_METADATA_FILE)), "the state snapshot should exist");
+        stateLifecycleManager.getMutableState().release();
+    }
+
+    @Test
+    @DisplayName("Closing an incomplete WriteStateTask cancels the async snapshot and writes nothing")
+    void closeIncompleteWriteStateTaskTest() throws IOException {
+        final SignedState signedState = new RandomSignedStateGenerator()
+                .setSoftwareVersion(platformVersion)
+                .build();
+        signedState.markAsStateToSave(StateToDiskReason.PERIODIC_SNAPSHOT);
+        stateLifecycleManager.initWithState(signedState.getState());
+        stateLifecycleManager.getLatestImmutableState().release();
+        final VirtualMap virtualMap = signedState.getState().getRoot();
+        final Path directory = testDirectory.resolve("state");
+
+        // Capture the temporary directory the task writes to
+        final FileSystemManager spiedFileSystemManager = spy(fileSystemManager);
+        final AtomicReference<Path> tmpDirectory = new AtomicReference<>();
+        doAnswer(invocation -> {
+                    final Path path = (Path) invocation.callRealMethod();
+                    tmpDirectory.set(path);
+                    return path;
+                })
+                .when(spiedFileSystemManager)
+                .resolveNewTemp();
+
+        final ReservedSignedState reservedSignedState = signedState.reserve("test");
+        final WriteStateTask writeStateTask = new WriteStateTask(
+                new TestConfigBuilder().getOrCreateConfig(),
+                spiedFileSystemManager,
+                NodeId.of(0),
+                stateLifecycleManager);
+        writeStateTask.start(reservedSignedState, directory, StateToDiskReason.PERIODIC_SNAPSHOT);
+        // Closed before the release, so the snapshot is cancelled before the state can be flushed
+        writeStateTask.close();
+        reservedSignedState.close();
+        assertTimeoutPreemptively(Duration.ofSeconds(30), virtualMap::waitUntilFlushed);
+
+        assertFalse(exists(directory), "an incomplete state should not be written");
+        // If the cancellation didn't reach the virtual map, the flush would write the snapshot there
+        assertFalse(exists(tmpDirectory.get()), "the cancelled snapshot should not be written");
+        stateLifecycleManager.getMutableState().release();
     }
 }

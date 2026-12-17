@@ -166,7 +166,7 @@ The first branch is `if (signedState.isFreezeState()) return FREEZE_STATE`,
 which short-circuits the periodic-snapshot logic and uses the
 [`StateToDiskReason`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/snapshot/StateToDiskReason.java)`.FREEZE_STATE`
 marker. The actual write happens in
-[`DefaultStateSnapshotManager`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/persistence/DefaultStateSnapshotManager.java)`#saveStateTask`,
+[`DefaultStateSnapshotManager`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/persistence/DefaultStateSnapshotManager.java)`#saveStateToDisk`,
 which runs downstream of the handle thread (not on it); the resulting
 `StateSavingResult` carries the freeze flag further down the pipeline.
 

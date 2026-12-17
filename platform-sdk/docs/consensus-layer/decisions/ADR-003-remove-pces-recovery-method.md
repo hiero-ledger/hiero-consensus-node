@@ -86,8 +86,8 @@ easiest path — using artifacts from one node sidesteps any cross-node-consiste
    (`platform-sdk/consensus-state/src/main/java/org/hiero/consensus/state/saved/StateDumpRequest.java#create`);
    submit it to the state snapshot manager's dump task via the state module's dump input wire
    (`platform-sdk/consensus-state/src/main/java/org/hiero/consensus/state/StateModule.java:203`), handled by
-   `StateSnapshotManager::dumpStateTask`
-   (`platform-sdk/consensus-state/src/main/java/org/hiero/consensus/state/persistence/DefaultStateSnapshotManager.java#dumpStateTask`); block
+   `StateSnapshotManager::dumpStateToDisk`
+   (`platform-sdk/consensus-state/src/main/java/org/hiero/consensus/state/persistence/DefaultStateSnapshotManager.java#dumpStateToDisk`); block
    on `request.waitForFinished()` so the process does not exit before the on-disk write completes.
 5. **Close the last record or block file with the execution team.** Coordinate so that the execution-side block stream aligns
    with the dumped state's last consensus round. This is critical because it must be distributed along with the signed state.

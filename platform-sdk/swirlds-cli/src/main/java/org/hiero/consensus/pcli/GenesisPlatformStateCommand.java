@@ -2,7 +2,7 @@
 package org.hiero.consensus.pcli;
 
 import static org.hiero.consensus.platformstate.PlatformStateUtils.bulkUpdateOf;
-import static org.hiero.consensus.state.SignedStateFileWriter.writeSignedStateFilesToDirectory;
+import static org.hiero.consensus.state.SignedStateFileWriterUtils.writeSignedStateFilesToDirectory;
 import static org.hiero.consensus.state.saved.SavedStateMetadata.NO_NODE_ID;
 
 import com.hedera.pbj.runtime.ParseException;
@@ -87,8 +87,15 @@ public class GenesisPlatformStateCommand extends AbstractCommand {
         System.out.printf("Hashing state %n");
         reservedSignedState.get().getState().getHash(); // calculate hash
         System.out.printf("Writing modified state to %s %n", outputDir.toAbsolutePath());
-        writeSignedStateFilesToDirectory(
-                configuration, fileSystemManager, NO_NODE_ID, outputDir, reservedSignedState, stateLifecycleManager);
+        try (reservedSignedState) {
+            writeSignedStateFilesToDirectory(
+                    configuration,
+                    fileSystemManager,
+                    NO_NODE_ID,
+                    outputDir,
+                    reservedSignedState,
+                    stateLifecycleManager);
+        }
 
         return 0;
     }

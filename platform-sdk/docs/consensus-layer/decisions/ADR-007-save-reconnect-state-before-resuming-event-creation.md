@@ -132,7 +132,7 @@ advancing consensus.
 - **A persistence fault holds the node in `RECONNECT_COMPLETE`.** If the disk write never succeeds (e.g. a full or
   failing disk), the node never receives the `StateWrittenToDiskAction` that advances it, so it stays in
   `RECONNECT_COMPLETE` — gossiping but not creating events — until the disk problem is resolved. The failure is logged
-  by `SignedStateFileWriter` at the `EXCEPTION` marker, so a node lingering in `RECONNECT_COMPLETE` is a useful signal
+  by `SignedStateFileWriterUtils` at the `EXCEPTION` marker, so a node lingering in `RECONNECT_COMPLETE` is a useful signal
   of a persistence problem.
 - **Gossip continues throughout `RECONNECT_COMPLETE`.** Withholding *event creation* does not withhold *gossip*; the
   node still helps distribute events while it waits for its own state write, so the pause does not isolate it from the

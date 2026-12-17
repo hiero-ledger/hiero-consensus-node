@@ -32,10 +32,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -45,7 +41,6 @@ import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.pces.PcesModule;
 import org.hiero.consensus.pces.impl.DefaultPcesModule;
 import org.hiero.consensus.platformstate.PlatformStateUtils;
-import org.hiero.consensus.state.config.StateConfig;
 import org.hiero.consensus.state.saved.SavedStateMetadata;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.SignedState;
@@ -54,13 +49,13 @@ import org.hiero.consensus.state.snapshot.StateToDiskReason;
 /**
  * Utility methods for writing a signed state to disk.
  */
-public final class SignedStateFileWriter {
+public final class SignedStateFileWriterUtils {
 
-    private static final Logger logger = LogManager.getLogger(SignedStateFileWriter.class);
+    private static final Logger logger = LogManager.getLogger(SignedStateFileWriterUtils.class);
 
     private static final String SETTING_USED_FILENAME = "settingsUsed.txt";
 
-    private SignedStateFileWriter() {}
+    private SignedStateFileWriterUtils() {}
 
     /**
      * Write a file that contains information about the hash of the state. A useful nugget of information for when a
@@ -122,29 +117,13 @@ public final class SignedStateFileWriter {
     }
 
     /**
-     * Write all files that belong in the signed state directory into a directory.
+     * Write all files that belong in the signed state directory into a directory. The state snapshot is created
+     * synchronously.
      * <p>
-     * This includes signature files, hash info, metadata, roster, settings, PCES files,
-     * and the state snapshot itself.
+     * This includes signature files, hash info, metadata, roster, settings, the state snapshot itself, and PCES files.
      * <p>
-     * <b>Reservation contract:</b> The caller must reserve the state before calling this method.
-     * This method takes ownership of the reservation and guarantees that it will be released
-     * before returning, whether the operation succeeds or fails.
-     * The reservation may be released <em>during</em> execution to unblock asynchronous
-     * snapshot creation, so callers must not use the reserved state after this call.
-     * <p>
-     * <b>Sync vs async snapshot:</b> The snapshot creation strategy depends on configuration
-     * ({@link StateConfig#saveStateAsync()}) and the state's save reason:
-     * <ul>
-     *   <li><b>Synchronous</b> (default for non-periodic snapshots, or when async is disabled):
-     *       the snapshot is created inline, and the reservation is released after the snapshot
-     *       is fully written.</li>
-     *   <li><b>Asynchronous</b> (periodic snapshots with async enabled): the snapshot is
-     *       deferred to the virtual pipeline's flush operation. The reservation is released
-     *       early to allow the pipeline to flush the map copy, and this method blocks until
-     *       the flush-triggered snapshot completes or a configurable timeout
-     *       ({@link StateConfig#asyncSnapshotTimeout()}) expires.</li>
-     * </ul>
+     * <b>Reservation contract:</b> The caller must hold the reservation for the duration of this call, and keeps
+     * ownership of it. This method doesn't release it.
      * <p>
      * <b>Snapshot before PCES copy:</b> PCES copying must happen only after the state snapshot has completed.
      * The copy logic performs a best-effort filesystem scan and does not coordinate with the PCES writer.
@@ -158,10 +137,9 @@ public final class SignedStateFileWriter {
      * @param fileSystemManager     the file system manager
      * @param selfId                the id of the platform
      * @param directory             the directory where all files should be placed
-     * @param reservedSignedState   the reserved state to be written. Must be reserved by the caller;
-     *                              this method takes ownership and will release the reservation
+     * @param reservedSignedState   the reserved state to write. The caller keeps ownership of the reservation
      * @param stateLifecycleManager the state lifecycle manager
-     * @throws IOException if the snapshot creation fails, times out, or is interrupted
+     * @throws IOException if the files or the snapshot can't be written
      */
     public static void writeSignedStateFilesToDirectory(
             @NonNull final Configuration configuration,
@@ -175,88 +153,11 @@ public final class SignedStateFileWriter {
         requireNonNull(reservedSignedState);
         requireNonNull(stateLifecycleManager);
 
-        final StateConfig stateConfig = configuration.getConfigData(StateConfig.class);
         final SignedState signedState = reservedSignedState.get();
         final long pcesLowerBound = ancientThresholdOf(signedState.getState());
-        final long round = signedState.getRound();
-
-        Future<Void> snapshotFuture = null;
-        try {
-            writeSnapshotSupplementalFiles(selfId, directory, signedState, configuration);
-
-            if (stateConfig.saveStateAsync()
-                    && StateToDiskReason.PERIODIC_SNAPSHOT.equals(signedState.getStateToDiskReason())) {
-                // Creating the snapshot asynchronously is the optimization which allows it to be created faster within
-                // the `VirtualMap#flush`, because it is done without one extra data source snapshot as data source and
-                // cache are already in place, so the only thing needed is an actual data source snapshot.
-                // Sync method would be slower here, and it would block the VirtualPipeline until it is done, causing
-                // the backpressure.
-                // This optimization applies only to PERIODIC_SNAPSHOT states. States saved for other reasons
-                // (e.g., freeze states) may retain additional references and won't be destroyed here, and thus flushed.
-                snapshotFuture = stateLifecycleManager.createSnapshotAsync(signedState.getState(), directory);
-                // Release the state reference so that current snapshot creation can be unblocked in `VirtualMap#flush`,
-                // because the copy becomes destroyed and thus can be flushed.
-                reservedSignedState.close();
-                // Block until the snapshot is created.
-                snapshotFuture.get(stateConfig.asyncSnapshotTimeout(), TimeUnit.SECONDS);
-            } else {
-                stateLifecycleManager.createSnapshot(signedState.getState(), directory);
-            }
-
-            // Keep this after snapshot creation. BestEffortPcesFileCopy only scans files currently visible
-            // on disk and does not coordinate with the PCES writer; scanning before the snapshot has
-            // previously raced with PCES writes and found no files to copy.
-            copyPcesFiles(selfId, directory, configuration, fileSystemManager, pcesLowerBound, round);
-        } catch (final TimeoutException e) {
-            logger.error(
-                    EXCEPTION.getMarker(),
-                    "Timed out waiting for async snapshot for round {} to {} after {} seconds",
-                    round,
-                    directory,
-                    stateConfig.asyncSnapshotTimeout(),
-                    e);
-            if (snapshotFuture != null) {
-                snapshotFuture.cancel(true);
-            }
-            throw new IOException("Async snapshot timed out for round " + round, e);
-        } catch (final ExecutionException e) {
-            logger.error(
-                    EXCEPTION.getMarker(),
-                    "Async snapshot failed for round {} to {}: {}",
-                    round,
-                    directory,
-                    e.getCause());
-            throw new IOException("Async snapshot failed for round " + round, e);
-        } catch (final InterruptedException e) {
-            Thread.currentThread().interrupt();
-            logger.error(
-                    EXCEPTION.getMarker(),
-                    "Interrupted while waiting for async snapshot for round {} to {}",
-                    round,
-                    directory,
-                    e);
-            if (snapshotFuture != null) {
-                snapshotFuture.cancel(true);
-            }
-            throw new IOException("Async snapshot interrupted for round " + round, e);
-        } catch (final Throwable e) {
-            logger.error(
-                    EXCEPTION.getMarker(),
-                    "Unexpected error when writing a snapshot for round {} to {}",
-                    round,
-                    directory,
-                    e);
-            if (snapshotFuture != null) {
-                snapshotFuture.cancel(true);
-            }
-            throw new IOException("Snapshot creation failed for round " + round, e);
-        } finally {
-            // Ensures cleanup if an error occurs during snapshot creation. The isClosed() check
-            // prevents double-close since ReservedSignedState can only be closed once.
-            if (!reservedSignedState.isClosed()) {
-                reservedSignedState.close();
-            }
-        }
+        writeSnapshotSupplementalFiles(selfId, directory, signedState, configuration);
+        stateLifecycleManager.createSnapshot(signedState.getState(), directory);
+        copyPcesFiles(selfId, directory, configuration, fileSystemManager, pcesLowerBound, signedState.getRound());
     }
 
     /**
@@ -267,7 +168,7 @@ public final class SignedStateFileWriter {
      * @param signedState   the signed state being written
      * @param configuration the platform configuration
      */
-    private static void writeSnapshotSupplementalFiles(
+    static void writeSnapshotSupplementalFiles(
             @Nullable final NodeId selfId,
             @NonNull final Path directory,
             @NonNull final SignedState signedState,
@@ -292,7 +193,7 @@ public final class SignedStateFileWriter {
      * @param lowerBound    the lower bound of events that are non-ancient with respect to the saved state
      * @param round         the round of the saved state
      */
-    private static void copyPcesFiles(
+    static void copyPcesFiles(
             @Nullable final NodeId selfId,
             @NonNull final Path directory,
             @NonNull final Configuration configuration,
@@ -405,16 +306,22 @@ public final class SignedStateFileWriter {
     }
 
     /**
-     * Writes a SignedState to a file. Also writes auxiliary files such as "settingsUsed.txt". This is the top level
-     * method called by the platform when it is ready to write a state.
+     * Writes a signed state to a new directory, creating the state snapshot synchronously. Also writes auxiliary files
+     * such as "settingsUsed.txt". The files are written to a temporary directory, which is then moved to
+     * {@code savedStateDirectory}, so that directory only exists once it is complete.
+     * <p>
+     * <b>Reservation contract:</b> The caller must hold the reservation for the duration of this call, and keeps
+     * ownership of it. This method doesn't release it. To let a periodic snapshot be created asynchronously, the
+     * owner of the reservation uses {@link WriteStateTask} instead.
      *
-     * @param configuration       the platform configuration
-     * @param fileSystemManager   the file system manager
-     * @param selfId              the id of the platform
-     * @param savedStateDirectory the directory where the state will be stored
-     * @param stateToDiskReason   the reason the state is being written to disk
-     * @param reservedSignedState the state, which should be written to a directory
+     * @param configuration         the platform configuration
+     * @param fileSystemManager     the file system manager
+     * @param selfId                the id of the platform
+     * @param savedStateDirectory   the directory where the state will be stored, which must not exist yet
+     * @param stateToDiskReason     the reason the state is being written to disk
+     * @param reservedSignedState   the reserved state to write. The caller keeps ownership of the reservation
      * @param stateLifecycleManager the state lifecycle manager
+     * @throws IOException if the state can't be written
      */
     public static void writeSignedStateToDisk(
             @NonNull final Configuration configuration,
@@ -431,16 +338,15 @@ public final class SignedStateFileWriter {
         requireNonNull(stateLifecycleManager);
 
         final SignedState signedState = reservedSignedState.get();
-        // Read the round before writing: an async snapshot releases the reservation, and the state's data
-        // source may be closed by the time the write returns
         final long round = signedState.getRound();
+        final String reason = stateToDiskReason == null ? "UNKNOWN" : stateToDiskReason.toString();
 
         try {
             logger.info(
                     STATE_TO_DISK.getMarker(),
                     "Started writing round {} state to disk. Reason: {}, directory: {}",
                     round,
-                    stateToDiskReason == null ? "UNKNOWN" : stateToDiskReason,
+                    reason,
                     savedStateDirectory);
 
             executeAndRename(
@@ -456,11 +362,7 @@ public final class SignedStateFileWriter {
 
             logger.info(
                     STATE_TO_DISK.getMarker(),
-                    () -> new StateSavedToDiskPayload(
-                                    round,
-                                    signedState.isFreezeState(),
-                                    stateToDiskReason == null ? "UNKNOWN" : stateToDiskReason.toString(),
-                                    savedStateDirectory)
+                    () -> new StateSavedToDiskPayload(round, signedState.isFreezeState(), reason, savedStateDirectory)
                             .toString());
         } catch (final Throwable e) {
             logger.error(

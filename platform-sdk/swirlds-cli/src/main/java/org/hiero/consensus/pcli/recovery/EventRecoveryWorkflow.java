@@ -64,7 +64,7 @@ import org.hiero.consensus.pcli.recovery.internal.StreamedRound;
 import org.hiero.consensus.pcli.utility.HederaUtils;
 import org.hiero.consensus.round.RoundCalculationUtils;
 import org.hiero.consensus.state.SignedStateFileReader;
-import org.hiero.consensus.state.SignedStateFileWriter;
+import org.hiero.consensus.state.SignedStateFileWriterUtils;
 import org.hiero.consensus.state.saved.DeserializedSignedState;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.SignedState;
@@ -174,7 +174,7 @@ public final class EventRecoveryWorkflow {
             // forcing the state in recoveredState to be immutable.
             stateLifecycleManager.initWithState(recoveredState.state().get().getState());
 
-            SignedStateFileWriter.writeSignedStateFilesToDirectory(
+            SignedStateFileWriterUtils.writeSignedStateFilesToDirectory(
                     configuration,
                     fileSystemManager,
                     selfId,
