@@ -46,7 +46,7 @@ import com.swirlds.merkledb.config.MerkleDbConfig;
 import com.swirlds.virtualmap.config.VirtualMapConfig;
 import org.hiero.base.crypto.config.CryptoConfig;
 import org.hiero.consensus.PathsConfig;
-import org.hiero.consensus.adapter.BasicConfig;
+import org.hiero.consensus.adapter.common.BasicConfig;
 import org.hiero.consensus.main.ModulesConfig;
 import org.hiero.consensus.metrics.config.MetricsConfig;
 import org.hiero.consensus.pces.config.PcesConfig;

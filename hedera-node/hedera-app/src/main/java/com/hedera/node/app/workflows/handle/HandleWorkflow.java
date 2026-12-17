@@ -140,7 +140,7 @@ import javax.inject.Provider;
 import javax.inject.Singleton;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.adapter.common.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.main.model.ConsensusEvent;
 import org.hiero.consensus.main.model.ConsensusTransaction;
 import org.hiero.consensus.main.model.EventDescriptorWrapper;
@@ -856,6 +856,7 @@ public class HandleWorkflow {
             final var writableStates = state.getWritableStates(ScheduleService.NAME);
             // Configuration sets a maximum number of execution slots per user transaction
             int n = schedulingConfig.maxExecutionsPerUserTxn();
+            boolean anyTaken = false;
             while (iter.hasNext() && !nextTime.isAfter(lastUsableTime) && n > 0) {
                 final var executableTxn = iter.next();
                 if (schedulingConfig.longTermEnabled()) {
@@ -878,6 +879,7 @@ public class HandleWorkflow {
                     }
                 }
                 executionEnd = executableTxn.nbf();
+                anyTaken = true;
                 doStreamingOnlyKvChanges(writableStates, entityIdWritableStates, iter::remove);
                 lastTime = streamMode == RECORDS
                         ? blockRecordManager.lastUsedConsensusTime()
@@ -892,7 +894,14 @@ public class HandleWorkflow {
             // If the iterator is not exhausted, we can only mark the second _before_ the last-executed NBF time
             // as complete; if it is exhausted, we mark the rightmost second of the interval as complete
             if (iter.hasNext()) {
-                lastExecutedSecond = executionEnd.getEpochSecond() - 1;
+                if (anyTaken) {
+                    lastExecutedSecond = executionEnd.getEpochSecond() - 1;
+                } else {
+                    // No consensus time was left for even the first due schedule (as after a ClprSubmitBundle
+                    // with many following records), so nothing in the interval is done; keep the interval start
+                    // and last executed second, so the next user transaction scans the interval again
+                    executionEnd = executionStart;
+                }
             } else {
                 // We exhausted the iterator, so jump back to the interval right endpoint
                 // no matter the last executed transaction
