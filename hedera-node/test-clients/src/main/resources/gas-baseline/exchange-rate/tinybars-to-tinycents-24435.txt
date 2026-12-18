@@ -1,0 +1,38 @@
+# parent
+receipt {
+  status: INSUFFICIENT_GAS
+  contractID {
+    contractNum: <masked>
+  }
+}
+transactionID {
+  transactionValidStart {
+    seconds: <masked>
+    nanos: <masked>
+  }
+  accountID {
+    accountNum: <masked>
+  }
+}
+contractCallResult {
+  contractID {
+    contractNum: <masked>
+  }
+  errorMessage: "INSUFFICIENT_GAS"
+  gasUsed: 24435
+}
+transferList {
+  accountAmounts {
+    accountID {
+      accountNum: <masked>
+    }
+    amount: -1734885
+  }
+  accountAmounts {
+    accountID {
+      accountNum: <masked>
+    }
+    amount: 1734885
+  }
+}
+
