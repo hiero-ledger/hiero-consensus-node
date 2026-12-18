@@ -45,6 +45,9 @@ class ClprPeerSelectorTest {
      */
     private static final int FAILURES_TO_OPEN = 5;
 
+    private static final Bytes OTHER_CHANNEL_ID =
+            Bytes.fromHex("02000000000000000000000000000000000000000000000000000000000000cd");
+
     private static final ClprEndpoint PEER_1 = endpoint("10.0.0.1");
     private static final ClprEndpoint PEER_2 = endpoint("10.0.0.2");
     private static final ClprEndpoint PEER_3 = endpoint("10.0.0.3");
@@ -88,32 +91,32 @@ class ClprPeerSelectorTest {
         @Test
         @DisplayName("given the same peer twice, then getCircuitBreaker() returns the cached instance")
         void givenSamePeer_thenGetCircuitBreakerReturnsCachedInstance() {
-            final var cb1 = subject.getCircuitBreaker(PEER_1_ID);
-            final var cb2 = subject.getCircuitBreaker(PEER_1_ID);
+            final var cb1 = subject.getCircuitBreaker(CHANNEL_ID, PEER_1_ID);
+            final var cb2 = subject.getCircuitBreaker(CHANNEL_ID, PEER_1_ID);
             assertThat(cb1).isSameAs(cb2);
         }
 
         @Test
         @DisplayName("given two different peers, then getCircuitBreaker() returns distinct instances")
         void givenDifferentPeers_thenGetCircuitBreakerReturnsDistinctInstances() {
-            final var cb1 = subject.getCircuitBreaker(PEER_1_ID);
-            final var cb2 = subject.getCircuitBreaker(PEER_2_ID);
+            final var cb1 = subject.getCircuitBreaker(CHANNEL_ID, PEER_1_ID);
+            final var cb2 = subject.getCircuitBreaker(CHANNEL_ID, PEER_2_ID);
             assertThat(cb1).isNotSameAs(cb2);
         }
 
         @Test
         @DisplayName("given the same peer twice, then getReputation() returns the cached instance")
         void givenSamePeer_thenGetReputationReturnsCachedInstance() {
-            final var rep1 = subject.getReputation(PEER_1_ID);
-            final var rep2 = subject.getReputation(PEER_1_ID);
+            final var rep1 = subject.getReputation(CHANNEL_ID, PEER_1_ID);
+            final var rep2 = subject.getReputation(CHANNEL_ID, PEER_1_ID);
             assertThat(rep1).isSameAs(rep2);
         }
 
         @Test
         @DisplayName("given two different peers, then getReputation() returns distinct instances")
         void givenDifferentPeers_thenGetReputationReturnsDistinctInstances() {
-            final var rep1 = subject.getReputation(PEER_1_ID);
-            final var rep2 = subject.getReputation(PEER_2_ID);
+            final var rep1 = subject.getReputation(CHANNEL_ID, PEER_1_ID);
+            final var rep2 = subject.getReputation(CHANNEL_ID, PEER_2_ID);
             assertThat(rep1).isNotSameAs(rep2);
         }
     }
@@ -143,7 +146,7 @@ class ClprPeerSelectorTest {
             final var absolute = endpoint("Peer.svc.cluster.local.");
             final var relative = endpoint("Peer.svc.cluster.local");
             final var selected = requireNonNull(subject.selectEndpoint(channel(), List.of(absolute)));
-            subject.recordFailure(selected.peerId());
+            subject.recordFailure(CHANNEL_ID, selected.peerId());
             assertThat(subject.selectEndpoint(channel(), List.of(endpoint("PEER.svc.cluster.local."))))
                     .isNull();
             assertThat(requireNonNull(subject.selectEndpoint(channel(), List.of(relative, absolute)))
@@ -228,7 +231,7 @@ class ClprPeerSelectorTest {
         void givenOpenCircuitBreaker_thenPeerIsSkipped() {
             openBreaker(PEER_1_ID);
 
-            assertThat(subject.getCircuitBreaker(PEER_1_ID).state()).isEqualTo(CircuitBreaker.State.OPEN);
+            assertThat(subject.getCircuitBreaker(CHANNEL_ID, PEER_1_ID).state()).isEqualTo(CircuitBreaker.State.OPEN);
             assertThat(subject.selectEndpoint(channel(), List.of(PEER_1, PEER_2))
                             .peerId())
                     .isEqualTo(PEER_2_ID);
@@ -277,14 +280,14 @@ class ClprPeerSelectorTest {
             //   PEER_3: 3 failures → raw score 0.1 (clamped at MIN_SCORE)
             // Expected proportions over the totalWeight of 1.8: ≈55.6%, ≈38.9%, ≈5.6%.
             // Default reputationDecaySeconds=300, so decay during the test is negligible.
-            subject.getReputation(PEER_2_ID).recordFailure();
-            final var lowRep = subject.getReputation(PEER_3_ID);
+            subject.getReputation(CHANNEL_ID, PEER_2_ID).recordFailure();
+            final var lowRep = subject.getReputation(CHANNEL_ID, PEER_3_ID);
             lowRep.recordFailure();
             lowRep.recordFailure();
             lowRep.recordFailure();
 
-            assertThat(subject.getReputation(PEER_1_ID).rawScore()).isCloseTo(1.0, offset(0.0001));
-            assertThat(subject.getReputation(PEER_2_ID).rawScore()).isCloseTo(0.7, offset(0.0001));
+            assertThat(subject.getReputation(CHANNEL_ID, PEER_1_ID).rawScore()).isCloseTo(1.0, offset(0.0001));
+            assertThat(subject.getReputation(CHANNEL_ID, PEER_2_ID).rawScore()).isCloseTo(0.7, offset(0.0001));
             assertThat(lowRep.rawScore()).isCloseTo(0.1, offset(0.0001));
 
             final var endpoints = List.of(PEER_1, PEER_2, PEER_3);
@@ -338,7 +341,7 @@ class ClprPeerSelectorTest {
         void failuresIncreaseDelayToCapAndKeepAllowingFurtherAttempts() {
             // Continue well beyond retryMaxAttempts: a failed endpoint remains eligible after each bounded delay.
             for (final long delayMs : new long[] {1_000, 2_000, 4_000, 5_000, 5_000, 5_000, 5_000, 5_000}) {
-                subject.recordFailure(PEER_1_ID);
+                subject.recordFailure(CHANNEL_ID, PEER_1_ID);
                 assertThat(subject.selectEndpoint(channel(), List.of(PEER_1))).isNull();
 
                 advanceMillis(delayMs - 1);
@@ -352,11 +355,22 @@ class ClprPeerSelectorTest {
 
         @Test
         void aDelayedPeerDoesNotDelayOtherEndpoints() {
-            subject.recordFailure(PEER_1_ID);
+            subject.recordFailure(CHANNEL_ID, PEER_1_ID);
 
             assertThat(subject.selectEndpoint(channel(), List.of(PEER_1, PEER_2))
                             .peerId())
                     .isEqualTo(PEER_2_ID);
+        }
+
+        @Test
+        void anotherChannelsFailuresDoNotDelayTheSameAddress() {
+            // Another Channel lists the same address with settings that always fail.
+            subject.recordFailure(OTHER_CHANNEL_ID, PEER_1_ID);
+
+            assertThat(subject.selectEndpoint(channel(OTHER_CHANNEL_ID), List.of(PEER_1)))
+                    .isNull();
+            assertThat(subject.selectEndpoint(channel(), List.of(PEER_1)).peerId())
+                    .isEqualTo(PEER_1_ID);
         }
 
         @Test
@@ -374,14 +388,14 @@ class ClprPeerSelectorTest {
 
         @Test
         void successClearsPendingDelayAndRestartsAtInitialDelay() {
-            subject.recordFailure(PEER_1_ID);
-            subject.recordFailure(PEER_1_ID);
-            subject.recordSuccess(PEER_1_ID);
+            subject.recordFailure(CHANNEL_ID, PEER_1_ID);
+            subject.recordFailure(CHANNEL_ID, PEER_1_ID);
+            subject.recordSuccess(CHANNEL_ID, PEER_1_ID);
 
             assertThat(subject.selectEndpoint(channel(), List.of(PEER_1)).peerId())
                     .isEqualTo(PEER_1_ID);
 
-            subject.recordFailure(PEER_1_ID);
+            subject.recordFailure(CHANNEL_ID, PEER_1_ID);
             advanceMillis(999);
             assertThat(subject.selectEndpoint(channel(), List.of(PEER_1))).isNull();
             advanceMillis(1);
@@ -391,7 +405,7 @@ class ClprPeerSelectorTest {
 
         @Test
         void updatedMaximumDelayCapsTheNextFailure() {
-            subject.recordFailure(PEER_1_ID);
+            subject.recordFailure(CHANNEL_ID, PEER_1_ID);
             given(versionedConfig.getConfigData(ClprConfig.class))
                     .willReturn(ClprConfigBuilder.newBuilder()
                             .enabled(true)
@@ -400,7 +414,7 @@ class ClprPeerSelectorTest {
                             .retryMaxDelayMs(500)
                             .build());
 
-            subject.recordFailure(PEER_1_ID);
+            subject.recordFailure(CHANNEL_ID, PEER_1_ID);
             advanceMillis(499);
             assertThat(subject.selectEndpoint(channel(), List.of(PEER_1))).isNull();
             advanceMillis(1);
@@ -411,7 +425,7 @@ class ClprPeerSelectorTest {
         @Test
         void retryDelayHandlesMonotonicClockWraparound() {
             nanoTime.set(Long.MAX_VALUE - TimeUnit.MILLISECONDS.toNanos(500));
-            subject.recordFailure(PEER_1_ID);
+            subject.recordFailure(CHANNEL_ID, PEER_1_ID);
 
             advanceMillis(999);
             assertThat(subject.selectEndpoint(channel(), List.of(PEER_1))).isNull();
@@ -430,11 +444,11 @@ class ClprPeerSelectorTest {
                             .retryInitialDelayMs(1_000)
                             .retryMaxDelayMs(5_000)
                             .build());
-            subject.recordFailure(PEER_1_ID);
+            subject.recordFailure(CHANNEL_ID, PEER_1_ID);
 
             advanceMillis(5_000);
 
-            assertThat(subject.getCircuitBreaker(PEER_1_ID).state()).isEqualTo(CircuitBreaker.State.OPEN);
+            assertThat(subject.getCircuitBreaker(CHANNEL_ID, PEER_1_ID).state()).isEqualTo(CircuitBreaker.State.OPEN);
             assertThat(subject.selectEndpoint(channel(), List.of(PEER_1))).isNull();
         }
 
@@ -447,7 +461,7 @@ class ClprPeerSelectorTest {
             assertThat(selected).isNotNull();
             assertThat(selected.peerId()).isEqualTo(peerId);
 
-            subject.recordFailure(selected.peerId());
+            subject.recordFailure(CHANNEL_ID, selected.peerId());
 
             assertThat(subject.selectEndpoint(channel(), aliases)).isNull();
             for (final var alias : aliases) {
@@ -467,11 +481,11 @@ class ClprPeerSelectorTest {
         @DisplayName("given a failure is recorded, then the peer's reputation drops and its breaker counts it")
         void givenFailureRecorded_thenReputationDropsAndBreakerCounts() {
             for (int i = 0; i < FAILURES_TO_OPEN; i++) {
-                subject.recordFailure(PEER_1_ID);
+                subject.recordFailure(CHANNEL_ID, PEER_1_ID);
             }
 
-            assertThat(subject.getReputation(PEER_1_ID).rawScore()).isCloseTo(0.1, offset(0.0001));
-            assertThat(subject.getCircuitBreaker(PEER_1_ID).state()).isEqualTo(CircuitBreaker.State.OPEN);
+            assertThat(subject.getReputation(CHANNEL_ID, PEER_1_ID).rawScore()).isCloseTo(0.1, offset(0.0001));
+            assertThat(subject.getCircuitBreaker(CHANNEL_ID, PEER_1_ID).state()).isEqualTo(CircuitBreaker.State.OPEN);
         }
 
         @Test
@@ -479,22 +493,64 @@ class ClprPeerSelectorTest {
         void givenSuccessRecorded_thenReputationRisesAndBreakerCloses() {
             // Degrade both trackers first: reputation saturates at 1.0, so a rise is only visible from below.
             for (int i = 0; i < FAILURES_TO_OPEN; i++) {
-                subject.recordFailure(PEER_1_ID);
+                subject.recordFailure(CHANNEL_ID, PEER_1_ID);
             }
 
-            subject.recordSuccess(PEER_1_ID);
+            subject.recordSuccess(CHANNEL_ID, PEER_1_ID);
 
-            assertThat(subject.getReputation(PEER_1_ID).rawScore()).isCloseTo(0.2, offset(0.0001));
-            assertThat(subject.getCircuitBreaker(PEER_1_ID).state()).isEqualTo(CircuitBreaker.State.CLOSED);
+            assertThat(subject.getReputation(CHANNEL_ID, PEER_1_ID).rawScore()).isCloseTo(0.2, offset(0.0001));
+            assertThat(subject.getCircuitBreaker(CHANNEL_ID, PEER_1_ID).state()).isEqualTo(CircuitBreaker.State.CLOSED);
         }
 
         @Test
         @DisplayName("given an outcome for one peer, then other peers are unaffected")
         void givenOutcomeForOnePeer_thenOtherPeersAreUnaffected() {
-            subject.recordFailure(PEER_1_ID);
+            subject.recordFailure(CHANNEL_ID, PEER_1_ID);
 
-            assertThat(subject.getReputation(PEER_2_ID).rawScore()).isCloseTo(1.0, offset(0.0001));
-            assertThat(subject.getCircuitBreaker(PEER_2_ID).state()).isEqualTo(CircuitBreaker.State.CLOSED);
+            assertThat(subject.getReputation(CHANNEL_ID, PEER_2_ID).rawScore()).isCloseTo(1.0, offset(0.0001));
+            assertThat(subject.getCircuitBreaker(CHANNEL_ID, PEER_2_ID).state()).isEqualTo(CircuitBreaker.State.CLOSED);
+        }
+    }
+
+    @Nested
+    @DisplayName("isolation between Channels")
+    class ChannelIsolation {
+
+        @Test
+        @DisplayName("given another Channel opens its breaker for an address, then this Channel still selects it")
+        void givenAnotherChannelsOpenBreaker_thenThisChannelStillSelectsTheAddress() {
+            for (int i = 0; i < FAILURES_TO_OPEN; i++) {
+                subject.recordFailure(OTHER_CHANNEL_ID, PEER_1_ID);
+            }
+            // Past the retry delay, so only the breaker could exclude the address.
+            nanoTime.addAndGet(TimeUnit.HOURS.toNanos(1));
+
+            assertThat(subject.getCircuitBreaker(OTHER_CHANNEL_ID, PEER_1_ID).state())
+                    .isEqualTo(CircuitBreaker.State.OPEN);
+            assertThat(subject.selectEndpoint(channel(OTHER_CHANNEL_ID), List.of(PEER_1)))
+                    .isNull();
+            assertThat(subject.getCircuitBreaker(CHANNEL_ID, PEER_1_ID).state()).isEqualTo(CircuitBreaker.State.CLOSED);
+            assertThat(subject.selectEndpoint(channel(), List.of(PEER_1)).peerId())
+                    .isEqualTo(PEER_1_ID);
+        }
+
+        @Test
+        @DisplayName("given another Channel's failures for an address, then this Channel's reputation is unchanged")
+        void givenAnotherChannelsFailures_thenThisChannelsReputationIsUnchanged() {
+            subject.recordFailure(OTHER_CHANNEL_ID, PEER_1_ID);
+
+            assertThat(subject.getReputation(OTHER_CHANNEL_ID, PEER_1_ID).rawScore())
+                    .isCloseTo(0.7, offset(0.0001));
+            assertThat(subject.getReputation(CHANNEL_ID, PEER_1_ID).rawScore()).isCloseTo(1.0, offset(0.0001));
+        }
+
+        @Test
+        @DisplayName("given another Channel's success for an address, then this Channel's retry delay remains")
+        void givenAnotherChannelsSuccess_thenThisChannelsRetryDelayRemains() {
+            subject.recordFailure(CHANNEL_ID, PEER_1_ID);
+            subject.recordSuccess(OTHER_CHANNEL_ID, PEER_1_ID);
+
+            assertThat(subject.selectEndpoint(channel(), List.of(PEER_1))).isNull();
         }
     }
 
@@ -510,8 +566,8 @@ class ClprPeerSelectorTest {
         @Test
         @DisplayName("given no more than the allowance since the last success, then the peer is left as it was")
         void withinTheAllowance_thenThePeerIsLeftAsItWas() {
-            assertThat(subject.recordDeferral(PEER_1_ID)).isFalse();
-            assertThat(subject.recordDeferral(PEER_1_ID)).isFalse();
+            assertThat(subject.recordDeferral(CHANNEL_ID, PEER_1_ID)).isFalse();
+            assertThat(subject.recordDeferral(CHANNEL_ID, PEER_1_ID)).isFalse();
 
             thenUntouched(PEER_1_ID, PEER_1);
         }
@@ -519,19 +575,19 @@ class ClprPeerSelectorTest {
         @Test
         @DisplayName("given each one past the allowance, then each counts as a failure")
         void pastTheAllowance_thenEachCountsAsAFailure() {
-            subject.recordDeferral(PEER_1_ID);
-            subject.recordDeferral(PEER_1_ID);
+            subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
+            subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
 
-            assertThat(subject.recordDeferral(PEER_1_ID)).isTrue();
-            assertThat(subject.getReputation(PEER_1_ID).rawScore()).isCloseTo(0.7, offset(0.0001));
+            assertThat(subject.recordDeferral(CHANNEL_ID, PEER_1_ID)).isTrue();
+            assertThat(subject.getReputation(CHANNEL_ID, PEER_1_ID).rawScore()).isCloseTo(0.7, offset(0.0001));
             // Like any failure, it holds the peer back for the retry delay...
             assertThat(subject.selectEndpoint(channel(), List.of(PEER_1))).isNull();
             advanceMillis(1_000);
             assertThat(subject.selectEndpoint(channel(), List.of(PEER_1)).peerId())
                     .isEqualTo(PEER_1_ID);
 
-            assertThat(subject.recordDeferral(PEER_1_ID)).isTrue();
-            assertThat(subject.getReputation(PEER_1_ID).rawScore()).isCloseTo(0.4, offset(0.0001));
+            assertThat(subject.recordDeferral(CHANNEL_ID, PEER_1_ID)).isTrue();
+            assertThat(subject.getReputation(CHANNEL_ID, PEER_1_ID).rawScore()).isCloseTo(0.4, offset(0.0001));
             // ...which doubles with the next one.
             advanceMillis(1_999);
             assertThat(subject.selectEndpoint(channel(), List.of(PEER_1))).isNull();
@@ -544,47 +600,62 @@ class ClprPeerSelectorTest {
         @DisplayName("given enough of them past the allowance, then the peer's breaker opens")
         void enoughPastTheAllowance_thenTheBreakerOpens() {
             for (int i = 0; i < 2 + FAILURES_TO_OPEN - 1; i++) {
-                subject.recordDeferral(PEER_1_ID);
+                subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
             }
-            assertThat(subject.getCircuitBreaker(PEER_1_ID).state()).isEqualTo(CircuitBreaker.State.CLOSED);
+            assertThat(subject.getCircuitBreaker(CHANNEL_ID, PEER_1_ID).state()).isEqualTo(CircuitBreaker.State.CLOSED);
 
-            subject.recordDeferral(PEER_1_ID);
+            subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
 
-            assertThat(subject.getCircuitBreaker(PEER_1_ID).state()).isEqualTo(CircuitBreaker.State.OPEN);
+            assertThat(subject.getCircuitBreaker(CHANNEL_ID, PEER_1_ID).state()).isEqualTo(CircuitBreaker.State.OPEN);
         }
 
         @Test
         @DisplayName("given a successful sync, then the count starts again")
         void aSuccess_thenTheCountStartsAgain() {
-            subject.recordDeferral(PEER_1_ID);
-            subject.recordDeferral(PEER_1_ID);
-            subject.recordSuccess(PEER_1_ID);
+            subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
+            subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
+            subject.recordSuccess(CHANNEL_ID, PEER_1_ID);
 
-            assertThat(subject.recordDeferral(PEER_1_ID)).isFalse();
-            assertThat(subject.recordDeferral(PEER_1_ID)).isFalse();
-            assertThat(subject.recordDeferral(PEER_1_ID)).isTrue();
+            assertThat(subject.recordDeferral(CHANNEL_ID, PEER_1_ID)).isFalse();
+            assertThat(subject.recordDeferral(CHANNEL_ID, PEER_1_ID)).isFalse();
+            assertThat(subject.recordDeferral(CHANNEL_ID, PEER_1_ID)).isTrue();
         }
 
         @Test
         @DisplayName("given a failed sync in between, then the count goes on")
         void aFailure_thenTheCountGoesOn() {
-            subject.recordDeferral(PEER_1_ID);
-            subject.recordDeferral(PEER_1_ID);
-            subject.recordFailure(PEER_1_ID);
+            subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
+            subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
+            subject.recordFailure(CHANNEL_ID, PEER_1_ID);
 
-            assertThat(subject.recordDeferral(PEER_1_ID)).isTrue();
+            assertThat(subject.recordDeferral(CHANNEL_ID, PEER_1_ID)).isTrue();
         }
 
         @Test
         @DisplayName("given one peer's deferrals, then another peer's count is unaffected")
         void onePeersDeferrals_thenAnotherPeersCountIsUnaffected() {
-            subject.recordDeferral(PEER_1_ID);
-            subject.recordDeferral(PEER_1_ID);
-            subject.recordDeferral(PEER_1_ID);
+            subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
+            subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
+            subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
 
-            assertThat(subject.recordDeferral(PEER_2_ID)).isFalse();
-            assertThat(subject.recordDeferral(PEER_2_ID)).isFalse();
+            assertThat(subject.recordDeferral(CHANNEL_ID, PEER_2_ID)).isFalse();
+            assertThat(subject.recordDeferral(CHANNEL_ID, PEER_2_ID)).isFalse();
             thenUntouched(PEER_2_ID, PEER_2);
+        }
+
+        @Test
+        @DisplayName("given one channel's deferrals, then the same peer's count on another channel is unaffected")
+        void oneChannelsDeferrals_thenAnotherChannelsCountIsUnaffected() {
+            subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
+            subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
+            subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
+
+            assertThat(subject.recordDeferral(OTHER_CHANNEL_ID, PEER_1_ID)).isFalse();
+            assertThat(subject.recordDeferral(OTHER_CHANNEL_ID, PEER_1_ID)).isFalse();
+            assertThat(subject.getReputation(OTHER_CHANNEL_ID, PEER_1_ID).rawScore())
+                    .isCloseTo(1.0, offset(0.0001));
+            assertThat(subject.getCircuitBreaker(OTHER_CHANNEL_ID, PEER_1_ID).state())
+                    .isEqualTo(CircuitBreaker.State.CLOSED);
         }
 
         @Test
@@ -592,18 +663,18 @@ class ClprPeerSelectorTest {
         void zeroAllowance_thenEveryOneCounts() {
             givenDeferralAllowance(0);
 
-            assertThat(subject.recordDeferral(PEER_1_ID)).isTrue();
-            assertThat(subject.getReputation(PEER_1_ID).rawScore()).isCloseTo(0.7, offset(0.0001));
+            assertThat(subject.recordDeferral(CHANNEL_ID, PEER_1_ID)).isTrue();
+            assertThat(subject.getReputation(CHANNEL_ID, PEER_1_ID).rawScore()).isCloseTo(0.7, offset(0.0001));
         }
 
         @Test
         @DisplayName("given a lowered allowance, then it applies to the deferrals already counted")
         void aLoweredAllowance_thenItAppliesToTheDeferralsAlreadyCounted() {
-            subject.recordDeferral(PEER_1_ID);
-            subject.recordDeferral(PEER_1_ID);
+            subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
+            subject.recordDeferral(CHANNEL_ID, PEER_1_ID);
             givenDeferralAllowance(1);
 
-            assertThat(subject.recordDeferral(PEER_1_ID)).isTrue();
+            assertThat(subject.recordDeferral(CHANNEL_ID, PEER_1_ID)).isTrue();
         }
 
         @Test
@@ -613,9 +684,9 @@ class ClprPeerSelectorTest {
                     .willReturn(HederaTestConfigBuilder.createConfig().getConfigData(ClprConfig.class));
 
             for (int i = 0; i < 5; i++) {
-                assertThat(subject.recordDeferral(PEER_1_ID)).isFalse();
+                assertThat(subject.recordDeferral(CHANNEL_ID, PEER_1_ID)).isFalse();
             }
-            assertThat(subject.recordDeferral(PEER_1_ID)).isTrue();
+            assertThat(subject.recordDeferral(CHANNEL_ID, PEER_1_ID)).isTrue();
         }
 
         private void givenDeferralAllowance(final int allowance) {
@@ -629,8 +700,8 @@ class ClprPeerSelectorTest {
         }
 
         private void thenUntouched(final String peerId, final ClprEndpoint endpoint) {
-            assertThat(subject.getReputation(peerId).rawScore()).isCloseTo(1.0, offset(0.0001));
-            assertThat(subject.getCircuitBreaker(peerId).state()).isEqualTo(CircuitBreaker.State.CLOSED);
+            assertThat(subject.getReputation(CHANNEL_ID, peerId).rawScore()).isCloseTo(1.0, offset(0.0001));
+            assertThat(subject.getCircuitBreaker(CHANNEL_ID, peerId).state()).isEqualTo(CircuitBreaker.State.CLOSED);
             // No retry delay holds it back.
             assertThat(subject.selectEndpoint(channel(), List.of(endpoint)).peerId())
                     .isEqualTo(peerId);
@@ -642,15 +713,19 @@ class ClprPeerSelectorTest {
     }
 
     private void openBreaker(final String peerId) {
-        final var breaker = subject.getCircuitBreaker(peerId);
+        final var breaker = subject.getCircuitBreaker(CHANNEL_ID, peerId);
         for (int i = 0; i < FAILURES_TO_OPEN; i++) {
             breaker.recordFailure();
         }
     }
 
     private static ClprChannel channel() {
+        return channel(CHANNEL_ID);
+    }
+
+    private static ClprChannel channel(final Bytes channelId) {
         return ClprChannel.newBuilder()
-                .channelId(CHANNEL_ID)
+                .channelId(channelId)
                 .status(ClprChannelStatus.ACTIVE)
                 .build();
     }

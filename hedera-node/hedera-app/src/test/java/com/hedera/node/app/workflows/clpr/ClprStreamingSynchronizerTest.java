@@ -567,7 +567,7 @@ class ClprStreamingSynchronizerTest {
             given(streamingCall.read())
                     .willThrow(new ClprSyncException(
                             "Streaming sync read failed", busy.status().asException(busy.trailers())));
-            given(peerSelector.recordDeferral(PEER_ID)).willReturn(true);
+            given(peerSelector.recordDeferral(CHANNEL_ID, PEER_ID)).willReturn(true);
 
             synchronize(channel(6L, 0L, 0L));
 
@@ -811,9 +811,9 @@ class ClprStreamingSynchronizerTest {
 
             verify(client, times(2)).sync(any());
             verify(receiverSubmitter, times(3)).submitInboundBundle(any(), any());
-            verify(peerSelector).recordSuccess(PEER_ID);
-            verify(peerSelector).recordDeferral(PEER_ID);
-            verify(peerSelector, never()).recordFailure(any());
+            verify(peerSelector).recordSuccess(CHANNEL_ID, PEER_ID);
+            verify(peerSelector).recordDeferral(CHANNEL_ID, PEER_ID);
+            verify(peerSelector, never()).recordFailure(any(), any());
         }
 
         private ClprStreamingSyncSession newReceiverSession() {
@@ -917,30 +917,30 @@ class ClprStreamingSynchronizerTest {
     }
 
     private void thenSuccessIsRecorded() {
-        verify(peerSelector).recordSuccess(PEER_ID);
-        verify(peerSelector, never()).recordFailure(any());
-        verify(peerSelector, never()).recordDeferral(any());
+        verify(peerSelector).recordSuccess(CHANNEL_ID, PEER_ID);
+        verify(peerSelector, never()).recordFailure(any(), any());
+        verify(peerSelector, never()).recordDeferral(any(), any());
     }
 
     private void thenFailureIsRecorded() {
-        verify(peerSelector).recordFailure(PEER_ID);
-        verify(peerSelector, never()).recordSuccess(any());
-        verify(peerSelector, never()).recordDeferral(any());
+        verify(peerSelector).recordFailure(CHANNEL_ID, PEER_ID);
+        verify(peerSelector, never()).recordSuccess(any(), any());
+        verify(peerSelector, never()).recordDeferral(any(), any());
     }
 
     /**
      * The peer closed the sync for a close reason; whether that counts as a failure is the selector's decision.
      */
     private void thenDeferralIsRecorded() {
-        verify(peerSelector).recordDeferral(PEER_ID);
-        verify(peerSelector, never()).recordSuccess(any());
-        verify(peerSelector, never()).recordFailure(any());
+        verify(peerSelector).recordDeferral(CHANNEL_ID, PEER_ID);
+        verify(peerSelector, never()).recordSuccess(any(), any());
+        verify(peerSelector, never()).recordFailure(any(), any());
     }
 
     private void thenNoOutcomeIsRecorded() {
-        verify(peerSelector, never()).recordSuccess(any());
-        verify(peerSelector, never()).recordFailure(any());
-        verify(peerSelector, never()).recordDeferral(any());
+        verify(peerSelector, never()).recordSuccess(any(), any());
+        verify(peerSelector, never()).recordFailure(any(), any());
+        verify(peerSelector, never()).recordDeferral(any(), any());
     }
 
     private Counter deferralCounter(final ClprSyncCloseReason reason) {
