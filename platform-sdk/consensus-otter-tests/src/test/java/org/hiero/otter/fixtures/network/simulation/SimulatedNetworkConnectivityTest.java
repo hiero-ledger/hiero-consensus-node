@@ -19,6 +19,7 @@ import org.assertj.core.data.Percentage;
 import org.hiero.base.utility.test.fixtures.Randotron;
 import org.hiero.consensus.crypto.DefaultEventHasher;
 import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.model.event.EventOrigin;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.test.fixtures.event.TestingEventBuilder;
@@ -339,6 +340,29 @@ class SimulatedNetworkConnectivityTest {
             assertThat(node1.receivedEvents).hasSize(1);
             assertThat(event.getTimeReceived()).isNotNull();
             assertThat(node1.receivedEvents.getFirst().getTimeReceived()).isEqualTo(at(101));
+        }
+
+        @Test
+        @DisplayName("a delivered copy of an own event has gossip origin, so the receiver validates its signature")
+        void deliveredCopyOfOwnEventHasGossipOrigin() {
+            network.setConnections(connections(true));
+
+            // the event creator marks its own events as RUNTIME, which skips signature validation on intake
+            final PlatformEvent event = new TestingEventBuilder(new Random())
+                    .setCreatorId(NODE_0)
+                    .setOrigin(EventOrigin.RUNTIME)
+                    .build();
+            new DefaultEventHasher().hashEvent(event);
+            event.setSenderId(NODE_0);
+            network.submitEvent(event);
+            tickTo(1);
+            tickTo(101);
+
+            assertThat(node1.receivedEvents).hasSize(1);
+            final PlatformEvent received = node1.receivedEvents.getFirst();
+            assertThat(received.getOrigin()).isEqualTo(EventOrigin.GOSSIP);
+            assertThat(received.getHash()).isEqualTo(event.getHash());
+            assertThat(received.getGossipEvent()).isSameAs(event.getGossipEvent());
         }
 
         @Test
