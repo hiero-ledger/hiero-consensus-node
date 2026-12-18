@@ -18,6 +18,9 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.concurrent.ExecutorFactory;
 import org.hiero.base.file.FileSystemManager;
+import org.hiero.consensus.event.creator.EventCreatorModule;
+import org.hiero.consensus.event.intake.EventIntakeModule;
+import org.hiero.consensus.hashgraph.HashgraphModule;
 import org.hiero.consensus.main.internal.ConsensusLayerImpl;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.pces.PcesModule;
@@ -100,7 +103,19 @@ public class ConsensusLayerFactory {
     public ConsensusLayer create() {
         final StatusMonitorModule statusMonitorModule = createStatusMonitorModule();
         final PcesModule pcesModule = createModule(PcesModule.class, modulesConfig.pces());
-        return new ConsensusLayerImpl(configuration, selfId, fileSystemManager, pcesModule, statusMonitorModule);
+        final EventIntakeModule eventIntakeModule = createModule(EventIntakeModule.class, modulesConfig.eventIntake());
+        final EventCreatorModule eventCreatorModule =
+                createModule(EventCreatorModule.class, modulesConfig.eventCreator());
+        final HashgraphModule hashgraphModule = createModule(HashgraphModule.class, modulesConfig.hashgraph());
+        return new ConsensusLayerImpl(
+                configuration,
+                selfId,
+                fileSystemManager,
+                eventIntakeModule,
+                eventCreatorModule,
+                hashgraphModule,
+                pcesModule,
+                statusMonitorModule);
     }
 
     @NonNull
