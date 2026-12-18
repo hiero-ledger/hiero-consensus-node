@@ -20,6 +20,7 @@ import org.hiero.base.crypto.BytesSigner;
 import org.hiero.base.crypto.SigningFactory;
 import org.hiero.base.crypto.SigningImplementation;
 import org.hiero.base.crypto.SigningSchema;
+import org.hiero.base.utility.test.fixtures.Randotron;
 import org.hiero.consensus.event.NoOpIntakeEventCounter;
 import org.hiero.consensus.event.creator.impl.DefaultEventCreationManager;
 import org.hiero.consensus.event.creator.impl.EventCreator;
@@ -27,6 +28,7 @@ import org.hiero.consensus.event.creator.impl.tipset.DefaultTipsetTracker;
 import org.hiero.consensus.event.creator.impl.tipset.TipsetEventCreator;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.TimestampedTransaction;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerators;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.roster.RosterEntryWrapper;
@@ -34,8 +36,6 @@ import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory;
 import org.hiero.consensus.orphan.DefaultOrphanBuffer;
-import org.hiero.consensus.test.fixtures.Randotron;
-import org.hiero.consensus.test.fixtures.WeightGenerators;
 
 /**
  * A self-contained simulated network of event-creator nodes backed by a {@link SimulatedBroadcast} layer.

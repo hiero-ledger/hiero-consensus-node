@@ -18,9 +18,9 @@ public class ReplayingEventsStatusLogic extends AbstractStatusLogic {
     private final PlatformStatusConfig config;
 
     /**
-     * The round number of the freeze period if one has been entered, otherwise null
+     * true if the freeze round has reached consensus
      */
-    private Long freezeRound = null;
+    private boolean freezeRoundReceived = false;
 
     /**
      * Constructor
@@ -43,7 +43,7 @@ public class ReplayingEventsStatusLogic extends AbstractStatusLogic {
     @NonNull
     @Override
     protected PlatformStatusLogic onDoneReplayingEvents(@NonNull final DoneReplayingEventsAction action) {
-        if (freezeRound != null) {
+        if (freezeRoundReceived) {
             // if a freeze boundary was crossed, we won't transition out of this state until the freeze state
             // has been saved
             return this;
@@ -60,8 +60,8 @@ public class ReplayingEventsStatusLogic extends AbstractStatusLogic {
     @NonNull
     @Override
     protected PlatformStatusLogic onFreezePeriodEntered(@NonNull final FreezePeriodEnteredAction action) {
-        validateFreezeRound(freezeRound, action);
-        freezeRound = action.freezeRound();
+        validateFreezeRound(freezeRoundReceived);
+        freezeRoundReceived = true;
         return this;
     }
 }

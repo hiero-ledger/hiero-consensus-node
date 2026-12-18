@@ -2,7 +2,7 @@
 package org.hiero.consensus.transaction.handling.internal;
 
 import static com.swirlds.merkledb.test.fixtures.MerkleDbTestUtils.assertAllDatabasesClosed;
-import static org.hiero.consensus.model.PbjConverters.toPbjTimestamp;
+import static org.hiero.consensus.adapter.common.PbjConverters.toPbjTimestamp;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.eventCutoverMinBirthRoundOf;
 import static org.hiero.consensus.state.test.fixtures.RandomSignedStateGenerator.releaseAllBuiltSignedStates;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -11,9 +11,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.atMostOnce;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.hedera.hapi.platform.state.ConsensusSnapshot;
@@ -21,6 +20,7 @@ import com.hedera.hapi.platform.state.MinimumJudgeInfo;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Instant;
 import java.util.List;
+import org.hiero.base.crypto.test.fixtures.CryptoRandotron;
 import org.hiero.consensus.main.model.ConsensusEvent;
 import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.model.event.PlatformEvent;
@@ -30,8 +30,6 @@ import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.model.test.fixtures.event.TestingEventBuilder;
 import org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory;
-import org.hiero.consensus.status.monitor.actions.FreezePeriodEnteredAction;
-import org.hiero.consensus.test.fixtures.Randotron;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -43,12 +41,12 @@ import org.junit.jupiter.params.provider.CsvSource;
  * Unit tests for {@link DefaultTransactionHandler}.
  */
 class DefaultTransactionHandlerTests {
-    private Randotron random;
+    private CryptoRandotron random;
     private RosterWrapper roster;
 
     @BeforeEach
     void setUp() {
-        random = Randotron.create();
+        random = CryptoRandotron.create();
         roster = RosterWrapperFactory.randomRoster(random, 4);
     }
 
@@ -109,8 +107,7 @@ class DefaultTransactionHandlerTests {
                             .getReservationCount(),
                     "state should be returned with a reservation");
 
-            verify(tester.getStatusMonitorModule().platformStatusActionInputWire(), never())
-                    .put(any());
+            verify(tester.getNodeStatusProxy(), never()).transitionToFreezing();
 
             assertEquals(1, tester.getHandledRounds().size(), "a round should have been handled");
             assertSame(
@@ -148,7 +145,7 @@ class DefaultTransactionHandlerTests {
                             .get()
                             .isPcesRound(),
                     "the state should match the PCES boolean");
-            verify(tester.getStateEventHandler())
+            verify(tester.getTransactionCallbacks())
                     .onSealConsensusRound(
                             consensusRound, tester.getStateLifecycleManager().getLatestImmutableState());
         }
@@ -171,8 +168,7 @@ class DefaultTransactionHandlerTests {
                             .get()
                             .getReservationCount(),
                     "state should be returned with a reservation");
-            verify(tester.getStatusMonitorModule().platformStatusActionInputWire())
-                    .put(any(FreezePeriodEnteredAction.class));
+            verify(tester.getNodeStatusProxy()).transitionToFreezing();
             assertEquals(1, tester.getHandledRounds().size(), "a round should have been handled");
             assertSame(consensusRound, tester.getHandledRounds().getFirst(), "it should be the round we provided");
 
@@ -181,8 +177,7 @@ class DefaultTransactionHandlerTests {
                     tester.getTransactionHandler().handleConsensusRound(postFreezeConsensusRound);
             assertNull(postFreezeOutput, "no state should be created after freeze period");
 
-            verify(tester.getStatusMonitorModule().platformStatusActionInputWire(), atMostOnce())
-                    .put(any());
+            verify(tester.getNodeStatusProxy(), times(1)).transitionToFreezing();
             assertEquals(1, tester.getHandledRounds().size(), "no new rounds should have been handled");
             assertSame(consensusRound, tester.getHandledRounds().getFirst(), "it should same round as before");
             assertEquals(

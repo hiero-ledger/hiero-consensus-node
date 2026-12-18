@@ -11,11 +11,11 @@ import static org.mockito.Mockito.when;
 
 import com.hedera.hapi.platform.event.StateSignatureTransaction;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
-import org.hiero.consensus.crypto.PlatformSigner;
+import org.hiero.base.crypto.BytesSigner;
+import org.hiero.base.crypto.test.fixtures.CryptoRandotron;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.SignedState;
 import org.hiero.consensus.state.test.fixtures.RandomSignedStateGenerator;
-import org.hiero.consensus.test.fixtures.Randotron;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -31,8 +31,7 @@ public class StateSignerTests {
         final SignedState signedState =
                 new RandomSignedStateGenerator().setPcesRound(true).build();
 
-        final PlatformSigner platformSigner = mock(PlatformSigner.class);
-        final StateSigner stateSigner = new DefaultStateSigner(platformSigner);
+        final StateSigner stateSigner = new DefaultStateSigner(mock(BytesSigner.class));
 
         final ReservedSignedState reservedSignedState = signedState.reserve("test");
         final StateSignatureTransaction signatureTransaction = stateSigner.signState(reservedSignedState);
@@ -42,16 +41,16 @@ public class StateSignerTests {
 
     @Test
     void signRegularState() {
-        final Randotron randotron = Randotron.create();
+        final CryptoRandotron randotron = CryptoRandotron.create();
 
         final SignedState signedState =
                 new RandomSignedStateGenerator().setPcesRound(false).build();
 
-        final PlatformSigner platformSigner = mock(PlatformSigner.class);
+        final BytesSigner bytesSigner = mock(BytesSigner.class);
         final Bytes signature = randotron.nextSignatureBytes();
-        when(platformSigner.sign(any(Bytes.class))).thenReturn(signature);
+        when(bytesSigner.sign(any(Bytes.class))).thenReturn(signature);
 
-        final StateSigner stateSigner = new DefaultStateSigner(platformSigner);
+        final StateSigner stateSigner = new DefaultStateSigner(bytesSigner);
 
         final ReservedSignedState reservedSignedState = signedState.reserve("test");
         final StateSignatureTransaction payload = stateSigner.signState(reservedSignedState);

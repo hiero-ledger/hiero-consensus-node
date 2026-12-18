@@ -33,6 +33,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.base.utility.Threshold;
+import org.hiero.consensus.main.ConsensusLayer;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.roster.RosterUtils;
 import org.hiero.consensus.state.SignedStateFileWriter;
@@ -86,6 +87,9 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
      */
     private final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager;
 
+    @NonNull
+    private final ConsensusLayer consensusLayer;
+
     /**
      * Creates a new instance.
      *
@@ -106,8 +110,10 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
             @NonNull final String mainClassName,
             @NonNull final NodeId selfId,
             @NonNull final String swirldName,
-            @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager) {
+            @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager,
+            @NonNull final ConsensusLayer consensusLayer) {
 
+        this.consensusLayer = requireNonNull(consensusLayer);
         this.fileSystemManager = requireNonNull(fileSystemManager);
         this.time = requireNonNull(time);
         this.selfId = requireNonNull(selfId);
@@ -227,7 +233,8 @@ public class DefaultStateSnapshotManager implements StateSnapshotManager {
                     directory,
                     getReason(reservedSignedState.get()),
                     reservedSignedState,
-                    stateLifecycleManager);
+                    stateLifecycleManager,
+                    consensusLayer);
             return true;
         } catch (final Throwable e) {
             logger.error(

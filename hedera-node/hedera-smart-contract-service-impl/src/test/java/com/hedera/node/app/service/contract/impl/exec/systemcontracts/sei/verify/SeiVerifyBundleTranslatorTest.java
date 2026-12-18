@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.service.contract.impl.exec.systemcontracts.sei.verify;
 
+import static com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi.VERIFY_BUNDLE_OUTPUTS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.BDDMockito.given;
@@ -37,6 +38,8 @@ class SeiVerifyBundleTranslatorTest extends CallTestBase {
         new SeiVerifyBundleTranslator(registry, contractMetrics);
 
         assertThat(registry.allSignatures()).containsExactly("verifyBundle(bytes,bytes,bytes)");
+        assertThat(registry.allSignaturesWithReturns())
+                .containsExactly("verifyBundle(bytes,bytes,bytes):" + VERIFY_BUNDLE_OUTPUTS);
     }
 
     @Test

@@ -59,7 +59,7 @@ class PlatformStatusTransitionMatrixTest {
     private static final CatastrophicFailureAction CATASTROPHIC = new CatastrophicFailureAction();
     private static final DoneReplayingEventsAction DONE_REPLAYING = new DoneReplayingEventsAction(DEFAULT_INSTANT);
     private static final FallenBehindAction FALLEN_BEHIND = new FallenBehindAction();
-    private static final FreezePeriodEnteredAction FREEZE_ENTERED = new FreezePeriodEnteredAction(0);
+    private static final FreezePeriodEnteredAction FREEZE_ENTERED = new FreezePeriodEnteredAction();
     private static final ReconnectCompleteAction RECONNECT_COMPLETE = new ReconnectCompleteAction(0);
     private static final SelfEventReachedConsensusAction SELF_EVENT_CONSENSUS =
             new SelfEventReachedConsensusAction(DEFAULT_INSTANT);
@@ -111,7 +111,7 @@ class PlatformStatusTransitionMatrixTest {
                                 .on(FREEZE_STATE_WRITTEN, FREEZE_COMPLETE)
                                 .stays(SELF_EVENT_CONSENSUS, NON_FREEZE_STATE_WRITTEN)
                                 .illegal(DONE_REPLAYING, RECONNECT_COMPLETE, STARTED_REPLAYING),
-                        cases(FREEZING, () -> new FreezingStatusLogic(0))
+                        cases(FREEZING, FreezingStatusLogic::new)
                                 .on(CATASTROPHIC, CATASTROPHIC_FAILURE)
                                 .on(FREEZE_STATE_WRITTEN, FREEZE_COMPLETE)
                                 .stays(FALLEN_BEHIND, SELF_EVENT_CONSENSUS, NON_FREEZE_STATE_WRITTEN, TIME_ELAPSED)
@@ -124,7 +124,7 @@ class PlatformStatusTransitionMatrixTest {
                                 .illegal(DONE_REPLAYING, FALLEN_BEHIND, STARTED_REPLAYING),
                         cases(
                                         PlatformStatus.RECONNECT_COMPLETE,
-                                        () -> new ReconnectCompleteStatusLogic(0, null, CONFIG))
+                                        () -> new ReconnectCompleteStatusLogic(0, false, CONFIG))
                                 .on(CATASTROPHIC, CATASTROPHIC_FAILURE)
                                 .on(FALLEN_BEHIND, BEHIND)
                                 .on(FREEZE_STATE_WRITTEN, FREEZE_COMPLETE)

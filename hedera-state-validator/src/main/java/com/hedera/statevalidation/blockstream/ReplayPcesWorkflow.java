@@ -336,7 +336,8 @@ public final class ReplayPcesWorkflow {
                     destination,
                     StateToDiskReason.PCES_RECOVERY_COMPLETE,
                     capturedState,
-                    stateLifecycleManager);
+                    stateLifecycleManager,
+                    null);
 
             log.info("Final replayed state for round {} written to {}", round, destination);
             return round;

@@ -16,6 +16,7 @@ import static com.hedera.node.app.service.token.impl.schemas.V0490TokenSchema.AC
 import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.INTERNAL_SYSTEM_TRANSACTION;
 import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.SYSTEM_TXN_CREATION_ENTITY_NUM;
 import static com.hedera.node.app.spi.workflows.HandleContext.TransactionCategory.NODE;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hiero.consensus.roster.RosterStateId.ROSTER_STATE_STATE_ID;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -30,6 +31,7 @@ import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -44,6 +46,7 @@ import com.hedera.hapi.node.addressbook.RegisteredServiceEndpoint;
 import com.hedera.hapi.node.base.AccountAmount;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.FileID;
+import com.hedera.hapi.node.base.HederaFunctionality;
 import com.hedera.hapi.node.base.Key;
 import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.base.Transaction;
@@ -61,6 +64,7 @@ import com.hedera.hapi.node.state.roster.RosterEntry;
 import com.hedera.hapi.node.state.roster.RosterState;
 import com.hedera.hapi.node.state.token.Account;
 import com.hedera.hapi.node.transaction.ExchangeRateSet;
+import com.hedera.hapi.node.transaction.SignedTransaction;
 import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.hapi.node.transaction.TransactionRecord;
 import com.hedera.hapi.platform.state.NodeId;
@@ -129,6 +133,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
@@ -136,6 +141,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -167,6 +173,7 @@ class SystemTransactionsTest {
             .maxQueueDepth(10_000)
             .maxSyncBytes(4_194_304L)
             .build();
+    private static final long MAX_GAS_PER_SEC = 8_000_000L;
     private static final ClprLedgerConfiguration CLPR_LEDGER_CONFIGURATION = ClprLedgerConfiguration.newBuilder()
             .chainId("eip155:298")
             .throttles(CLPR_THROTTLES)
@@ -398,6 +405,62 @@ class SystemTransactionsTest {
         assertEquals(entityNum, metadata.getValue().getMetadataIfPresent(SYSTEM_TXN_CREATION_ENTITY_NUM, Long.class));
         verify(dispatchProcessor).processDispatch(dispatch);
         verify(stack).commitFullStack();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void resyncsFromRemainingStateWhenSystemDispatchThrows(final boolean resyncFails) {
+        final var adminId = AccountID.newBuilder().accountNum(50).build();
+        given(entityIdFactory.newAccountId(50)).willReturn(adminId);
+        final var parentTxn = mock(ParentTxn.class);
+        final var stack = mock(SavepointStackImpl.class);
+        final var builder = mock(StreamBuilder.class);
+        final var dispatch = mock(Dispatch.class);
+        final var writableStates = mock(WritableStates.class);
+        final WritableSingletonState<EntityNumber> entityNumber = mock(WritableSingletonState.class);
+        given(parentTxnFactory.createSystemTxn(any(), any(), any(), any(), any(), any()))
+                .willReturn(parentTxn);
+        given(parentTxn.baseBuilder()).willReturn(builder);
+        given(parentTxnFactory.createDispatch(eq(parentTxn), eq(builder), any(), eq(NODE), any()))
+                .willReturn(dispatch);
+        given(dispatch.stack()).willReturn(stack);
+        given(stack.getWritableStates(EntityIdService.NAME)).willReturn(writableStates);
+        given(writableStates.<EntityNumber>getSingleton(ENTITY_ID_STATE_ID)).willReturn(entityNumber);
+        given(entityNumber.get()).willReturn(new EntityNumber(1000));
+        doThrow(new IllegalStateException("abandoned")).when(dispatchProcessor).processDispatch(dispatch);
+        if (resyncFails) {
+            // A failed resync must not keep the abandoned transaction from being externalized as FAIL_INVALID
+            doThrow(new IllegalStateException("resync failed"))
+                    .when(dispatchProcessor)
+                    .resyncAfterAbandonedTransaction(state);
+        }
+        // What the failure record needs
+        final var txnInfo = mock(TransactionInfo.class);
+        given(txnInfo.txBody())
+                .willReturn(TransactionBody.newBuilder()
+                        .transactionID(TransactionID.DEFAULT)
+                        .build());
+        given(txnInfo.signedTx()).willReturn(SignedTransaction.DEFAULT);
+        given(txnInfo.functionality()).willReturn(HederaFunctionality.CRYPTO_CREATE);
+        given(txnInfo.serializedSignedTx()).willReturn(Bytes.EMPTY);
+        given(parentTxn.txnInfo()).willReturn(txnInfo);
+        given(parentTxn.stack()).willReturn(stack);
+        given(parentTxn.consensusNow()).willReturn(NOW);
+        given(exchangeRateManager.exchangeRates()).willReturn(ExchangeRateSet.DEFAULT);
+        given(parentTxn.creatorInfo()).willReturn(creatorNodeInfo);
+        given(txnInfo.transactionID()).willReturn(TransactionID.DEFAULT);
+        final var context = subject.newSystemContext(
+                NOW,
+                state,
+                _ -> {},
+                SystemTransactions.UseReservedConsensusTimes.NO,
+                SystemTransactions.TriggerStakePeriodSideEffects.NO);
+
+        assertDoesNotThrow(() -> context.dispatchAdmin(body -> body.memo("internal admin transaction")));
+
+        verify(dispatchProcessor).resyncAfterAbandonedTransaction(state);
+        // The abandoned transaction is still externalized
+        verify(recordCache).addRecordSource(anyLong(), any(), any(), any());
     }
 
     @Test
@@ -1063,6 +1126,18 @@ class SystemTransactionsTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void postUpgradeWithoutClprLedgerConfigurationFileSkipsReCapOfStoredGasWithinLimit(@TempDir final Path upgradeDir) {
+        given(givenAccountsState().get(CLPR_STAKING_ACCOUNT_ID)).willReturn(Account.DEFAULT);
+
+        // The stored 15M already fits the default limit; an update would queue a config update on every channel
+        final var systemContext =
+                doPostUpgradeSetupWithMockContext(true, CLPR_LEDGER_CONFIGURATION, upgradeDir.toString());
+
+        verify(systemContext, never()).dispatchAdmin(any(Consumer.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void postUpgradeSkipsUnchangedClprLedgerConfigurationFile(@TempDir final Path upgradeDir) throws IOException {
         given(givenAccountsState().get(CLPR_STAKING_ACCOUNT_ID)).willReturn(Account.DEFAULT);
         writeClprLedgerConfigurationFile(upgradeDir, CLPR_THROTTLES.maxMessagesPerBundle());
@@ -1138,6 +1213,92 @@ class SystemTransactionsTest {
                 doPostUpgradeSetupWithMockContext(true, CLPR_LEDGER_CONFIGURATION, upgradeDir.toString());
 
         verify(systemContext, never()).dispatchAdmin(any(Consumer.class));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"not json"})
+    void postUpgradeWithoutApplicableClprLedgerConfigurationFileCapsStoredGasAtEffectiveMaxGasPerTransaction(
+            @Nullable final String fileContents, @TempDir final Path upgradeDir) throws IOException {
+        given(givenAccountsState().get(CLPR_STAKING_ACCOUNT_ID)).willReturn(Account.DEFAULT);
+        if (fileContents != null) {
+            Files.writeString(upgradeDir.resolve("clprLedgerConfiguration.json"), fileContents);
+        }
+
+        // The stored 15M max_gas_per_message exceeds the 8M the gas throttle now lets a contract call request
+        final var systemContext = doPostUpgradeSetupWithMockContext(
+                true,
+                CLPR_LEDGER_CONFIGURATION,
+                upgradeDir.toString(),
+                DISABLED_CLPR_ADMIN_ACCOUNT_NUM,
+                withGasThrottle(MAX_GAS_PER_SEC));
+
+        assertThat(capturedClprLedgerConfigurationUpdate(systemContext))
+                .isEqualTo(ClprLedgerConfiguration.newBuilder()
+                        .throttles(CLPR_THROTTLES
+                                .copyBuilder()
+                                .maxGasPerMessage(MAX_GAS_PER_SEC)
+                                .build())
+                        .build());
+    }
+
+    @Test
+    void postUpgradeAppliesClprLedgerConfigurationFileWithoutReCappingStoredThrottles(@TempDir final Path upgradeDir)
+            throws IOException {
+        given(givenAccountsState().get(CLPR_STAKING_ACCOUNT_ID)).willReturn(Account.DEFAULT);
+        final var fileThrottles =
+                CLPR_THROTTLES.copyBuilder().maxGasPerMessage(5_000_000L).build();
+        Files.writeString(
+                upgradeDir.resolve("clprLedgerConfiguration.json"),
+                ClprLedgerConfiguration.JSON.toJSON(ClprLedgerConfiguration.newBuilder()
+                        .throttles(fileThrottles)
+                        .build()));
+
+        final var systemContext = doPostUpgradeSetupWithMockContext(
+                true,
+                CLPR_LEDGER_CONFIGURATION,
+                upgradeDir.toString(),
+                DISABLED_CLPR_ADMIN_ACCOUNT_NUM,
+                withGasThrottle(MAX_GAS_PER_SEC));
+
+        // A single update with the file's 5M, not a second one re-capping the stored 15M at 8M
+        assertThat(capturedClprLedgerConfigurationUpdate(systemContext))
+                .isEqualTo(ClprLedgerConfiguration.newBuilder()
+                        .throttles(fileThrottles)
+                        .build());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void postUpgradeWithoutClprLedgerConfigurationFileSkipsReCapWhenEffectiveMaxGasPerTransactionIsZero(
+            @TempDir final Path upgradeDir) {
+        given(givenAccountsState().get(CLPR_STAKING_ACCOUNT_ID)).willReturn(Account.DEFAULT);
+
+        // contracts.maxGasPerTransaction is below the stored 15M, but with no contract call admitted the handler
+        // would reject any positive max_gas_per_message, so nothing is dispatched
+        final var systemContext = doPostUpgradeSetupWithMockContext(
+                true,
+                CLPR_LEDGER_CONFIGURATION,
+                upgradeDir.toString(),
+                DISABLED_CLPR_ADMIN_ACCOUNT_NUM,
+                builder -> withGasThrottle(0L).apply(builder).withValue("contracts.maxGasPerTransaction", 10_000_000L));
+
+        verify(systemContext, never()).dispatchAdmin(any(Consumer.class));
+    }
+
+    private static UnaryOperator<TestConfigBuilder> withGasThrottle(final long maxGasPerSec) {
+        return builder -> builder.withValue("contracts.throttle.throttleByGas", true)
+                .withValue("contracts.maxGasPerSec", maxGasPerSec);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ClprLedgerConfiguration capturedClprLedgerConfigurationUpdate(
+            @NonNull final SystemContext systemContext) {
+        final ArgumentCaptor<Consumer<TransactionBody.Builder>> spec = ArgumentCaptor.forClass(Consumer.class);
+        verify(systemContext).dispatchAdmin(spec.capture());
+        final var builder = TransactionBody.newBuilder();
+        spec.getValue().accept(builder);
+        return builder.build().clprUpdateLedgerConfigurationOrThrow().configurationOrThrow();
     }
 
     private static void writeClprLedgerConfigurationFile(@NonNull final Path dir, final int maxMessagesPerBundle)
@@ -1518,18 +1679,29 @@ class SystemTransactionsTest {
                 clprEnabled, ledgerConfiguration, upgradeSysFilesLoc, DISABLED_CLPR_ADMIN_ACCOUNT_NUM);
     }
 
-    @SuppressWarnings("unchecked")
     private SystemContext doPostUpgradeSetupWithMockContext(
             final boolean clprEnabled,
             @Nullable final ClprLedgerConfiguration ledgerConfiguration,
             @NonNull final String upgradeSysFilesLoc,
             final long clprAdminAccountNum) {
-        final var config = HederaTestConfigBuilder.create()
-                .withValue("blockStream.streamMode", "BLOCKS")
-                .withValue("nodes.enableDAB", "false")
-                .withValue("clpr.enabled", clprEnabled)
-                .withValue("accounts.clprAdmin", clprAdminAccountNum)
-                .withValue("networkAdmin.upgradeSysFilesLoc", upgradeSysFilesLoc)
+        return doPostUpgradeSetupWithMockContext(
+                clprEnabled, ledgerConfiguration, upgradeSysFilesLoc, clprAdminAccountNum, UnaryOperator.identity());
+    }
+
+    @SuppressWarnings("unchecked")
+    private SystemContext doPostUpgradeSetupWithMockContext(
+            final boolean clprEnabled,
+            @Nullable final ClprLedgerConfiguration ledgerConfiguration,
+            @NonNull final String upgradeSysFilesLoc,
+            final long clprAdminAccountNum,
+            @NonNull final UnaryOperator<TestConfigBuilder> configOverrides) {
+        final var config = configOverrides
+                .apply(HederaTestConfigBuilder.create()
+                        .withValue("blockStream.streamMode", "BLOCKS")
+                        .withValue("nodes.enableDAB", "false")
+                        .withValue("clpr.enabled", clprEnabled)
+                        .withValue("accounts.clprAdmin", clprAdminAccountNum)
+                        .withValue("networkAdmin.upgradeSysFilesLoc", upgradeSysFilesLoc))
                 .getOrCreateConfig();
         if (clprEnabled) {
             given(entityIdFactory.newAccountId(CLPR_STAKING_ACCOUNT_NUM)).willReturn(CLPR_STAKING_ACCOUNT_ID);

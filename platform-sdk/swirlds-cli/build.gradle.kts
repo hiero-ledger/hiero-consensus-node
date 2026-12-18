@@ -14,7 +14,6 @@ testModuleInfo {
     requires("org.hiero.consensus.hashgraph.impl.test.fixtures")
     requires("org.hiero.consensus.pcli")
     requires("org.hiero.consensus.roster.test.fixtures")
-    requires("org.hiero.consensus.utility.test.fixtures")
     requires("org.junit.jupiter.api")
     requires("org.junit.jupiter.params")
     requires("org.mockito")
@@ -34,7 +33,7 @@ tasks.jar {
                         .filter { it.extension == "jar" }
                         .map { "data/lib/" + it.name }
                         .sorted()
-                        .joinToString(separator = " ")
+                        .joinToString(separator = " "),
             )
         }
     }
@@ -56,7 +55,7 @@ val cleanRun =
             sdkDir.asFileTree.matching {
                 include("swirlds-cli.jar")
                 include("swirlds.jar")
-            }
+            },
         )
 
         val dataDir = sdkDir.dir("data")

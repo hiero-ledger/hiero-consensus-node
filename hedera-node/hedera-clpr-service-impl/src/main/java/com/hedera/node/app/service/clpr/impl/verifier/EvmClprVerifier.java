@@ -47,6 +47,7 @@ import com.hedera.node.app.spi.workflows.HandleContext;
 import com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata;
 import com.hedera.node.app.spi.workflows.HandleException;
 import com.hedera.node.config.data.ClprConfig;
+import com.hedera.node.config.data.ConsensusConfig;
 import com.hedera.node.config.data.ContractsConfig;
 import com.hedera.pbj.runtime.ParseException;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
@@ -358,8 +359,8 @@ public class EvmClprVerifier implements ClprVerifier {
         if (gasLimit <= 0) {
             throw new HandleException(INSUFFICIENT_GAS);
         }
-        if (gasLimit
-                > context.configuration().getConfigData(ContractsConfig.class).maxGasPerTransaction()) {
+        final ContractsConfig contractsConfig = context.configuration().getConfigData(ContractsConfig.class);
+        if (gasLimit > contractsConfig.effectiveMaxGasPerTransaction()) {
             throw new HandleException(MAX_GAS_LIMIT_EXCEEDED);
         }
         final var functionParameters = Bytes.wrap(callData);
@@ -388,14 +389,28 @@ public class EvmClprVerifier implements ClprVerifier {
         final var dispatchMetadata = new DispatchMetadata(CLPR_DISPATCH_METADATA);
         dispatchMetadata.putMetadata(CONTRACT_GAS_USAGE, gasUsage);
         try {
-            final var result = context.dispatch(stepDispatch(
-                    context.payer(),
-                    syntheticBody,
-                    HookDispatchStreamBuilder.class,
-                    NOOP_SIGNED_TX_CUSTOMIZER,
-                    REMOVABLE,
-                    dispatchMetadata,
-                    DISPATCH_ONLY_NOOP_FEE_CHARGING));
+            // Like a standalone contract call, the verifier creates at most its own record and the following records
+            // of one transaction, so a ClprSubmitBundle keeps the rest of its larger limit for application callbacks.
+            final var savepointStack = context.savepointStack();
+            savepointStack.createSavepoint(1
+                    + context.configuration()
+                            .getConfigData(ConsensusConfig.class)
+                            .handleMaxFollowingRecords());
+            final HookDispatchStreamBuilder result;
+            try {
+                result = context.dispatch(stepDispatch(
+                                context.payer(),
+                                syntheticBody,
+                                HookDispatchStreamBuilder.class,
+                                NOOP_SIGNED_TX_CUSTOMIZER,
+                                REMOVABLE,
+                                dispatchMetadata,
+                                DISPATCH_ONLY_NOOP_FEE_CHARGING)
+                        .withNoAuthorizedKeys());
+            } finally {
+                // The savepoint only caps the records; the dispatch has already rolled back its own failure
+                savepointStack.commit();
+            }
             if (result == null) {
                 throw new HandleException(failureCode);
             }
@@ -448,7 +463,7 @@ public class EvmClprVerifier implements ClprVerifier {
     private static VerifiedConfig decodeVerifyConfigWithManifestReturn(
             @NonNull final Bytes rawEvmBytes, @NonNull final ResponseCodeEnum failureCode) throws HandleException {
         try {
-            final var decoded = ClprVerifierAbi.VERIFY_CONFIG_RETURN.decode(ByteBuffer.wrap(rawEvmBytes.toByteArray()));
+            final var decoded = ClprAbiReturnDecoder.decode(ClprVerifierAbi.VERIFY_CONFIG_RETURN, rawEvmBytes);
             // index 0: channelContext bytes → IGNORED; Java builds its own from known channelId
             final String chainId = decoded.get(1);
             final byte[] serviceAddressBytes = decoded.get(2);
@@ -533,7 +548,7 @@ public class EvmClprVerifier implements ClprVerifier {
     private static ClprBundleContent decodeVerifyBundleWithManifestReturn(
             @NonNull final Bytes rawEvmBytes, @NonNull final ResponseCodeEnum failureCode) throws HandleException {
         try {
-            final var decoded = ClprVerifierAbi.VERIFY_BUNDLE_RETURN.decode(ByteBuffer.wrap(rawEvmBytes.toByteArray()));
+            final var decoded = ClprAbiReturnDecoder.decode(ClprVerifierAbi.VERIFY_BUNDLE_RETURN, rawEvmBytes);
             final Tuple metaTuple = decoded.get(0);
             final byte[][] messagePayloadArrays = decoded.get(1);
             final byte[] newTrustAnchorBytes = decoded.get(2);
