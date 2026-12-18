@@ -27,6 +27,7 @@ import com.hedera.node.app.spi.fixtures.util.LogCaptor;
 import com.hedera.node.app.spi.info.NodeInfo;
 import com.hedera.node.config.data.TssConfig;
 import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
+import com.hedera.node.config.types.PreferredSignerSetMode;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.config.api.Configuration;
 import java.time.Duration;
@@ -137,7 +138,11 @@ class HintsContextTest {
                 Duration.ofSeconds(5),
                 validateBlockSignatures,
                 false,
-                false);
+                false,
+                PreferredSignerSetMode.DISABLED,
+                Duration.ofMillis(200),
+                3,
+                8);
     }
 
     private static HintsPartialSignatureTransactionBody partialSigBody(final long constructionId) {
@@ -184,7 +189,7 @@ class HintsContextTest {
         final var next = nextConstruction().copyBuilder().crsId(2L).build();
         setConstruction(CONSTRUCTION, CRS_STATE);
         subject.onBlockStarted(10L);
-        final var oldSigning = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var oldSigning = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         setConstruction(next, nextCrs);
         assertEquals(CRS, subject.crsForConstruction(CONSTRUCTION.constructionId()));
         assertEquals(nextCrs.crs(), subject.crsForConstruction(next.constructionId()));
@@ -285,7 +290,7 @@ class HintsContextTest {
 
         setConstruction(CONSTRUCTION, CRS_STATE);
 
-        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         final var future = signing.future();
 
         signing.incorporateValid(CRS, A_NODE_PARTY_ID.nodeId(), signature);
@@ -310,7 +315,7 @@ class HintsContextTest {
     void recordsLatenciesFromLocalSubmissionWhenSignaturesFollowIt() {
         given(library.aggregateSignatures(any(), any(), any(), any())).willReturn(Bytes.wrap("AS"));
         setConstruction(CONSTRUCTION, CRS_STATE);
-        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
 
         signing.markLocalSubmission();
         // This node's own partial signature is not a peer signature
@@ -335,8 +340,8 @@ class HintsContextTest {
         given(library.aggregateSignatures(any(), any(), any(), any())).willReturn(Bytes.wrap("AS"));
         setConstruction(CONSTRUCTION, CRS_STATE);
         // As when a slow node pre-handles its peers' partial signatures before it has produced the block
-        final var signing =
-                requireNonNull(subject.newSigningForConstruction(BLOCK_HASH, CONSTRUCTION.constructionId(), () -> {}));
+        final var signing = requireNonNull(
+                subject.newSigningForConstruction(BLOCK_HASH, CONSTRUCTION.constructionId(), ignore -> {}));
 
         signing.incorporateValid(CRS, B_NODE_PARTY_ID.nodeId(), signature);
         signing.incorporateValid(CRS, D_NODE_PARTY_ID.nodeId(), signature);
@@ -365,8 +370,8 @@ class HintsContextTest {
     void measuresAggregationAfterLocalSubmissionEvenIfAPeerSignatureCameFirst() {
         given(library.aggregateSignatures(any(), any(), any(), any())).willReturn(Bytes.wrap("AS"));
         setConstruction(CONSTRUCTION, CRS_STATE);
-        final var signing =
-                requireNonNull(subject.newSigningForConstruction(BLOCK_HASH, CONSTRUCTION.constructionId(), () -> {}));
+        final var signing = requireNonNull(
+                subject.newSigningForConstruction(BLOCK_HASH, CONSTRUCTION.constructionId(), ignore -> {}));
 
         signing.incorporateValid(CRS, B_NODE_PARTY_ID.nodeId(), signature);
         awaitNanoTimeTick();
@@ -383,7 +388,7 @@ class HintsContextTest {
     void neverRecordsSubmissionLatenciesWithoutALocalSubmission() {
         given(library.aggregateSignatures(any(), any(), any(), any())).willReturn(Bytes.wrap("AS"));
         setConstruction(CONSTRUCTION, CRS_STATE);
-        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
 
         signing.incorporateValid(CRS, B_NODE_PARTY_ID.nodeId(), signature);
         signing.incorporateValid(CRS, D_NODE_PARTY_ID.nodeId(), signature);
@@ -400,7 +405,7 @@ class HintsContextTest {
     void needsSignaturesOnlyFromUnsignedPartiesOfAnIncompleteAttempt() {
         given(library.aggregateSignatures(any(), any(), any(), any())).willReturn(Bytes.wrap("AS"));
         setConstruction(CONSTRUCTION, CRS_STATE);
-        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
 
         assertTrue(signing.needsSignatureFrom(B_NODE_PARTY_ID.nodeId()));
         assertFalse(signing.needsSignatureFrom(42L), "A node outside the scheme is never needed");
@@ -439,7 +444,7 @@ class HintsContextTest {
 
         setConstruction(construction, CRS_STATE);
 
-        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         final var future = signing.future();
 
         // Exactly half (5 out of 10 total weight): should NOT complete, need strictly > 1/2
@@ -496,7 +501,7 @@ class HintsContextTest {
                         HintsGenerationTestUtils.historyFor(construction, Map.of(1L, 10L, 2L, 1L, 3L, 7L, 4L, 2L))));
 
         assertFalse(subject.requiresHistory());
-        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         signing.incorporateValid(CRS, a.nodeId(), signature);
         assertEquals(aggregate, signing.future().join());
         verify(library).verifyAggregate(aggregate, BLOCK_HASH, VERIFICATION_KEY, 1L, 2L);
@@ -517,7 +522,7 @@ class HintsContextTest {
         subject.setConstruction(construction, CRS_STATE);
 
         assertTrue(subject.isReady());
-        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         signing.incorporateValid(CRS, 1L, signature);
         assertFalse(signing.future().isDone());
         verifyNoInteractions(library);
@@ -532,17 +537,17 @@ class HintsContextTest {
                 List.of(new NodePartyId(1L, 1, 10L), new NodePartyId(2L, 2, 1L), new NodePartyId(3L, 3, 7L)));
         final var history = HintsGenerationTestUtils.historyFor(construction, Map.of(1L, 10L, 2L, 1L, 3L, 7L, 4L, 2L));
         subject.setConstruction(construction, CRS_STATE, HintsGenerationWeights.from(construction, history));
-        final var strictSigning = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var strictSigning = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         given(configuration.getConfigData(TssConfig.class))
                 .willReturn(HederaTestConfigBuilder.create()
                         .withValue("tss.forceMockSignatures", true)
                         .getOrCreateConfig()
                         .getConfigData(TssConfig.class));
         subject.setConstruction(construction, CRS_STATE);
-        final var compatibilitySigning = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var compatibilitySigning = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         given(configuration.getConfigData(TssConfig.class)).willReturn(defaultConfig());
         subject.setConstruction(construction, CRS_STATE, HintsGenerationWeights.from(construction, history));
-        final var restoredStrictSigning = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var restoredStrictSigning = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         final var compatibilityAggregate = Bytes.wrap("legacy ten of eighteen");
         final var strictAggregate = Bytes.wrap("strict eleven of twenty");
         given(library.aggregateSignatures(CRS, AGGREGATION_KEY, VERIFICATION_KEY, Map.of(1, signature)))
@@ -576,12 +581,13 @@ class HintsContextTest {
                         .getConfigData(TssConfig.class));
         subject.setConstruction(construction, CRS_STATE);
         assertTrue(subject.isReady());
-        final var compatibilitySigning = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var compatibilitySigning = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         given(configuration.getConfigData(TssConfig.class)).willReturn(defaultConfig());
 
         assertFalse(subject.isReady());
-        assertThrows(IllegalStateException.class, () -> subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {}));
-        assertNull(subject.newSigningForConstruction(BLOCK_HASH, construction.constructionId(), () -> {}));
+        assertThrows(
+                IllegalStateException.class, () -> subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {}));
+        assertNull(subject.newSigningForConstruction(BLOCK_HASH, construction.constructionId(), ignore -> {}));
         assertThrows(
                 HintsGenerationWeights.InvalidGenerationException.class,
                 () -> subject.setConstruction(construction, CRS_STATE));
@@ -594,7 +600,7 @@ class HintsContextTest {
                 () -> subject.setConstruction(
                         construction, CRS_STATE, HintsGenerationWeights.from(construction, malformedHistory)));
         assertFalse(subject.isReady());
-        assertNull(subject.newSigningForConstruction(BLOCK_HASH, construction.constructionId(), () -> {}));
+        assertNull(subject.newSigningForConstruction(BLOCK_HASH, construction.constructionId(), ignore -> {}));
         final var compatibilityAggregate = Bytes.wrap("existing compatibility attempt");
         given(library.aggregateSignatures(CRS, AGGREGATION_KEY, VERIFICATION_KEY, Map.of(1, signature)))
                 .willReturn(compatibilityAggregate);
@@ -604,7 +610,7 @@ class HintsContextTest {
         subject.setConstruction(construction, CRS_STATE, HintsGenerationWeights.from(construction, history));
 
         assertTrue(subject.isReady());
-        final var strictSigning = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var strictSigning = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         strictSigning.incorporateValid(CRS, 1L, signature);
         assertFalse(strictSigning.future().isDone());
         final var strictAggregate = Bytes.wrap("restored strict attempt");
@@ -668,7 +674,7 @@ class HintsContextTest {
         given(configuration.getConfigData(TssConfig.class)).willReturn(configWithValidateBlockSignatures(true));
         subject.setConstruction(construction, CRS_STATE, HintsGenerationWeights.from(construction, history));
 
-        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         signing.incorporateValid(CRS, a.nodeId(), signature);
         assertFalse(signing.future().isDone(), "Ten of twenty cannot sign, even with only eighteen party weight");
         verify(library, never()).aggregateSignatures(any(), any(), any(), any());
@@ -710,9 +716,9 @@ class HintsContextTest {
         given(configuration.getConfigData(TssConfig.class)).willReturn(configWithValidateBlockSignatures(true));
         subject.setConstruction(oldConstruction, CRS_STATE, oldWeights);
         subject.onBlockStarted(20L);
-        final var oldSigning = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var oldSigning = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         subject.setConstruction(next, CRS_STATE, nextWeights);
-        final var nextSigning = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var nextSigning = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
 
         oldSigning.incorporateValid(CRS, 1L, signature);
         nextSigning.incorporateValid(CRS, 1L, signature);
@@ -725,7 +731,7 @@ class HintsContextTest {
 
         final var restarted = new HintsContext(library, configProvider, signingMetrics, selfNodeInfoSupplier);
         restarted.setConstruction(next, CRS_STATE, HintsGenerationWeights.from(next, nextHistory));
-        final var afterRestart = restarted.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var afterRestart = restarted.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         afterRestart.incorporateValid(CRS, 1L, signature);
         assertFalse(afterRestart.future().isDone(), "Restart restores the complete twelve-weight denominator");
         afterRestart.incorporateValid(CRS, 2L, signature);
@@ -802,7 +808,7 @@ class HintsContextTest {
         subject.onBlockStarted(10L);
         setConstruction(nextConstruction, CRS_STATE);
 
-        final var signing = subject.newSigningForConstruction(BLOCK_HASH, CONSTRUCTION.constructionId(), () -> {});
+        final var signing = subject.newSigningForConstruction(BLOCK_HASH, CONSTRUCTION.constructionId(), ignore -> {});
 
         assertNotNull(signing);
         assertEquals(CONSTRUCTION.constructionId(), signing.constructionId());
@@ -899,7 +905,7 @@ class HintsContextTest {
 
         assertFalse(subject.acceptsConstruction(CONSTRUCTION.constructionId()));
         assertFalse(subject.validate(A_NODE_PARTY_ID.nodeId(), CRS, partialSigBody(CONSTRUCTION.constructionId())));
-        assertNull(subject.newSigningForConstruction(BLOCK_HASH, CONSTRUCTION.constructionId(), () -> {}));
+        assertNull(subject.newSigningForConstruction(BLOCK_HASH, CONSTRUCTION.constructionId(), ignore -> {}));
         verify(library, never()).verifyBls(CRS, PARTIAL_SIGNATURE, MESSAGE, AGGREGATION_KEY, A_NODE_PARTY_ID.partyId());
     }
 
@@ -910,7 +916,7 @@ class HintsContextTest {
 
         assertFalse(subject.acceptsConstruction(CONSTRUCTION.constructionId()));
         assertFalse(subject.validate(A_NODE_PARTY_ID.nodeId(), CRS, partialSigBody(CONSTRUCTION.constructionId())));
-        assertNull(subject.newSigningForConstruction(BLOCK_HASH, CONSTRUCTION.constructionId(), () -> {}));
+        assertNull(subject.newSigningForConstruction(BLOCK_HASH, CONSTRUCTION.constructionId(), ignore -> {}));
         verify(library, never()).verifyBls(CRS, PARTIAL_SIGNATURE, MESSAGE, AGGREGATION_KEY, A_NODE_PARTY_ID.partyId());
     }
 
@@ -927,7 +933,8 @@ class HintsContextTest {
                 .build();
         setConstruction(rebound, CRS_STATE);
         assertEquals(rebound, subject.activeConstruction());
-        final var oldSigning = subject.newSigningForConstruction(BLOCK_HASH, CONSTRUCTION.constructionId(), () -> {});
+        final var oldSigning =
+                subject.newSigningForConstruction(BLOCK_HASH, CONSTRUCTION.constructionId(), ignore -> {});
         assertNotNull(oldSigning);
         final var aggregate = Bytes.wrap("old signing after repeated activation");
         given(library.aggregateSignatures(
@@ -971,7 +978,7 @@ class HintsContextTest {
     @Test
     void clearingLearnedStateRemovesReadinessAndEveryAcceptedGeneration() {
         setConstruction(CONSTRUCTION, CRS_STATE);
-        final var oldSigning = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var oldSigning = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         subject.onBlockStarted(10L);
         final var next = nextConstruction();
         setConstruction(next, CRS_STATE);
@@ -997,7 +1004,7 @@ class HintsContextTest {
     void newSigningForUnknownConstructionReturnsNull() {
         setConstruction(CONSTRUCTION, CRS_STATE);
 
-        assertNull(subject.newSigningForConstruction(BLOCK_HASH, CONSTRUCTION.constructionId() + 1, () -> {}));
+        assertNull(subject.newSigningForConstruction(BLOCK_HASH, CONSTRUCTION.constructionId() + 1, ignore -> {}));
     }
 
     @Test
@@ -1012,7 +1019,7 @@ class HintsContextTest {
     void signingValidatePartialUsesCapturedSnapshotAfterHandoff() {
         setConstruction(CONSTRUCTION, CRS_STATE);
 
-        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         subject.onBlockStarted(10L);
         setConstruction(nextConstruction(), CRS_STATE);
 
@@ -1035,7 +1042,7 @@ class HintsContextTest {
     void signingValidatePartialRejectsWrongConstructionOrMessage() {
         setConstruction(CONSTRUCTION, CRS_STATE);
 
-        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
 
         assertFalse(signing.validatePartial(
                 A_NODE_PARTY_ID.nodeId(),
@@ -1068,7 +1075,7 @@ class HintsContextTest {
 
         setConstruction(CONSTRUCTION, CRS_STATE);
 
-        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         final var future = signing.future();
         signing.incorporateValid(CRS, D_NODE_PARTY_ID.nodeId(), signature);
 
@@ -1090,7 +1097,7 @@ class HintsContextTest {
 
         setConstruction(CONSTRUCTION, CRS_STATE);
 
-        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         final var future = signing.future();
         signing.incorporateValid(CRS, D_NODE_PARTY_ID.nodeId(), signature);
 
@@ -1113,7 +1120,7 @@ class HintsContextTest {
 
         setConstruction(CONSTRUCTION, CRS_STATE);
 
-        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, () -> {});
+        final var signing = subject.newSigningForActiveConstruction(BLOCK_HASH, ignore -> {});
         final var future = signing.future();
         signing.incorporateValid(CRS, D_NODE_PARTY_ID.nodeId(), signature);
 

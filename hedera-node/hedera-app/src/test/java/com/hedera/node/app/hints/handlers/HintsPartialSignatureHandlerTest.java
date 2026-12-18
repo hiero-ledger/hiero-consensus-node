@@ -35,6 +35,7 @@ import com.swirlds.config.api.Configuration;
 import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -195,13 +196,13 @@ class HintsPartialSignatureHandlerTest {
         given(tssConfig.useDeterministicHintsSignatures()).willReturn(false);
         given(hintsContext.validate(eq(NODE_ID), eq(CRS), any(HintsPartialSignatureTransactionBody.class)))
                 .willReturn(true);
-        given(hintsContext.newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any(Runnable.class)))
+        given(hintsContext.newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any()))
                 .willReturn(signing);
 
         assertDoesNotThrow(() -> subject.preHandle(preHandleContext));
 
         verify(hintsContext).validate(eq(NODE_ID), eq(CRS), any(HintsPartialSignatureTransactionBody.class));
-        verify(hintsContext).newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any(Runnable.class));
+        verify(hintsContext).newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any());
         verify(signing).incorporateValid(CRS, NODE_ID, PARTIAL_SIGNATURE);
         assertSame(signing, signings.get(ATTEMPT_ID));
     }
@@ -227,7 +228,7 @@ class HintsPartialSignatureHandlerTest {
         given(tssConfig.useDeterministicHintsSignatures()).willReturn(false);
         given(hintsContext.validate(eq(NODE_ID), eq(CRS), any(HintsPartialSignatureTransactionBody.class)))
                 .willReturn(true);
-        given(hintsContext.newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any(Runnable.class)))
+        given(hintsContext.newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any()))
                 .willReturn(signing);
         signings.put(otherAttemptId, otherSigning);
 
@@ -301,14 +302,14 @@ class HintsPartialSignatureHandlerTest {
         given(tssConfig.useDeterministicHintsSignatures()).willReturn(true);
         given(hintsContext.validate(eq(NODE_ID), eq(CRS), any(HintsPartialSignatureTransactionBody.class)))
                 .willReturn(true);
-        given(hintsContext.newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any(Runnable.class)))
+        given(hintsContext.newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any()))
                 .willReturn(signing);
 
         assertDoesNotThrow(() -> subject.preHandle(preHandleContext));
         subject.handle(handleContext);
 
         verify(hintsContext, times(1)).validate(eq(NODE_ID), eq(CRS), any(HintsPartialSignatureTransactionBody.class));
-        verify(hintsContext).newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any(Runnable.class));
+        verify(hintsContext).newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any());
         verify(signing).incorporateValid(CRS, NODE_ID, PARTIAL_SIGNATURE);
     }
 
@@ -359,7 +360,7 @@ class HintsPartialSignatureHandlerTest {
         given(tssConfig.useDeterministicHintsSignatures()).willReturn(false);
         given(hintsContext.validate(eq(NODE_ID), eq(CRS), any(HintsPartialSignatureTransactionBody.class)))
                 .willReturn(true);
-        given(hintsContext.newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any(Runnable.class)))
+        given(hintsContext.newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any()))
                 .willReturn(signing);
         signings.put(otherAttemptId, otherSigning);
 
@@ -396,7 +397,7 @@ class HintsPartialSignatureHandlerTest {
         given(tssConfig.useDeterministicHintsSignatures()).willReturn(false);
         given(hintsContext.validate(eq(NODE_ID), eq(CRS), any(HintsPartialSignatureTransactionBody.class)))
                 .willReturn(true);
-        given(hintsContext.newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any(Runnable.class)))
+        given(hintsContext.newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any()))
                 .willReturn(signing);
 
         subject.handle(handleContext);
@@ -481,13 +482,13 @@ class HintsPartialSignatureHandlerTest {
         given(tssConfig.useDeterministicHintsSignatures()).willReturn(true);
         given(hintsContext.validate(eq(NODE_ID), eq(CRS), any(HintsPartialSignatureTransactionBody.class)))
                 .willReturn(true);
-        given(hintsContext.newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any(Runnable.class)))
+        given(hintsContext.newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any()))
                 .willReturn(signing);
 
         subject.handle(handleContext);
 
         verify(hintsContext).validate(eq(NODE_ID), eq(CRS), any(HintsPartialSignatureTransactionBody.class));
-        verify(hintsContext).newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any(Runnable.class));
+        verify(hintsContext).newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), any());
         verify(signing).incorporateValid(CRS, NODE_ID, PARTIAL_SIGNATURE);
     }
 
@@ -533,7 +534,7 @@ class HintsPartialSignatureHandlerTest {
 
     @Test
     void preHandleCompletionCallbackRemovesSigningEntry() {
-        final var completionCaptor = ArgumentCaptor.forClass(Runnable.class);
+        final var completionCaptor = expiryCaptor();
         given(tssConfig.useDeterministicHintsSignatures()).willReturn(false);
         given(hintsContext.validate(eq(NODE_ID), eq(CRS), any(HintsPartialSignatureTransactionBody.class)))
                 .willReturn(true);
@@ -543,14 +544,32 @@ class HintsPartialSignatureHandlerTest {
         assertDoesNotThrow(() -> subject.preHandle(preHandleContext));
         assertSame(signing, signings.get(ATTEMPT_ID));
 
-        completionCaptor.getValue().run();
+        completionCaptor.getValue().accept(signing);
 
         assertTrue(signings.isEmpty());
     }
 
     @Test
+    void expiryCallbackNeverRemovesAnotherAttempt() {
+        final var completionCaptor = expiryCaptor();
+        given(tssConfig.useDeterministicHintsSignatures()).willReturn(false);
+        given(hintsContext.validate(eq(NODE_ID), eq(CRS), any(HintsPartialSignatureTransactionBody.class)))
+                .willReturn(true);
+        given(hintsContext.newSigningForConstruction(eq(MESSAGE), eq(CONSTRUCTION_ID), completionCaptor.capture()))
+                .willReturn(signing);
+
+        assertDoesNotThrow(() -> subject.preHandle(preHandleContext));
+        assertSame(signing, signings.get(ATTEMPT_ID));
+
+        // As when an older attempt for the same block hash and construction expires after being replaced
+        completionCaptor.getValue().accept(mock(HintsContext.Signing.class));
+
+        assertSame(signing, signings.get(ATTEMPT_ID));
+    }
+
+    @Test
     void handleCompletionCallbackRemovesSigningEntry() {
-        final var completionCaptor = ArgumentCaptor.forClass(Runnable.class);
+        final var completionCaptor = expiryCaptor();
         given(tssConfig.useDeterministicHintsSignatures()).willReturn(true);
         given(hintsContext.validate(eq(NODE_ID), eq(CRS), any(HintsPartialSignatureTransactionBody.class)))
                 .willReturn(true);
@@ -560,7 +579,7 @@ class HintsPartialSignatureHandlerTest {
         subject.handle(handleContext);
         assertSame(signing, signings.get(ATTEMPT_ID));
 
-        completionCaptor.getValue().run();
+        completionCaptor.getValue().accept(signing);
 
         assertTrue(signings.isEmpty());
     }
@@ -600,5 +619,10 @@ class HintsPartialSignatureHandlerTest {
                 TransactionBody.newBuilder().hintsPartialSignature(RSA_OP).build();
         lenient().when(preHandleContext.body()).thenReturn(body);
         lenient().when(handleContext.body()).thenReturn(body);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ArgumentCaptor<Consumer<HintsContext.Signing>> expiryCaptor() {
+        return ArgumentCaptor.forClass(Consumer.class);
     }
 }

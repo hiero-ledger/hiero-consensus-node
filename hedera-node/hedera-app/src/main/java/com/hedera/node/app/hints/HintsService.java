@@ -9,6 +9,7 @@ import com.hedera.hapi.node.state.hints.HintsConstruction;
 import com.hedera.hapi.node.state.hints.NodePartyId;
 import com.hedera.hapi.node.state.history.HistoryProofConstruction;
 import com.hedera.hapi.node.state.roster.Roster;
+import com.hedera.node.app.blocks.BlockHashSigner;
 import com.hedera.node.app.hints.handlers.HintsHandlers;
 import com.hedera.node.app.hints.impl.BlockHashSigning;
 import com.hedera.node.app.hints.impl.HintsController;
@@ -141,6 +142,14 @@ public interface HintsService extends Service {
      * @param blockNumber the block number being started
      */
     void onBlockStarted(long blockNumber);
+
+    /**
+     * Releases every block signature held back for a preferred signer set although it is available, and holds back
+     * no signature while the given reason applies.
+     *
+     * @param reason why held signatures must be released
+     */
+    default void releaseHeldSignatures(@NonNull final BlockHashSigner.HoldRelease reason) {}
 
     /**
      * Returns the TSS node-transaction submission helper.

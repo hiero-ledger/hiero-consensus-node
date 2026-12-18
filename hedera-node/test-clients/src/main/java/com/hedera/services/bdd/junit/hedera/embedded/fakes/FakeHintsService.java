@@ -5,6 +5,7 @@ import com.hedera.hapi.node.state.hints.CRSState;
 import com.hedera.hapi.node.state.hints.HintsConstruction;
 import com.hedera.hapi.node.state.history.HistoryProofConstruction;
 import com.hedera.hapi.node.state.roster.Roster;
+import com.hedera.node.app.blocks.BlockHashSigner;
 import com.hedera.node.app.hints.HintsService;
 import com.hedera.node.app.hints.KeyProvenanceSigner;
 import com.hedera.node.app.hints.ReadableHintsStore;
@@ -98,6 +99,11 @@ public class FakeHintsService implements HintsService {
     @Override
     public void cancelSignings() {
         delegate.cancelSignings();
+    }
+
+    @Override
+    public void releaseHeldSignatures(@NonNull final BlockHashSigner.HoldRelease reason) {
+        delegate.releaseHeldSignatures(reason);
     }
 
     @Override

@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.hedera.node.app.hints.HintsLibrary;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.util.List;
 import java.util.Map;
@@ -278,6 +279,57 @@ class HintsLibraryImplTest {
 
         assertFalse(subject.verifyBls(crs, signature, message, tinyAggregationKey, 0));
         assertNull(subject.aggregateSignatures(crs, tinyAggregationKey, verificationKey, Map.of(0, signature)));
+    }
+
+    @Test
+    void signerSetIdentityDependsOnTheSignersButNotTheMessage() {
+        subject.resetCache();
+
+        var crs = subject.newCrs((short) 8);
+        crs = decodeCrsUpdate(crs.length(), subject.updateCrs(crs, Bytes.wrap(CRS_CONTRIBUTION)))
+                .crs();
+        final int numParties = 8;
+        final List<Integer> partyIds = List.of(0, 1, 2, 3);
+        final Map<Integer, Bytes> privateKeys =
+                partyIds.stream().collect(toMap(Function.identity(), ignore -> subject.newBlsPrivateKey()));
+        final SortedMap<Integer, Bytes> hints = new TreeMap<>();
+        final SortedMap<Integer, Long> weights = new TreeMap<>();
+        for (final int partyId : partyIds) {
+            hints.put(partyId, subject.computeHints(crs, privateKeys.get(partyId), partyId, numParties));
+            weights.put(partyId, 1L);
+        }
+        final var keys = subject.preprocess(crs, hints, weights, numParties);
+        final var ak = Bytes.wrap(keys.aggregationKey());
+        final var vk = Bytes.wrap(keys.verificationKey());
+        final var firstMessage = Bytes.wrap("first block hash");
+        final var secondMessage = Bytes.wrap("second block hash");
+
+        final var first = aggregate(crs, ak, vk, firstMessage, privateKeys, List.of(0, 1, 2));
+        final var second = aggregate(crs, ak, vk, secondMessage, privateKeys, List.of(2, 1, 0));
+        final var other = aggregate(crs, ak, vk, firstMessage, privateKeys, List.of(0, 1, 3));
+
+        assertTrue(subject.verifyAggregate(first, firstMessage, vk, 1, 2));
+        assertTrue(subject.verifyAggregate(second, secondMessage, vk, 1, 2));
+        assertTrue(subject.verifyAggregate(other, firstMessage, vk, 1, 2));
+        assertNotEquals(first, second);
+        final var identity = HintsLibrary.signerSetIdentity(first);
+        assertNotNull(identity);
+        assertEquals(HintsLibrary.SIGNER_SET_IDENTITY_LENGTH, identity.length());
+        assertEquals(identity, HintsLibrary.signerSetIdentity(second));
+        assertNotEquals(identity, HintsLibrary.signerSetIdentity(other));
+        assertNull(HintsLibrary.signerSetIdentity(first.slice(0, HintsLibrary.SIGNER_SET_IDENTITY_LENGTH - 1)));
+    }
+
+    private Bytes aggregate(
+            final Bytes crs,
+            final Bytes ak,
+            final Bytes vk,
+            final Bytes message,
+            final Map<Integer, Bytes> privateKeys,
+            final List<Integer> signers) {
+        final Map<Integer, Bytes> partials = new TreeMap<>();
+        signers.forEach(partyId -> partials.put(partyId, subject.signBls(message, privateKeys.get(partyId))));
+        return subject.aggregateSignatures(crs, ak, vk, partials);
     }
 
     @Test

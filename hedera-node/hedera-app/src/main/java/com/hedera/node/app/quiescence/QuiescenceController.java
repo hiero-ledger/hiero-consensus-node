@@ -36,6 +36,11 @@ public class QuiescenceController {
 
     private final AtomicReference<Instant> nextTct;
     private final AtomicLong pipelineTransactionCount;
+    // The relevant transactions in the pipeline count that are not in a finalized block yet; the rest are in
+    // finalized blocks that only wait for their signatures
+    private final AtomicLong unfinalizedTransactionCount;
+    // The latest consensus time of any finalized block, if any
+    private final AtomicReference<Instant> latestFinalizedConsensusTime;
     private final Map<Long, QuiescenceBlockTracker> blockTrackers;
 
     /**
@@ -61,6 +66,8 @@ public class QuiescenceController {
         this.pendingTransactionCount = requireNonNull(pendingTransactionCount);
         nextTct = new AtomicReference<>();
         pipelineTransactionCount = new AtomicLong(0);
+        unfinalizedTransactionCount = new AtomicLong(0);
+        latestFinalizedConsensusTime = new AtomicReference<>();
         blockTrackers = new ConcurrentHashMap<>();
     }
 
@@ -76,7 +83,9 @@ public class QuiescenceController {
             return;
         }
         try {
-            pipelineTransactionCount.addAndGet(QuiescenceUtils.countRelevantTransactions(transactions));
+            final long relevantTransactions = QuiescenceUtils.countRelevantTransactions(transactions);
+            pipelineTransactionCount.addAndGet(relevantTransactions);
+            unfinalizedTransactionCount.addAndGet(relevantTransactions);
         } catch (final BadMetadataException e) {
             disableQuiescence(e);
         }
@@ -186,6 +195,11 @@ public class QuiescenceController {
         if (prevValue != null) {
             disableQuiescence("Block %d was already finalized".formatted(blockTracker.getBlockNumber()));
         }
+        // Publish the consensus time before the count, so whoever sees the count also sees the time
+        latestFinalizedConsensusTime.accumulateAndGet(
+                blockTracker.getMaxConsensusTime(),
+                (latest, finalized) -> latest == null || finalized.isAfter(latest) ? finalized : latest);
+        unfinalizedTransactionCount.addAndGet(-blockTracker.getRelevantTransactionCount());
     }
 
     /**
@@ -214,8 +228,10 @@ public class QuiescenceController {
             return;
         }
         try {
-            pipelineTransactionCount.addAndGet(
-                    -QuiescenceUtils.countRelevantTransactions((List<Transaction>) event.getTransactions()));
+            final long relevantTransactions =
+                    QuiescenceUtils.countRelevantTransactions((List<Transaction>) event.getTransactions());
+            pipelineTransactionCount.addAndGet(-relevantTransactions);
+            unfinalizedTransactionCount.addAndGet(-relevantTransactions);
         } catch (final BadMetadataException e) {
             disableQuiescence(e);
         }
@@ -244,6 +260,7 @@ public class QuiescenceController {
         }
         if (platformStatus == PlatformStatus.RECONNECT_COMPLETE) {
             pipelineTransactionCount.set(0);
+            unfinalizedTransactionCount.set(0);
             blockTrackers.clear();
         }
     }
@@ -268,6 +285,31 @@ public class QuiescenceController {
             return QuiescenceCommand.BREAK_QUIESCENCE;
         }
         return QuiescenceCommand.QUIESCE;
+    }
+
+    /**
+     * Returns whether {@link #getQuiescenceStatus()} would return {@link QuiescenceCommand#QUIESCE} as soon as every
+     * finalized block now waiting for its signature is fully signed, if nothing else happened first; that is, whether
+     * only those signatures keep this node from quiescing.
+     * <p>
+     * This takes constant time and reads no block tracker, so a backlog of unsigned blocks never makes it slower, and
+     * a block being signed concurrently never makes it briefly false. Apart from transactions arriving or leaving
+     * concurrently, which can change the answer as soon as it is read, it can only err toward true: when a target
+     * consensus time set after the latest finalized block was signed is already behind that block.
+     *
+     * @return whether only the signatures of finalized blocks keep this node from quiescing
+     */
+    public boolean quiescesOnceFinalizedBlocksAreSigned() {
+        if (isDisabled() || unfinalizedTransactionCount.get() > 0) {
+            return false;
+        }
+        // Signing those blocks advances consensus time to the latest finalized, which may pass the current TCT
+        final var latestFinalized = latestFinalizedConsensusTime.get();
+        final var tct = latestFinalized == null ? nextTct.get() : tctUpdate(nextTct.get(), latestFinalized);
+        if (tct != null && tct.minus(config.tctDuration()).isBefore(time.instant())) {
+            return false;
+        }
+        return pendingTransactionCount.getAsLong() <= 0;
     }
 
     /**

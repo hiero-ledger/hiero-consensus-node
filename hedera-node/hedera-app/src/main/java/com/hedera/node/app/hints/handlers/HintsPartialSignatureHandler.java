@@ -199,8 +199,9 @@ public class HintsPartialSignatureHandler implements TransactionHandler {
         if (existing != null) {
             return existing;
         }
+        // An expired attempt removes only itself, never an attempt that later took its place
         final var created = hintsContext.newSigningForConstruction(
-                op.message(), op.constructionId(), () -> signings.remove(attemptId));
+                op.message(), op.constructionId(), expired -> signings.remove(attemptId, expired));
         if (created == null) {
             return null;
         }
@@ -208,6 +209,7 @@ public class HintsPartialSignatureHandler implements TransactionHandler {
         if (raced == null) {
             return created;
         }
+        // Cancelling the losing attempt neither runs its expiry callback nor touches the winner
         created.cancel();
         return raced;
     }

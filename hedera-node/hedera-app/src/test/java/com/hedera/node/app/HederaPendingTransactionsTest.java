@@ -10,14 +10,17 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.withSettings;
 
 import com.hedera.hapi.node.base.ResponseCodeEnum;
+import com.hedera.node.app.blocks.BlockHashSigner;
 import com.hedera.node.app.blocks.BlockStreamManager;
 import com.hedera.node.app.config.ConfigProviderImpl;
+import com.hedera.node.app.hints.HintsService;
 import com.hedera.node.app.quiescence.QuiescenceController;
 import com.hedera.node.app.records.BlockRecordManager;
 import com.hedera.node.app.workflows.clpr.ClprRuntime;
@@ -94,6 +97,9 @@ class HederaPendingTransactionsTest {
     @Mock
     private ReadableStates readableStates;
 
+    @Mock
+    private HintsService hintsService;
+
     private Hedera hedera;
 
     @BeforeEach
@@ -105,6 +111,7 @@ class HederaPendingTransactionsTest {
         setField("transactionPool", transactionPool);
         setField("pendingTransactionsSaver", saver);
         setField("pendingTransactionsRestorer", restorer);
+        setField("hintsService", hintsService);
     }
 
     @Test
@@ -187,6 +194,17 @@ class HederaPendingTransactionsTest {
         final var elapsed = Duration.ofNanos(System.nanoTime() - start);
 
         assertThat(elapsed).isLessThan(Duration.ofSeconds(4));
+    }
+
+    @Test
+    void freezeRoundReleasesHeldBlockSignaturesBeforeWaitingForProofs() throws Exception {
+        stubFreezeWait("5s");
+
+        hedera.awaitFreezeRoundBlockProofsAndAcks(round, CompletableFuture.completedFuture(null));
+
+        final var inOrder = inOrder(hintsService, blockStreamManager);
+        inOrder.verify(hintsService).releaseHeldSignatures(BlockHashSigner.HoldRelease.FREEZE);
+        inOrder.verify(blockStreamManager).pendingBlockProofsFuture();
     }
 
     private void stubStatusBasics() {

@@ -36,6 +36,7 @@ import com.hedera.hapi.node.state.hints.PreprocessedKeys;
 import com.hedera.hapi.node.state.history.HistoryProofConstruction;
 import com.hedera.hapi.node.state.roster.Roster;
 import com.hedera.hapi.node.state.roster.RosterEntry;
+import com.hedera.node.app.blocks.BlockHashSigner;
 import com.hedera.node.app.hints.HintsLibrary;
 import com.hedera.node.app.hints.HintsService;
 import com.hedera.node.app.hints.WritableHintsStore;
@@ -68,6 +69,7 @@ import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -206,6 +208,15 @@ class HintsServiceImplTest {
     }
 
     @Test
+    void releasesHeldSignaturesThroughTheSigningContext() {
+        given(component.signingContext()).willReturn(context);
+
+        subject.releaseHeldSignatures(BlockHashSigner.HoldRelease.PROOF_BACKLOG);
+
+        verify(context).releaseHeldSignatures(BlockHashSigner.HoldRelease.PROOF_BACKLOG);
+    }
+
+    @Test
     void handoffIsNoop() {
         given(activeRosters.phase()).willReturn(ActiveRosters.Phase.HANDOFF);
         given(component.controllers()).willReturn(controllers);
@@ -314,15 +325,15 @@ class HintsServiceImplTest {
         given(signing.constructionId()).willReturn(123L);
         given(submissions.submitPartialSignature(eq(123L), eq(blockHash), any(Runnable.class)))
                 .willReturn(submissionFuture);
-        given(context.newSigningForActiveConstruction(eq(blockHash), any(Runnable.class)))
-                .willReturn(signing);
+        given(context.newSigningForActiveConstruction(eq(blockHash), any())).willReturn(signing);
 
         final var returned = subject.sign(blockHash);
 
         assertSame(signing, returned.signing());
         assertSame(submissionFuture, returned.submissionFuture());
         assertSame(signing, signings.get(attemptId));
-        final var onCompletion = ArgumentCaptor.forClass(Runnable.class);
+        @SuppressWarnings("unchecked")
+        final ArgumentCaptor<Consumer<HintsContext.Signing>> onCompletion = ArgumentCaptor.forClass(Consumer.class);
         verify(context).newSigningForActiveConstruction(eq(blockHash), onCompletion.capture());
         final var onSubmitted = ArgumentCaptor.forClass(Runnable.class);
         verify(submissions).submitPartialSignature(eq(123L), eq(blockHash), onSubmitted.capture());
@@ -330,7 +341,8 @@ class HintsServiceImplTest {
         onSubmitted.getValue().run();
         verify(signing).markLocalSubmission();
 
-        onCompletion.getValue().run();
+        verify(signing).markLocalBlock();
+        onCompletion.getValue().accept(signing);
 
         assertFalse(signings.containsKey(attemptId));
     }
@@ -354,7 +366,7 @@ class HintsServiceImplTest {
 
         assertSame(signing, returned.signing());
         assertSame(submissionFuture, returned.submissionFuture());
-        verify(context, never()).newSigningForActiveConstruction(any(), any(Runnable.class));
+        verify(context, never()).newSigningForActiveConstruction(any(), any());
         verify(submissions).submitPartialSignature(eq(123L), eq(blockHash), any(Runnable.class));
     }
 
@@ -373,8 +385,7 @@ class HintsServiceImplTest {
         given(signing.constructionId()).willReturn(123L);
         given(submissions.submitPartialSignature(eq(123L), eq(blockHash), any(Runnable.class)))
                 .willReturn(submissionFuture);
-        given(context.newSigningForActiveConstruction(eq(blockHash), any(Runnable.class)))
-                .willReturn(signing);
+        given(context.newSigningForActiveConstruction(eq(blockHash), any())).willReturn(signing);
 
         final var returned = subject.sign(blockHash);
 

@@ -65,9 +65,36 @@ public interface BlockHashSigner {
     }
 
     /**
+     * Why a signer must stop holding back block signatures that are already available, for example while it waits
+     * for a preferred set of signers.
+     */
+    enum HoldRelease {
+        /**
+         * Only block signatures keep this node from quiescing; holds resume when the next block starts.
+         */
+        QUIESCENCE,
+        /**
+         * Block proofs are falling behind; holds resume only after a sustained recovery.
+         */
+        PROOF_BACKLOG,
+        /**
+         * The freeze round is waiting for its block proofs; nothing is held again.
+         */
+        FREEZE
+    }
+
+    /**
      * Whether the signer is ready.
      */
     boolean isReady();
+
+    /**
+     * Releases every block signature this signer is holding back although it is available, and holds back no
+     * signature while the given reason applies. Never blocks, and never cancels a signing attempt.
+     *
+     * @param reason why held signatures must be released
+     */
+    default void releaseHeldSignatures(@NonNull final HoldRelease reason) {}
 
     /**
      * Notifies the signer that a new block has started.

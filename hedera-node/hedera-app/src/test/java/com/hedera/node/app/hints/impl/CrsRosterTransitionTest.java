@@ -193,7 +193,7 @@ class CrsRosterTransitionTest {
         assertFalse(store.isReadyToAdopt(NEW_HASH));
         assertTrue(controller.addPreprocessingVote(1, vote, store));
         assertTrue(store.isReadyToAdopt(NEW_HASH));
-        final var oldSigning = signingContext.newSigningForActiveConstruction(MESSAGE, () -> {});
+        final var oldSigning = signingContext.newSigningForActiveConstruction(MESSAGE, ignore -> {});
         assertTrue(service.handoff(
                 store,
                 oldRoster,
@@ -223,7 +223,7 @@ class CrsRosterTransitionTest {
                 Bytes.wrap(oldKeys.verificationKey()),
                 1,
                 2));
-        final var newSigning = signingContext.newSigningForActiveConstruction(MESSAGE, () -> {});
+        final var newSigning = signingContext.newSigningForActiveConstruction(MESSAGE, ignore -> {});
         for (int i = 0; i < 4; i++) {
             newSigning.incorporateValid(completedHead, i, library.signBls(MESSAGE, privateKeys.get(i)));
         }
@@ -272,7 +272,7 @@ class CrsRosterTransitionTest {
         assertEquals(16, store.getActiveConstruction().numParties());
         assertEquals(next.crsId(), store.getCrsState().ceremonyId());
         assertEquals(completedHead, store.getCrsState().crs());
-        final var shrinkSigning = signingContext.newSigningForActiveConstruction(MESSAGE, () -> {});
+        final var shrinkSigning = signingContext.newSigningForActiveConstruction(MESSAGE, ignore -> {});
         for (int i = 0; i < 4; i++) {
             shrinkSigning.incorporateValid(completedHead, i, library.signBls(MESSAGE, privateKeys.get(i)));
         }

@@ -16,6 +16,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.hedera.hapi.node.state.history.ChainOfTrustProof;
 import com.hedera.hapi.node.state.history.HintsKeyWitness;
+import com.hedera.node.app.blocks.BlockHashSigner;
 import com.hedera.node.app.hapi.utils.CommonUtils;
 import com.hedera.node.app.hints.HintsService;
 import com.hedera.node.app.hints.HintsService.SigningResult;
@@ -261,6 +262,25 @@ class TssBlockHashSignerTest {
         givenSubjectWith(HintsEnabled.NO, HistoryEnabled.NO);
 
         subject.onBlockStarted(123L);
+
+        verifyNoInteractions(hintsService, historyService);
+    }
+
+    @Test
+    void heldSignatureReleasesForwardToHintsServiceWhenEnabled() {
+        givenSubjectWith(HintsEnabled.YES, HistoryEnabled.NO);
+
+        subject.releaseHeldSignatures(BlockHashSigner.HoldRelease.FREEZE);
+
+        verify(hintsService).releaseHeldSignatures(BlockHashSigner.HoldRelease.FREEZE);
+        verifyNoInteractions(historyService);
+    }
+
+    @Test
+    void heldSignatureReleasesAreIgnoredWhenHintsDisabled() {
+        givenSubjectWith(HintsEnabled.NO, HistoryEnabled.NO);
+
+        subject.releaseHeldSignatures(BlockHashSigner.HoldRelease.FREEZE);
 
         verifyNoInteractions(hintsService, historyService);
     }

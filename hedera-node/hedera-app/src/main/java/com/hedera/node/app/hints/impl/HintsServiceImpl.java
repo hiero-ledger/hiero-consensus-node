@@ -18,6 +18,7 @@ import com.hedera.hapi.node.state.hints.CrsContributor;
 import com.hedera.hapi.node.state.hints.HintsConstruction;
 import com.hedera.hapi.node.state.history.HistoryProofConstruction;
 import com.hedera.hapi.node.state.roster.Roster;
+import com.hedera.node.app.blocks.BlockHashSigner;
 import com.hedera.node.app.hints.HintsLibrary;
 import com.hedera.node.app.hints.HintsService;
 import com.hedera.node.app.hints.KeyProvenanceSigner;
@@ -207,7 +208,9 @@ public class HintsServiceImpl implements HintsService, OnHintsFinished {
                 .computeIfAbsent(
                         attemptId,
                         id -> context.newSigningForActiveConstruction(
-                                blockHash, () -> component.signings().remove(id)));
+                                blockHash, expired -> component.signings().remove(id, expired)));
+        // Only this node's own blocks teach the preferred signer set
+        signing.markLocalBlock();
         // Submit under the construction captured by the signing attempt, not whatever construction is active after a
         // possible handoff.
         final var submissionFuture = component
@@ -223,6 +226,11 @@ public class HintsServiceImpl implements HintsService, OnHintsFinished {
     @Override
     public void onBlockStarted(final long blockNumber) {
         component.signingContext().onBlockStarted(blockNumber);
+    }
+
+    @Override
+    public void releaseHeldSignatures(@NonNull final BlockHashSigner.HoldRelease reason) {
+        component.signingContext().releaseHeldSignatures(reason);
     }
 
     @Override
