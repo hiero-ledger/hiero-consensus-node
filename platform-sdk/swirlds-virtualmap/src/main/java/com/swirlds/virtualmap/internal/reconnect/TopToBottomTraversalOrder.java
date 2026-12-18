@@ -6,13 +6,16 @@ import static com.swirlds.logging.legacy.LogMarker.RECONNECT;
 import com.swirlds.virtualmap.MerklePathUtils;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Deque;
+import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicLongFieldUpdater;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.stream.LongStream;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -179,6 +182,96 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
     // ═══════════════════════════════════════════════════════════════════════
 
     /**
+     * A concurrent FIFO queue of paths, stored as ranges of consecutive paths. Paths are added a range at a
+     * time and taken one at a time.
+     *
+     * <p>Internal paths are always queued in ranges: a chunk's seed internals, and the {@code 2^RANK_STEP}
+     * grandchildren of a dirty internal. All receiver threads add to and all sender threads take from the
+     * current chunk's queue, so an entry per range rather than per path cuts queue operations and contention
+     * several times. Paths aren't boxed either.
+     */
+    static final class PathRanges {
+
+        private static final class Range {
+
+            private static final AtomicLongFieldUpdater<Range> NEXT =
+                    AtomicLongFieldUpdater.newUpdater(Range.class, "next");
+
+            final long last;
+
+            /** The next path to take. Grows past {@code last + 1} while threads race for an exhausted range. */
+            volatile long next;
+
+            Range(final long first, final long last) {
+                this.next = first;
+                this.last = last;
+            }
+
+            long remaining() {
+                return Math.max(0, last - next + 1);
+            }
+        }
+
+        private final Queue<Range> ranges = new ConcurrentLinkedQueue<>();
+
+        /**
+         * Adds paths from {@code first} to {@code last}, inclusive, to the end of the queue.
+         */
+        void add(final long first, final long last) {
+            assert first <= last : "Empty range " + first + ".." + last;
+            ranges.add(new Range(first, last));
+        }
+
+        /**
+         * Takes the next path from the queue. Called concurrently from multiple threads.
+         *
+         * @return the next path, or {@link MerklePathUtils#INVALID_PATH} if the queue is empty
+         */
+        long poll() {
+            Range range;
+            while ((range = ranges.peek()) != null) {
+                final long path = Range.NEXT.getAndIncrement(range);
+                if (path <= range.last) {
+                    return path;
+                }
+                if (path == range.last + 1) {
+                    // Exactly one thread gets last + 1, and it removes the exhausted range. Ranges are only removed
+                    // here, so the range is still the head of the queue, and the removal doesn't scan the queue
+                    ranges.remove(range);
+                } else {
+                    // Another thread is removing the range
+                    Thread.onSpinWait();
+                }
+            }
+            return MerklePathUtils.INVALID_PATH;
+        }
+
+        /**
+         * Returns the number of paths in the queue. Takes time proportional to the number of ranges.
+         */
+        long size() {
+            long size = 0;
+            for (final Range range : ranges) {
+                size += range.remaining();
+            }
+            return size;
+        }
+
+        boolean isEmpty() {
+            return size() == 0;
+        }
+
+        /**
+         * Returns the paths in the queue, in order. For tests.
+         */
+        long[] toArray() {
+            return ranges.stream()
+                    .flatMapToLong(r -> LongStream.rangeClosed(r.next, r.last))
+                    .toArray();
+        }
+    }
+
+    /**
      * Encapsulates all mutable state that is scoped to a single chunk. A new instance
      * is created for every chunk and discarded once the chunk's leaves are fully processed.
      */
@@ -225,7 +318,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
          * Queue of internal node paths to send to the teacher for this chunk. Initially
          * populated with the chunk's seed internals, then extended via dirty drill-down.
          */
-        final Queue<Long> internals = new ConcurrentLinkedQueue<>();
+        final PathRanges internals = new PathRanges();
 
         /**
          * Creates a fully-initialized chunk state with its initial internals already seeded.
@@ -251,13 +344,36 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             this.chunkFirstCheckedRank = chunkRootRank + skipRanks;
             final long firstPath = MerklePathUtils.getLeftGrandChildPath(chunkRootPath, skipRanks);
             final long lastPath = MerklePathUtils.getRightGrandChildPath(chunkRootPath, skipRanks);
-            for (long path = firstPath; path <= lastPath; path++) {
-                // Seed an internal only if part of its leaf subtree is within the old range. If its
-                // leaves are entirely before oldFirstLeafPath or after oldLastLeafPath they are sent
-                // dirty by position (fast path) and this internal's response is never consulted.
-                if (!allLeavesOutsideOldRange(path, chunkLastRank, oldFirstLeafPath, oldLastLeafPath)) {
-                    internals.add(path);
-                }
+            // Seed an internal only if part of its leaf subtree is within the old range. If its
+            // leaves are entirely before oldFirstLeafPath or after oldLastLeafPath they are sent
+            // dirty by position (fast path) and this internal's response is never consulted.
+            addInternals(firstPath, lastPath, Long.MAX_VALUE, oldFirstLeafPath, oldLastLeafPath);
+        }
+
+        /**
+         * Queues internals from {@code first} to {@code last} at the same rank, except those after
+         * {@code lastInternal} and those whose leaves are all outside the old leaf range. Leaf ranges of
+         * consecutive internals are consecutive too, so the queued internals are consecutive, and are
+         * queued as a single range.
+         */
+        void addInternals(
+                final long first,
+                final long last,
+                final long lastInternal,
+                final long oldFirstLeafPath,
+                final long oldLastLeafPath) {
+            long from = first;
+            while ((from <= last)
+                    && ((from > lastInternal)
+                            || allLeavesOutsideOldRange(from, chunkLastRank, oldFirstLeafPath, oldLastLeafPath))) {
+                from++;
+            }
+            long to = Math.min(last, lastInternal);
+            while ((to >= from) && allLeavesOutsideOldRange(to, chunkLastRank, oldFirstLeafPath, oldLastLeafPath)) {
+                to--;
+            }
+            if (from <= to) {
+                internals.add(from, to);
             }
         }
     }
@@ -307,6 +423,34 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
     private final Deque<ChunkState> activeChunks = new ConcurrentLinkedDeque<>();
 
     /**
+     * Active chunks by their root paths, to find the chunk of an internal node response without scanning
+     * {@link #activeChunks}, which may hold hundreds of pre-fetched chunks. Root paths of active chunks are
+     * unique, see {@link #crossesRankBoundary}. Always updated together with {@link #activeChunks}, see
+     * {@link #addChunk} and {@link #pollCurrentChunk}.
+     */
+    private final Map<Long, ChunkState> chunksByRoot = new ConcurrentHashMap<>();
+
+    /**
+     * Adds a chunk to the end of {@link #activeChunks}. The chunk is added to {@link #chunksByRoot} first,
+     * so responses for its internals always find it.
+     */
+    private void addChunk(final ChunkState chunk) {
+        final ChunkState previous = chunksByRoot.put(chunk.chunkRootPath, chunk);
+        assert previous == null : "Duplicate active chunk root " + chunk.chunkRootPath;
+        activeChunks.addLast(chunk);
+    }
+
+    /**
+     * Removes the current chunk from the head of {@link #activeChunks}.
+     */
+    private void pollCurrentChunk() {
+        final ChunkState chunk = activeChunks.pollFirst();
+        if (chunk != null) {
+            chunksByRoot.remove(chunk.chunkRootPath, chunk);
+        }
+    }
+
+    /**
      * Set to {@code true} when the current chunk's leaf phase stalls (parent status unknown);
      * cleared to {@code false} only inside {@link #getNextLeafPathToSend()}, when a leaf becomes
      * sendable or the chunk completes.
@@ -352,7 +496,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             final long startingLeaf = Math.max(firstLeafPath, oldFirstLeafPath);
             final int chunkLastRank = MerklePathUtils.getRank(startingLeaf);
             final long chunkRootPath = MerklePathUtils.getGrandParentPath(startingLeaf, chunkLastRank - chunkRootRank);
-            activeChunks.addLast(new ChunkState(chunkRootPath, chunkLastRank, oldFirstLeafPath, oldLastLeafPath));
+            addChunk(new ChunkState(chunkRootPath, chunkLastRank, oldFirstLeafPath, oldLastLeafPath));
             chunks.increment();
 
             // Tree geometry. Together with traversal statistics (see getStatistics()), it's enough to
@@ -473,10 +617,9 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
                     + chunkRootRank + " — not part of any chunk's subtree");
         }
         final long ancestor = MerklePathUtils.getGrandParentPath(path, rank - chunkRootRank);
-        for (final ChunkState chunk : activeChunks) {
-            if (chunk.chunkRootPath == ancestor) {
-                return chunk;
-            }
+        final ChunkState chunk = chunksByRoot.get(ancestor);
+        if (chunk != null) {
+            return chunk;
         }
 
         // No active chunk owns this path. Reachable only for INTERNAL responses (nodeReceived
@@ -526,15 +669,10 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             final long right = MerklePathUtils.getRightGrandChildPath(path, RANK_STEP);
             final long lastChunkInternal =
                     Math.min(firstLeafPath - 1, MerklePathUtils.getParentPath(chunk.chunkLastLeafPath));
-            for (long p = left; p <= right; p++) {
-                // Also skip drill-down children whose subtree is entirely outside the old range —
-                // a dirty internal straddling a boundary produces children on both sides, and the
-                // out-of-range ones classify only fast-path leaves.
-                if (p <= lastChunkInternal
-                        && !allLeavesOutsideOldRange(p, chunk.chunkLastRank, oldFirstLeafPath, oldLastLeafPath)) {
-                    chunk.internals.add(p);
-                }
-            }
+            // Also skip drill-down children whose subtree is entirely outside the old range —
+            // a dirty internal straddling a boundary produces children on both sides, and the
+            // out-of-range ones classify only fast-path leaves.
+            chunk.addInternals(left, right, lastChunkInternal, oldFirstLeafPath, oldLastLeafPath);
         }
     }
 
@@ -561,8 +699,8 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         // unnecessary stall per chunk.
         final ChunkState current = activeChunks.peekFirst();
         if (current != null) {
-            final Long internal = current.internals.poll();
-            if (internal != null) {
+            final long internal = current.internals.poll();
+            if (internal != MerklePathUtils.INVALID_PATH) {
                 return internal;
             }
         }
@@ -576,8 +714,8 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             return MerklePathUtils.INVALID_PATH;
         }
         for (final ChunkState chunk : activeChunks) {
-            final Long internal = chunk.internals.poll();
-            if (internal != null) {
+            final long internal = chunk.internals.poll();
+            if (internal != MerklePathUtils.INVALID_PATH) {
                 return internal;
             }
         }
@@ -617,7 +755,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             // recognized as stale by findOwningChunk (returns null → discarded) rather than
             // triggering its "no owning chunk" IllegalStateException. Response reordering under
             // load makes such late arrivals routine, not exceptional.
-            activeChunks.pollFirst();
+            pollCurrentChunk();
 
             leafPath = chunk.chunkLastLeafPath + 1;
             if (leafPath > lastLeafPath) {
@@ -632,7 +770,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
                 // No pre-fetched chunk available — compute the next one.
                 final ChunkState next = computeNextChunk(chunk);
                 assert next != null : "computeNextChunk returned null despite leafPath <= lastLeafPath";
-                activeChunks.addLast(next);
+                addChunk(next);
             }
             currentLeafPath.set(leafPath);
             // Proceed to internal nodes of the new chunk
@@ -730,7 +868,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         }
         final ChunkState prefetched = computeNextChunk(lastInDeque);
         if (prefetched != null) {
-            activeChunks.addLast(prefetched);
+            addChunk(prefetched);
         }
     }
 

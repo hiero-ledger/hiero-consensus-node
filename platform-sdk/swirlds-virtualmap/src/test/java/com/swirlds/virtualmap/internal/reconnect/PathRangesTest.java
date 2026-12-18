@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.swirlds.virtualmap.internal.reconnect;
+
+import static com.swirlds.virtualmap.MerklePathUtils.INVALID_PATH;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.swirlds.virtualmap.internal.reconnect.TopToBottomTraversalOrder.PathRanges;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicIntegerArray;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+@DisplayName("TopToBottomTraversalOrder.PathRanges")
+class PathRangesTest {
+
+    @Test
+    @DisplayName("Paths are taken in the order of ranges, then the queue is empty")
+    void fifoOrder() {
+        final PathRanges ranges = new PathRanges();
+        assertTrue(ranges.isEmpty());
+        assertEquals(INVALID_PATH, ranges.poll());
+
+        ranges.add(5, 7);
+        ranges.add(20, 20);
+        ranges.add(10, 11);
+        assertEquals(6, ranges.size());
+        assertArrayEquals(new long[] {5, 6, 7, 20, 10, 11}, ranges.toArray());
+
+        assertEquals(5, ranges.poll());
+        assertEquals(6, ranges.poll());
+        assertEquals(4, ranges.size());
+        assertArrayEquals(new long[] {7, 20, 10, 11}, ranges.toArray());
+
+        assertEquals(7, ranges.poll());
+        assertEquals(20, ranges.poll());
+        assertEquals(10, ranges.poll());
+        assertEquals(11, ranges.poll());
+        assertEquals(INVALID_PATH, ranges.poll());
+        assertEquals(INVALID_PATH, ranges.poll());
+        assertTrue(ranges.isEmpty());
+        assertEquals(0, ranges.toArray().length);
+    }
+
+    @Test
+    @DisplayName("A range added after the queue is drained is taken")
+    void addAfterDrain() {
+        final PathRanges ranges = new PathRanges();
+        ranges.add(1, 1);
+        assertEquals(1, ranges.poll());
+        assertEquals(INVALID_PATH, ranges.poll());
+        ranges.add(100, 101);
+        assertFalse(ranges.isEmpty());
+        assertEquals(100, ranges.poll());
+        assertEquals(101, ranges.poll());
+        assertEquals(INVALID_PATH, ranges.poll());
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    @DisplayName("Concurrent polls of single-path ranges take every path exactly once")
+    void concurrentDrainOfSinglePathRanges() throws Exception {
+        // Single-path ranges maximize races for exhausted ranges: every second poll of a range is past its end
+        final int pathCount = 200_000;
+        final PathRanges ranges = new PathRanges();
+        for (int path = 0; path < pathCount; path++) {
+            ranges.add(path, path);
+        }
+        final AtomicIntegerArray taken = new AtomicIntegerArray(pathCount);
+        runConcurrently(16, () -> {
+            long path;
+            while ((path = ranges.poll()) != INVALID_PATH) {
+                taken.incrementAndGet((int) path);
+            }
+        });
+        assertTakenOnce(taken);
+        assertTrue(ranges.isEmpty());
+        assertEquals(INVALID_PATH, ranges.poll());
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    @DisplayName("Concurrent adds and polls take every added path exactly once")
+    void concurrentAddsAndPolls() throws Exception {
+        final int producers = 8;
+        final int consumers = 8;
+        final int pathsPerProducer = 50_000;
+        final PathRanges ranges = new PathRanges();
+        final AtomicIntegerArray taken = new AtomicIntegerArray(producers * pathsPerProducer);
+        final CountDownLatch producersDone = new CountDownLatch(producers);
+        final AtomicBoolean failed = new AtomicBoolean();
+
+        final List<Runnable> tasks = new ArrayList<>();
+        for (int p = 0; p < producers; p++) {
+            final int producer = p;
+            tasks.add(() -> {
+                // Each producer adds ranges of 1 to 8 paths, like drill-down, in its own part of the path space
+                final Random random = new Random(producer);
+                long next = (long) producer * pathsPerProducer;
+                final long end = next + pathsPerProducer;
+                while (next < end) {
+                    final long last = Math.min(end - 1, next + random.nextInt(8));
+                    ranges.add(next, last);
+                    next = last + 1;
+                }
+                producersDone.countDown();
+            });
+        }
+        for (int c = 0; c < consumers; c++) {
+            tasks.add(() -> {
+                while (true) {
+                    // Check if producers are done before polling, so the queue can't get new paths after the
+                    // last poll returns nothing
+                    final boolean last = producersDone.getCount() == 0;
+                    final long path = ranges.poll();
+                    if (path != INVALID_PATH) {
+                        if ((path < 0) || (path >= taken.length())) {
+                            failed.set(true);
+                            return;
+                        }
+                        taken.incrementAndGet((int) path);
+                    } else if (last) {
+                        return;
+                    } else {
+                        Thread.onSpinWait();
+                    }
+                }
+            });
+        }
+        runConcurrently(tasks);
+
+        assertFalse(failed.get(), "A path that was never added was taken");
+        assertTakenOnce(taken);
+        assertTrue(ranges.isEmpty());
+    }
+
+    private static void runConcurrently(final int threads, final Runnable task) throws Exception {
+        final List<Runnable> tasks = new ArrayList<>();
+        for (int i = 0; i < threads; i++) {
+            tasks.add(task);
+        }
+        runConcurrently(tasks);
+    }
+
+    private static void runConcurrently(final List<Runnable> tasks) throws Exception {
+        final ExecutorService pool = Executors.newFixedThreadPool(tasks.size());
+        try {
+            final CountDownLatch start = new CountDownLatch(1);
+            final List<Future<?>> futures = new ArrayList<>();
+            for (final Runnable task : tasks) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    task.run();
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (final Future<?> future : futures) {
+                future.get();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static void assertTakenOnce(final AtomicIntegerArray taken) {
+        for (int path = 0; path < taken.length(); path++) {
+            assertEquals(1, taken.get(path), "Path " + path + " taken " + taken.get(path) + " times");
+        }
+    }
+}
