@@ -3,9 +3,8 @@ package com.hedera.node.app.hints.handlers;
 
 import static java.util.Objects.requireNonNull;
 
-import com.github.benmanes.caffeine.cache.Caffeine;
-import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.hedera.hapi.services.auxiliary.hints.HintsPartialSignatureTransactionBody;
+import com.hedera.node.app.hapi.utils.cache.LocalCache;
 import com.hedera.node.app.hints.impl.BlockHashSigning;
 import com.hedera.node.app.hints.impl.HintsContext;
 import com.hedera.node.app.hints.impl.HintsModule;
@@ -23,7 +22,6 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.TimeUnit;
 import javax.inject.Inject;
 import javax.inject.Named;
 import javax.inject.Singleton;
@@ -44,7 +42,7 @@ public class HintsPartialSignatureHandler implements TransactionHandler {
 
     private final RsaContext rsaContext;
 
-    private final LoadingCache<PartialSignature, Boolean> cache;
+    private final LocalCache<PartialSignature, Boolean> cache;
 
     /**
      * A node's partial signature verified relative to a particular hinTS construction id and CRS.
@@ -78,8 +76,8 @@ public class HintsPartialSignatureHandler implements TransactionHandler {
         this.hintsContext = requireNonNull(context);
         this.rsaContext = requireNonNull(rsaContext);
         // Validation results from pre-handle, reused at handle so no partial signature is verified twice
-        cache = Caffeine.newBuilder()
-                .expireAfterAccess(Math.max(1, 2 * blockPeriod.getSeconds()), TimeUnit.SECONDS)
+        cache = LocalCache.<PartialSignature, Boolean>newBuilder()
+                .expireAfterAccess(Duration.ofSeconds(Math.max(1, 2 * blockPeriod.getSeconds())))
                 .softValues()
                 .build(this::validate);
     }

@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.service.contract.impl.infra;
 
-import com.github.benmanes.caffeine.cache.Caffeine;
-import com.github.benmanes.caffeine.cache.LoadingCache;
+import com.hedera.node.app.hapi.utils.cache.LocalCache;
 import com.hedera.node.app.hapi.utils.ethereum.EthTxData;
 import com.hedera.node.app.hapi.utils.ethereum.EthTxSigs;
 import edu.umd.cs.findbugs.annotations.NonNull;
-import java.util.concurrent.TimeUnit;
+import java.time.Duration;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 
@@ -17,8 +16,8 @@ import javax.inject.Singleton;
 public class EthTxSigsCache {
     private static final int ETH_SIGS_CACHE_TTL_SECS = 15;
 
-    private final LoadingCache<EthTxData, EthTxSigs> cache = Caffeine.newBuilder()
-            .expireAfterAccess(ETH_SIGS_CACHE_TTL_SECS, TimeUnit.SECONDS)
+    private final LocalCache<EthTxData, EthTxSigs> cache = LocalCache.<EthTxData, EthTxSigs>newBuilder()
+            .expireAfterAccess(Duration.ofSeconds(ETH_SIGS_CACHE_TTL_SECS))
             .softValues()
             .build(EthTxSigs::extractSignatures);
 
