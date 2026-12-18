@@ -35,6 +35,7 @@ import static com.hedera.services.bdd.suites.HapiSuite.FUNDING;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HUNDRED_HBARS;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.ACCOUNT_DELETED;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.EVM_HOOK_STORAGE_UPDATE_BYTES_MUST_USE_MINIMAL_REPRESENTATION;
+import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.EVM_HOOK_STORAGE_UPDATE_BYTES_TOO_LONG;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.HOOK_NOT_FOUND;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_HOOK_ID;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.MAX_STORAGE_IN_PRICE_REGIME_HAS_BEEN_USED;
@@ -202,6 +203,19 @@ public class RepeatableEvmHookStoreTests {
                         EVM_HOOK_ID,
                         List.of(Pair.of(slotKeyOfMappingEntry(ZERO, PREIMAGE_ZERO_A_ENTRY), A)),
                         HOOK_OWNER.name()));
+    }
+
+    @Order(5)
+    @RepeatableHapiTest(NEEDS_STATE_ACCESS)
+    Stream<DynamicTest> mappingEntryKeyCannotBeLongerThanWord() {
+        final AtomicLong origCount = new AtomicLong();
+        final var keyLongerThanWord = Bytes.fromHex("01" + "00".repeat(32));
+        return hapiTest(
+                UtilVerbs.recordCurrentOwnerEvmHookSlotUsage(HOOK_OWNER.name(), origCount::set),
+                accountEvmHookStore(HOOK_OWNER.name(), EVM_HOOK_ID)
+                        .putMappingEntryWithKey(Bytes.EMPTY, keyLongerThanWord, A)
+                        .hasPrecheck(EVM_HOOK_STORAGE_UPDATE_BYTES_TOO_LONG),
+                assertOwnerHasEvmHookSlotUsageChange(HOOK_OWNER.name(), origCount, 0));
     }
 
     @Order(6)
