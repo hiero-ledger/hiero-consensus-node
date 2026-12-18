@@ -20,6 +20,7 @@ package com.swirlds.virtualmap.internal.reconnect;
 import static com.swirlds.virtualmap.MerklePathUtils.ROOT_PATH;
 
 import com.swirlds.virtualmap.MerklePathUtils;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Deque;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -200,7 +201,18 @@ public class ParallelSyncTraversalOrder implements NodeTraversalOrder {
     }
 
     @Override
-    public long getNextInternalPathToSend() {
+    @Nullable
+    public NodeRange getNextInternalRangeToSend() {
+        return NodeRange.ofPath(getNextInternalPath());
+    }
+
+    @Override
+    @Nullable
+    public NodeRange getNextLeafRangeToSend() {
+        return NodeRange.ofPath(getNextLeafPath());
+    }
+
+    private long getNextInternalPath() {
         final Long path = internalsToCheck.pollFirst();
         if (path != null) {
             return path;
@@ -208,8 +220,7 @@ public class ParallelSyncTraversalOrder implements NodeTraversalOrder {
         return MerklePathUtils.INVALID_PATH;
     }
 
-    @Override
-    public long getNextLeafPathToSend() {
+    private long getNextLeafPath() {
         long path = nextLeafPath.get();
         if (path == MerklePathUtils.INVALID_PATH) {
             return MerklePathUtils.INVALID_PATH;

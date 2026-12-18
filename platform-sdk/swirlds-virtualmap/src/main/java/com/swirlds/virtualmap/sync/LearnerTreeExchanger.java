@@ -3,14 +3,17 @@ package com.swirlds.virtualmap.sync;
 
 import static com.swirlds.logging.legacy.LogMarker.RECONNECT;
 
-import com.swirlds.virtualmap.MerklePathUtils;
 import com.swirlds.virtualmap.VirtualMap;
 import com.swirlds.virtualmap.VirtualMapLearner;
 import com.swirlds.virtualmap.datasource.VirtualLeafBytes;
+import com.swirlds.virtualmap.internal.reconnect.NodeRange;
 import com.swirlds.virtualmap.internal.reconnect.NodeTraversalOrder;
 import com.swirlds.virtualmap.internal.reconnect.PullVirtualTreeResponse;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
@@ -29,7 +32,8 @@ import org.hiero.base.crypto.Hash;
 /**
  * Class for learner handle merkle tree node exchanges.
  * <p>
- * It uses {@link NodeTraversalOrder} to provide next path to request from teacher via {@link #getNextPathToSend()}.
+ * It uses {@link NodeTraversalOrder} to provide the next node range to request from teacher via
+ * {@link #getNextRangeToSend()}.
  * Responses from teacher should be handled via {@link #responseReceived(PullVirtualTreeResponse)}.
  */
 public final class LearnerTreeExchanger {
@@ -50,22 +54,23 @@ public final class LearnerTreeExchanger {
 
     /**
      * Responses from teacher may come in a different order than they are sent by learner. The order
-     * is important for hashing, so it's restored using this queue. Once hashing is improved to work
-     * with unsorted dirty leaves stream, this code may be cleaned up.
+     * is important for hashing, so it's restored using this queue of requested leaf ranges. Leaf ranges
+     * are requested in ascending path order. Once hashing is improved to work with unsorted dirty leaves
+     * stream, this code may be cleaned up.
      */
-    private final Queue<Long> anticipatedLeafPaths = new ConcurrentLinkedDeque<>();
+    private final Queue<NodeRange> anticipatedLeafRanges = new ConcurrentLinkedDeque<>();
 
-    /// Related to [#anticipatedLeafPaths]. If a response is received out of order, it's temporarily stored
+    /// Related to [#anticipatedLeafRanges]. If a response is received out of order, it's temporarily stored
     /// in this map.
     ///
     /// This map can't hold more than [#leafBacklogThrottleThreshold] responses, since it only holds responses
     /// to leaf requests that are not applied yet. Its size is reported as `responsesWaiting` in the
     /// periodic status log.
-    private final Map<Long, PullVirtualTreeResponse> responses = new ConcurrentHashMap<>();
+    private final Map<NodeRange, PullVirtualTreeResponse> responses = new ConcurrentHashMap<>();
 
     private final AtomicBoolean lastLeafSent = new AtomicBoolean(false);
 
-    /// While the [#leafBacklog] is at this threshold or above, [#getNextPathToSend()] doesn't return leaf paths.
+    /// While the [#leafBacklog] is at this threshold or above, [#getNextRangeToSend()] doesn't return leaf ranges.
     /// Flusher backpressure throttles both receiving and hashing, but it doesn't keep hashing up with receiving.
     /// Without this threshold, leaves that are received faster than they are hashed pile up in memory, either in
     /// [#responses] or in the hasher. Dirty leaves leave the backlog only when they are flushed, so the threshold
@@ -152,38 +157,58 @@ public final class LearnerTreeExchanger {
         return teacherMetadata.isLeaf(path);
     }
 
-    // This method is called concurrently from multiple threads
-    public long getNextPathToSend() {
-        // If the last leaf path request has been sent, don't send anything else
+    /**
+     * Returns the next node range to request from the teacher. Internal ranges are returned first. A leaf range
+     * holds only leaves, and is added to the queue of anticipated leaf ranges.
+     *
+     * <p>This method is called concurrently from multiple threads.
+     *
+     * @return the next range to request, {@link NodeRange#NOT_AVAILABLE_YET} if a range may be available later,
+     *     or null if there is nothing left to request
+     */
+    @Nullable
+    public NodeRange getNextRangeToSend() {
+        // If the last leaf range request has been sent, don't send anything else
         if (lastLeafSent.get()) {
-            return MerklePathUtils.INVALID_PATH;
+            return null;
         }
-        final long intPath = traversalOrder.getNextInternalPathToSend();
-        if (intPath != MerklePathUtils.INVALID_PATH) {
-            assert (intPath < 0) || !isLeafOnTeacher(intPath);
-            return intPath;
+        final NodeRange internals = traversalOrder.getNextInternalRangeToSend();
+        if (internals != null) {
+            assert (internals == NodeRange.NOT_AVAILABLE_YET) || !isLeafRange(internals);
+            return internals;
         }
         synchronized (this) {
             // Backpressure: don't request more leaves until some of the requested ones are stored. Checked
-            // under the lock, so concurrent senders can't overshoot the threshold
+            // under the lock, so concurrent senders overshoot the threshold by less than one range
             if (leafBacklog.sum() >= leafBacklogThrottleThreshold) {
-                return NodeTraversalOrder.PATH_NOT_AVAILABLE_YET;
+                return NodeRange.NOT_AVAILABLE_YET;
             }
-            // If the last leaf path is sent, all subsequent calls to getNextPathToSend()
-            // are expected to return INVALID_PATH, so there is no need to check
-            // lastLeafPath.get() here again
-            final long leafPath = traversalOrder.getNextLeafPathToSend();
-            if (leafPath == MerklePathUtils.INVALID_PATH) {
+            // If the last leaf range is sent, all subsequent calls to getNextRangeToSend()
+            // are expected to return null, so there is no need to check
+            // lastLeafSent.get() here again
+            final NodeRange leaves = traversalOrder.getNextLeafRangeToSend();
+            if (leaves == null) {
                 lastLeafSent.set(true);
-            } else {
-                assert (leafPath < 0) || isLeafOnTeacher(leafPath);
-                if (leafPath > 0) {
-                    anticipatedLeafPaths.add(leafPath);
-                    leafBacklog.increment();
-                }
+            } else if (leaves != NodeRange.NOT_AVAILABLE_YET) {
+                assert isLeafRange(leaves);
+                anticipatedLeafRanges.add(leaves);
+                leafBacklog.add(leaves.count());
             }
-            return leafPath;
+            return leaves;
         }
+    }
+
+    /**
+     * Determines if a node range holds leaves of the teacher tree. Traversal orders return ranges of either
+     * leaves only or internal nodes only, so only the first node of the range is checked.
+     *
+     * @param range a node range
+     * @return true if the range holds leaves, false if internal nodes
+     */
+    private boolean isLeafRange(final NodeRange range) {
+        final boolean isLeaf = isLeafOnTeacher(range.firstPath());
+        assert isLeaf == isLeafOnTeacher(range.lastPath()) : "Range of both leaves and internal nodes: " + range;
+        return isLeaf;
     }
 
     /**
@@ -201,34 +226,33 @@ public final class LearnerTreeExchanger {
 
     // This method is called concurrently from multiple threads and called for non-root nodes (internal and leaves)
     public void responseReceived(final PullVirtualTreeResponse response) {
-        final long responsePath = response.path();
-        if (!isLeafOnTeacher(responsePath)) {
+        if (!isLeafRange(response.range())) {
             handleResponse(response);
         } else {
             // The ordered hash-feed is performed by the dedicated applier thread (see applierLoop),
-            // which drains this map in anticipatedLeafPaths FIFO order. Receiver threads stay free to
+            // which drains this map in anticipatedLeafRanges FIFO order. Receiver threads stay free to
             // keep draining the socket instead of blocking on a long contiguous-backlog drain.
             //
             // Publish before the store below: the store may block on flusher backpressure until the running
             // flush completes. If the response were published after that, the applier would stall on this
             // path for the whole flush, while other receivers keep filling the map.
-            responses.put(responsePath, response);
+            responses.put(response.range(), response);
             // Eager, order-independent store: stale-key tracking + leaf store, done in parallel on this
             // receiver the moment the leaf arrives. Only the ordered hash-feed (dirtyLeafReceived, on the
             // applier) is deferred. nodeReceived is a no-op for leaf paths, so it is not needed here.
             // storeDirtyLeaf() may block, while the flusher is busy and the next batch is already full.
             // This backpressure intentionally throttles receiving to the disk write rate.
-            if (!response.isClean() && teacherMetadata.getLastLeafPath() > 0) {
-                final VirtualLeafBytes<?> leaf = response.leafData();
-                assert leaf != null && leaf.path() == responsePath;
-                vmapLearner.storeDirtyLeaf(leaf);
+            if (teacherMetadata.getLastLeafPath() > 0) {
+                for (final VirtualLeafBytes<?> leaf : response.leaves()) {
+                    vmapLearner.storeDirtyLeaf(leaf);
+                }
             }
         }
     }
 
     /**
      * Dedicated, single-threaded loop that feeds leaf responses to the hasher in
-     * {@link #anticipatedLeafPaths} FIFO order. Exactly one thread (this one) ever drains the FIFO,
+     * {@link #anticipatedLeafRanges} FIFO order. Exactly one thread (this one) ever drains the FIFO,
      * so leaf apply remains single-threaded — identical to the previous inline behaviour, just
      * relocated off the receiver threads so a long contiguous-backlog drain can no longer block a
      * receiver from reading the socket (which would stall the TCP window and throttle the teacher).
@@ -244,7 +268,7 @@ public final class LearnerTreeExchanger {
         // the terminal condition: each receiver publishes into `responses` before counting the latch
         // down, so once the count is zero every response that will ever arrive is already in the map.
         while (!Thread.currentThread().isInterrupted() && (!lastLeafSent.get() || receiveTasksDone.getCount() != 0)) {
-            final Long head = anticipatedLeafPaths.peek();
+            final NodeRange head = anticipatedLeafRanges.peek();
             final PullVirtualTreeResponse r = (head == null) ? null : responses.remove(head);
             if (r == null) {
                 final long parkStart = System.nanoTime();
@@ -254,7 +278,7 @@ public final class LearnerTreeExchanger {
             }
             final long applyStart = System.nanoTime();
             handleResponse(r);
-            anticipatedLeafPaths.remove();
+            anticipatedLeafRanges.remove();
             status.applied(applyStart, System.nanoTime());
         }
 
@@ -265,14 +289,14 @@ public final class LearnerTreeExchanger {
         }
 
         // Phase 2 — drain the tail. The terminal condition held on exit, so both maps are frozen: no
-        // receiver can publish again. Every remaining anticipated path must therefore already have its
+        // receiver can publish again. Every remaining anticipated range must therefore already have its
         // response in the map. A missing one is a lost response / protocol violation — fail the
         // reconnect rather than leave a leaf unsupplied (a silently corrupt tree).
-        for (Long path = anticipatedLeafPaths.poll(); path != null; path = anticipatedLeafPaths.poll()) {
-            final PullVirtualTreeResponse r = responses.remove(path);
+        for (NodeRange range = anticipatedLeafRanges.poll(); range != null; range = anticipatedLeafRanges.poll()) {
+            final PullVirtualTreeResponse r = responses.remove(range);
             if (r == null) {
                 throw new MerkleSynchronizationException(
-                        "Reconnect ended with an undrained leaf path " + path + " whose response was never received");
+                        "Reconnect ended with an undrained leaf range " + range + " whose response was never received");
             }
             final long applyStart = System.nanoTime();
             handleResponse(r);
@@ -287,53 +311,52 @@ public final class LearnerTreeExchanger {
      * the hashing buffer (most of the apply time), or the flusher. Only accessed by the applier thread.
      */
     private final class ApplierStatus {
-        private long appliedLeaves;
+        private long appliedRanges;
         private long applyNanos;
         private long parkedNanos;
         private long lastLogNanos = System.nanoTime();
-        // The head path the applier is waiting for, and since when; INVALID_PATH if not waiting
-        private long waitingHeadPath = MerklePathUtils.INVALID_PATH;
+        // The head range the applier is waiting for, and since when; null if not waiting
+        private NodeRange waitingHead;
         private long waitingSinceNanos;
 
-        void parked(final Long head, final long parkStart, final long now) {
+        void parked(@Nullable final NodeRange head, final long parkStart, final long now) {
             parkedNanos += now - parkStart;
-            final long headPath = (head == null) ? MerklePathUtils.INVALID_PATH : head;
-            if (headPath != waitingHeadPath) {
-                waitingHeadPath = headPath;
+            if (!Objects.equals(head, waitingHead)) {
+                waitingHead = head;
                 waitingSinceNanos = parkStart;
             }
             maybeLog(now);
         }
 
         void applied(final long applyStart, final long now) {
-            appliedLeaves++;
+            appliedRanges++;
             applyNanos += now - applyStart;
-            waitingHeadPath = MerklePathUtils.INVALID_PATH;
+            waitingHead = null;
             maybeLog(now);
         }
 
         private void maybeLog(final long now) {
             if (now - lastLogNanos >= STATUS_LOG_INTERVAL_NANOS) {
-                log(now, (waitingHeadPath == MerklePathUtils.INVALID_PATH) ? null : waitingHeadPath, waitingSinceNanos);
+                log(now, waitingHead, waitingSinceNanos);
             }
         }
 
-        void log(final long now, final Long headPath, final long headWaitStart) {
+        void log(final long now, @Nullable final NodeRange head, final long headWaitStart) {
             lastLogNanos = now;
             logger.info(
                     RECONNECT.getMarker(),
-                    "Learner leaf pipeline: appliedLeaves={}, leafBacklog={} (throttle threshold {}), "
+                    "Learner leaf pipeline: appliedRanges={}, leafBacklog={} (throttle threshold {}), "
                             + "responsesWaiting={}, "
-                            + "applyMillis={}, parkedMillis={}, waitingForPath={}, waitingMillis={}, "
+                            + "applyMillis={}, parkedMillis={}, waitingForRange={}, waitingMillis={}, "
                             + "hashingBuffer={}, chunk status: {}, flusher: {}",
-                    appliedLeaves,
+                    appliedRanges,
                     leafBacklog.sum(),
                     leafBacklogThrottleThreshold,
                     responses.size(),
                     TimeUnit.NANOSECONDS.toMillis(applyNanos),
                     TimeUnit.NANOSECONDS.toMillis(parkedNanos),
-                    headPath,
-                    (headPath == null) ? 0 : TimeUnit.NANOSECONDS.toMillis(now - headWaitStart),
+                    head,
+                    (head == null) ? 0 : TimeUnit.NANOSECONDS.toMillis(now - headWaitStart),
                     vmapLearner.getHashingBufferSize(),
                     traversalOrder.getStatus(),
                     vmapLearner.getFlusherStatus());
@@ -343,24 +366,24 @@ public final class LearnerTreeExchanger {
     private void handleResponse(final PullVirtualTreeResponse response) {
         // Root node was exchanged synchronously in exchangeRootNode() before any tasks started,
         // so by the time this is called from parallel tasks the root has already been processed.
-        final long path = response.path();
         if (teacherMetadata.getLastLeafPath() <= 0) {
             return;
         }
-        final boolean isClean = response.isClean();
-        final boolean isLeaf = isLeafOnTeacher(path);
-        traversalOrder.nodeReceived(path, isClean);
         stats.incrementTransfersFromTeacher();
+        response.forEachNode(this::handleNode);
+    }
 
-        if (isLeaf) {
+    private void handleNode(final long path, final boolean isClean, @Nullable final VirtualLeafBytes<?> leafData) {
+        traversalOrder.nodeReceived(path, isClean);
+        if (isLeafOnTeacher(path)) {
             if (!isClean) {
-                final VirtualLeafBytes<?> leaf = response.leafData();
-                assert leaf != null;
-                assert path == leaf.path();
+                if (leafData == null) {
+                    throw new MerkleSynchronizationException("No leaf data in the response for dirty leaf " + path);
+                }
                 // The store (stale-key tracking + updateLeaf) already ran eagerly in responseReceived.
                 // Here, on the applier in FIFO order, do only the ordered hash-feed. May block if
                 // hashing is slower than ingest.
-                vmapLearner.dirtyLeafReceived(leaf);
+                vmapLearner.dirtyLeafReceived(leafData);
             } else {
                 // A clean leaf is already on disk, so it leaves the backlog here
                 leafBacklog.decrement();
@@ -372,28 +395,32 @@ public final class LearnerTreeExchanger {
     }
 
     /**
-     * Get the hash of a node. If this view represents a tree that has null nodes within it, those nodes should cause
-     * this method to return a {@link Cryptography#NULL_HASH null hash}.
+     * Get the hashes of the nodes in a range, in path order. A node beyond the original tree gets a
+     * {@link Cryptography#NULL_HASH null hash}. Hash chunks are looked up once for all the range's nodes in them.
      *
-     * @param originalNodePath the original node path
-     * @return the hash of the node
+     * @param range the node range, with paths in the original tree
+     * @return the hashes of the nodes
      */
-    public Hash getNodeHash(final Long originalNodePath) {
-        // The path given is the _ORIGINAL_ node. Each call to this
-        // method will be made only for the original state from the original tree.
-
-        // Make sure the path is valid for the original state
-        if (originalNodePath > vmapLearner.getOriginalMetadata().getLastLeafPath()) {
-            return Cryptography.NULL_HASH;
+    public List<Hash> getNodeHashes(@NonNull final NodeRange range) {
+        // The paths are of _ORIGINAL_ nodes. This method is only called for the original state from the original tree
+        final Hash[] hashes = vmapLearner.findHashes(range.firstPath(), range.count());
+        final long lastLeafPath = vmapLearner.getOriginalMetadata().getLastLeafPath();
+        final List<Hash> result = new ArrayList<>(hashes.length);
+        for (int i = 0; i < hashes.length; i++) {
+            final long path = range.firstPath() + i;
+            // Make sure the path is valid for the original state
+            if (path > lastLeafPath) {
+                result.add(Cryptography.NULL_HASH);
+                continue;
+            }
+            // The hash must have been specified by this point. The original tree was hashed before
+            // we started running on the learner, so either the hash is in cache or on disk, but it
+            // definitely exists at this point. If it is null, something bad happened elsewhere.
+            if (hashes[i] == null) {
+                throw new MerkleSynchronizationException("Node found, but hash was null. path=" + path);
+            }
+            result.add(hashes[i]);
         }
-
-        final Hash hash = vmapLearner.findHash(originalNodePath);
-        // The hash must have been specified by this point. The original tree was hashed before
-        // we started running on the learner, so either the hash is in cache or on disk, but it
-        // definitely exists at this point. If it is null, something bad happened elsewhere.
-        if (hash == null) {
-            throw new MerkleSynchronizationException("Node found, but hash was null. path=" + originalNodePath);
-        }
-        return hash;
+        return result;
     }
 }

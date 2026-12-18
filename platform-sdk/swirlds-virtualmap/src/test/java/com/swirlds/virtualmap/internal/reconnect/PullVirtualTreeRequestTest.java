@@ -5,19 +5,16 @@ import static org.hiero.base.crypto.test.fixtures.CryptoRandomUtils.randomHash;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.hedera.pbj.runtime.ProtoConstants;
-import com.hedera.pbj.runtime.ProtoParserTools;
 import com.hedera.pbj.runtime.ProtoWriterTools;
 import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.virtualmap.MerklePathUtils;
-import java.io.IOException;
-import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
 import java.util.Random;
 import org.hiero.base.crypto.Cryptography;
 import org.hiero.base.crypto.Hash;
@@ -25,76 +22,104 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class PullVirtualTreeRequestTest {
 
     private static final int PREFIX_LENGTH = 16;
     private static final int FULL_HASH_LENGTH = Cryptography.DEFAULT_DIGEST_TYPE.digestLength();
 
+    /** Paths 87 to 91. */
+    private static final NodeRange RANGE = new NodeRange(87, 5);
+
+    private static List<Hash> randomHashes(final Random random, final int count) {
+        final List<Hash> hashes = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            hashes.add(randomHash(random, Cryptography.DEFAULT_DIGEST_TYPE));
+        }
+        return hashes;
+    }
+
+    private static PullVirtualTreeRequest single(final long path, final Hash hash, final int prefixLength) {
+        return new PullVirtualTreeRequest(NodeRange.single(path), List.of(hash), prefixLength);
+    }
+
+    private static byte[] write(final PullVirtualTreeRequest request) {
+        final byte[] bytes = new byte[request.getSizeInBytes()];
+        final BufferedData out = BufferedData.wrap(bytes);
+        request.writeTo(out);
+        assertEquals(bytes.length, out.position());
+        return bytes;
+    }
+
+    private static PullVirtualTreeRequest roundTrip(final PullVirtualTreeRequest request) {
+        return PullVirtualTreeRequest.parseFrom(BufferedData.wrap(write(request)));
+    }
+
     @Test
-    @DisplayName("Round-trip serialization with path and hash")
-    void roundTrip() {
-        final long path = 42;
+    @DisplayName("Round-trip serialization of a single node")
+    void roundTripSingle() {
         final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
-        final PullVirtualTreeRequest original = new PullVirtualTreeRequest(path, hash, PREFIX_LENGTH);
-        // The learner's request keeps the full hash without copying it, and writes only its prefix
-        assertSame(hash.getBytes(), original.hashBytes());
+        final PullVirtualTreeRequest original = single(42, hash, PREFIX_LENGTH);
         assertEquals(PREFIX_LENGTH, original.hashPrefixLength());
+        assertEquals(hash.getBytes().slice(0, PREFIX_LENGTH), original.hashPrefixes());
 
-        final byte[] bytes = new byte[original.getSizeInBytes()];
-        original.writeTo(BufferedData.wrap(bytes));
+        final PullVirtualTreeRequest deserialized = roundTrip(original);
 
-        final PullVirtualTreeRequest deserialized = PullVirtualTreeRequest.parseFrom(BufferedData.wrap(bytes));
-
-        assertNotNull(deserialized);
-        assertEquals(original.path(), deserialized.path());
+        assertEquals(original, deserialized);
+        assertEquals(NodeRange.single(42), deserialized.range());
         assertEquals(PREFIX_LENGTH, deserialized.hashPrefixLength());
-        assertEquals(PREFIX_LENGTH, deserialized.hashBytes().length());
-        assertArrayEquals(
-                hash.getBytes().slice(0, PREFIX_LENGTH).toByteArray(),
-                deserialized.hashBytes().toByteArray());
-        assertTrue(deserialized.matches(hash));
+        assertTrue(deserialized.matches(0, hash));
+    }
+
+    @Test
+    @DisplayName("Round-trip serialization of a range: every node's prefix is compared with its own hash")
+    void roundTripRange() {
+        final List<Hash> hashes = randomHashes(new Random(), RANGE.count());
+        final PullVirtualTreeRequest original = new PullVirtualTreeRequest(RANGE, hashes, PREFIX_LENGTH);
+
+        final PullVirtualTreeRequest deserialized = roundTrip(original);
+
+        assertEquals(original, deserialized);
+        assertEquals(RANGE, deserialized.range());
+        assertEquals(PREFIX_LENGTH, deserialized.hashPrefixLength());
+        for (int i = 0; i < hashes.size(); i++) {
+            for (int j = 0; j < hashes.size(); j++) {
+                assertEquals(i == j, deserialized.matches(i, hashes.get(j)), "index=" + i + ", hash=" + j);
+            }
+        }
     }
 
     @Test
     @DisplayName("Round-trip serialization for root path")
     void roundTripRootPath() {
         final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
-        final PullVirtualTreeRequest original =
-                new PullVirtualTreeRequest(MerklePathUtils.ROOT_PATH, hash, PREFIX_LENGTH);
+        final PullVirtualTreeRequest deserialized = roundTrip(single(MerklePathUtils.ROOT_PATH, hash, PREFIX_LENGTH));
 
-        final byte[] bytes = new byte[original.getSizeInBytes()];
-        original.writeTo(BufferedData.wrap(bytes));
-
-        final PullVirtualTreeRequest deserialized = PullVirtualTreeRequest.parseFrom(BufferedData.wrap(bytes));
-
-        assertNotNull(deserialized);
-        assertEquals(MerklePathUtils.ROOT_PATH, deserialized.path());
-        assertEquals(PREFIX_LENGTH, deserialized.hashPrefixLength());
-        assertTrue(deserialized.matches(hash));
+        assertEquals(NodeRange.single(MerklePathUtils.ROOT_PATH), deserialized.range());
+        assertTrue(deserialized.matches(0, hash));
     }
 
     @Test
-    @DisplayName("getSizeInBytes matches actual serialized size")
-    void sizeMatchesActualOutput() {
-        final Random random = new Random();
-        for (final long path : new long[] {MerklePathUtils.ROOT_PATH, 100}) {
-            final PullVirtualTreeRequest request = new PullVirtualTreeRequest(
-                    path, randomHash(random, Cryptography.DEFAULT_DIGEST_TYPE), PREFIX_LENGTH);
-            final BufferedData out = BufferedData.wrap(new byte[request.getSizeInBytes()]);
-            request.writeTo(out);
-            assertEquals(request.getSizeInBytes(), out.position());
-        }
+    @DisplayName("A single node request carries the path and one prefix, but no count")
+    void singleSize() {
+        final PullVirtualTreeRequest request =
+                single(1, randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE), PREFIX_LENGTH);
+
+        // path: tag and 1-byte varint; prefixes: tag, length and the prefix bytes
+        assertEquals(2 + 2 + PREFIX_LENGTH, request.getSizeInBytes());
+        assertEquals(request.getSizeInBytes(), write(request).length);
     }
 
     @Test
-    @DisplayName("Request carries only the hash prefix")
-    void sizeWithHashPrefix() {
-        final PullVirtualTreeRequest request = new PullVirtualTreeRequest(
-                1, randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE), PREFIX_LENGTH);
+    @DisplayName("A range request carries the path, the count and a prefix for every node")
+    void rangeSize() {
+        final PullVirtualTreeRequest request =
+                new PullVirtualTreeRequest(RANGE, randomHashes(new Random(), RANGE.count()), PREFIX_LENGTH);
 
-        // path: tag + 1-byte varint; hash prefix: tag + length + prefix bytes
-        assertEquals(1 + 1 + 1 + 1 + PREFIX_LENGTH, request.getSizeInBytes());
+        // path and count: tag and 1-byte varint each; prefixes: tag, length and 5 prefixes
+        assertEquals(2 + 2 + 2 + 5 * PREFIX_LENGTH, request.getSizeInBytes());
+        assertEquals(request.getSizeInBytes(), write(request).length);
     }
 
     @Test
@@ -102,36 +127,38 @@ class PullVirtualTreeRequestTest {
     void matches() {
         final Random random = new Random();
         final Hash hash = randomHash(random, Cryptography.DEFAULT_DIGEST_TYPE);
-        final PullVirtualTreeRequest request = new PullVirtualTreeRequest(5, hash, PREFIX_LENGTH);
+        final PullVirtualTreeRequest request = single(5, hash, PREFIX_LENGTH);
 
-        assertTrue(request.matches(hash));
-        assertTrue(request.matches(new Hash(hash.copyToByteArray(), Cryptography.DEFAULT_DIGEST_TYPE)));
-        assertFalse(request.matches(randomHash(random, Cryptography.DEFAULT_DIGEST_TYPE)));
+        assertTrue(request.matches(0, hash));
+        assertTrue(request.matches(0, new Hash(hash.copyToByteArray(), Cryptography.DEFAULT_DIGEST_TYPE)));
+        assertFalse(request.matches(0, randomHash(random, Cryptography.DEFAULT_DIGEST_TYPE)));
 
         // A difference in the prefix is a mismatch
         final byte[] prefixChanged = hash.copyToByteArray();
         prefixChanged[PREFIX_LENGTH - 1] ^= 1;
-        assertFalse(request.matches(new Hash(prefixChanged, Cryptography.DEFAULT_DIGEST_TYPE)));
+        assertFalse(request.matches(0, new Hash(prefixChanged, Cryptography.DEFAULT_DIGEST_TYPE)));
 
         // A difference after the prefix isn't seen
         final byte[] suffixChanged = hash.copyToByteArray();
         suffixChanged[PREFIX_LENGTH] ^= 1;
-        assertTrue(request.matches(new Hash(suffixChanged, Cryptography.DEFAULT_DIGEST_TYPE)));
+        assertTrue(request.matches(0, new Hash(suffixChanged, Cryptography.DEFAULT_DIGEST_TYPE)));
     }
 
     @Test
-    @DisplayName("Every byte of the prefix is compared, in 8-byte steps and in the remaining bytes")
+    @DisplayName("Every byte of every prefix is compared, in 8-byte steps and in the remaining bytes")
     void everyPrefixByteCompared() {
-        final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
-        for (final int length : new int[] {8, 12, 16, 20, FULL_HASH_LENGTH}) {
-            final PullVirtualTreeRequest request = new PullVirtualTreeRequest(1, hash, length);
-            for (int i = 0; i < FULL_HASH_LENGTH; i++) {
-                final byte[] changed = hash.copyToByteArray();
-                changed[i] ^= 1;
-                assertEquals(
-                        i >= length,
-                        request.matches(new Hash(changed, Cryptography.DEFAULT_DIGEST_TYPE)),
-                        "length=" + length + ", changed byte=" + i);
+        final List<Hash> hashes = randomHashes(new Random(), RANGE.count());
+        for (final int length : new int[] {1, 8, 12, 16, 20, FULL_HASH_LENGTH}) {
+            final PullVirtualTreeRequest request = new PullVirtualTreeRequest(RANGE, hashes, length);
+            for (int index = 0; index < hashes.size(); index++) {
+                for (int i = 0; i < FULL_HASH_LENGTH; i++) {
+                    final byte[] changed = hashes.get(index).copyToByteArray();
+                    changed[i] ^= 1;
+                    assertEquals(
+                            i >= length,
+                            request.matches(index, new Hash(changed, Cryptography.DEFAULT_DIGEST_TYPE)),
+                            "length=" + length + ", index=" + index + ", changed byte=" + i);
+                }
             }
         }
     }
@@ -139,128 +166,126 @@ class PullVirtualTreeRequestTest {
     @Test
     @DisplayName("A null hash on the learner matches only a null hash on the teacher")
     void nullHashMatches() {
-        final PullVirtualTreeRequest request = new PullVirtualTreeRequest(7, Cryptography.NULL_HASH, PREFIX_LENGTH);
-        assertTrue(request.matches(Cryptography.NULL_HASH));
-        assertFalse(request.matches(randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE)));
-    }
-
-    @Test
-    @DisplayName("Parsing rejects a request without a hash prefix")
-    void missingPrefix() {
-        final byte[] bytes = new byte[16];
-        final BufferedData out = BufferedData.wrap(bytes);
-        ProtoWriterTools.writeLong(out, PullVirtualTreeRequest.FIELD_PULLREQUEST_PATH, 3);
-        final BufferedData in = BufferedData.wrap(bytes, 0, (int) out.position());
-
-        assertThrows(IllegalArgumentException.class, () -> PullVirtualTreeRequest.parseFrom(in));
+        final PullVirtualTreeRequest request = single(7, Cryptography.NULL_HASH, PREFIX_LENGTH);
+        assertTrue(request.matches(0, Cryptography.NULL_HASH));
+        assertFalse(request.matches(0, randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE)));
     }
 
     @Test
     @DisplayName("A prefix from 1 byte to a full hash is parsed and compared with the beginning of the hash")
     void anyPrefixLength() {
-        final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
+        final List<Hash> hashes = randomHashes(new Random(), 2);
         for (final int length : new int[] {1, 20, FULL_HASH_LENGTH}) {
-            final Bytes prefix = hash.getBytes().slice(0, length);
-            final PullVirtualTreeRequest request = PullVirtualTreeRequest.parseFrom(requestBytes(prefix));
-            assertEquals(prefix, request.hashBytes());
+            final byte[] prefixes = new byte[2 * length];
+            hashes.get(0).getBytes().getBytes(0, prefixes, 0, length);
+            hashes.get(1).getBytes().getBytes(0, prefixes, length, length);
+            // paths 3 and 4
+            final PullVirtualTreeRequest request = PullVirtualTreeRequest.parseFrom(requestBytes(3, 2, prefixes));
+            assertEquals(new NodeRange(3, 2), request.range());
             assertEquals(length, request.hashPrefixLength());
-            assertTrue(request.matches(hash));
+            assertTrue(request.matches(0, hashes.get(0)));
+            assertTrue(request.matches(1, hashes.get(1)));
         }
     }
 
-    @Test
-    @DisplayName("Parsing rejects an empty prefix and one longer than a hash")
-    void wrongPrefixLength() {
-        final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
-        final byte[] longerThanHash = new byte[FULL_HASH_LENGTH + 1];
-        hash.getBytes().writeTo(longerThanHash, 0);
-        for (final Bytes prefix : new Bytes[] {Bytes.EMPTY, Bytes.wrap(longerThanHash)}) {
-            final BufferedData in = requestBytes(prefix);
-            assertThrows(IllegalArgumentException.class, () -> PullVirtualTreeRequest.parseFrom(in));
-        }
+    @ParameterizedTest
+    // A full hash is 48 bytes, so 97 bytes can't be split in two, and 98 bytes are 49 per node
+    @ValueSource(ints = {0, 1, 97, 98})
+    @DisplayName("Parsing rejects prefixes that can't be split between the nodes, or are longer than a hash")
+    void wrongPrefixesLength(final int prefixesLength) {
+        // paths 3 and 4
+        final BufferedData in = requestBytes(3, 2, new byte[prefixesLength]);
+        assertThrows(IllegalArgumentException.class, () -> PullVirtualTreeRequest.parseFrom(in));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        // more than 8 nodes
+        "3, 9",
+        // a uint32 count above the largest int, parsed as negative
+        "3, -1",
+        // the largest uint64, parsed as -1
+        "-1, 1",
+        // the second path, or the last one, is beyond the largest long
+        "9223372036854775807, 2",
+        "9223372036854775806, 5"
+    })
+    @DisplayName("Parsing rejects a wrong count, or a path that isn't a non-negative long")
+    void wrongRange(final long path, final int count) {
+        final BufferedData in = requestBytes(path, count, new byte[PREFIX_LENGTH * Math.abs(count)]);
+        assertThrows(IllegalArgumentException.class, () -> PullVirtualTreeRequest.parseFrom(in));
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                // no hash prefixes
+                "0803",
+                // a fixed64 path
+                "090300000000000000" + "1A01FF",
+                // a hash prefixes length beyond the end
+                "0803" + "1A02FF",
+                // a fixed32 count
+                "0803" + "1503000000" + "1A02FFFF",
+                // an unknown field
+                "0803" + "1A01FF" + "2801"
+            })
+    @DisplayName("Parsing rejects malformed requests")
+    void malformedRequestRejected(final String hex) {
+        final BufferedData in = BufferedData.wrap(HexFormat.of().parseHex(hex));
+        assertThrows(IllegalArgumentException.class, () -> PullVirtualTreeRequest.parseFrom(in));
     }
 
     @Test
-    @DisplayName("A prefix longer than the hash never matches")
-    void longerPrefixDoesNotMatch() {
-        final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
-        final byte[] longerThanHash = new byte[FULL_HASH_LENGTH + 1];
-        hash.getBytes().writeTo(longerThanHash, 0);
-        final PullVirtualTreeRequest request =
-                new PullVirtualTreeRequest(3, Bytes.wrap(longerThanHash), longerThanHash.length);
-        assertFalse(request.matches(hash));
-    }
-
-    /**
-     * Writes a request with path 3 and the given hash prefix.
-     */
-    private static BufferedData requestBytes(final Bytes prefix) {
-        final byte[] bytes = new byte[64];
-        final BufferedData out = BufferedData.wrap(bytes);
-        ProtoWriterTools.writeLong(out, PullVirtualTreeRequest.FIELD_PULLREQUEST_PATH, 3);
-        try {
-            ProtoWriterTools.writeBytes(out, PullVirtualTreeRequest.FIELD_PULLREQUEST_HASH_PREFIX, prefix, false);
-        } catch (final IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        return BufferedData.wrap(bytes, 0, (int) out.position());
-    }
-
-    @Test
-    @DisplayName("Round-trip serialization with a full hash")
+    @DisplayName("Round-trip serialization with full hashes")
     void roundTripFullHash() {
-        final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
-        final PullVirtualTreeRequest original = new PullVirtualTreeRequest(42, hash, FULL_HASH_LENGTH);
+        final List<Hash> hashes = randomHashes(new Random(), RANGE.count());
+        final PullVirtualTreeRequest original = new PullVirtualTreeRequest(RANGE, hashes, FULL_HASH_LENGTH);
 
-        final byte[] bytes = new byte[original.getSizeInBytes()];
-        original.writeTo(BufferedData.wrap(bytes));
-        final PullVirtualTreeRequest deserialized = PullVirtualTreeRequest.parseFrom(BufferedData.wrap(bytes));
+        final PullVirtualTreeRequest deserialized = roundTrip(original);
 
-        assertEquals(42, deserialized.path());
-        assertArrayEquals(hash.copyToByteArray(), deserialized.hashBytes().toByteArray());
-        // path: tag + 1-byte varint; hash: tag + length + hash bytes
-        assertEquals(1 + 1 + 1 + 1 + FULL_HASH_LENGTH, original.getSizeInBytes());
-
-        // A prefix length beyond the hash length sends the full hash
-        assertEquals(original, new PullVirtualTreeRequest(42, hash, FULL_HASH_LENGTH + 10));
+        assertEquals(FULL_HASH_LENGTH, deserialized.hashPrefixLength());
+        for (int i = 0; i < hashes.size(); i++) {
+            assertEquals(
+                    hashes.get(i).getBytes(),
+                    deserialized.hashPrefixes().slice((long) i * FULL_HASH_LENGTH, FULL_HASH_LENGTH));
+        }
+        // A prefix length beyond the hash length sends full hashes
+        assertEquals(original, new PullVirtualTreeRequest(RANGE, hashes, FULL_HASH_LENGTH + 10));
     }
 
     @Test
     @DisplayName("A full hash matches only the same hash, even if only the last byte differs")
     void fullHashMatches() {
         final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
-        final PullVirtualTreeRequest request = new PullVirtualTreeRequest(5, hash, FULL_HASH_LENGTH);
+        final PullVirtualTreeRequest request = single(5, hash, FULL_HASH_LENGTH);
 
-        assertTrue(request.matches(new Hash(hash.copyToByteArray(), Cryptography.DEFAULT_DIGEST_TYPE)));
+        assertTrue(request.matches(0, new Hash(hash.copyToByteArray(), Cryptography.DEFAULT_DIGEST_TYPE)));
 
         final byte[] lastByteChanged = hash.copyToByteArray();
         lastByteChanged[lastByteChanged.length - 1] ^= 1;
-        assertFalse(request.matches(new Hash(lastByteChanged, Cryptography.DEFAULT_DIGEST_TYPE)));
+        assertFalse(request.matches(0, new Hash(lastByteChanged, Cryptography.DEFAULT_DIGEST_TYPE)));
     }
 
     @Test
-    @DisplayName("A prefix length outside the hash bytes is rejected")
-    void prefixLengthOutOfRange() {
-        final Bytes hashBytes =
-                randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE).getBytes();
-        assertThrows(IllegalArgumentException.class, () -> new PullVirtualTreeRequest(1, hashBytes, -1));
+    @DisplayName("A prefix length outside 1 to a full hash, or prefixes that don't fit the range, are rejected")
+    void wrongPrefixes() {
+        final NodeRange single = NodeRange.single(1);
+        assertThrows(IllegalArgumentException.class, () -> new PullVirtualTreeRequest(single, Bytes.EMPTY, 0));
         assertThrows(
-                IllegalArgumentException.class, () -> new PullVirtualTreeRequest(1, hashBytes, FULL_HASH_LENGTH + 1));
+                IllegalArgumentException.class,
+                () -> new PullVirtualTreeRequest(
+                        single, Bytes.wrap(new byte[FULL_HASH_LENGTH + 1]), FULL_HASH_LENGTH + 1));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new PullVirtualTreeRequest(RANGE, Bytes.wrap(new byte[PREFIX_LENGTH]), PREFIX_LENGTH));
     }
 
     @Test
-    @DisplayName("Large path value round-trips correctly")
-    void largePath() {
-        final long largePath = Long.MAX_VALUE - 1;
-        final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
-        final PullVirtualTreeRequest original = new PullVirtualTreeRequest(largePath, hash, PREFIX_LENGTH);
-
-        final byte[] bytes = new byte[original.getSizeInBytes()];
-        original.writeTo(BufferedData.wrap(bytes));
-
-        final PullVirtualTreeRequest deserialized = PullVirtualTreeRequest.parseFrom(BufferedData.wrap(bytes));
-
-        assertEquals(largePath, deserialized.path());
+    @DisplayName("The learner gives a hash for every node of the range")
+    void wrongNumberOfHashes() {
+        final List<Hash> hashes = randomHashes(new Random(), RANGE.count() - 1);
+        assertThrows(IllegalArgumentException.class, () -> new PullVirtualTreeRequest(RANGE, hashes, PREFIX_LENGTH));
     }
 
     @ParameterizedTest
@@ -277,45 +302,54 @@ class PullVirtualTreeRequestTest {
     @DisplayName("Path is a varint, as long as the path needs")
     void pathIsVarint(final long path, final int pathSize) {
         final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
-        final PullVirtualTreeRequest original = new PullVirtualTreeRequest(path, hash, PREFIX_LENGTH);
-
-        final byte[] bytes = new byte[original.getSizeInBytes()];
-        final BufferedData out = BufferedData.wrap(bytes);
-        original.writeTo(out);
-        assertEquals(bytes.length, out.position());
-        // path: tag + varint; hash prefix: tag + length + prefix bytes
-        assertEquals(1 + pathSize + 1 + 1 + PREFIX_LENGTH, bytes.length);
+        final byte[] bytes = write(single(path, hash, PREFIX_LENGTH));
+        // path: tag and varint; prefixes: tag, length and the prefix bytes
+        assertEquals(1 + pathSize + 2 + PREFIX_LENGTH, bytes.length);
 
         final PullVirtualTreeRequest deserialized = PullVirtualTreeRequest.parseFrom(BufferedData.wrap(bytes));
-        assertEquals(path, deserialized.path());
-        assertTrue(deserialized.matches(hash));
+        assertEquals(path, deserialized.range().firstPath());
+        assertTrue(deserialized.matches(0, hash));
     }
 
     @Test
-    @DisplayName("The root path isn't written")
-    void rootPathNotWritten() {
-        final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
-        final PullVirtualTreeRequest original =
-                new PullVirtualTreeRequest(MerklePathUtils.ROOT_PATH, hash, PREFIX_LENGTH);
+    @DisplayName("A request is the path and the count as varints, then the prefixes as one bytes field")
+    void layout() {
+        final List<Hash> hashes = randomHashes(new Random(), 2);
+        final byte[] prefixes = new byte[2 * PREFIX_LENGTH];
+        hashes.get(0).getBytes().getBytes(0, prefixes, 0, PREFIX_LENGTH);
+        hashes.get(1).getBytes().getBytes(0, prefixes, PREFIX_LENGTH, PREFIX_LENGTH);
 
-        final byte[] bytes = new byte[original.getSizeInBytes()];
-        original.writeTo(BufferedData.wrap(bytes));
-        assertEquals(1 + 1 + PREFIX_LENGTH, bytes.length);
-        assertEquals(
-                MerklePathUtils.ROOT_PATH,
-                PullVirtualTreeRequest.parseFrom(BufferedData.wrap(bytes)).path());
+        // path 300 = 0b10_0101100: the low 7 bits with the continuation bit, then the rest; count 2; prefixes: 32
+        // bytes
+        assertArrayEquals(
+                concat("08AC02" + "1002" + "1A20", prefixes),
+                write(new PullVirtualTreeRequest(new NodeRange(300, 2), hashes, PREFIX_LENGTH)));
+        // count 1 isn't written
+        final byte[] prefix = hashes.get(0).getBytes().slice(0, PREFIX_LENGTH).toByteArray();
+        assertArrayEquals(concat("08AC02" + "1A10", prefix), write(single(300, hashes.get(0), PREFIX_LENGTH)));
+        // the root path isn't written either
+        assertArrayEquals(
+                concat("1A10", prefix), write(single(MerklePathUtils.ROOT_PATH, hashes.get(0), PREFIX_LENGTH)));
     }
 
-    @Test
-    @DisplayName("A fixed64 path is rejected")
-    void fixed64PathRejected() {
-        final BufferedData in = BufferedData.allocate(1 + Long.BYTES);
-        in.writeVarInt(
-                (PullVirtualTreeRequest.FIELD_PULLREQUEST_PATH.number() << ProtoParserTools.TAG_FIELD_OFFSET)
-                        | ProtoConstants.WIRE_TYPE_FIXED_64_BIT.ordinal(),
-                false);
-        in.writeLong(42);
-        in.flip();
-        assertThrows(IllegalArgumentException.class, () -> PullVirtualTreeRequest.parseFrom(in));
+    private static byte[] concat(final String hex, final byte[] bytes) {
+        final byte[] header = HexFormat.of().parseHex(hex);
+        final byte[] result = new byte[header.length + bytes.length];
+        System.arraycopy(header, 0, result, 0, header.length);
+        System.arraycopy(bytes, 0, result, header.length, bytes.length);
+        return result;
+    }
+
+    /**
+     * Writes a request with the given fields. A 0 field isn't written, as in a real request.
+     */
+    private static BufferedData requestBytes(final long path, final int count, final byte[] prefixes) {
+        final BufferedData out = BufferedData.allocate(32 + prefixes.length);
+        ProtoWriterTools.writeLong(out, PullVirtualTreeRequest.FIELD_PULLREQUEST_PATH, path);
+        ProtoWriterTools.writeInteger(out, PullVirtualTreeRequest.FIELD_PULLREQUEST_COUNT, count);
+        ReconnectProto.writeDelimited(
+                out, PullVirtualTreeRequest.FIELD_PULLREQUEST_HASH_PREFIXES, Bytes.wrap(prefixes));
+        out.flip();
+        return out;
     }
 }
