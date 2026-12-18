@@ -3,6 +3,7 @@ package com.swirlds.virtualmap.internal.reconnect;
 
 import static com.swirlds.virtualmap.MerklePathUtils.INVALID_PATH;
 import static com.swirlds.virtualmap.internal.reconnect.NodeTraversalOrder.PATH_NOT_AVAILABLE_YET;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -11,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.swirlds.virtualmap.MerklePathUtils;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -20,6 +22,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.LongStream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -306,6 +309,44 @@ class TopToBottomTraversalOrderTest {
                     INVALID_PATH,
                     order.getNextInternalPathToSend(),
                     "Must return INVALID_PATH when internals queue is empty");
+        }
+
+        @Test
+        @DisplayName("3.1b — getNextInternalPathsToSend() takes internals in order, across drill-down ranges")
+        void batchTakesInternalsInOrder() {
+            final var order = new TopToBottomTraversalOrder();
+            order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
+
+            final long[] paths = new long[32];
+            assertEquals(10, order.getNextInternalPathsToSend(paths, 0, 10));
+            assertArrayEquals(LongStream.rangeClosed(CHUNK1_INIT_LO, 40).toArray(), Arrays.copyOf(paths, 10));
+            assertEquals(6, order.getNextInternalPathsToSend(paths, 0, 32), "Only 41-46 are left");
+            assertArrayEquals(LongStream.rangeClosed(41, CHUNK1_INIT_HI).toArray(), Arrays.copyOf(paths, 6));
+            assertEquals((int) INVALID_PATH, order.getNextInternalPathsToSend(paths, 0, 32));
+
+            // Dirty 31 and 32 queue two drill-down ranges, 255-262 and 263-270
+            order.nodeReceived(CHUNK1_INIT_LO, false);
+            order.nodeReceived(CHUNK1_INIT_LO + 1, false);
+            Arrays.fill(paths, -5);
+            assertEquals(12, order.getNextInternalPathsToSend(paths, 3, 12));
+            assertArrayEquals(
+                    LongStream.rangeClosed(DIRTY_31_CHILDREN_LO, DIRTY_31_CHILDREN_LO + 11)
+                            .toArray(),
+                    Arrays.copyOfRange(paths, 3, 15));
+            assertEquals(-5, paths[2], "Paths must be put starting at the given index");
+            assertEquals(-5, paths[15], "No more than max paths must be put");
+            assertEquals(4, order.getNextInternalPathsToSend(paths, 0, 32));
+            assertArrayEquals(
+                    LongStream.rangeClosed(DIRTY_31_CHILDREN_LO + 12, 270).toArray(), Arrays.copyOf(paths, 4));
+            assertEquals(INVALID_PATH, order.getNextInternalPathToSend());
+        }
+
+        @Test
+        @DisplayName("3.1c — getNextInternalPathsToSend() returns INVALID_PATH outside the old range")
+        void batchInvalidOutsideOldRange() {
+            final var order = new TopToBottomTraversalOrder();
+            order.start(1100L, 2200L, CHUNK_FIRST, CHUNK_LAST);
+            assertEquals((int) INVALID_PATH, order.getNextInternalPathsToSend(new long[8], 0, 8));
         }
 
         @Test

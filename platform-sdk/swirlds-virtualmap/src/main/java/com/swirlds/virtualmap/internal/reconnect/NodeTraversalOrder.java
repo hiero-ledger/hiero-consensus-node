@@ -39,6 +39,31 @@ public interface NodeTraversalOrder {
     long getNextInternalPathToSend();
 
     /**
+     * Puts up to {@code max} next internal paths to send to the teacher into {@code paths}, starting at
+     * index {@code from}. This method may be called in parallel on multiple threads.
+     *
+     * <p>The default implementation calls {@link #getNextInternalPathToSend()} for every path. Traversal
+     * orders that can take several paths at once more cheaply should override it.
+     *
+     * @param paths the array to put paths into
+     * @param from the index in {@code paths} to put the first path at
+     * @param max the largest number of paths to put
+     * @return the number of paths put, if any. Otherwise, what {@link #getNextInternalPathToSend()} returns
+     *          when it has no path: {@link MerklePathUtils#INVALID_PATH} or {@link #PATH_NOT_AVAILABLE_YET}
+     */
+    default int getNextInternalPathsToSend(final long[] paths, final int from, final int max) {
+        int count = 0;
+        while (count < max) {
+            final long path = getNextInternalPathToSend();
+            if (path < 0) {
+                return (count > 0) ? count : (int) path;
+            }
+            paths[from + count++] = path;
+        }
+        return count;
+    }
+
+    /**
      * Returns the next leaf path to send to the teacher. This method may be called on
      * multiple threads, but not simultaneously.
      *

@@ -75,6 +75,10 @@ public final class LearnerTreeExchanger {
     /// The largest number of nodes requested in one request.
     private final int maxPathsPerRequest;
 
+    /// Per sender thread buffer for internal paths taken from the traversal order. Paths are copied to a new
+    /// array only if there are any, so senders that poll for paths when none are available don't create garbage.
+    private final ThreadLocal<long[]> internalPathBuffer;
+
     /// While the [#leafBacklog] is at this threshold or above, [#getNextPathsToSend()] doesn't return leaf paths.
     /// Flusher backpressure throttles both receiving and hashing, but it doesn't keep hashing up with receiving.
     /// Without this threshold, leaves that are received faster than they are hashed pile up in memory, either in
@@ -130,6 +134,7 @@ public final class LearnerTreeExchanger {
                     + PullVirtualTreeRequest.MAX_PATHS + ": " + maxPathsPerRequest);
         }
         this.maxPathsPerRequest = maxPathsPerRequest;
+        this.internalPathBuffer = ThreadLocal.withInitial(() -> new long[maxPathsPerRequest]);
     }
 
     /**
@@ -173,9 +178,9 @@ public final class LearnerTreeExchanger {
 
     /**
      * Returns the next paths to request from the teacher in one request, up to {@link #maxPathsPerRequest}. They
-     * are taken from the traversal order one after another, and are either internal nodes only or leaves only:
-     * internal nodes while the traversal order has them, then leaves. A request for leaves is added to the queue
-     * of anticipated leaf requests.
+     * are either internal nodes only or leaves only: internal nodes while the traversal order has them, taken in
+     * one call, then leaves, taken one after another. A request for leaves is added to the queue of anticipated
+     * leaf requests.
      *
      * <p>This method is called concurrently from multiple threads.
      *
@@ -188,26 +193,18 @@ public final class LearnerTreeExchanger {
         if (lastLeafSent.get()) {
             return null;
         }
+        final long[] internalPaths = internalPathBuffer.get();
+        final int internalCount = traversalOrder.getNextInternalPathsToSend(internalPaths, 0, maxPathsPerRequest);
+        if (internalCount > 0) {
+            assert noLeavesOnTeacher(internalPaths, internalCount);
+            return Arrays.copyOf(internalPaths, internalCount);
+        }
+        if (internalCount != MerklePathUtils.INVALID_PATH) {
+            // More internal nodes may be available later
+            return NO_PATHS;
+        }
         long[] paths = null;
         int count = 0;
-        while (count < maxPathsPerRequest) {
-            final long intPath = traversalOrder.getNextInternalPathToSend();
-            if (intPath == MerklePathUtils.INVALID_PATH) {
-                break;
-            }
-            if (intPath < 0) {
-                // More internal nodes may be available later
-                return (count == 0) ? NO_PATHS : trim(paths, count);
-            }
-            assert !isLeafOnTeacher(intPath);
-            if (paths == null) {
-                paths = new long[maxPathsPerRequest];
-            }
-            paths[count++] = intPath;
-        }
-        if (count > 0) {
-            return trim(paths, count);
-        }
         synchronized (this) {
             // Backpressure: don't request more leaves until some of the requested ones are stored. Checked
             // under the lock, so concurrent senders overshoot the threshold by less than one request
@@ -239,6 +236,15 @@ public final class LearnerTreeExchanger {
             leafBacklog.add(count);
         }
         return trim(paths, count);
+    }
+
+    private boolean noLeavesOnTeacher(final long[] paths, final int count) {
+        for (int i = 0; i < count; i++) {
+            if (isLeafOnTeacher(paths[i])) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static long[] trim(final long[] paths, final int count) {

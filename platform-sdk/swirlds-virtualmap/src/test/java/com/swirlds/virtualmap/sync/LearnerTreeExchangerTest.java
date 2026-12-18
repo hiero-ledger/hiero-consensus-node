@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
@@ -60,6 +61,8 @@ class LearnerTreeExchangerTest {
         // No internal nodes to request, leaves are requested in path order
         traversalOrder = mock(NodeTraversalOrder.class);
         when(traversalOrder.getNextInternalPathToSend()).thenReturn(INVALID_PATH);
+        when(traversalOrder.getNextInternalPathsToSend(any(), anyInt(), anyInt()))
+                .thenCallRealMethod();
         final AtomicLong nextLeafPath = new AtomicLong(FIRST_LEAF_PATH);
         when(traversalOrder.getNextLeafPathToSend()).thenAnswer(_ -> {
             final long path = nextLeafPath.getAndIncrement();

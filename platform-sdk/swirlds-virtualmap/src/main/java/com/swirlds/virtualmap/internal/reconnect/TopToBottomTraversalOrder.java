@@ -247,6 +247,38 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         }
 
         /**
+         * Takes up to {@code max} next paths from the queue and puts them into {@code paths}, starting at index
+         * {@code from}. Paths are taken from a range with a single atomic operation, so taking several paths at
+         * once is much cheaper than calling {@link #poll()} for each. Called concurrently from multiple threads.
+         *
+         * @return the number of paths taken, zero if the queue is empty
+         */
+        int poll(final long[] paths, final int from, final int max) {
+            int count = 0;
+            Range range;
+            while ((count < max) && ((range = ranges.peek()) != null)) {
+                final int wanted = max - count;
+                // This thread claims paths [first, end), possibly past the end of the range
+                final long first = Range.NEXT.getAndAdd(range, wanted);
+                final long end = first + wanted;
+                final long last = Math.min(range.last, end - 1);
+                for (long path = first; path <= last; path++) {
+                    paths[from + count++] = path;
+                }
+                final long pastLast = range.last + 1;
+                if ((first <= pastLast) && (pastLast < end)) {
+                    // Claims of all threads are disjoint, so exactly one of them includes last + 1, and that
+                    // thread removes the exhausted range, like in poll()
+                    ranges.remove(range);
+                } else if (first > pastLast) {
+                    // Another thread is removing the range
+                    Thread.onSpinWait();
+                }
+            }
+            return count;
+        }
+
+        /**
          * Returns the number of paths in the queue. Takes time proportional to the number of ranges.
          */
         long size() {
@@ -676,19 +708,33 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         }
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Takes a single path via {@link #getNextInternalPathsToSend(long[], int, int)}, which the learner uses.
+     */
     @Override
     public long getNextInternalPathToSend() {
+        final long[] path = new long[1];
+        final int count = getNextInternalPathsToSend(path, 0, 1);
+        return (count > 0) ? path[0] : count;
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Paths are taken from the chunks' internal queues a range at a time, see {@link PathRanges}. Never
+     * returns {@link #PATH_NOT_AVAILABLE_YET}: when there are no internal paths, the learner proceeds to leaves.
+     */
+    @Override
+    public int getNextInternalPathsToSend(final long[] paths, final int from, final int max) {
         if (simpleMode) {
-            return MerklePathUtils.INVALID_PATH;
+            return (int) MerklePathUtils.INVALID_PATH;
         }
         long leafPath = currentLeafPath.get();
-        if (leafPath < oldFirstLeafPath) {
+        if ((leafPath < oldFirstLeafPath) || (leafPath > oldLastLeafPath)) {
             // Proceed to leaves
-            return MerklePathUtils.INVALID_PATH;
-        }
-        if (leafPath > oldLastLeafPath) {
-            // Proceed to leaves
-            return MerklePathUtils.INVALID_PATH;
+            return (int) MerklePathUtils.INVALID_PATH;
         }
         // The current chunk's own internals are always sent first, regardless of currentChunkStalled.
         // This is not just stall handling: on chunk entry (and right after promotion) the flag is false
@@ -697,30 +743,27 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         // drill-down children (added by nodeReceived), which confirm the next band of leaves and so must
         // precede leaf sends to keep the pipeline full. Sending leaves ahead of these would force an
         // unnecessary stall per chunk.
+        int count = 0;
         final ChunkState current = activeChunks.peekFirst();
         if (current != null) {
-            final long internal = current.internals.poll();
-            if (internal != MerklePathUtils.INVALID_PATH) {
-                return internal;
-            }
+            count = current.internals.poll(paths, from, max);
         }
         // Pre-fetched chunks' internals: returned only while the current chunk's leaf phase is
         // stalled. The flag is cleared only in getNextLeafPathToSend(), and the sender exhausts this
         // method before calling that one — so once the current chunk's own internals are drained,
         // every queued pre-fetch internal is returned before the next leaf call clears the flag, not
         // just one. Current-chunk leaves regain priority only after that backlog drains. Harmless:
-        // internal send order is unconstrained and leaf FIFO order is unaffected.`
-        if (!currentChunkStalled) {
-            return MerklePathUtils.INVALID_PATH;
-        }
-        for (final ChunkState chunk : activeChunks) {
-            final long internal = chunk.internals.poll();
-            if (internal != MerklePathUtils.INVALID_PATH) {
-                return internal;
+        // internal send order is unconstrained and leaf FIFO order is unaffected.
+        if ((count < max) && currentChunkStalled) {
+            for (final ChunkState chunk : activeChunks) {
+                count += chunk.internals.poll(paths, from + count, max - count);
+                if (count == max) {
+                    break;
+                }
             }
         }
-        // Proceed to leaves
-        return MerklePathUtils.INVALID_PATH;
+        // Zero paths: proceed to leaves
+        return (count > 0) ? count : (int) MerklePathUtils.INVALID_PATH;
     }
 
     @Override

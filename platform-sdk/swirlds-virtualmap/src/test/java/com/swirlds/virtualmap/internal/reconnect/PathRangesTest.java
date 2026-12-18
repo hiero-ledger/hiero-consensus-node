@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.swirlds.virtualmap.internal.reconnect.TopToBottomTraversalOrder.PathRanges;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
@@ -65,6 +66,95 @@ class PathRangesTest {
         assertEquals(100, ranges.poll());
         assertEquals(101, ranges.poll());
         assertEquals(INVALID_PATH, ranges.poll());
+    }
+
+    @Test
+    @DisplayName("Batch polls take paths in order, across ranges, and put them at the given index")
+    void batchPoll() {
+        final PathRanges ranges = new PathRanges();
+        final long[] paths = new long[10];
+        assertEquals(0, ranges.poll(paths, 0, 10), "Empty queue");
+
+        ranges.add(5, 7);
+        ranges.add(20, 20);
+        ranges.add(10, 13);
+        Arrays.fill(paths, -1);
+        assertEquals(2, ranges.poll(paths, 1, 2));
+        assertArrayEquals(new long[] {-1, 5, 6, -1}, Arrays.copyOf(paths, 4));
+        assertEquals(6, ranges.size());
+
+        Arrays.fill(paths, -1);
+        assertEquals(4, ranges.poll(paths, 0, 4), "Takes the rest of 5-7, all of 20, and the start of 10-13");
+        assertArrayEquals(new long[] {7, 20, 10, 11, -1}, Arrays.copyOf(paths, 5));
+        assertEquals(12, ranges.poll(), "Single polls continue after batch polls");
+        assertEquals(1, ranges.poll(paths, 0, 10));
+        assertEquals(13, paths[0]);
+        assertEquals(0, ranges.poll(paths, 0, 10));
+        assertEquals(INVALID_PATH, ranges.poll());
+        assertTrue(ranges.isEmpty());
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    @DisplayName("Concurrent batch and single polls take every path exactly once")
+    void concurrentBatchAndSinglePolls() throws Exception {
+        final int pathCount = 400_000;
+        final PathRanges ranges = new PathRanges();
+        final Random random = new Random(42);
+        for (long first = 0; first < pathCount; ) {
+            // Mostly drill-down sized ranges, sometimes a large seed range
+            final int size = (random.nextInt(100) == 0) ? 1 + random.nextInt(4096) : 1 + random.nextInt(8);
+            final long last = Math.min(pathCount - 1, first + size - 1);
+            ranges.add(first, last);
+            first = last + 1;
+        }
+        final AtomicIntegerArray taken = new AtomicIntegerArray(pathCount);
+        final AtomicBoolean failed = new AtomicBoolean();
+        final List<Runnable> tasks = new ArrayList<>();
+        for (int t = 0; t < 16; t++) {
+            final int thread = t;
+            tasks.add(() -> {
+                final Random threadRandom = new Random(thread);
+                final long[] paths = new long[40];
+                while (true) {
+                    if (thread % 4 == 0) {
+                        final long path = ranges.poll();
+                        if (path == INVALID_PATH) {
+                            return;
+                        }
+                        taken.incrementAndGet((int) path);
+                    } else {
+                        // Put paths at a random index, check nothing is written outside [from, from + count)
+                        final int from = threadRandom.nextInt(8);
+                        final int max = 1 + threadRandom.nextInt(32);
+                        Arrays.fill(paths, -1);
+                        final int count = ranges.poll(paths, from, max);
+                        if ((count < 0) || (count > max)) {
+                            failed.set(true);
+                            return;
+                        }
+                        for (int i = 0; i < paths.length; i++) {
+                            final boolean inside = (i >= from) && (i < from + count);
+                            if (inside != (paths[i] >= 0)) {
+                                failed.set(true);
+                                return;
+                            }
+                        }
+                        if (count == 0) {
+                            return;
+                        }
+                        for (int i = from; i < from + count; i++) {
+                            taken.incrementAndGet((int) paths[i]);
+                        }
+                    }
+                }
+            });
+        }
+        runConcurrently(tasks);
+
+        assertFalse(failed.get(), "A batch poll returned a wrong count or wrote outside its paths");
+        assertTakenOnce(taken);
+        assertTrue(ranges.isEmpty());
     }
 
     @Test
