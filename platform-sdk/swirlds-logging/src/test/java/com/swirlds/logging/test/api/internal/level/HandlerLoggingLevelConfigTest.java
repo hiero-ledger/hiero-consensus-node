@@ -16,6 +16,8 @@ import com.swirlds.logging.test.fixtures.util.LoggingTestUtils;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 public class HandlerLoggingLevelConfigTest {
 
@@ -380,6 +382,26 @@ public class HandlerLoggingLevelConfigTest {
                 .isTrue();
         assertThat(config.isEnabled("com.foo.some.Class", Level.TRACE)).isFalse();
         assertThat(config.isEnabled("com.foo.some.Class", Level.INFO)).isTrue();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "logging.handler.HANDLER1.level, true",
+        "logging.handler.HANDLER1.level.com.foo, true",
+        "logging.handler.HANDLER1.marker.baz, true",
+        "logging.handler.HANDLER1.inheritLevels, true",
+        "logging.handler.HANDLER1.enabled, false",
+        "logging.handler.HANDLER1.type, false",
+        "logging.handler.HANDLER1.file, false",
+        "logging.handler.HANDLER1.levels, false",
+        "logging.handler.HANDLER1.marker, false",
+        "logging.handler.HANDLER10.level, false",
+        "logging.level, false",
+        "logging.marker.baz, false"
+    })
+    void testIsLevelProperty(final String property, final boolean expected) {
+        assertThat(HandlerLoggingLevelConfig.isLevelProperty("HANDLER1", property))
+                .isEqualTo(expected);
     }
 
     private TestConfigBuilder createDefaultBuilder() {

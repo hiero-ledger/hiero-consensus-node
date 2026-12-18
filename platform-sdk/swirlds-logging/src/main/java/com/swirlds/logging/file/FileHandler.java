@@ -46,6 +46,13 @@ public class FileHandler extends AbstractLogHandler {
     private final FormattedLinePrinter format;
 
     /**
+     * True as soon as the handler is stopped. A thread can still call {@link #handle(LogEvent)} afterwards, for
+     * example if a reload of the configuration removes the handler while the thread logs. The closed stream rejects
+     * such a write, and the event goes to the emergency logger.
+     */
+    private volatile boolean stopped;
+
+    /**
      * Creates a new file handler.
      *
      * @param handlerName   the unique handler name
@@ -69,6 +76,9 @@ public class FileHandler extends AbstractLogHandler {
 
     /**
      * Handles a log event by appending it to the file using the {@link FormattedLinePrinter}.
+     * <p>
+     * An event that can not be written goes to the emergency logger. This includes an event that arrives after the
+     * handler was stopped. That is no failure, so it is not reported as one.
      *
      * @param event The log event to be printed.
      */
@@ -79,7 +89,9 @@ public class FileHandler extends AbstractLogHandler {
         try {
             this.outputStream.write(writer.toString().getBytes(StandardCharsets.UTF_8));
         } catch (final Exception exception) {
-            EMERGENCY_LOGGER.log(Level.ERROR, "Failed to write to file output stream", exception);
+            if (!stopped) {
+                EMERGENCY_LOGGER.log(Level.ERROR, "Failed to write to file output stream", exception);
+            }
             // FORWARDING the event to the emergency logger
             EMERGENCY_LOGGER.log(event);
         }
@@ -98,11 +110,14 @@ public class FileHandler extends AbstractLogHandler {
     }
 
     /**
-     * Stops the handler and no further events are processed
+     * Stops the handler. It writes what is buffered and closes the file. An event that arrives later goes to the
+     * emergency logger.
      */
     @Override
     public void stopAndFinalize() {
         super.stopAndFinalize();
+        // Set before the stream is closed: a write that the close rejects must already see it
+        stopped = true;
         try {
             outputStream.close();
         } catch (final Exception exception) {

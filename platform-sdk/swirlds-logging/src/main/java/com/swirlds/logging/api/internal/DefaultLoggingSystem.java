@@ -2,7 +2,6 @@
 package com.swirlds.logging.api.internal;
 
 import com.swirlds.base.internal.BaseExecutorFactory;
-import com.swirlds.base.utility.FileSystemUtils;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.config.api.ConfigurationBuilder;
 import com.swirlds.config.api.source.ConfigSource;
@@ -109,10 +108,10 @@ public class DefaultLoggingSystem {
     }
 
     /**
-     * Reloads the configuration from the given file and applies it to the given logging system. A missing file changes
-     * nothing. A file that can not be read or that has a malformed value changes nothing either: the current
-     * configuration stays active, and the failure is reported to the emergency logger. The reload runs every few
-     * seconds, so the same failure is reported once and not on every run.
+     * Reloads the configuration from the given file and applies it to the given logging system, including its
+     * handlers. A missing file changes nothing. A file that can not be read or that has a malformed value changes
+     * nothing either: the current configuration stays active, and the failure is reported to the emergency logger. The
+     * reload runs every few seconds, so the same failure is reported once and not on every run.
      *
      * @param configFilePath the path of the configuration file
      * @param loggingSystem  the logging system to update
@@ -155,9 +154,9 @@ public class DefaultLoggingSystem {
     }
 
     /**
-     * Loads the configuration for the periodic reload. Unlike the initial load, this never waits for the file. The
-     * reload runs on the single thread of the shared scheduler, and waiting there keeps that thread from its other
-     * tasks, such as flushing the handlers.
+     * Loads the configuration for the periodic reload. This never waits for the file. The reload runs on the single
+     * thread of the shared scheduler, and waiting there keeps that thread from its other tasks, such as flushing the
+     * handlers.
      *
      * @param configFilePath the path of the configuration file
      * @return the configuration, or an empty optional if the file is missing
@@ -192,6 +191,9 @@ public class DefaultLoggingSystem {
      * Loads the configuration at startup. If the file is missing, can not be read or has a malformed value, this is
      * reported to the emergency logger and the default configuration is used. The failure of a file that can not be
      * read or has a malformed value counts as reported, so the reload does not report it again.
+     * <p>
+     * The startup does not wait for a file that is not there yet, for example on a volume that is mounted late. The
+     * periodic reload applies such a file, including its handlers, as soon as it appears.
      *
      * @param configFilePath the path of the configuration file
      * @param lastFailure    takes the failure that this method reported, for the reload
@@ -203,7 +205,7 @@ public class DefaultLoggingSystem {
         final String message = "Unable to load logging configuration from path: '%s'. Using default configuration."
                 .formatted(configFilePath);
         try {
-            if (!FileSystemUtils.waitForPathPresence(configFilePath)) {
+            if (!Files.exists(configFilePath)) {
                 throw new FileNotFoundException("File not found: " + configFilePath);
             }
 

@@ -125,6 +125,25 @@ public class HandlerLoggingLevelConfig {
         return new HandlerLoggingLevelConfig(markerConfigStore, levelConfigProperties);
     }
 
+    /**
+     * Checks if the given property is a level, a marker or the {@code inheritLevels} flag of the given handler. These
+     * are the properties that {@link #create(Configuration, String)} reads for a handler.
+     *
+     * @param handlerName The name of the handler.
+     * @param property    The name of the property.
+     * @return True if the property defines the levels or the markers of the handler.
+     */
+    public static boolean isLevelProperty(@NonNull final String handlerName, @NonNull final String property) {
+        Objects.requireNonNull(handlerName, "handlerName must not be null");
+        Objects.requireNonNull(property, "property must not be null");
+        final String levelProperty = PROPERTY_LOGGING_HANDLER_LEVEL.formatted(handlerName);
+        return property.equals(levelProperty)
+                || property.startsWith(PROPERTY_PACKAGE_LEVEL.formatted(levelProperty))
+                || property.startsWith(
+                        PROPERTY_PACKAGE_LEVEL.formatted(PROPERTY_LOGGING_HANDLER_MARKER.formatted(handlerName)))
+                || property.equals(PROPERTY_LOGGING_HANDLER_INHERIT_LEVELS.formatted(handlerName));
+    }
+
     @NonNull
     private static Map<String, MarkerState> readMarkers(
             @NonNull final String prefix, @NonNull final Configuration configuration) {

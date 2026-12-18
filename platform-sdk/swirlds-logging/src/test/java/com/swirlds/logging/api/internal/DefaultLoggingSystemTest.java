@@ -8,6 +8,7 @@ import com.swirlds.base.test.fixtures.io.WithSystemError;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.logging.api.Level;
 import com.swirlds.logging.api.extensions.event.LogEvent;
+import com.swirlds.logging.api.extensions.handler.LogHandler;
 import com.swirlds.logging.api.internal.emergency.EmergencyLoggerImpl;
 import com.swirlds.logging.test.fixtures.util.LoggingTestUtils;
 import java.io.IOException;
@@ -77,6 +78,22 @@ class DefaultLoggingSystemTest {
         // then
         assertThat(configuration).isPresent();
         assertThat(configuration.get().getValue("logging.level")).isEqualTo("TRACE");
+    }
+
+    @Test
+    @DisplayName("Test that the startup does not wait for a missing configuration file")
+    void testStartupDoesNotWaitForMissingFile(@TempDir final Path tempDir) {
+        // given
+        final Path missingFile = tempDir.resolve(CONFIG_FILE_NAME);
+
+        // when
+        final Configuration configuration = assertTimeout(
+                Duration.ofSeconds(2),
+                () -> DefaultLoggingSystem.createConfiguration(missingFile, new AtomicReference<>()));
+
+        // then
+        assertThat(configuration.exists("logging.level")).isFalse();
+        assertThat(LoggingTestUtils.getEmergencyLoggerEvents(Level.WARN)).hasSize(1);
     }
 
     @Test
@@ -268,6 +285,40 @@ class DefaultLoggingSystemTest {
 
         // then
         assertThat(LoggingTestUtils.getEmergencyLoggerEvents(Level.WARN)).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("Test that the periodic reload installs the handlers of a file that appears after the startup")
+    void testReloadInstallsHandlersOfFileThatAppearsLater(@TempDir final Path tempDir) throws IOException {
+        // given a startup without a configuration file
+        final Path file = tempDir.resolve(CONFIG_FILE_NAME);
+        final Path logFile = tempDir.resolve("late.log");
+        final AtomicReference<String> lastFailure = new AtomicReference<>();
+        final LoggingSystem loggingSystem =
+                new LoggingSystem(DefaultLoggingSystem.createConfiguration(file, lastFailure));
+        loggingSystem.installHandlers();
+        try {
+            DefaultLoggingSystem.reload(file, loggingSystem, lastFailure);
+            assertThat(loggingSystem.getHandlers()).isEmpty();
+
+            // when the file appears
+            Files.writeString(file, """
+                    logging.level=TRACE
+                    logging.handler.LATE.enabled=true
+                    logging.handler.LATE.type=file
+                    logging.handler.LATE.file=%s
+                    """.formatted(logFile.toString().replace("\\", "/")));
+            DefaultLoggingSystem.reload(file, loggingSystem, lastFailure);
+            loggingSystem.getLogger("test.Class").trace("after-reload");
+
+            // then
+            assertThat(loggingSystem.getHandlers()).hasSize(1);
+            loggingSystem.getHandlers().forEach(LogHandler::flush);
+            assertThat(Files.readString(logFile)).contains("after-reload");
+        } finally {
+            // closes the log file, so that the temporary directory can be deleted
+            loggingSystem.stopAndFinalize();
+        }
     }
 
     @Test

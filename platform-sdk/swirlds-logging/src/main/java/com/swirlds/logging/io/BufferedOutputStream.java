@@ -9,10 +9,19 @@ import java.util.Objects;
 
 /**
  * An OutputStream that uses {@link ByteBuffer} before writing to an underlying {@link OutputStream}
+ * <p>
+ * A write after {@link #close()} is rejected with an {@link IOException}. Close and every write take the monitor of
+ * the stream, so a write of another thread is either complete before the close, and then written by it, or rejected.
+ * It never ends in the buffer of the closed stream, where it would be lost.
  */
 public class BufferedOutputStream extends OutputStream {
     private final ByteBuffer buffer;
     private final OutputStream outputStream;
+
+    /**
+     * True as soon as the stream is closed. Guarded by {@code this}.
+     */
+    private boolean closed;
 
     /**
      * Creates a Writer that uses an internal {@link ByteBuffer} to buffer writes to the given {@code outputStream}.
@@ -36,10 +45,11 @@ public class BufferedOutputStream extends OutputStream {
      * writes bytes and the buffer content to the underlying output stream
      *
      * @param bytes information to write
-     * @throws IOException in case there was an error writing to the underlying outputStream
+     * @throws IOException in case there was an error writing to the underlying outputStream, or the stream is closed
      */
     @Override
     public synchronized void write(@NonNull final byte[] bytes, final int offset, final int length) throws IOException {
+        ensureOpen();
         internalWrite(bytes, offset, length);
     }
 
@@ -49,10 +59,11 @@ public class BufferedOutputStream extends OutputStream {
      * buffers capacity, writes bytes and the buffer content to the underlying output stream
      *
      * @param bytes information to write
-     * @throws IOException in case there was an error writing to the underlying outputStream
+     * @throws IOException in case there was an error writing to the underlying outputStream, or the stream is closed
      */
     @Override
     public synchronized void write(@NonNull final byte[] bytes) throws IOException {
+        ensureOpen();
         internalWrite(bytes, 0, bytes.length);
     }
 
@@ -61,6 +72,7 @@ public class BufferedOutputStream extends OutputStream {
      */
     @Override
     public synchronized void write(final int b) throws IOException {
+        ensureOpen();
         if (buffer.remaining() >= 1) {
             buffer.put((byte) b);
         } else {
@@ -81,12 +93,28 @@ public class BufferedOutputStream extends OutputStream {
     }
 
     /**
-     * {@inheritDoc}
+     * Writes what is buffered and closes the underlying stream, also if the buffer can not be written. A second call
+     * does nothing.
+     *
+     * @throws IOException in case there was an error writing to or closing the underlying outputStream
      */
     @Override
-    public void close() throws IOException {
-        flush();
-        outputStream.close();
+    public synchronized void close() throws IOException {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        try {
+            flush();
+        } finally {
+            outputStream.close();
+        }
+    }
+
+    private void ensureOpen() throws IOException {
+        if (closed) {
+            throw new IOException("Stream closed");
+        }
     }
 
     private void internalWrite(final @NonNull byte[] bytes, final int offset, final int length) throws IOException {
