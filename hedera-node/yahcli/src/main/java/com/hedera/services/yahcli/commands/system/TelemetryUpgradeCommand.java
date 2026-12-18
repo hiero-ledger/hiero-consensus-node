@@ -11,11 +11,11 @@ import com.hedera.services.yahcli.suites.UpgradeHelperSuite;
 import com.hedera.services.yahcli.suites.Utils;
 import java.util.concurrent.Callable;
 import org.hiero.base.utility.CommonUtils;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "upgrade-telemetry",
-        subcommands = {picocli.CommandLine.HelpCommand.class},
+        subcommands = {org.hiero.picocli.CommandLine.HelpCommand.class},
         description = "Upgrades telemetry via NMT")
 public class TelemetryUpgradeCommand implements Callable<Integer> {
     @CommandLine.ParentCommand

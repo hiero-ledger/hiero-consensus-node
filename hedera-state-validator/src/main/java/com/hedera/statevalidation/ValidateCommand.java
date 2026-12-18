@@ -29,10 +29,10 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import picocli.CommandLine;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.Option;
-import picocli.CommandLine.ParentCommand;
+import org.hiero.picocli.CommandLine;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.Option;
+import org.hiero.picocli.CommandLine.ParentCommand;
 
 @SuppressWarnings("FieldMayBeFinal")
 @Command(name = "validate", mixinStandardHelpOptions = true, description = "Validates the state of the node.")

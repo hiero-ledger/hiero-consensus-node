@@ -7,9 +7,9 @@ import com.swirlds.state.merkle.VirtualMapState;
 import java.io.File;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.Option;
-import picocli.CommandLine.ParentCommand;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.Option;
+import org.hiero.picocli.CommandLine.ParentCommand;
 
 @Command(name = "sorted-export", description = "Exports the state in a sorted way.")
 public class SortedExportCommand implements Runnable {

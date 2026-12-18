@@ -9,11 +9,11 @@ import java.util.List;
 import java.util.concurrent.Callable;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.hiero.picocli.CommandLine;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.Option;
+import org.hiero.picocli.CommandLine.Parameters;
 import org.jspecify.annotations.NonNull;
-import picocli.CommandLine;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.Option;
-import picocli.CommandLine.Parameters;
 
 /**
  * Compares two states and creates files that can be used to diff them.

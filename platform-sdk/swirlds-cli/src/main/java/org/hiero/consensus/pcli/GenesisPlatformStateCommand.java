@@ -31,7 +31,7 @@ import org.hiero.consensus.roster.WritableRosterStore;
 import org.hiero.consensus.state.SignedStateFileReader;
 import org.hiero.consensus.state.saved.DeserializedSignedState;
 import org.hiero.consensus.state.signed.ReservedSignedState;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "genesis",

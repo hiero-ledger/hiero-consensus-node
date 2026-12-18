@@ -25,7 +25,7 @@ import org.hiero.consensus.pcli.recovery.internal.EventStreamTimestampLowerBound
 import org.hiero.consensus.pcli.report.EventStreamMultiNodeReport;
 import org.hiero.consensus.pcli.report.EventStreamReport;
 import org.hiero.consensus.pcli.report.EventStreamScanner;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "info",

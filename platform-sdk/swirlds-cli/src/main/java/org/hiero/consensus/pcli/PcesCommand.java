@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.pcli;
 
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 /**
  * A collection of operations on preconsensus event stream files.

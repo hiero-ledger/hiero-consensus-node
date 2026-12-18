@@ -17,11 +17,11 @@ import java.nio.file.Paths;
 import java.util.concurrent.Callable;
 import net.i2p.crypto.eddsa.EdDSAPrivateKey;
 import org.hiero.base.utility.CommonUtils;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "gen-new",
-        subcommands = {picocli.CommandLine.HelpCommand.class},
+        subcommands = {org.hiero.picocli.CommandLine.HelpCommand.class},
         description = "Generates a new ED25519 key")
 public class NewPemCommand implements Callable<Integer> {
     @CommandLine.ParentCommand

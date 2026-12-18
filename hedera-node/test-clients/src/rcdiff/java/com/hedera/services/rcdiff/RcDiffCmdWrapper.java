@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.services.rcdiff;
 
-import static picocli.CommandLine.Command;
-import static picocli.CommandLine.Model;
-import static picocli.CommandLine.Option;
-import static picocli.CommandLine.ParameterException;
-import static picocli.CommandLine.Spec;
+import static org.hiero.picocli.CommandLine.Command;
+import static org.hiero.picocli.CommandLine.Model;
+import static org.hiero.picocli.CommandLine.Option;
+import static org.hiero.picocli.CommandLine.ParameterException;
+import static org.hiero.picocli.CommandLine.Spec;
 
 import com.hedera.services.bdd.utils.RcDiff;
 import java.util.concurrent.Callable;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @Command(name = "rcdiff", description = "Diffs two record streams")
 public class RcDiffCmdWrapper implements Callable<Integer> {

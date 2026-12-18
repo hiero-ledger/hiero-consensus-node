@@ -16,7 +16,7 @@ import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.pcli.AbstractCommand;
 import org.hiero.consensus.pcli.EventStreamCommand;
 import org.hiero.consensus.pcli.SubcommandOf;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "recover",

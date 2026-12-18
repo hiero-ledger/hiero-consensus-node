@@ -4,7 +4,7 @@ package com.hedera.services.yahcli.commands.fees;
 import com.hedera.services.yahcli.config.ConfigUtils;
 import com.hedera.services.yahcli.suites.CostOfEveryThingSuite;
 import java.util.concurrent.Callable;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "list-base-prices",
