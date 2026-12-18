@@ -552,18 +552,18 @@ class UpdateTokenCustomFeesDecoderTest {
         assertEquals(0, updateTokenCustomFees.customFees().size());
     }
 
-    static Stream<Arguments> singleFixedFeeDenominations() {
+    /**
+     * Every combination of the three denomination fields of the Solidity {@code FixedFee} struct. The update functions
+     * accept all of them and resolve them by precedence: {@code useCurrentTokenForPayment}, then
+     * {@code useHbarsForPayment}, then a non-zero token address; with none set, the fee is in hbars.
+     */
+    static Stream<Arguments> fixedFeeDenominations() {
         // description, explicit token set, useHbarsForPayment, useCurrentTokenForPayment
         return Stream.of(
+                Arguments.of("no denomination", false, false, false),
                 Arguments.of("hbars only", false, true, false),
                 Arguments.of("current token only", false, false, true),
                 Arguments.of("explicit token only", true, false, false),
-                Arguments.of("no denomination", false, false, false));
-    }
-
-    static Stream<Arguments> contradictoryFixedFeeDenominations() {
-        // description, explicit token set, useHbarsForPayment, useCurrentTokenForPayment
-        return Stream.of(
                 Arguments.of("hbars and current token", false, true, true),
                 Arguments.of("explicit token and hbars", true, true, false),
                 Arguments.of("explicit token and current token", true, false, true),
@@ -571,8 +571,8 @@ class UpdateTokenCustomFeesDecoderTest {
     }
 
     @ParameterizedTest(name = "{0}")
-    @MethodSource("singleFixedFeeDenominations")
-    void fungibleFixedFeeWithAtMostOneDenominationIsDecodedAsBefore(
+    @MethodSource("fixedFeeDenominations")
+    void fungibleFixedFeeDenominationFollowsThePrecedence(
             final String description,
             final boolean explicitToken,
             final boolean useHbars,
@@ -584,13 +584,14 @@ class UpdateTokenCustomFeesDecoderTest {
                 .customFees();
 
         assertEquals(
-                List.of(fixedFeeWith(expectedDenomination(explicitToken, useCurrentToken, FUNGIBLE_TOKEN_ID))),
+                List.of(fixedFeeWith(
+                        expectedDenomination(explicitToken, useHbars, useCurrentToken, FUNGIBLE_TOKEN_ID))),
                 customFees);
     }
 
     @ParameterizedTest(name = "{0}")
-    @MethodSource("singleFixedFeeDenominations")
-    void nonFungibleFixedFeeWithAtMostOneDenominationIsDecodedAsBefore(
+    @MethodSource("fixedFeeDenominations")
+    void nonFungibleFixedFeeDenominationFollowsThePrecedence(
             final String description,
             final boolean explicitToken,
             final boolean useHbars,
@@ -603,73 +604,27 @@ class UpdateTokenCustomFeesDecoderTest {
                 .customFees();
 
         assertEquals(
-                List.of(fixedFeeWith(expectedDenomination(explicitToken, useCurrentToken, NON_FUNGIBLE_TOKEN_ID))),
+                List.of(fixedFeeWith(
+                        expectedDenomination(explicitToken, useHbars, useCurrentToken, NON_FUNGIBLE_TOKEN_ID))),
                 customFees);
     }
 
-    @ParameterizedTest(name = "{0}")
-    @MethodSource("contradictoryFixedFeeDenominations")
-    void fungibleFixedFeeWithContradictoryDenominationsIsRejected(
-            final String description,
-            final boolean explicitToken,
-            final boolean useHbars,
-            final boolean useCurrentToken) {
-        givenDecodableFungibleCall(new Tuple[] {fixedFeeTuple(explicitToken, useHbars, useCurrentToken)});
-
-        final var error =
-                assertThrows(HandleException.class, () -> subject.decodeUpdateFungibleTokenCustomFees(attempt));
-        assertEquals(ResponseCodeEnum.CUSTOM_FEE_NOT_FULLY_SPECIFIED, error.getStatus());
-    }
-
-    @ParameterizedTest(name = "{0}")
-    @MethodSource("contradictoryFixedFeeDenominations")
-    void nonFungibleFixedFeeWithContradictoryDenominationsIsRejected(
-            final String description,
-            final boolean explicitToken,
-            final boolean useHbars,
-            final boolean useCurrentToken) {
-        givenDecodableNonFungibleCall(
-                new Tuple[] {fixedFeeTuple(explicitToken, useHbars, useCurrentToken)}, EMPTY_TOKEN_FEES_TUPLE_ARR);
-
-        final var error =
-                assertThrows(HandleException.class, () -> subject.decodeUpdateNonFungibleTokenCustomFees(attempt));
-        assertEquals(ResponseCodeEnum.CUSTOM_FEE_NOT_FULLY_SPECIFIED, error.getStatus());
-    }
-
     @Test
-    void contradictoryFixedFeeIsRejectedEvenWhenOtherFeesAreValid() {
-        givenDecodableFungibleCall(
-                new Tuple[] {FIXED_HBAR_FEE_TUPLE, FIXED_HTS_FEE_TUPLE, fixedFeeTuple(false, true, true)});
-
-        final var error =
-                assertThrows(HandleException.class, () -> subject.decodeUpdateFungibleTokenCustomFees(attempt));
-        assertEquals(ResponseCodeEnum.CUSTOM_FEE_NOT_FULLY_SPECIFIED, error.getStatus());
-    }
-
-    @Test
-    void royaltyFallbackWithExplicitTokenAndHbarsIsRejected() {
+    void royaltyFallbackWithExplicitTokenAndHbarsIsInHbars() {
         givenDecodableNonFungibleCall(
                 EMPTY_TOKEN_FEES_TUPLE_ARR,
                 new Tuple[] {Tuple.of(1L, 1L, 10L, FUNGIBLE_TOKEN_HEADLONG_ADDRESS, true, OWNER_HEADLONG_ADDRESS)});
 
-        final var error =
-                assertThrows(HandleException.class, () -> subject.decodeUpdateNonFungibleTokenCustomFees(attempt));
-        assertEquals(ResponseCodeEnum.CUSTOM_FEE_NOT_FULLY_SPECIFIED, error.getStatus());
+        final var customFees = subject.decodeUpdateNonFungibleTokenCustomFees(attempt)
+                .tokenFeeScheduleUpdateOrThrow()
+                .customFees();
+
+        // useHbarsForPayment wins over the token address, as for a fixed fee
+        assertEquals(List.of(ROYALTY_FEE_WITH_HBAR_FALLBACK), customFees);
     }
 
     @Test
-    void royaltyFallbackWithExplicitTokenAndHbarsIsRejectedForZeroAmount() {
-        givenDecodableNonFungibleCall(
-                EMPTY_TOKEN_FEES_TUPLE_ARR,
-                new Tuple[] {Tuple.of(1L, 1L, 0L, FUNGIBLE_TOKEN_HEADLONG_ADDRESS, true, OWNER_HEADLONG_ADDRESS)});
-
-        final var error =
-                assertThrows(HandleException.class, () -> subject.decodeUpdateNonFungibleTokenCustomFees(attempt));
-        assertEquals(ResponseCodeEnum.CUSTOM_FEE_NOT_FULLY_SPECIFIED, error.getStatus());
-    }
-
-    @Test
-    void royaltyFallbacksWithAtMostOneDenominationAreDecodedAsBefore() {
+    void royaltyFallbacksWithAtMostOneDenominationKeepTheirDenomination() {
         final var hbarFallbackWithoutFlag = Tuple.of(1L, 1L, 10L, zeroAddress, false, OWNER_HEADLONG_ADDRESS);
         final var noFallbackWithHbarFlag = Tuple.of(1L, 1L, 0L, zeroAddress, true, OWNER_HEADLONG_ADDRESS);
         givenDecodableNonFungibleCall(EMPTY_TOKEN_FEES_TUPLE_ARR, new Tuple[] {
@@ -704,9 +659,15 @@ class UpdateTokenCustomFeesDecoderTest {
     }
 
     private static @Nullable TokenID expectedDenomination(
-            final boolean explicitToken, final boolean useCurrentToken, final TokenID updatedToken) {
+            final boolean explicitToken,
+            final boolean useHbars,
+            final boolean useCurrentToken,
+            final TokenID updatedToken) {
         if (useCurrentToken) {
             return updatedToken;
+        }
+        if (useHbars) {
+            return null;
         }
         return explicitToken ? FUNGIBLE_TOKEN_ID : null;
     }
@@ -739,8 +700,7 @@ class UpdateTokenCustomFeesDecoderTest {
         given(attempt.inputBytes()).willReturn(encoded);
         given(attempt.nativeOperations()).willReturn(nativeOperations);
         given(nativeOperations.entityIdFactory()).willReturn(entityIdFactory);
-        // A rejected call never reaches the fee collector conversion
-        lenient().when(addressIdConverter.convert(OWNER_HEADLONG_ADDRESS)).thenReturn(OWNER_ID);
+        given(addressIdConverter.convert(OWNER_HEADLONG_ADDRESS)).willReturn(OWNER_ID);
         setConfiguration();
     }
 

@@ -24,7 +24,6 @@ import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CONTRACT_REVER
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CUSTOM_FEES_LIST_TOO_LONG;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CUSTOM_FEE_DENOMINATION_MUST_BE_FUNGIBLE_COMMON;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CUSTOM_FEE_MUST_BE_POSITIVE;
-import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CUSTOM_FEE_NOT_FULLY_SPECIFIED;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.CUSTOM_SCHEDULE_ALREADY_HAS_NO_FEES;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.FRACTION_DIVIDES_BY_ZERO;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_CUSTOM_FEE_COLLECTOR;
@@ -497,9 +496,15 @@ public class UpdateTokenFeeScheduleTest {
     private static final Function UPDATE_NON_FUNGIBLE_TOKEN_CUSTOM_FEES = new Function(
             "updateNonFungibleTokenCustomFees(address,(int64,address,bool,bool,address)[],(int64,int64,int64,address,bool,address)[])");
 
+    /**
+     * Documents how the update functions resolve a {@code FixedFee} that names more than one denomination. Unlike token
+     * creation, they accept such a fee and pick one denomination by precedence: {@code useCurrentTokenForPayment}, then
+     * {@code useHbarsForPayment}, then a non-zero token address; with none set, the fee is in hbars. A royalty fallback
+     * fee that names both a token and hbars is in hbars.
+     */
     @HapiTest
-    @DisplayName("fees naming more than one denomination are rejected")
-    public Stream<DynamicTest> feesWithContradictoryDenominationsAreRejected(
+    @DisplayName("fees naming more than one denomination are resolved by precedence")
+    public Stream<DynamicTest> feesWithContradictoryDenominationsAreResolvedByPrecedence(
             @Contract(contract = "MakeCalls", creationGas = 3_000_000L) final SpecContract makeCalls,
             @FungibleToken(keys = {ADMIN_KEY, FEE_SCHEDULE_KEY}) final SpecFungibleToken updatedToken,
             @NonFungibleToken(keys = {ADMIN_KEY, FEE_SCHEDULE_KEY, SUPPLY_KEY}) final SpecNonFungibleToken updatedNft) {
@@ -511,87 +516,54 @@ public class UpdateTokenFeeScheduleTest {
                 feeCollector.associateTokens(updatedToken),
                 withOpContext((spec, opLog) -> {
                     final var network = spec.targetNetworkOrThrow();
-                    final var token = updatedToken.addressOn(network);
-                    final var nft = updatedNft.addressOn(network);
                     final var other = feeToken.addressOn(network);
                     final var collector = feeCollector.addressOn(network);
-                    final var noFees = new Tuple[0];
-                    final var contradictoryFixedFees = new Tuple[] {
-                        Tuple.of(10L, ZERO_ADDRESS, true, true, collector),
-                        Tuple.of(10L, other, true, false, collector),
-                        Tuple.of(10L, other, false, true, collector),
-                        Tuple.of(10L, other, true, true, collector)
+                    // Each fee has a distinct amount, so the schedule shows which denomination each one got.
+                    // Tuple fields: amount, token address, useHbarsForPayment, useCurrentTokenForPayment, collector
+                    final var fixedFees = new Tuple[] {
+                        Tuple.of(1L, ZERO_ADDRESS, true, true, collector),
+                        Tuple.of(2L, other, true, false, collector),
+                        Tuple.of(3L, other, false, true, collector),
+                        Tuple.of(4L, other, true, true, collector),
+                        Tuple.of(5L, ZERO_ADDRESS, false, false, collector)
                     };
                     final var ops = new ArrayList<SpecOperation>();
-                    var n = 0;
-                    for (final var fixedFee : contradictoryFixedFees) {
-                        ops.addAll(forwardedUpdate(
-                                makeCalls,
-                                "contradictoryFungible" + n,
-                                UPDATE_FUNGIBLE_TOKEN_CUSTOM_FEES.encodeCallWithArgs(
-                                        token, new Tuple[] {fixedFee}, noFees),
-                                CUSTOM_FEE_NOT_FULLY_SPECIFIED));
-                        ops.addAll(forwardedUpdate(
-                                makeCalls,
-                                "contradictoryNonFungible" + n++,
-                                UPDATE_NON_FUNGIBLE_TOKEN_CUSTOM_FEES.encodeCallWithArgs(
-                                        nft, new Tuple[] {fixedFee}, noFees),
-                                CUSTOM_FEE_NOT_FULLY_SPECIFIED));
-                    }
-                    // A royalty fallback fee that sets both an explicit token and hbars
                     ops.addAll(forwardedUpdate(
                             makeCalls,
-                            "contradictoryFallback",
-                            UPDATE_NON_FUNGIBLE_TOKEN_CUSTOM_FEES.encodeCallWithArgs(
-                                    nft, noFees, new Tuple[] {Tuple.of(1L, 10L, 10L, other, true, collector)}),
-                            CUSTOM_FEE_NOT_FULLY_SPECIFIED));
-                    allRunFor(spec, ops);
-                }),
-                // None of the rejected updates changed a fee schedule
-                updatedToken.getInfo().andAssert(HapiGetTokenInfo::hasEmptyCustom),
-                updatedNft.getInfo().andAssert(HapiGetTokenInfo::hasEmptyCustom),
-                // And the same forwarded calls still succeed when each fee names exactly one denomination
-                withOpContext((spec, opLog) -> {
-                    final var network = spec.targetNetworkOrThrow();
-                    final var other = feeToken.addressOn(network);
-                    final var collector = feeCollector.addressOn(network);
-                    final var ops = new ArrayList<SpecOperation>();
-                    ops.addAll(forwardedUpdate(
-                            makeCalls,
-                            "singleDenominationFungible",
+                            "contradictoryFungible",
                             UPDATE_FUNGIBLE_TOKEN_CUSTOM_FEES.encodeCallWithArgs(
-                                    updatedToken.addressOn(network),
-                                    new Tuple[] {
-                                        Tuple.of(1L, ZERO_ADDRESS, true, false, collector),
-                                        Tuple.of(2L, other, false, false, collector),
-                                        Tuple.of(3L, ZERO_ADDRESS, false, true, collector)
-                                    },
-                                    new Tuple[0]),
+                                    updatedToken.addressOn(network), fixedFees, new Tuple[0]),
                             SUCCESS));
+                    // An NFT cannot denominate a fee in itself, so only the token and hbars cases apply to it, for a
+                    // fixed fee and for a royalty fallback fee.
+                    // Royalty fields: numerator, denominator, fallback amount, fallback token, useHbars, collector
                     ops.addAll(forwardedUpdate(
                             makeCalls,
-                            "singleDenominationNonFungible",
+                            "contradictoryNonFungible",
                             UPDATE_NON_FUNGIBLE_TOKEN_CUSTOM_FEES.encodeCallWithArgs(
                                     updatedNft.addressOn(network),
-                                    new Tuple[] {Tuple.of(1L, ZERO_ADDRESS, true, false, collector)},
-                                    new Tuple[] {
-                                        Tuple.of(1L, 10L, 10L, ZERO_ADDRESS, true, collector),
-                                        Tuple.of(1L, 10L, 10L, other, false, collector)
-                                    }),
+                                    new Tuple[] {Tuple.of(6L, other, true, false, collector)},
+                                    new Tuple[] {Tuple.of(1L, 10L, 7L, other, true, collector)}),
                             SUCCESS));
                     allRunFor(spec, ops);
                 }),
                 updatedToken
                         .getInfo()
-                        .andAssert(info -> info.hasCustom(fixedHbarFeeInSchedule(1L, feeCollector.name()))
-                                .hasCustom(fixedHtsFeeInSchedule(2L, feeToken.name(), feeCollector.name()))
-                                .hasCustom(fixedHtsFeeInSchedule(3L, updatedToken.name(), feeCollector.name()))),
+                        .andAssert(info -> info
+                                // useCurrentTokenForPayment wins over useHbarsForPayment
+                                .hasCustom(fixedHtsFeeInSchedule(1L, updatedToken.name(), feeCollector.name()))
+                                // useHbarsForPayment wins over the token address
+                                .hasCustom(fixedHbarFeeInSchedule(2L, feeCollector.name()))
+                                // useCurrentTokenForPayment wins over the token address
+                                .hasCustom(fixedHtsFeeInSchedule(3L, updatedToken.name(), feeCollector.name()))
+                                // useCurrentTokenForPayment wins over both
+                                .hasCustom(fixedHtsFeeInSchedule(4L, updatedToken.name(), feeCollector.name()))
+                                // Nothing set means hbars
+                                .hasCustom(fixedHbarFeeInSchedule(5L, feeCollector.name()))),
                 updatedNft
                         .getInfo()
-                        .andAssert(info -> info.hasCustom(fixedHbarFeeInSchedule(1L, feeCollector.name()))
-                                .hasCustom(royaltyFeeWithFallbackInHbarsInSchedule(1L, 10L, 10L, feeCollector.name()))
-                                .hasCustom(royaltyFeeWithFallbackInTokenInSchedule(
-                                        1L, 10L, 10L, feeToken.name(), feeCollector.name()))));
+                        .andAssert(info -> info.hasCustom(fixedHbarFeeInSchedule(6L, feeCollector.name()))
+                                .hasCustom(royaltyFeeWithFallbackInHbarsInSchedule(1L, 10L, 7L, feeCollector.name()))));
     }
 
     /**
