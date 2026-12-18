@@ -615,7 +615,20 @@ public final class VirtualNodeCache {
         dirtyLeaves.seal();
         dirtyHashChunks.seal();
         dirtyLeafPaths.seal();
-        // Update estimated size to include concurrent arrays storage overhead
+        // The leaf sizes are measured here, once per dirty key (see mutate()). Only mutations of this version are
+        // counted: a merged-into cache also holds older versions' mutations, whose sizes are already included in
+        // the estimate that was merged in
+        final long version = fastCopyVersion.get();
+        long leavesSize = 0;
+        final int dirtyLeavesCount = dirtyLeaves.size();
+        for (int i = 0; i < dirtyLeavesCount; i++) {
+            final Mutation<Bytes, VirtualLeafBytes> mutation = dirtyLeaves.get(i);
+            if (mutation.version == version) {
+                leavesSize += mutation.value.getSizeInBytes();
+            }
+        }
+        // Update estimated size to include leaves and concurrent arrays storage overhead
+        estimatedSizeInBytes.addAndGet(leavesSize);
         estimatedSizeInBytes.addAndGet(dirtyHashChunks.estimatedStorageMemoryOverhead());
         estimatedSizeInBytes.addAndGet(dirtyLeaves.estimatedStorageMemoryOverhead());
         estimatedSizeInBytes.addAndGet(dirtyLeafPaths.estimatedStorageMemoryOverhead());
@@ -1209,7 +1222,8 @@ public final class VirtualNodeCache {
             @NonNull final VirtualLeafBytes leaf,
             @Nullable Mutation<Bytes, VirtualLeafBytes> mutation,
             boolean isDelete) {
-        long sizeDelta = 0;
+        // Note: the leaf size is deliberately not measured here. A key can be updated many times in one version, and
+        // only its final value counts; the estimated size of the leaves is computed once per key in seal()
         // We only create a new mutation if one of the following is true:
         //  - There is no mutation in the cache (mutation == null)
         //  - There is a mutation but not for this version of the cache
@@ -1222,19 +1236,15 @@ public final class VirtualNodeCache {
             dirtyLeaves.add(newerMutation);
             newerMutation.setDeleted(isDelete);
             mutation = newerMutation;
-            sizeDelta += leaf.getSizeInBytes();
         } else if (mutation.value != leaf) {
             // A different value (leaf) has arrived, but the mutation already exists for this version.
             // So we can just update the value
             assert mutation.value.keyBytes().equals(leaf.keyBytes());
-            sizeDelta -= mutation.value.getSizeInBytes();
             mutation.value = leaf;
             mutation.setDeleted(isDelete);
-            sizeDelta += mutation.value.getSizeInBytes();
         } else {
             mutation.setDeleted(isDelete);
         }
-        estimatedSizeInBytes.addAndGet(sizeDelta);
         return mutation;
     }
 
