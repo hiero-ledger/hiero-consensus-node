@@ -7,6 +7,7 @@ import com.hedera.node.app.hapi.utils.exports.FileCompressionUtils;
 import com.hedera.services.stream.proto.RecordStreamFile;
 import com.hedera.services.stream.proto.SidecarFile;
 import com.hedera.services.stream.proto.SignatureFile;
+import com.swirlds.base.utility.Pair;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -18,7 +19,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Predicate;
-import org.apache.commons.lang3.tuple.Pair;
 
 /** Minimal utility to read record stream files and their corresponding signature files. */
 public class RecordStreamingUtils {
@@ -159,6 +159,9 @@ public class RecordStreamingUtils {
         return SIDECAR_FILE_COMPARATOR.compare(lhs, rhs);
     }
 
-    public static final Comparator<String> SIDECAR_FILE_COMPARATOR =
-            comparing(RecordStreamingUtils::parseSidecarFileConsensusTimeAndSequenceNo);
+    private static final Comparator<Pair<Instant, Integer>> CONSENSUS_TIME_THEN_SEQUENCE_NO =
+            Comparator.<Pair<Instant, Integer>, Instant>comparing(Pair::left).thenComparing(Pair::right);
+
+    public static final Comparator<String> SIDECAR_FILE_COMPARATOR = comparing(
+            RecordStreamingUtils::parseSidecarFileConsensusTimeAndSequenceNo, CONSENSUS_TIME_THEN_SEQUENCE_NO);
 }

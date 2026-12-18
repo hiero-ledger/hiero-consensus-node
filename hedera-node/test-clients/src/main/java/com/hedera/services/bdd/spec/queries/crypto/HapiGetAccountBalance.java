@@ -23,6 +23,7 @@ import com.hederahashgraph.api.proto.java.ResponseCodeEnum;
 import com.hederahashgraph.api.proto.java.ResponseType;
 import com.hederahashgraph.api.proto.java.TokenID;
 import com.hederahashgraph.api.proto.java.Transaction;
+import com.swirlds.base.utility.Pair;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.AbstractMap;
@@ -36,7 +37,6 @@ import java.util.function.Function;
 import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.junit.jupiter.api.Assertions;
@@ -249,7 +249,7 @@ public class HapiGetAccountBalance extends HapiQueryOp<HapiGetAccountBalance> {
                     final var condition = value.apply(spec);
                     final long actualBalance = actualTokenBalances
                             .getOrDefault(tokenId, Pair.of(0L, 0))
-                            .getLeft();
+                            .left();
                     condition
                             .apply(actualBalance)
                             .ifPresent(s -> Assertions.fail("Bad token balance (" + tokenId.toString() + " was "
@@ -264,7 +264,7 @@ public class HapiGetAccountBalance extends HapiQueryOp<HapiGetAccountBalance> {
                 try {
                     assertEquals(
                             expectedBalance,
-                            actualTokenBalances.getOrDefault(tokenId, defaultTb).getLeft(),
+                            actualTokenBalances.getOrDefault(tokenId, defaultTb).left(),
                             String.format("Wrong balance for token '%s'!", HapiPropertySource.asTokenString(tokenId)));
                 } catch (AssertionError e) {
                     if (includeTokenMemoOnError) {
@@ -284,7 +284,7 @@ public class HapiGetAccountBalance extends HapiQueryOp<HapiGetAccountBalance> {
                     Integer expectedDecimals = Integer.valueOf(expectedParts[1]);
                     assertEquals(
                             expectedDecimals,
-                            actualTokenBalances.getOrDefault(tokenId, defaultTb).getRight(),
+                            actualTokenBalances.getOrDefault(tokenId, defaultTb).right(),
                             String.format("Wrong decimals for token '%s'!", HapiPropertySource.asTokenString(tokenId)));
                 }
             }
@@ -295,7 +295,7 @@ public class HapiGetAccountBalance extends HapiQueryOp<HapiGetAccountBalance> {
                     var obs = entry.getValue();
                     obs.accept(actualTokenBalances
                             .getOrDefault(id, Pair.of(-1L, -1))
-                            .getLeft());
+                            .left());
                 }
             }
         }

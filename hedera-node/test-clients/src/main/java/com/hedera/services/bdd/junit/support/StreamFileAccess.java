@@ -32,8 +32,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
-import org.apache.commons.io.monitor.FileAlterationMonitor;
-import org.apache.commons.io.monitor.FileAlterationObserver;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -57,7 +55,7 @@ public enum StreamFileAccess {
     private final Map<String, StreamFileAlterationListener> locationListeners = new ConcurrentHashMap<>();
 
     /** A bit of infrastructure that runs the polling loop for all the listeners. */
-    private final FileAlterationMonitor monitor = new FileAlterationMonitor(MONITOR_INTERVAL_MS);
+    private final StreamFileMonitor monitor = new StreamFileMonitor(MONITOR_INTERVAL_MS);
 
     public record RecordStreamData(List<RecordWithSidecars> records, List<RecordStreamFile> files) {}
 
@@ -120,7 +118,7 @@ public enum StreamFileAccess {
                     locationListeners.clear();
                 }
                 // Remove all observers and stop the monitor
-                monitor.getObservers().forEach(monitor::removeObserver);
+                monitor.removeAllObservers();
                 // Will throw ISE if already stopped, ignore that
                 monitor.stop();
             } catch (Exception ignore) {
@@ -169,7 +167,7 @@ public enum StreamFileAccess {
         }
         final var sidecarFilesByRecordFile = sidecarFiles.stream()
                 .collect(Collectors.groupingBy(
-                        f -> parseSidecarFileConsensusTimeAndSequenceNo(f).getLeft(), Collectors.toList()));
+                        f -> parseSidecarFileConsensusTimeAndSequenceNo(f).left(), Collectors.toList()));
         final List<RecordStreamFile> fullRecordFiles = new ArrayList<>();
         final var recordsWithSideCars = recordFiles.stream()
                 .<Optional<RecordWithSidecars>>map(f -> {
@@ -203,10 +201,10 @@ public enum StreamFileAccess {
             final var parent = new File(f).getParentFile();
             final var authorizedDir = parent == null ? Path.of("") : parent.toPath();
             final var contents = readMaybeCompressedRecordStreamFile(authorizedDir, f);
-            if (contents.getRight().isEmpty()) {
+            if (contents.right().isEmpty()) {
                 throw new IllegalArgumentException("No record found in " + f);
             }
-            return contents.getRight().get();
+            return contents.right().get();
         } catch (IOException e) {
             throw new UncheckedIOException("Could not read record stream file " + f, e);
         }
@@ -243,10 +241,8 @@ public enum StreamFileAccess {
     }
 
     private StreamFileAlterationListener newValidatingListener(final String loc) throws Exception {
-        final var observer = new FileAlterationObserver(loc);
         final var listener = new StreamFileAlterationListener();
-        observer.addListener(listener);
-        monitor.addObserver(observer);
+        monitor.addObserver(new File(loc), listener::onFileCreate);
         try {
             // Will throw ISE if already started, ignore that
             monitor.start();

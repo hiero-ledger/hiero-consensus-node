@@ -14,9 +14,9 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.LinkedList;
 import java.util.List;
-import org.apache.commons.lang3.ArrayUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.hiero.base.utility.ArrayUtils;
 
 public class RecordFileParser {
     private static final Logger log = LogManager.getLogger(RecordFileParser.class);
@@ -95,7 +95,7 @@ public class RecordFileParser {
             byte[] everything = Files.readAllBytes(file.toPath());
             byte[] preface = Arrays.copyOfRange(everything, 0, 57);
             byte[] bodyHash = contentDigest.digest(Arrays.copyOfRange(everything, 57, everything.length));
-            metaDigest.update(ArrayUtils.addAll(preface, bodyHash));
+            metaDigest.update(ArrayUtils.concat(preface, bodyHash));
         } catch (FileNotFoundException e) {
             throw new IllegalStateException();
         } catch (IOException e) {

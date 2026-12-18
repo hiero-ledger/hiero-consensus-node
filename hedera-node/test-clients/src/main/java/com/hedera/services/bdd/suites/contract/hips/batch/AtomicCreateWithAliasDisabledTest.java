@@ -51,7 +51,6 @@ import com.hedera.services.bdd.spec.transactions.contract.HapiParserUtil;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Map;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.ArrayUtils;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Tag;
@@ -112,8 +111,7 @@ class AtomicCreateWithAliasDisabledTest {
                                                         .getKey(ECDSA_KEY)
                                                         .getECDSASecp256K1()
                                                         .toByteArray(),
-                                                HapiParserUtil.asHeadlongAddress((byte[])
-                                                        ArrayUtils.toPrimitive(asSolidityAddress(spec, 15252L))),
+                                                HapiParserUtil.asHeadlongAddress(asSolidityAddress(spec, 15252L)),
                                                 HapiParserUtil.asHeadlongAddress(asAddress(
                                                         spec.registry().getTokenID(EXISTING_TOKEN))),
                                                 HapiParserUtil.asHeadlongAddress(asAddress(

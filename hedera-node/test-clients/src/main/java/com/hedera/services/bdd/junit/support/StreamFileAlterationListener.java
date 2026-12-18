@@ -13,7 +13,6 @@ import java.nio.file.Files;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
-import org.apache.commons.io.monitor.FileAlterationListenerAdaptor;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -21,7 +20,7 @@ import org.apache.logging.log4j.Logger;
  * A small utility class that listens for record stream files and provides them to any subscribed
  * listeners.
  */
-public class StreamFileAlterationListener extends FileAlterationListenerAdaptor {
+public class StreamFileAlterationListener {
     private static final Logger log = LogManager.getLogger(StreamFileAlterationListener.class);
 
     private static final int NUM_RETRIES = 512;
@@ -51,7 +50,6 @@ public class StreamFileAlterationListener extends FileAlterationListenerAdaptor 
         OTHER
     }
 
-    @Override
     public void onFileCreate(final File file) {
         switch (typeOf(file)) {
             case RECORD_STREAM_FILE -> retryExposingVia(this::exposeItems, "record", file);

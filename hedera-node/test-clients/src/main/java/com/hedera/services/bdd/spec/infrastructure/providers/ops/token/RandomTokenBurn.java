@@ -39,9 +39,9 @@ public class RandomTokenBurn implements OpProvider {
         var amount = BASE_RANDOM.nextLong(1, DEFAULT_MAX_SUPPLY);
         var tokenAccountRel = explicit(tokenRel.get());
 
-        var op = burnToken(tokenAccountRel.getRight(), amount)
-                .payingWith(tokenAccountRel.getLeft())
-                .signedBy(tokenAccountRel.getLeft())
+        var op = burnToken(tokenAccountRel.right(), amount)
+                .payingWith(tokenAccountRel.left())
+                .signedBy(tokenAccountRel.left())
                 .hasPrecheckFrom(plus(STANDARD_PERMISSIBLE_PRECHECKS, customOutcomes))
                 .hasKnownStatusFrom(plus(permissibleOutcomes, customOutcomes));
 

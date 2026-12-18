@@ -14,10 +14,10 @@ import com.hedera.node.app.hapi.utils.throttles.BucketThrottle;
 import com.hedera.node.app.hapi.utils.throttles.ConcurrentThrottleTestHelper;
 import com.hedera.node.app.hapi.utils.throttles.DeterministicThrottle;
 import com.hederahashgraph.api.proto.java.HederaFunctionality;
+import com.swirlds.base.utility.Pair;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.List;
-import org.apache.commons.lang3.tuple.Pair;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -63,7 +63,7 @@ class ThrottleBucketTest {
         final var bucket = bucketFrom(resource, 2);
 
         // Get the BucketThrottle delegate for this throttle
-        final var delegate = bucket.asThrottleMapping(31).getKey().delegate();
+        final var delegate = bucket.asThrottleMapping(31).key().delegate();
         final var mtps = delegate.mtps();
         // Compute the burst period implied by the delegates mtps and total capacity
         final var chosenBurstPeriodMs = BigDecimal.valueOf(delegate.bucket().nominalCapacity())
@@ -115,8 +115,8 @@ class ThrottleBucketTest {
                 Pair.of(HederaFunctionality.TokenMint, 10));
 
         final var mapping = subject.asThrottleMapping(networkSize);
-        final var actualThrottle = mapping.getLeft();
-        final var actualReqs = mapping.getRight();
+        final var actualThrottle = mapping.left();
+        final var actualReqs = mapping.right();
 
         assertEquals(expectedThrottle, actualThrottle);
         assertEquals(expectedReqs, actualReqs);
@@ -129,8 +129,8 @@ class ThrottleBucketTest {
         final var expectedXferTps =
                 (1.0 * subject.getThrottleGroups().getFirst().getOpsPerSec()) / n;
         final var mapping = subject.asThrottleMapping(n);
-        final var throttle = mapping.getLeft();
-        final var opsForXfer = opsForFunction(mapping.getRight(), CryptoTransfer);
+        final var throttle = mapping.left();
+        final var opsForXfer = opsForFunction(mapping.right(), CryptoTransfer);
         throttle.resetUsageTo(new ThrottleUsageSnapshot(
                 throttle.capacity() - DeterministicThrottle.capacityRequiredFor(opsForXfer), null));
 
@@ -152,8 +152,8 @@ class ThrottleBucketTest {
     private static int opsForFunction(
             final List<Pair<HederaFunctionality, Integer>> source, final HederaFunctionality function) {
         for (final var pair : source) {
-            if (pair.getLeft() == function) {
-                return pair.getRight();
+            if (pair.left() == function) {
+                return pair.right();
             }
         }
         Assertions.fail("Function " + function + " was missing!");

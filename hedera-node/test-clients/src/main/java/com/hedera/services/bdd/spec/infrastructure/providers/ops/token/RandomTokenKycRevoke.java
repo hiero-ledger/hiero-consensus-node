@@ -41,9 +41,9 @@ public class RandomTokenKycRevoke implements OpProvider {
 
         var implicitRel = relToRevoke.get();
         var rel = explicit(implicitRel);
-        var op = revokeTokenKyc(rel.getRight(), rel.getLeft())
-                .payingWith(rel.getLeft())
-                .signedBy(rel.getLeft())
+        var op = revokeTokenKyc(rel.right(), rel.left())
+                .payingWith(rel.left())
+                .signedBy(rel.left())
                 .hasPrecheckFrom(plus(STANDARD_PERMISSIBLE_PRECHECKS, customOutcomes))
                 .hasKnownStatusFrom(plus(permissibleOutcomes, customOutcomes));
         return Optional.of(op);

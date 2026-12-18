@@ -28,6 +28,7 @@ import com.hederahashgraph.api.proto.java.ScheduleGetInfoQuery;
 import com.hederahashgraph.api.proto.java.ScheduleInfo;
 import com.hederahashgraph.api.proto.java.Timestamp;
 import com.hederahashgraph.api.proto.java.Transaction;
+import com.swirlds.base.utility.Pair;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.ArrayList;
@@ -37,7 +38,6 @@ import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -246,7 +246,7 @@ public class HapiGetScheduleInfo extends HapiQueryOp<HapiGetScheduleInfo> {
             assertEquals(expectedExpiry, actualInfo.getExpirationTime().getSeconds(), "Wrong expiration time");
         } else {
             expectedExpirationTimeRelativeTo.ifPresent(stringLongPair -> assertEquals(
-                    getRelativeExpiry(spec, stringLongPair.getKey(), stringLongPair.getValue())
+                    getRelativeExpiry(spec, stringLongPair.key(), stringLongPair.value())
                             .getSeconds(),
                     actualInfo.getExpirationTime().getSeconds(),
                     "Wrong Expiration Time!"));

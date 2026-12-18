@@ -31,8 +31,8 @@ class RecordStreamingUtilsTest {
         final var recordFilePair =
                 RecordStreamingUtils.readRecordStreamFile(recordFilePath.getParent(), recordFilePath.toString());
 
-        assertEquals(6, recordFilePair.getLeft());
-        assertTrue(recordFilePair.getRight().isPresent());
+        assertEquals(6, recordFilePair.left());
+        assertTrue(recordFilePair.right().isPresent());
     }
 
     @Test
@@ -52,8 +52,8 @@ class RecordStreamingUtilsTest {
 
         final var recordFilePair = RecordStreamingUtils.readUncompressedRecordStreamFile(recordFilePath.toString());
 
-        assertEquals(6, recordFilePair.getLeft());
-        assertTrue(recordFilePair.getRight().isPresent());
+        assertEquals(6, recordFilePair.left());
+        assertTrue(recordFilePair.right().isPresent());
     }
 
     @Test
@@ -92,8 +92,8 @@ class RecordStreamingUtilsTest {
 
         final var signatureFilePair = RecordStreamingUtils.readSignatureFile(signatureFilePath.toString());
 
-        assertEquals(6, signatureFilePair.getLeft());
-        assertTrue(signatureFilePair.getRight().isPresent());
+        assertEquals(6, signatureFilePair.left());
+        assertTrue(signatureFilePair.right().isPresent());
     }
 
     @Test

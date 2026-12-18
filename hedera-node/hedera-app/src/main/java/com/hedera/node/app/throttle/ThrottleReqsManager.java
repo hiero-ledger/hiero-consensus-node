@@ -4,11 +4,11 @@ package com.hedera.node.app.throttle;
 import com.hedera.node.app.hapi.utils.sysfiles.domain.throttling.ScaleFactor;
 import com.hedera.node.app.hapi.utils.throttles.BucketThrottle;
 import com.hedera.node.app.hapi.utils.throttles.DeterministicThrottle;
+import com.swirlds.base.utility.Pair;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
 import java.util.List;
 import java.util.stream.Collectors;
-import org.apache.commons.lang3.tuple.Pair;
 
 /**
  * Manages a set of throttles and their requirements.
@@ -52,8 +52,8 @@ public class ThrottleReqsManager {
     public void undoClaimedReqsFor(int nTransactions) {
         for (int i = 0; i < passedReq.length; i++) {
             final var req = allReqs.get(i);
-            final var opsRequired = req.getRight();
-            final var bucket = req.getLeft();
+            final var opsRequired = req.right();
+            final var bucket = req.left();
             // Widen before multiplying: nTransactions * opsRequired is an int*int product that could
             // wrap before it is widened by the long capacityUnitsPerTxn().
             bucket.leakCapacity((long) nTransactions * opsRequired * BucketThrottle.capacityUnitsPerTxn());
@@ -68,7 +68,7 @@ public class ThrottleReqsManager {
         var allPassed = true;
         for (int i = 0; i < passedReq.length; i++) {
             var req = allReqs.get(i);
-            var opsRequired = req.getRight();
+            var opsRequired = req.right();
             if (scaleFactor != null) {
                 // Compute in long and clamp: nTransactions * opsRequired is an int*int product that could
                 // wrap to a small/negative value before scaling(); clamping to Integer.MAX_VALUE keeps
@@ -76,9 +76,9 @@ public class ThrottleReqsManager {
                 opsRequired =
                         scaleFactor.scaling((int) Math.min((long) nTransactions * opsRequired, Integer.MAX_VALUE));
             }
-            passedReq[i] = req.getLeft().allow(opsRequired, now);
+            passedReq[i] = req.left().allow(opsRequired, now);
             if (throttleUsages != null && passedReq[i]) {
-                throttleUsages.add(new DeterministicThrottleUsage(req.getLeft(), opsRequired));
+                throttleUsages.add(new DeterministicThrottleUsage(req.left(), opsRequired));
             }
             allPassed &= passedReq[i];
         }
@@ -87,7 +87,7 @@ public class ThrottleReqsManager {
     }
 
     public List<DeterministicThrottle> managedThrottles() {
-        return allReqs.stream().map(Pair::getLeft).toList();
+        return allReqs.stream().map(Pair::left).toList();
     }
 
     public String asReadableRequirements() {
@@ -95,8 +95,8 @@ public class ThrottleReqsManager {
     }
 
     private String readable(Pair<DeterministicThrottle, Integer> req) {
-        var throttle = req.getLeft();
-        return approximateTps(req.getRight(), throttle.mtps()) + " tps (" + throttle.name() + ")";
+        var throttle = req.left();
+        return approximateTps(req.right(), throttle.mtps()) + " tps (" + throttle.name() + ")";
     }
 
     private String approximateTps(int logicalTpsReq, long bucketMtps) {
