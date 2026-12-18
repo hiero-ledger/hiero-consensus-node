@@ -1032,7 +1032,7 @@ public class CryptoTransferSuite {
     final Stream<DynamicTest> okToSetInvalidPaymentHeaderForCostAnswer() {
         return hapiTest(
                 cryptoTransfer(tinyBarsFromTo(DEFAULT_PAYER, FUNDING, 1L)).via("misc"),
-                getTxnRecord("misc").useEmptyTxnAsCostPayment(),
+                getTxnRecord("misc"),
                 getTxnRecord("misc").omittingAnyPaymentForCostAnswer());
     }
 
@@ -1621,9 +1621,11 @@ public class CryptoTransferSuite {
                 contractCreate(transferContract).balance(ONE_HBAR),
                 uploadInitCode(balanceContract),
                 contractCreate(balanceContract),
-                contractCall(transferContract, "sendViaTransferWithAmount", spec -> List.of(
-                                        mirrorAddrWith(spec, 359L), BigInteger.valueOf(15L))
-                                .toArray())
+                contractCall(
+                                transferContract,
+                                "sendViaTransferWithAmount",
+                                spec -> List.of(mirrorAddrWith(spec, 359L), BigInteger.valueOf(15L))
+                                        .toArray())
                         .payingWith(senderAccount)
                         .hasKnownStatus(INVALID_CONTRACT_ID),
                 getAccountBalance(transferContract, true).hasTinyBars(ONE_HBAR));
