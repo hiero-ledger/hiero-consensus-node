@@ -88,42 +88,39 @@ public class TeacherPullVirtualTreeReceiveTask implements Runnable {
     }
 
     /**
-     * Creates the response to a request: compares the learner's hash prefix of every node in the group with the
+     * Creates the response to a request: compares the learner's hash prefix of every node in the range with the
      * teacher's hash, and loads the data of every dirty leaf.
      *
      * @param request the request from the learner
-     * @return the response for the same group
-     * @throws MerkleSynchronizationException if a node doesn't exist on the teacher, or the group has both dirty
+     * @return the response for the same range
+     * @throws MerkleSynchronizationException if a node doesn't exist on the teacher, or the range has both dirty
      *     leaves and dirty internal nodes
      */
     private PullVirtualTreeResponse createResponse(final PullVirtualTreeRequest request) {
-        final NodeGroup group = request.group();
+        final NodeRange range = request.range();
         int dirtyMask = 0;
         final List<VirtualLeafBytes<?>> leaves = new ArrayList<>(0);
-        int index = 0;
-        for (int bit = 0; bit < NodeGroup.MAX_SIZE; bit++) {
-            if (!group.contains(bit)) {
-                continue;
-            }
-            final long path = group.firstPath() + bit;
-            final int nodeIndex = index++;
-            final Hash teacherHash = teacherView.findHash(path);
+        // The range's nodes are usually in one hash chunk, which is loaded once for all of them
+        final Hash[] teacherHashes = teacherView.findHashes(range.firstPath(), range.count());
+        for (int i = 0; i < range.count(); i++) {
+            final long path = range.firstPath() + i;
+            final Hash teacherHash = teacherHashes[i];
             // The only valid scenario, when teacherHash may be null, is the empty tree
             if ((teacherHash == null) && (path != 0)) {
                 throw new MerkleSynchronizationException(
                         "Cannot load node hash (bad request from learner?), path=" + path);
             }
-            if ((teacherHash != null) && !request.matches(nodeIndex, teacherHash)) {
-                dirtyMask |= 1 << bit;
+            if ((teacherHash != null) && !request.matches(i, teacherHash)) {
+                dirtyMask |= 1 << i;
                 if (teacherView.isLeaf(path)) {
                     leaves.add(teacherView.findLeafRecord(path));
                 }
             }
         }
         if (!leaves.isEmpty() && (leaves.size() != Integer.bitCount(dirtyMask))) {
-            throw new MerkleSynchronizationException("Request for both leaves and internal nodes: " + group);
+            throw new MerkleSynchronizationException("Request for both leaves and internal nodes: " + range);
         }
-        return new PullVirtualTreeResponse(group, dirtyMask, 0, 0, leaves);
+        return new PullVirtualTreeResponse(range, dirtyMask, 0, 0, leaves);
     }
 
     /**

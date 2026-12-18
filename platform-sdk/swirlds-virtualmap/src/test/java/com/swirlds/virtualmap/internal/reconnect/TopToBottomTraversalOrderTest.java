@@ -142,11 +142,11 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Group 1 — Simple mode (firstLeafRank < 10)
+    // Range 1 — Simple mode (firstLeafRank < 10)
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Group 1 — Simple mode")
+    @DisplayName("Range 1 — Simple mode")
     class SimpleModeTests {
 
         @Test
@@ -213,11 +213,11 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Group 2 — Initialization / start() side effects
+    // Range 2 — Initialization / start() side effects
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Group 2 — Initialization")
+    @DisplayName("Range 2 — Initialization")
     class InitializationTests {
 
         @Test
@@ -290,11 +290,11 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Group 3 — getNextInternalPathToSend() conditions
+    // Range 3 — getNextInternalPathToSend() conditions
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Group 3 — getNextInternalPathToSend()")
+    @DisplayName("Range 3 — getNextInternalPathToSend()")
     class GetNextInternalTests {
 
         @Test
@@ -359,11 +359,11 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Group 4 — nodeReceived() routing
+    // Range 4 — nodeReceived() routing
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Group 4 — nodeReceived() routing")
+    @DisplayName("Range 4 — nodeReceived() routing")
     class NodeReceivedTests {
 
         @Test
@@ -480,11 +480,11 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Group 5 — getNextLeafPathToSend() basic behaviour
+    // Range 5 — getNextLeafPathToSend() basic behaviour
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Group 5 — getNextLeafPathToSend() basics")
+    @DisplayName("Range 5 — getNextLeafPathToSend() basics")
     class GetNextLeafBasicTests {
 
         @Test
@@ -583,11 +583,11 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Group 6 — skipCleanPaths() correctness (via leaf behaviour)
+    // Range 6 — skipCleanPaths() correctness (via leaf behaviour)
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Group 6 — skipCleanPaths() correctness")
+    @DisplayName("Range 6 — skipCleanPaths() correctness")
     class SkipCleanPathsTests {
 
         @Test
@@ -677,11 +677,11 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Group 7 — Chunk transitions
+    // Range 7 — Chunk transitions
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Group 7 — Chunk transitions")
+    @DisplayName("Range 7 — Chunk transitions")
     class ChunkTransitionTests {
 
         @Test
@@ -811,11 +811,11 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Group 8 — Fully clean tree
+    // Range 8 — Fully clean tree
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Group 8 — Fully clean tree")
+    @DisplayName("Range 8 — Fully clean tree")
     class FullyCleanTests {
 
         @Test
@@ -853,11 +853,11 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Group 9 — Fully dirty tree
+    // Range 9 — Fully dirty tree
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Group 9 — Fully dirty tree")
+    @DisplayName("Range 9 — Fully dirty tree")
     class FullyDirtyTests {
 
         @Test
@@ -890,11 +890,11 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Group 10 — Edge cases
+    // Range 10 — Edge cases
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Group 10 — Edge cases")
+    @DisplayName("Range 10 — Edge cases")
     class EdgeCaseTests {
 
         @Test
@@ -974,15 +974,15 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Group 11 — Concurrency
+    // Range 11 — Concurrency
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Group 11 — Concurrency")
+    @DisplayName("Range 11 — Concurrency")
     class ConcurrencyTests {
 
         @Test
-        @DisplayName("11.1 — No duplicate paths from concurrent getNextInternalGroupToSend()")
+        @DisplayName("11.1 — No duplicate paths from concurrent getNextInternalRangeToSend()")
         void noDuplicateInternalsUnderConcurrentDrain() throws Exception {
             final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
@@ -1007,13 +1007,13 @@ class TopToBottomTraversalOrderTest {
                 pool.submit(() -> {
                     try {
                         start.await();
-                        // Groups, since the flattening order isn't thread safe. The learner sends a whole
-                        // group in one request
-                        NodeGroup group;
-                        while ((group = order.getNextInternalGroupToSend()) != null) {
-                            for (int bit = 0; bit < NodeGroup.MAX_SIZE; bit++) {
-                                final long p = group.firstPath() + bit;
-                                if (group.contains(bit) && !collected.add(p)) {
+                        // Ranges, since the flattening order isn't thread safe. The learner sends a whole
+                        // range in one request
+                        NodeRange range;
+                        while ((range = order.getNextInternalRangeToSend()) != null) {
+                            for (int i = 0; i < range.count(); i++) {
+                                final long p = range.firstPath() + i;
+                                if (!collected.add(p)) {
                                     duplicates.add(p);
                                 }
                             }
@@ -1032,7 +1032,7 @@ class TopToBottomTraversalOrderTest {
 
             assertTrue(
                     duplicates.isEmpty(),
-                    "Duplicate paths returned by concurrent getNextInternalGroupToSend(): " + duplicates);
+                    "Duplicate paths returned by concurrent getNextInternalRangeToSend(): " + duplicates);
             // All 128 rank-8 paths must be accounted for
             assertEquals(128, collected.size(), "All 128 rank-8 paths must be returned across threads");
         }
@@ -1148,7 +1148,7 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Group 12 — Partial leaf ranges
+    // Range 12 — Partial leaf ranges
     //
     // All trees here satisfy lastLeafPath = 2 * firstLeafPath.
     // firstLeafPath and lastLeafPath do NOT span a complete rank left-to-right;
@@ -1174,7 +1174,7 @@ class TopToBottomTraversalOrderTest {
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Group 12 — Partial leaf ranges (lastLeafPath = 2 * firstLeafPath)")
+    @DisplayName("Range 12 — Partial leaf ranges (lastLeafPath = 2 * firstLeafPath)")
     class PartialLeafRangeTests {
 
         private static final long P1_FIRST = 1100L;
@@ -1400,7 +1400,7 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Group 13 — Large trees (chunkRootRank = 5, rank-28 leaves)
+    // Range 13 — Large trees (chunkRootRank = 5, rank-28 leaves)
     //
     //   firstLeafPath = 268435455 (= 2^28 - 1, rank 28)
     //   lastLeafPath  = 536870910 (= 2 * 268435455, rank 28)
@@ -1418,7 +1418,7 @@ class TopToBottomTraversalOrderTest {
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Group 13 — Large trees (chunkRootRank = 5, rank-28 leaves)")
+    @DisplayName("Range 13 — Large trees (chunkRootRank = 5, rank-28 leaves)")
     class LargeTreeTests {
 
         private static final long L13_FIRST = 268_435_455L; // 2^28 - 1, rank 28
@@ -1783,11 +1783,11 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Group 14 — Statistics
+    // Range 14 — Statistics
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Group 14 — Statistics")
+    @DisplayName("Range 14 — Statistics")
     class StatisticsTests {
 
         @Test
@@ -1873,14 +1873,14 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Group 15 — Bottom gap
+    // Range 15 — Bottom gap
     //
-    // Large tree from group 13: rank-28 leaves, chunkRootRank = 5, chunkHeight = 23.
+    // Large tree from range 13: rank-28 leaves, chunkRootRank = 5, chunkHeight = 23.
     // Seeds at rank 17 (11 above the leaves), drill-down ranks 17, 20, 23, 26 (bottom gap 2).
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Group 15 — Bottom gap")
+    @DisplayName("Range 15 — Bottom gap")
     class BottomGapTests {
 
         private static final long L15_FIRST = 268_435_455L; // 2^28 - 1, rank 28
@@ -1977,113 +1977,111 @@ class TopToBottomTraversalOrderTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Node groups
+    // Node ranges
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Node groups")
-    class NodeGroupTests {
+    @DisplayName("Node ranges")
+    class NodeRangeTests {
 
-        /** Returns all leaf groups, answering every internal node as dirty. */
-        private static List<NodeGroup> leafGroupsAllDirty(final TopToBottomTraversalOrder order) {
-            final List<NodeGroup> groups = new ArrayList<>();
+        /** Returns all leaf ranges, answering every internal node as dirty. */
+        private static List<NodeRange> leafRangesAllDirty(final TopToBottomTraversalOrder order) {
+            final List<NodeRange> ranges = new ArrayList<>();
             int stalls = 0;
             while (true) {
-                final NodeGroup internals = order.getNextInternalGroupToSend();
+                final NodeRange internals = order.getNextInternalRangeToSend();
                 if (internals != null) {
                     forEachPath(internals, path -> order.nodeReceived(path, false));
                     continue;
                 }
-                final NodeGroup leaves = order.getNextLeafGroupToSend();
+                final NodeRange leaves = order.getNextLeafRangeToSend();
                 if (leaves == null) {
-                    return groups;
+                    return ranges;
                 }
-                if (leaves == NodeGroup.NOT_AVAILABLE_YET) {
-                    assertTrue(++stalls <= 100_000, "Algorithm stalled waiting for leaf group");
+                if (leaves == NodeRange.NOT_AVAILABLE_YET) {
+                    assertTrue(++stalls <= 100_000, "Algorithm stalled waiting for leaf range");
                 } else {
-                    groups.add(leaves);
+                    ranges.add(leaves);
                     stalls = 0;
                 }
             }
         }
 
-        private static void forEachPath(final NodeGroup group, final LongConsumer consumer) {
-            for (int bit = 0; bit < NodeGroup.MAX_SIZE; bit++) {
-                if (group.contains(bit)) {
-                    consumer.accept(group.firstPath() + bit);
-                }
+        private static void forEachPath(final NodeRange range, final LongConsumer consumer) {
+            for (int i = 0; i < range.count(); i++) {
+                consumer.accept(range.firstPath() + i);
             }
         }
 
-        private static List<Long> paths(final List<NodeGroup> groups) {
+        private static List<Long> paths(final List<NodeRange> ranges) {
             final List<Long> paths = new ArrayList<>();
-            groups.forEach(group -> forEachPath(group, paths::add));
+            ranges.forEach(range -> forEachPath(range, paths::add));
             return paths;
         }
 
         @Test
-        @DisplayName("Leaves are sent in groups of 8 consecutive paths")
-        void simpleModeLeafGroups() {
+        @DisplayName("Leaves are sent in ranges of 8 consecutive paths")
+        void simpleModeLeafRanges() {
             final var order = new TopToBottomTraversalOrder();
             order.start(SIMPLE_FIRST, SIMPLE_LAST, SIMPLE_FIRST, SIMPLE_LAST);
 
-            final List<NodeGroup> groups = leafGroupsAllDirty(order);
+            final List<NodeRange> ranges = leafRangesAllDirty(order);
 
-            assertEquals(64, groups.size());
-            for (int i = 0; i < groups.size(); i++) {
-                assertEquals(new NodeGroup(SIMPLE_FIRST + 8L * i, 0xFF), groups.get(i));
+            assertEquals(64, ranges.size());
+            for (int i = 0; i < ranges.size(); i++) {
+                assertEquals(new NodeRange(SIMPLE_FIRST + 8L * i, 8), ranges.get(i));
             }
         }
 
         @Test
-        @DisplayName("A leaf group may cross ranks, and the last group ends at the last leaf")
-        void leafGroupsAtTheEdges() {
+        @DisplayName("A leaf range may cross ranks, and the last range ends at the last leaf")
+        void leafRangesAtTheEdges() {
             // 510 leaves: 509 and 510 at rank 8, then 511 to 1018 at rank 9
             final var order = new TopToBottomTraversalOrder();
             order.start(509, 1018, 509, 1018);
 
-            final List<NodeGroup> groups = leafGroupsAllDirty(order);
+            final List<NodeRange> ranges = leafRangesAllDirty(order);
 
             // Leaves 509 and 510 at rank 8, and 511 to 516 at rank 9
-            assertEquals(new NodeGroup(509, 0xFF), groups.getFirst());
-            assertEquals(new NodeGroup(517, 0xFF), groups.get(1));
+            assertEquals(new NodeRange(509, 8), ranges.getFirst());
+            assertEquals(new NodeRange(517, 8), ranges.get(1));
             // Leaves 1013 to 1018
-            assertEquals(new NodeGroup(1013, 0b0011_1111), groups.getLast());
-            assertEquals(64, groups.size());
-            assertEquals(rangeClosed(509, 1018), paths(groups));
+            assertEquals(new NodeRange(1013, 6), ranges.getLast());
+            assertEquals(64, ranges.size());
+            assertEquals(rangeClosed(509, 1018), paths(ranges));
         }
 
         @Test
-        @DisplayName("All dirty: every leaf is sent once, in order, in groups of 8")
-        void chunkModeAllDirtyLeafGroups() {
+        @DisplayName("All dirty: every leaf is sent once, in order, in ranges of 8")
+        void chunkModeAllDirtyLeafRanges() {
             final var order = new TopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
-            final List<NodeGroup> groups = leafGroupsAllDirty(order);
+            final List<NodeRange> ranges = leafRangesAllDirty(order);
 
-            assertEquals(rangeClosed(CHUNK_FIRST, CHUNK_LAST), paths(groups));
-            assertEquals((CHUNK_LAST - CHUNK_FIRST + 1) / 8, groups.size());
+            assertEquals(rangeClosed(CHUNK_FIRST, CHUNK_LAST), paths(ranges));
+            assertEquals((CHUNK_LAST - CHUNK_FIRST + 1) / 8, ranges.size());
         }
 
         @Test
-        @DisplayName("Internal nodes are requested in groups: consecutive seeds, then 8 grand children")
-        void internalGroups() {
+        @DisplayName("Internal nodes are requested in ranges: consecutive seeds, then 8 grand children")
+        void internalRanges() {
             final var order = new TopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
-            final List<NodeGroup> seeds = new ArrayList<>();
-            NodeGroup group;
-            while ((group = order.getNextInternalGroupToSend()) != null) {
-                seeds.add(group);
+            final List<NodeRange> seeds = new ArrayList<>();
+            NodeRange range;
+            while ((range = order.getNextInternalRangeToSend()) != null) {
+                seeds.add(range);
             }
-            // The chunk seeds, paths 31 to 46 at rank 5, are requested in 2 groups of 8
+            // The chunk seeds, paths 31 to 46 at rank 5, are requested in 2 ranges of 8
             assertEquals(rangeClosed(CHUNK1_INIT_LO, CHUNK1_INIT_HI), paths(seeds));
             assertEquals(2, seeds.size());
 
-            // A dirty node: its 8 grand children 3 ranks below, 255 to 262, are requested in one group
+            // A dirty node: its 8 grand children 3 ranks below, 255 to 262, are requested in one range
             order.nodeReceived(31, false);
-            assertEquals(new NodeGroup(255, 0xFF), order.getNextInternalGroupToSend());
-            assertNull(order.getNextInternalGroupToSend());
+            assertEquals(new NodeRange(255, 8), order.getNextInternalRangeToSend());
+            assertNull(order.getNextInternalRangeToSend());
         }
     }
 }

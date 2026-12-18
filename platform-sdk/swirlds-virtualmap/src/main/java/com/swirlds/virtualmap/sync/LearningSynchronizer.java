@@ -15,7 +15,7 @@ import com.swirlds.virtualmap.config.VirtualMapReconnectMode;
 import com.swirlds.virtualmap.datasource.VirtualHashChunk;
 import com.swirlds.virtualmap.internal.reconnect.LearnerPullVirtualTreeReceiveTask;
 import com.swirlds.virtualmap.internal.reconnect.LearnerPullVirtualTreeSendTask;
-import com.swirlds.virtualmap.internal.reconnect.NodeGroup;
+import com.swirlds.virtualmap.internal.reconnect.NodeRange;
 import com.swirlds.virtualmap.internal.reconnect.NodeTraversalOrder;
 import com.swirlds.virtualmap.internal.reconnect.ParallelSyncTraversalOrder;
 import com.swirlds.virtualmap.internal.reconnect.PullVirtualTreeRequest;
@@ -364,7 +364,7 @@ public class LearningSynchronizer {
             LearnerTreeExchanger exchanger, final AsyncInputStream in, final AsyncOutputStream out) {
         logger.info(RECONNECT.getMarker(), "Learner sending root node request to teacher");
         final PullVirtualTreeRequest rootRequest = new PullVirtualTreeRequest(
-                NodeGroup.single(MerklePathUtils.ROOT_PATH),
+                NodeRange.single(MerklePathUtils.ROOT_PATH),
                 List.of(new Hash(Cryptography.DEFAULT_DIGEST_TYPE)),
                 hashPrefixLength);
         final byte[] rootRequestBytes = new byte[rootRequest.getSizeInBytes()];
@@ -386,7 +386,7 @@ public class LearningSynchronizer {
                 PullVirtualTreeResponse.parseFrom(BufferedData.wrap(rootResponseBytes));
         if (!rootResponse.isRoot()) {
             throw new MerkleSynchronizationException(
-                    "Expected root node response, but received response for " + rootResponse.group());
+                    "Expected root node response, but received response for " + rootResponse.range());
         }
         logger.info(RECONNECT.getMarker(), "Root node response received from teacher");
 

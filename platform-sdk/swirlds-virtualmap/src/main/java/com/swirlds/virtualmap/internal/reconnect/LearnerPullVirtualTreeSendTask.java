@@ -6,12 +6,9 @@ import static com.swirlds.logging.legacy.LogMarker.RECONNECT;
 import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.swirlds.virtualmap.sync.LearnerTreeExchanger;
 import com.swirlds.virtualmap.sync.streams.AsyncOutputStream;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.hiero.base.crypto.Hash;
 
 /**
  * A task running on the learner side, which is responsible for sending requests to the teacher.
@@ -20,7 +17,7 @@ import org.hiero.base.crypto.Hash;
  * performed synchronously by {@link com.swirlds.virtualmap.sync.LearningSynchronizer}, so the
  * traversal order is already fully initialized when this task begins.
  *
- * <p>This tasks terminates either on exception or when no node group is left to send (when null is returned by the exchanger).
+ * <p>This tasks terminates either on exception or when no node range is left to send (when null is returned by the exchanger).
  */
 public class LearnerPullVirtualTreeSendTask implements Runnable {
 
@@ -56,23 +53,23 @@ public class LearnerPullVirtualTreeSendTask implements Runnable {
     }
 
     /**
-     * Main loop for the sender thread. Continuously queries the exchanger for the next node group to
-     * request. Task finishes when all groups are exhausted (null is returned).
+     * Main loop for the sender thread. Continuously queries the exchanger for the next node range to
+     * request. Task finishes when all ranges are exhausted (null is returned).
      */
     @Override
     public void run() {
         try {
             while (!Thread.currentThread().isInterrupted()) {
-                final NodeGroup group = treeExchanger.getNextGroupToSend();
-                if (group == null) {
+                final NodeRange range = treeExchanger.getNextRangeToSend();
+                if (range == null) {
                     break;
                 }
-                if (group == NodeGroup.NOT_AVAILABLE_YET) {
-                    // No group available to send yet. Slow down
+                if (range == NodeRange.NOT_AVAILABLE_YET) {
+                    // No range available to send yet. Slow down
                     Thread.sleep(0, 1);
                     continue;
                 }
-                sendRequest(new PullVirtualTreeRequest(group, nodeHashes(group), hashPrefixLength));
+                sendRequest(new PullVirtualTreeRequest(range, treeExchanger.getNodeHashes(range), hashPrefixLength));
                 treeExchanger.onRequestSend();
             }
         } catch (final InterruptedException ex) {
@@ -81,22 +78,6 @@ public class LearnerPullVirtualTreeSendTask implements Runnable {
         } finally {
             tasksDone.countDown();
         }
-    }
-
-    /**
-     * Returns the learner's hashes of the nodes in the given group, in path order.
-     *
-     * @param group the node group
-     * @return the node hashes
-     */
-    private List<Hash> nodeHashes(final NodeGroup group) {
-        final List<Hash> hashes = new ArrayList<>(group.size());
-        for (int bit = 0; bit < NodeGroup.MAX_SIZE; bit++) {
-            if (group.contains(bit)) {
-                hashes.add(treeExchanger.getNodeHash(group.firstPath() + bit));
-            }
-        }
-        return hashes;
     }
 
     /**

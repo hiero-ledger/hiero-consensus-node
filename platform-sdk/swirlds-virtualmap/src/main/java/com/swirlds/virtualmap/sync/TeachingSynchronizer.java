@@ -10,7 +10,7 @@ import com.swirlds.virtualmap.MerklePathUtils;
 import com.swirlds.virtualmap.RecordAccessor;
 import com.swirlds.virtualmap.VirtualMap;
 import com.swirlds.virtualmap.config.VirtualMapTeacherSyncConfig;
-import com.swirlds.virtualmap.internal.reconnect.NodeGroup;
+import com.swirlds.virtualmap.internal.reconnect.NodeRange;
 import com.swirlds.virtualmap.internal.reconnect.PullVirtualTreeRequest;
 import com.swirlds.virtualmap.internal.reconnect.PullVirtualTreeResponse;
 import com.swirlds.virtualmap.internal.reconnect.TeacherPullVirtualTreeReceiveTask;
@@ -181,8 +181,8 @@ public class TeachingSynchronizer {
         }
         final PullVirtualTreeRequest rootRequest =
                 PullVirtualTreeRequest.parseFrom(BufferedData.wrap(rootRequestBytes));
-        if (!rootRequest.group().equals(NodeGroup.single(MerklePathUtils.ROOT_PATH))) {
-            throw new MerkleSynchronizationException("Expected root request (path 0), got " + rootRequest.group());
+        if (!rootRequest.range().equals(NodeRange.single(MerklePathUtils.ROOT_PATH))) {
+            throw new MerkleSynchronizationException("Expected root request (path 0), got " + rootRequest.range());
         }
 
         final Hash teacherRootHash = teacherView.findHash(MerklePathUtils.ROOT_PATH);

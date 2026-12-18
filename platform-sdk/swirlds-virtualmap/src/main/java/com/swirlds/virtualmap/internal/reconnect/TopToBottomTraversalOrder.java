@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.LongPredicate;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -53,7 +54,7 @@ import org.apache.logging.log4j.Logger;
  * all leaves in range [2N+1, 2N+2X] are known to be dirty, no need to send any
  * internals in the corresponding sub-tree.
  *
- * <p>Nodes are requested in groups of consecutive paths (see {@link NodeGroup}), which this class decides on
+ * <p>Nodes are requested in ranges of consecutive paths (see {@link NodeRange}), which this class decides on
  * together anyway: the grand children of a dirty node, consecutive seeded internals, and consecutive dirty
  * leaves.
  */
@@ -66,9 +67,9 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
     private static final int RANK_STEP = 3;
 
     static {
-        // The grand children of a dirty node are requested in one group
-        if ((1 << RANK_STEP) > NodeGroup.MAX_SIZE) {
-            throw new IllegalStateException("2^RANK_STEP grand children don't fit in a node group");
+        // The grand children of a dirty node are requested in one range
+        if ((1 << RANK_STEP) > NodeRange.MAX_SIZE) {
+            throw new IllegalStateException("2^RANK_STEP grand children don't fit in a node range");
         }
     }
 
@@ -233,10 +234,10 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         final Set<Long> someDirtyPaths = ConcurrentHashMap.newKeySet();
 
         /**
-         * Queue of internal node groups to send to the teacher for this chunk. Initially
+         * Queue of internal node ranges to send to the teacher for this chunk. Initially
          * populated with the chunk's seed internals, then extended via dirty drill-down.
          */
-        final Queue<NodeGroup> internals = new ConcurrentLinkedQueue<>();
+        final Queue<NodeRange> internals = new ConcurrentLinkedQueue<>();
 
         /**
          * Creates a fully-initialized chunk state with its initial internals already seeded.
@@ -260,23 +261,15 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             final int chunkHeight = chunkLastRank - chunkRootRank;
             final int skipRanks = seedRankOffset(chunkHeight);
             this.chunkFirstCheckedRank = chunkRootRank + skipRanks;
-            // Seeds are consecutive paths, which are requested in groups
-            final long firstPath = MerklePathUtils.getLeftGrandChildPath(chunkRootPath, skipRanks);
-            final long lastPath = MerklePathUtils.getRightGrandChildPath(chunkRootPath, skipRanks);
-            for (long groupPath = firstPath; groupPath <= lastPath; groupPath += NodeGroup.MAX_SIZE) {
-                int mask = 0;
-                for (int bit = 0; (bit < NodeGroup.MAX_SIZE) && (groupPath + bit <= lastPath); bit++) {
-                    // Seed an internal only if part of its leaf subtree is within the old range. If its
-                    // leaves are entirely before oldFirstLeafPath or after oldLastLeafPath they are sent
-                    // dirty by position (fast path) and this internal's response is never consulted.
-                    if (!allLeavesOutsideOldRange(groupPath + bit, chunkLastRank, oldFirstLeafPath, oldLastLeafPath)) {
-                        mask |= 1 << bit;
-                    }
-                }
-                if (mask != 0) {
-                    internals.add(new NodeGroup(groupPath, mask));
-                }
-            }
+            // Seeds are consecutive paths, which are requested in ranges. Seed an internal only if part of its
+            // leaf subtree is within the old range. If its leaves are entirely before oldFirstLeafPath or after
+            // oldLastLeafPath they are sent dirty by position (fast path) and this internal's response is never
+            // consulted.
+            addRanges(
+                    internals,
+                    MerklePathUtils.getLeftGrandChildPath(chunkRootPath, skipRanks),
+                    MerklePathUtils.getRightGrandChildPath(chunkRootPath, skipRanks),
+                    path -> !allLeavesOutsideOldRange(path, chunkLastRank, oldFirstLeafPath, oldLastLeafPath));
         }
     }
 
@@ -308,7 +301,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
 
     /**
      * Leaf path tracker. Leaf requests are sent to the teacher in ascending path order.
-     * When {@link #getNextLeafGroupToSend()} is called, it checks a leaf at this current
+     * When {@link #getNextLeafRangeToSend()} is called, it checks a leaf at this current
      * path. If the leaf is clean (has a clean parent), the current path is increased to
      * skip all clean leaves. If the leaf has a dirty parent in someDirtyPaths, it's sent
      * to the teacher. Otherwise, no leaf requests are sent, and this traversal order is
@@ -326,15 +319,15 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
 
     /**
      * Set to {@code true} when the current chunk's leaf phase stalls (parent status unknown);
-     * cleared to {@code false} only inside {@link #getNextLeafGroupToSend()}, when a leaf becomes
+     * cleared to {@code false} only inside {@link #getNextLeafRangeToSend()}, when a leaf becomes
      * sendable or the chunk completes.
      *
-     * <p>Read by {@link #getNextInternalGroupToSend()} to gate access to pre-fetched chunks'
+     * <p>Read by {@link #getNextInternalRangeToSend()} to gate access to pre-fetched chunks'
      * internals. The current chunk's own internals (including dirty drill-down) always have
      * priority; pre-fetched chunks' internals are returned only while this flag is {@code true}.
      *
-     * <p>Priority is soft, not immediate: the sender exhausts {@link #getNextInternalGroupToSend()}
-     * before it calls {@link #getNextLeafGroupToSend()}, and only the latter clears this flag. So
+     * <p>Priority is soft, not immediate: the sender exhausts {@link #getNextInternalRangeToSend()}
+     * before it calls {@link #getNextLeafRangeToSend()}, and only the latter clears this flag. So
      * once the current chunk's own internals are drained, the sender returns <em>every</em>
      * pre-fetched internal currently queued before the next leaf call clears the flag — not just
      * one. Current-chunk leaves therefore regain priority only after that queued pre-fetch backlog
@@ -343,7 +336,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
      *
      * <p>Concurrency: a stale {@code true} lets the sender drain the queued pre-fetch internals
      * before the flag clears; a stale {@code false} skips pre-fetch for one internal check and is
-     * re-set on the next {@link #getNextLeafGroupToSend()}. Both are benign.
+     * re-set on the next {@link #getNextLeafRangeToSend()}. Both are benign.
      */
     private volatile boolean currentChunkStalled = false;
 
@@ -422,7 +415,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
      *
      * <p>Reports the number of active chunks (the current chunk plus pre-fetched ones) and the total sizes of
      * their state, which is kept until each chunk's leaves are processed: internals not sent yet (nodes, not
-     * groups), clean
+     * ranges), clean
      * internals, and dirty internals near the leaf rank. Example: {@code activeChunks=3, queuedInternals=120,
      * cleanPaths=5321, someDirtyPaths=874}. Counting queued internals takes time proportional to their number,
      * the other sizes are cheap.
@@ -438,8 +431,8 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         long someDirtyPathCount = 0;
         for (final ChunkState chunk : activeChunks) {
             chunkCount++;
-            for (final NodeGroup group : chunk.internals) {
-                queuedInternals += group.size();
+            for (final NodeRange range : chunk.internals) {
+                queuedInternals += range.count();
             }
             cleanPathCount += chunk.cleanPaths.size();
             someDirtyPathCount += chunk.someDirtyPaths.size();
@@ -543,30 +536,24 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         } else if (rank >= chunk.chunkLastRank - RANK_STEP) {
             chunk.someDirtyPaths.add(path);
         } else {
-            // All grand children RANK_STEP ranks below are requested in one group
+            // All grand children RANK_STEP ranks below are requested in one range
             final long left = MerklePathUtils.getLeftGrandChildPath(path, RANK_STEP);
             final long lastChunkInternal =
                     Math.min(firstLeafPath - 1, MerklePathUtils.getParentPath(chunk.chunkLastLeafPath));
-            int mask = 0;
-            for (int bit = 0; bit < (1 << RANK_STEP); bit++) {
-                final long p = left + bit;
-                // Also skip drill-down children whose subtree is entirely outside the old range —
-                // a dirty internal straddling a boundary produces children on both sides, and the
-                // out-of-range ones classify only fast-path leaves.
-                if (p <= lastChunkInternal
-                        && !allLeavesOutsideOldRange(p, chunk.chunkLastRank, oldFirstLeafPath, oldLastLeafPath)) {
-                    mask |= 1 << bit;
-                }
-            }
-            if (mask != 0) {
-                chunk.internals.add(new NodeGroup(left, mask));
-            }
+            // Also skip drill-down children whose subtree is entirely outside the old range —
+            // a dirty internal straddling a boundary produces children on both sides, and the
+            // out-of-range ones classify only fast-path leaves.
+            addRanges(
+                    chunk.internals,
+                    left,
+                    Math.min(left + (1 << RANK_STEP) - 1, lastChunkInternal),
+                    p -> !allLeavesOutsideOldRange(p, chunk.chunkLastRank, oldFirstLeafPath, oldLastLeafPath));
         }
     }
 
     @Override
     @Nullable
-    public NodeGroup getNextInternalGroupToSend() {
+    public NodeRange getNextInternalRangeToSend() {
         if (simpleMode) {
             return null;
         }
@@ -582,19 +569,19 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         // The current chunk's own internals are always sent first, regardless of currentChunkStalled.
         // This is not just stall handling: on chunk entry (and right after promotion) the flag is false
         // but no leaf can yet be classified clean/dirty — the chunk's seeded internals must go out and be
-        // answered before getNextLeafGroupToSend can make progress. This queue also carries dirty
+        // answered before getNextLeafRangeToSend can make progress. This queue also carries dirty
         // drill-down children (added by nodeReceived), which confirm the next band of leaves and so must
         // precede leaf sends to keep the pipeline full. Sending leaves ahead of these would force an
         // unnecessary stall per chunk.
         final ChunkState current = activeChunks.peekFirst();
         if (current != null) {
-            final NodeGroup internals = current.internals.poll();
+            final NodeRange internals = current.internals.poll();
             if (internals != null) {
                 return internals;
             }
         }
         // Pre-fetched chunks' internals: returned only while the current chunk's leaf phase is
-        // stalled. The flag is cleared only in getNextLeafGroupToSend(), and the sender exhausts this
+        // stalled. The flag is cleared only in getNextLeafRangeToSend(), and the sender exhausts this
         // method before calling that one — so once the current chunk's own internals are drained,
         // every queued pre-fetch internal is returned before the next leaf call clears the flag, not
         // just one. Current-chunk leaves regain priority only after that backlog drains. Harmless:
@@ -603,7 +590,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             return null;
         }
         for (final ChunkState chunk : activeChunks) {
-            final NodeGroup internals = chunk.internals.poll();
+            final NodeRange internals = chunk.internals.poll();
             if (internals != null) {
                 return internals;
             }
@@ -615,28 +602,28 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
     /**
      * {@inheritDoc}
      *
-     * <p>Leaves are sent in groups of up to {@link NodeGroup#MAX_SIZE} consecutive paths. A group starts at the
-     * first leaf known to be dirty and takes the following leaves while their status is known: dirty leaves are
-     * added to the group, clean ones are left out. The group ends at the first leaf whose status isn't known yet.
+     * <p>Leaves are sent in ranges of up to {@link NodeRange#MAX_SIZE} consecutive paths. A range starts at the
+     * first leaf known to be dirty and takes the following leaves while they are known to be dirty. The range ends
+     * at the first leaf, which is clean, or whose status isn't known yet.
      */
     @Override
     @Nullable
-    public NodeGroup getNextLeafGroupToSend() {
+    public NodeRange getNextLeafRangeToSend() {
         long leafPath = currentLeafPath.get();
         if ((leafPath > lastLeafPath) || (leafPath <= 0)) {
             // Processing is over (or the tree is empty), this method must return null
             return null;
         }
         if (simpleMode) {
-            return takeLeafGroup(leafPath, lastLeafPath, null);
+            return takeLeafRange(leafPath, lastLeafPath, null);
         }
         if (leafPath < oldFirstLeafPath) {
             // Leaves before the old path range are all known to be dirty
-            return takeLeafGroup(leafPath, Math.min(oldFirstLeafPath - 1, lastLeafPath), null);
+            return takeLeafRange(leafPath, Math.min(oldFirstLeafPath - 1, lastLeafPath), null);
         }
         if (leafPath > oldLastLeafPath) {
             // Leaves after the old path range are all known to be dirty
-            return takeLeafGroup(leafPath, lastLeafPath, null);
+            return takeLeafRange(leafPath, lastLeafPath, null);
         }
         final ChunkState chunk = activeChunks.peekFirst();
         assert chunk != null : "activeChunks must not be empty outside simpleMode";
@@ -673,7 +660,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             }
             currentLeafPath.set(leafPath);
             // Proceed to internal nodes of the new chunk
-            return NodeGroup.NOT_AVAILABLE_YET;
+            return NodeRange.NOT_AVAILABLE_YET;
         }
         // leafPath is not clean: either dirty (a parent is in someDirtyPaths) or unknown.
         if (!hasDirtyParentWithinRankStep(chunk, leafPath)) {
@@ -682,46 +669,38 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             currentChunkStalled = true;
             seedNextPrefetchChunk();
             currentLeafPath.set(leafPath);
-            return NodeGroup.NOT_AVAILABLE_YET;
+            return NodeRange.NOT_AVAILABLE_YET;
         }
         // Leaf has a dirty parent — send it. End any active stall.
         currentChunkStalled = false;
-        // Leaves after the old range are sent by the branch above, so the group stops at the old range end
+        // Leaves after the old range are sent by the branch above, so the range stops at the old range end
         final long limit = Math.min(Math.min(chunk.chunkLastLeafPath, lastLeafPath), oldLastLeafPath);
-        return takeLeafGroup(leafPath, limit, chunk);
+        return takeLeafRange(leafPath, limit, chunk);
     }
 
     /**
-     * Returns a group of leaves, which starts at the given leaf, and moves {@link #currentLeafPath} past it.
-     * The group takes the following leaves up to {@link NodeGroup#MAX_SIZE} paths from the first one, but not
+     * Returns a range of leaves, which starts at the given leaf, and moves {@link #currentLeafPath} past it.
+     * The range takes the following leaves up to {@link NodeRange#MAX_SIZE} paths from the first one, but not
      * past the limit. If a chunk is given, the following leaves are classified with the chunk's clean and dirty
-     * internals: clean leaves are left out of the group, and the group ends at the first leaf whose status is
-     * unknown. Without a chunk, all leaves up to the limit are dirty.
+     * internals, and the range ends at the first leaf, which is clean or whose status is unknown. A later call
+     * skips the clean leaves. Without a chunk, all leaves up to the limit are dirty.
      *
-     * @param firstLeaf the first leaf of the group, known to be dirty
-     * @param limit the last leaf the group may take
+     * @param firstLeaf the first leaf of the range, known to be dirty
+     * @param limit the last leaf the range may take
      * @param chunk the current chunk, or null if all leaves up to the limit are dirty
-     * @return the leaf group
+     * @return the leaf range
      */
-    private NodeGroup takeLeafGroup(final long firstLeaf, final long limit, @Nullable final ChunkState chunk) {
-        final long last = Math.min(firstLeaf + NodeGroup.MAX_SIZE - 1, limit);
-        int mask = 1;
+    private NodeRange takeLeafRange(final long firstLeaf, final long limit, @Nullable final ChunkState chunk) {
+        final long last = Math.min(firstLeaf + NodeRange.MAX_SIZE - 1, limit);
         long next = firstLeaf + 1;
-        for (; next <= last; next++) {
-            if (chunk != null) {
-                if (skipCleanPath(chunk, next) != next) {
-                    // Clean, it isn't sent
-                    continue;
-                }
-                if (!hasDirtyParentWithinRankStep(chunk, next)) {
-                    // Unknown yet, a later call handles it
-                    break;
-                }
-            }
-            mask |= 1 << (next - firstLeaf);
+        // Clean leaves aren't sent, and leaves of unknown status are handled by a later call
+        while ((next <= last)
+                && ((chunk == null)
+                        || ((skipCleanPath(chunk, next) == next) && hasDirtyParentWithinRankStep(chunk, next)))) {
+            next++;
         }
         currentLeafPath.set(next);
-        return new NodeGroup(firstLeaf, mask);
+        return new NodeRange(firstLeaf, (int) (next - firstLeaf));
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -880,9 +859,34 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
     }
 
     /**
+     * Adds ranges of consecutive paths from {@code from} to {@code to}, which pass the filter, to the queue. A range
+     * ends at a path that doesn't pass, or at {@link NodeRange#MAX_SIZE} paths.
+     *
+     * @param queue the queue to add the ranges to
+     * @param from the first path
+     * @param to the last path
+     * @param filter the paths to request
+     */
+    private static void addRanges(
+            final Queue<NodeRange> queue, final long from, final long to, final LongPredicate filter) {
+        long path = from;
+        while (path <= to) {
+            if (!filter.test(path)) {
+                path++;
+                continue;
+            }
+            final long first = path++;
+            while ((path <= to) && (path - first < NodeRange.MAX_SIZE) && filter.test(path)) {
+                path++;
+            }
+            queue.add(new NodeRange(first, (int) (path - first)));
+        }
+    }
+
+    /**
      * Returns {@code true} if every leaf beneath {@code internalPath} lies entirely outside the old
      * leaf range {@code [oldFirstLeafPath, oldLastLeafPath]} — all such leaves are sent dirty by
-     * position via the fast path in {@link #getNextLeafGroupToSend()} and never trigger an internal
+     * position via the fast path in {@link #getNextLeafRangeToSend()} and never trigger an internal
      * query, so the teacher's response for this internal is never consulted and requesting it only
      * wastes bandwidth.
      *

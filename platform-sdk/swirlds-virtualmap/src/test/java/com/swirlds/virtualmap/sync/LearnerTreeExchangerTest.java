@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.swirlds.virtualmap.sync;
 
-import static com.swirlds.virtualmap.internal.reconnect.NodeGroup.NOT_AVAILABLE_YET;
+import static com.swirlds.virtualmap.internal.reconnect.NodeRange.NOT_AVAILABLE_YET;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -19,7 +19,7 @@ import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.virtualmap.VirtualMap;
 import com.swirlds.virtualmap.VirtualMapLearner;
 import com.swirlds.virtualmap.datasource.VirtualLeafBytes;
-import com.swirlds.virtualmap.internal.reconnect.NodeGroup;
+import com.swirlds.virtualmap.internal.reconnect.NodeRange;
 import com.swirlds.virtualmap.internal.reconnect.NodeTraversalOrder;
 import com.swirlds.virtualmap.internal.reconnect.PullVirtualTreeResponse;
 import java.util.List;
@@ -57,11 +57,11 @@ class LearnerTreeExchangerTest {
 
         // No internal nodes to request, leaves are requested one by one in path order
         traversalOrder = mock(NodeTraversalOrder.class);
-        when(traversalOrder.getNextInternalGroupToSend()).thenReturn(null);
+        when(traversalOrder.getNextInternalRangeToSend()).thenReturn(null);
         final AtomicLong nextLeafPath = new AtomicLong(FIRST_LEAF_PATH);
-        when(traversalOrder.getNextLeafGroupToSend()).thenAnswer(_ -> {
+        when(traversalOrder.getNextLeafRangeToSend()).thenAnswer(_ -> {
             final long path = nextLeafPath.getAndIncrement();
-            return (path <= LAST_LEAF_PATH) ? NodeGroup.single(path) : null;
+            return (path <= LAST_LEAF_PATH) ? NodeRange.single(path) : null;
         });
     }
 
@@ -72,17 +72,17 @@ class LearnerTreeExchangerTest {
         return exchanger;
     }
 
-    // Polls the exchanger till it returns a group, since the applier frees up the backlog on its own thread
-    private static NodeGroup awaitNextGroup(final LearnerTreeExchanger exchanger) {
+    // Polls the exchanger till it returns a range, since the applier frees up the backlog on its own thread
+    private static NodeRange awaitNextRange(final LearnerTreeExchanger exchanger) {
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < deadline) {
-            final NodeGroup group = exchanger.getNextGroupToSend();
-            if (group != NOT_AVAILABLE_YET) {
-                return group;
+            final NodeRange range = exchanger.getNextRangeToSend();
+            if (range != NOT_AVAILABLE_YET) {
+                return range;
             }
             Thread.onSpinWait();
         }
-        return fail("No group to send after the in-flight leaves were applied");
+        return fail("No range to send after the in-flight leaves were applied");
     }
 
     @Test
@@ -97,18 +97,18 @@ class LearnerTreeExchangerTest {
     @DisplayName("Leaves stop being requested while the requested ones aren't applied, and resume once they are")
     void leavesNotAppliedCountTowardsBacklog() throws InterruptedException {
         final LearnerTreeExchanger exchanger = createExchanger(2);
-        assertEquals(NodeGroup.single(7), exchanger.getNextGroupToSend());
-        assertEquals(NodeGroup.single(8), exchanger.getNextGroupToSend());
-        assertEquals(NOT_AVAILABLE_YET, exchanger.getNextGroupToSend());
+        assertEquals(NodeRange.single(7), exchanger.getNextRangeToSend());
+        assertEquals(NodeRange.single(8), exchanger.getNextRangeToSend());
+        assertEquals(NOT_AVAILABLE_YET, exchanger.getNextRangeToSend());
         // The traversal order isn't asked for a leaf while the backlog is at the threshold, so no leaf is skipped
-        verify(traversalOrder, times(2)).getNextLeafGroupToSend();
+        verify(traversalOrder, times(2)).getNextLeafRangeToSend();
 
         final Thread applier = new Thread(() -> exchanger.applierLoop(new CountDownLatch(0)));
         applier.start();
         try {
             exchanger.responseReceived(PullVirtualTreeResponse.single(7, true, -1, -1, null));
-            assertEquals(NodeGroup.single(9), awaitNextGroup(exchanger));
-            assertEquals(NOT_AVAILABLE_YET, exchanger.getNextGroupToSend());
+            assertEquals(NodeRange.single(9), awaitNextRange(exchanger));
+            assertEquals(NOT_AVAILABLE_YET, exchanger.getNextRangeToSend());
         } finally {
             applier.interrupt();
             applier.join();
@@ -119,8 +119,8 @@ class LearnerTreeExchangerTest {
     @DisplayName("Dirty leaves count towards the backlog after they are applied, till they are stored")
     void dirtyLeavesCountTowardsBacklogTillStored() throws InterruptedException {
         final LearnerTreeExchanger exchanger = createExchanger(2);
-        assertEquals(NodeGroup.single(7), exchanger.getNextGroupToSend());
-        assertEquals(NodeGroup.single(8), exchanger.getNextGroupToSend());
+        assertEquals(NodeRange.single(7), exchanger.getNextRangeToSend());
+        assertEquals(NodeRange.single(8), exchanger.getNextRangeToSend());
 
         final Thread applier = new Thread(() -> exchanger.applierLoop(new CountDownLatch(0)));
         applier.start();
@@ -129,12 +129,12 @@ class LearnerTreeExchangerTest {
             exchanger.responseReceived(PullVirtualTreeResponse.single(7, false, -1, -1, leaf));
             verify(learner, timeout(10_000)).dirtyLeafReceived(leaf);
             // Applied, but not stored yet
-            assertEquals(NOT_AVAILABLE_YET, exchanger.getNextGroupToSend());
+            assertEquals(NOT_AVAILABLE_YET, exchanger.getNextRangeToSend());
 
             onLeavesStored.get().accept(1);
-            assertEquals(NodeGroup.single(9), exchanger.getNextGroupToSend());
-            assertEquals(NOT_AVAILABLE_YET, exchanger.getNextGroupToSend());
-            verify(traversalOrder, times(3)).getNextLeafGroupToSend();
+            assertEquals(NodeRange.single(9), exchanger.getNextRangeToSend());
+            assertEquals(NOT_AVAILABLE_YET, exchanger.getNextRangeToSend());
+            verify(traversalOrder, times(3)).getNextLeafRangeToSend();
         } finally {
             applier.interrupt();
             applier.join();
@@ -142,16 +142,16 @@ class LearnerTreeExchangerTest {
     }
 
     @Test
-    @DisplayName("All leaves of a group are applied from one response, and count towards the backlog")
-    void leafGroupAppliedFromOneResponse() throws InterruptedException {
+    @DisplayName("All leaves of a range are applied from one response, and count towards the backlog")
+    void leafRangeAppliedFromOneResponse() throws InterruptedException {
         // Leaves 7 to 10, then leaves 11 to 14
-        final NodeGroup first = new NodeGroup(7, 0b1111);
-        final NodeGroup second = new NodeGroup(11, 0b1111);
-        when(traversalOrder.getNextLeafGroupToSend()).thenReturn(first, second, null);
-        // A group may take the backlog over the threshold
+        final NodeRange first = new NodeRange(7, 4);
+        final NodeRange second = new NodeRange(11, 4);
+        when(traversalOrder.getNextLeafRangeToSend()).thenReturn(first, second, null);
+        // A range may take the backlog over the threshold
         final LearnerTreeExchanger exchanger = createExchanger(2);
-        assertEquals(first, exchanger.getNextGroupToSend());
-        assertEquals(NOT_AVAILABLE_YET, exchanger.getNextGroupToSend());
+        assertEquals(first, exchanger.getNextRangeToSend());
+        assertEquals(NOT_AVAILABLE_YET, exchanger.getNextRangeToSend());
 
         final Thread applier = new Thread(() -> exchanger.applierLoop(new CountDownLatch(0)));
         applier.start();
@@ -166,10 +166,10 @@ class LearnerTreeExchangerTest {
             applied.verify(learner, timeout(10_000)).dirtyLeafReceived(leaf8);
             applied.verify(learner, timeout(10_000)).dirtyLeafReceived(leaf10);
             // The clean leaves left the backlog, the dirty ones are applied but not stored yet
-            assertEquals(NOT_AVAILABLE_YET, exchanger.getNextGroupToSend());
+            assertEquals(NOT_AVAILABLE_YET, exchanger.getNextRangeToSend());
 
             onLeavesStored.get().accept(2);
-            assertEquals(second, exchanger.getNextGroupToSend());
+            assertEquals(second, exchanger.getNextRangeToSend());
         } finally {
             applier.interrupt();
             applier.join();

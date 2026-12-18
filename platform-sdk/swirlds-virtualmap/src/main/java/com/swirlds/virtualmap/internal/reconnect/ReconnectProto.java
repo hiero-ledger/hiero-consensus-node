@@ -12,39 +12,39 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 /**
  * Protobuf helpers shared by {@link PullVirtualTreeRequest} and {@link PullVirtualTreeResponse}.
  *
- * <p>Both messages carry a {@link NodeGroup} as two fields: the first path and the mask. A single node has mask 1,
- * which isn't sent: a missing mask means 1.
+ * <p>Both messages carry a {@link NodeRange} as two fields: the first path and the node count. A single node
+ * isn't sent with a count: a missing count means 1.
  */
 final class ReconnectProto {
 
     private ReconnectProto() {}
 
     /**
-     * Returns the value of the mask field for a group: 0, which isn't sent, for a single node, or the group mask.
+     * Returns the value of the count field for a range: 0, which isn't sent, for a single node, or the node count.
      *
-     * @param group the group
-     * @return the mask field value
+     * @param range the range
+     * @return the count field value
      */
-    static int maskField(@NonNull final NodeGroup group) {
-        return (group.mask() == 1) ? 0 : group.mask();
+    static int countField(@NonNull final NodeRange range) {
+        return (range.count() == 1) ? 0 : range.count();
     }
 
     /**
-     * Creates a group from parsed fields. A missing mask is 1, see {@link #maskField(NodeGroup)}.
+     * Creates a range from parsed fields. A missing count is 1, see {@link #countField(NodeRange)}.
      *
      * @param firstPath the first path field, a uint64
-     * @param mask the mask field
-     * @return the group
-     * @throws IllegalArgumentException if the fields aren't a valid group, or a path in the group is negative
+     * @param count the count field
+     * @return the range
+     * @throws IllegalArgumentException if the fields aren't a valid range, or a path in the range is negative
      */
     @NonNull
-    static NodeGroup group(final long firstPath, final int mask) {
-        final NodeGroup group = new NodeGroup(firstPath, (mask == 0) ? 1 : mask);
+    static NodeRange range(final long firstPath, final int count) {
+        final NodeRange range = new NodeRange(firstPath, (count == 0) ? 1 : count);
         // A uint64 above Long.MAX_VALUE is parsed as a negative path
-        if ((group.firstPath() < 0) || (group.lastPath() < 0)) {
-            throw new IllegalArgumentException("Wrong group path: " + Long.toUnsignedString(firstPath));
+        if ((range.firstPath() < 0) || (range.lastPath() < 0)) {
+            throw new IllegalArgumentException("Wrong range path: " + Long.toUnsignedString(firstPath));
         }
-        return group;
+        return range;
     }
 
     /**

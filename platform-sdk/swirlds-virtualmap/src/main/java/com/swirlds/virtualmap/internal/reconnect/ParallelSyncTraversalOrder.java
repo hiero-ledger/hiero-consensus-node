@@ -202,14 +202,14 @@ public class ParallelSyncTraversalOrder implements NodeTraversalOrder {
 
     @Override
     @Nullable
-    public NodeGroup getNextInternalGroupToSend() {
-        return NodeGroup.ofPath(getNextInternalPath());
+    public NodeRange getNextInternalRangeToSend() {
+        return NodeRange.ofPath(getNextInternalPath());
     }
 
     @Override
     @Nullable
-    public NodeGroup getNextLeafGroupToSend() {
-        return NodeGroup.ofPath(getNextLeafPath());
+    public NodeRange getNextLeafRangeToSend() {
+        return NodeRange.ofPath(getNextLeafPath());
     }
 
     private long getNextInternalPath() {

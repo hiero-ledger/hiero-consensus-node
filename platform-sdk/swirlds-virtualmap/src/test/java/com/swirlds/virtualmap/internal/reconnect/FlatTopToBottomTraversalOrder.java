@@ -6,10 +6,10 @@ import java.util.ArrayDeque;
 import java.util.Queue;
 
 /**
- * {@link TopToBottomTraversalOrder} that returns the nodes of every group one by one, in path order. Tests use it
+ * {@link TopToBottomTraversalOrder} that returns the nodes of every range one by one, in path order. Tests use it
  * to check the sequence of paths sent to the teacher.
  *
- * <p>The nodes of a group are returned before the next group is taken. The learner sends a whole group in one
+ * <p>The nodes of a range are returned before the next range is taken. The learner sends a whole range in one
  * request, so it's the same order the teacher receives the nodes in.
  */
 class FlatTopToBottomTraversalOrder extends TopToBottomTraversalOrder {
@@ -19,7 +19,7 @@ class FlatTopToBottomTraversalOrder extends TopToBottomTraversalOrder {
 
     public long getNextInternalPathToSend() {
         if (internals.isEmpty()) {
-            final long result = takeGroup(getNextInternalGroupToSend(), internals);
+            final long result = takeRange(getNextInternalRangeToSend(), internals);
             if (result < 0) {
                 return result;
             }
@@ -29,7 +29,7 @@ class FlatTopToBottomTraversalOrder extends TopToBottomTraversalOrder {
 
     public long getNextLeafPathToSend() {
         if (leaves.isEmpty()) {
-            final long result = takeGroup(getNextLeafGroupToSend(), leaves);
+            final long result = takeRange(getNextLeafRangeToSend(), leaves);
             if (result < 0) {
                 return result;
             }
@@ -37,17 +37,15 @@ class FlatTopToBottomTraversalOrder extends TopToBottomTraversalOrder {
         return leaves.remove();
     }
 
-    private static long takeGroup(final NodeGroup group, final Queue<Long> paths) {
-        if (group == null) {
+    private static long takeRange(final NodeRange range, final Queue<Long> paths) {
+        if (range == null) {
             return MerklePathUtils.INVALID_PATH;
         }
-        if (group == NodeGroup.NOT_AVAILABLE_YET) {
+        if (range == NodeRange.NOT_AVAILABLE_YET) {
             return PATH_NOT_AVAILABLE_YET;
         }
-        for (int bit = 0; bit < NodeGroup.MAX_SIZE; bit++) {
-            if (group.contains(bit)) {
-                paths.add(group.firstPath() + bit);
-            }
+        for (int i = 0; i < range.count(); i++) {
+            paths.add(range.firstPath() + i);
         }
         return 0;
     }

@@ -424,12 +424,9 @@ class TopToBottomTraversalOrderPrefetchTest {
             final var chunk = getActiveChunks(order).peekFirst();
             assertNotNull(chunk);
             // Invariant: every seeded internal has at least one leaf within the old range.
-            for (final NodeGroup group : chunk.internals) {
-                for (int bit = 0; bit < NodeGroup.MAX_SIZE; bit++) {
-                    if (!group.contains(bit)) {
-                        continue;
-                    }
-                    final long internal = group.firstPath() + bit;
+            for (final NodeRange range : chunk.internals) {
+                for (int i = 0; i < range.count(); i++) {
+                    final long internal = range.firstPath() + i;
                     final long leftmostLeaf = MerklePathUtils.getLeftGrandChildPath(
                             internal, chunk.chunkLastRank - MerklePathUtils.getRank(internal));
                     assertTrue(
@@ -817,45 +814,45 @@ class TopToBottomTraversalOrderPrefetchTest {
         @Test
         @DisplayName("Pre-fetch internals blocked after stall resolves, even though queue is non-empty")
         void prefetchInternalsBlockedAfterStallResolves() throws Exception {
-            // Uses groups, not paths: the flattening order would still return the rest of a group it has taken,
-            // while the learner sends a whole group in one request
+            // Uses ranges, not paths: the flattening order would still return the rest of a range it has taken,
+            // while the learner sends a whole range in one request
             final var order = new TopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             // Drain chunk 1 internals, stall to seed chunk 2
-            while (order.getNextInternalGroupToSend() != null) {
+            while (order.getNextInternalRangeToSend() != null) {
                 // drain
             }
-            assertEquals(NodeGroup.NOT_AVAILABLE_YET, order.getNextLeafGroupToSend());
+            assertEquals(NodeRange.NOT_AVAILABLE_YET, order.getNextLeafRangeToSend());
 
-            // Take one pre-fetch internal group to confirm they're available
-            assertNotNull(order.getNextInternalGroupToSend());
+            // Take one pre-fetch internal range to confirm they're available
+            assertNotNull(order.getNextInternalRangeToSend());
 
             // Resolve the stall: path 127 (rank 7) → someDirtyPaths, covers leaves 1023–1030.
             // The leaf is now sendable, but currentChunkStalled is still true — it's only
-            // cleared by getNextLeafGroupToSend(), not by nodeReceived().
+            // cleared by getNextLeafRangeToSend(), not by nodeReceived().
             order.nodeReceived(127L, false);
 
             // Production call order: internals checked BEFORE leaves. The flag is still
             // true at this point, so pre-fetch internals are still returned. This is the
-            // expected transient window — one extra pre-fetch group may be sent between
+            // expected transient window — one extra pre-fetch range may be sent between
             // "stall resolved" and "flag cleared".
             assertNotNull(
-                    order.getNextInternalGroupToSend(),
+                    order.getNextInternalRangeToSend(),
                     "Pre-fetch internals must still be returned in the transient window "
-                            + "before getNextLeafGroupToSend clears the flag");
+                            + "before getNextLeafRangeToSend clears the flag");
 
             // Now the sender falls through to leaves — this clears currentChunkStalled
-            final NodeGroup leaves = order.getNextLeafGroupToSend();
-            assertEquals(new NodeGroup(1023L, 0xFF), leaves, "Leaves 1023–1030 must be sent after stall resolves");
+            final NodeRange leaves = order.getNextLeafRangeToSend();
+            assertEquals(new NodeRange(1023L, 8), leaves, "Leaves 1023–1030 must be sent after stall resolves");
 
             // After the flag is cleared: chunk 2's queue still has internals (the grand children of its dirty
-            // seed 47), but getNextInternalGroupToSend must return null (skip pre-fetch).
+            // seed 47), but getNextInternalRangeToSend must return null (skip pre-fetch).
             order.nodeReceived(47L, false);
             assertFalse(getActiveChunks(order).peekLast().internals.isEmpty());
             assertNull(
-                    order.getNextInternalGroupToSend(),
-                    "Pre-fetch internals must be blocked after getNextLeafGroupToSend clears the flag");
+                    order.getNextInternalRangeToSend(),
+                    "Pre-fetch internals must be blocked after getNextLeafRangeToSend clears the flag");
         }
 
         @Test

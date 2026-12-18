@@ -346,7 +346,7 @@ class VirtualMapReconnectTest extends VirtualMapReconnectTestBase {
             final byte[] message = new byte[len];
             assertEquals(len, in.readBytes(message), "the whole request should follow its length");
             final PullVirtualTreeRequest request = PullVirtualTreeRequest.parseFrom(BufferedData.wrap(message));
-            assertEquals(expectedLength, request.hashPrefixLength(), "group=" + request.group());
+            assertEquals(expectedLength, request.hashPrefixLength(), "range=" + request.range());
             requests++;
         }
         assertTrue(requests > 1, "the teacher should receive the root request and more");

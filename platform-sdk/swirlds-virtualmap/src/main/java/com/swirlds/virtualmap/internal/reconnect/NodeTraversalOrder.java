@@ -6,15 +6,15 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 /**
  * Defines which nodes the learner requests from the teacher, and in which order.
  *
- * <p>The learner sends requests for groups of nodes, see {@link #getNextInternalGroupToSend()} and
- * {@link #getNextLeafGroupToSend()}. A traversal order that requests single nodes returns groups of one node, see
- * {@link NodeGroup#ofPath(long)}.
+ * <p>The learner sends requests for ranges of nodes, see {@link #getNextInternalRangeToSend()} and
+ * {@link #getNextLeafRangeToSend()}. A traversal order that requests single nodes returns ranges of one node, see
+ * {@link NodeRange#ofPath(long)}.
  */
 public interface NodeTraversalOrder {
 
     /**
-     * The path of {@link NodeGroup#NOT_AVAILABLE_YET}. A traversal order that requests single nodes may use it to
-     * indicate that no path to send is available at the moment, see {@link NodeGroup#ofPath(long)}.
+     * The path of {@link NodeRange#NOT_AVAILABLE_YET}. A traversal order that requests single nodes may use it to
+     * indicate that no path to send is available at the moment, see {@link NodeRange#ofPath(long)}.
      */
     long PATH_NOT_AVAILABLE_YET = -2L;
 
@@ -31,30 +31,30 @@ public interface NodeTraversalOrder {
             final long oldFirstLeafPath, final long oldLastLeafPath, final long firstLeafPath, final long lastLeafPath);
 
     /**
-     * Returns the next group of internal nodes to send to the teacher. This method may be called in parallel on
+     * Returns the next range of internal nodes to send to the teacher. This method may be called in parallel on
      * multiple threads.
      *
      * <p>This method may return null, to indicate that there is no internal node to send at the moment. The
      * learner may decide to proceed with sending leaves and / or call this method again later.
      *
-     * @return the next group of internal nodes, {@link NodeGroup#NOT_AVAILABLE_YET}, or null if no internal node to
+     * @return the next range of internal nodes, {@link NodeRange#NOT_AVAILABLE_YET}, or null if no internal node to
      *     send is known at the moment
      */
     @Nullable
-    NodeGroup getNextInternalGroupToSend();
+    NodeRange getNextInternalRangeToSend();
 
     /**
-     * Returns the next group of leaves to send to the teacher. Leaves are sent in path order. This method may be
+     * Returns the next range of leaves to send to the teacher. Leaves are sent in path order. This method may be
      * called on multiple threads, but not simultaneously.
      *
      * <p>Once this method returns null, it indicates no more requests will be sent to the teacher. All requests
      * currently in flight will be processed by the receiving threads, and reconnects will complete.
      *
-     * @return the next group of leaves, {@link NodeGroup#NOT_AVAILABLE_YET}, or null to indicate there are no more
+     * @return the next range of leaves, {@link NodeRange#NOT_AVAILABLE_YET}, or null to indicate there are no more
      *     nodes to synchronize from the teacher
      */
     @Nullable
-    NodeGroup getNextLeafGroupToSend();
+    NodeRange getNextLeafRangeToSend();
 
     /**
      * Notifies this object that a node response is received from the teacher. This method may be called
