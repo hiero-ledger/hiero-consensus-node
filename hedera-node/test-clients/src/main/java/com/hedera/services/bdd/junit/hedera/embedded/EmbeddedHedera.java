@@ -19,7 +19,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.function.Consumer;
-import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.adapter.common.transaction.ScopedSystemTransaction;
 
 public interface EmbeddedHedera {
     /**

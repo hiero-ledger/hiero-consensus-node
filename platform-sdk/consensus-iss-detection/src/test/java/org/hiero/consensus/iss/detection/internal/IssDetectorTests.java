@@ -34,19 +34,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import org.hiero.base.crypto.Hash;
-import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
+import org.hiero.base.utility.test.fixtures.Randotron;
+import org.hiero.consensus.adapter.common.IssNotification;
+import org.hiero.consensus.adapter.common.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
-import org.hiero.consensus.hashgraph.config.ConsensusConfig;
+import org.hiero.consensus.main.model.ConsensusLayerConfig;
 import org.hiero.consensus.main.model.NodeId;
-import org.hiero.consensus.model.notification.IssNotification;
+import org.hiero.consensus.main.model.test.fixtures.GaussianWeightGenerator;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerator;
 import org.hiero.consensus.roster.RosterUtils;
 import org.hiero.consensus.roster.test.fixtures.RosterFactory;
 import org.hiero.consensus.state.signed.ReservedSignedState;
 import org.hiero.consensus.state.signed.SignedState;
 import org.hiero.consensus.state.test.fixtures.RandomSignedStateGenerator;
-import org.hiero.consensus.test.fixtures.GaussianWeightGenerator;
-import org.hiero.consensus.test.fixtures.Randotron;
-import org.hiero.consensus.test.fixtures.WeightGenerator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -161,7 +161,7 @@ class IssDetectorTests {
 
         final NodeId selfId = NodeId.of(roster.rosterEntries().getFirst().nodeId());
         final int roundsNonAncient =
-                configuration.getConfigData(ConsensusConfig.class).roundsNonAncient();
+                configuration.getConfigData(ConsensusLayerConfig.class).roundsNonAncient();
 
         // Build a roadmap for this test. Generate the hashes that will be sent to the detector, and determine
         // the expected result of adding these hashes to the detector.
@@ -414,7 +414,7 @@ class IssDetectorTests {
         final Metrics metrics = new NoOpMetrics();
 
         final int roundsNonAncient =
-                configuration.getConfigData(ConsensusConfig.class).roundsNonAncient();
+                configuration.getConfigData(ConsensusLayerConfig.class).roundsNonAncient();
         final Roster roster = RosterFactory.randomRoster(random, 100, WEIGHT_GENERATOR);
         final NodeId selfId = NodeId.of(roster.rosterEntries().getFirst().nodeId());
 
@@ -492,7 +492,7 @@ class IssDetectorTests {
         final Metrics metrics = new NoOpMetrics();
 
         final int roundsNonAncient =
-                configuration.getConfigData(ConsensusConfig.class).roundsNonAncient();
+                configuration.getConfigData(ConsensusLayerConfig.class).roundsNonAncient();
         final Roster roster = RosterFactory.randomRoster(random, 100, WEIGHT_GENERATOR);
         final NodeId selfId = NodeId.of(roster.rosterEntries().getFirst().nodeId());
 
@@ -568,7 +568,7 @@ class IssDetectorTests {
         final Metrics metrics = new NoOpMetrics();
 
         final int roundsNonAncient =
-                configuration.getConfigData(ConsensusConfig.class).roundsNonAncient();
+                configuration.getConfigData(ConsensusLayerConfig.class).roundsNonAncient();
 
         final long latestFreezeRound = 5L;
         final IssDetector issDetector =

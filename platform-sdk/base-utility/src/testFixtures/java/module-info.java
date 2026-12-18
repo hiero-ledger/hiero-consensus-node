@@ -7,6 +7,7 @@ open module org.hiero.base.utility.test.fixtures {
     exports org.hiero.base.utility.test.fixtures.tags;
 
     requires transitive org.hiero.base.utility;
+    requires transitive com.hedera.pbj.runtime;
     requires com.swirlds.base;
     requires org.apache.logging.log4j.core;
     requires org.apache.logging.log4j;

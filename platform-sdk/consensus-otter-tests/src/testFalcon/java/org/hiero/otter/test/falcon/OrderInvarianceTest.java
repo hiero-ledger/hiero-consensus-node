@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.otter.test.falcon;
 
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.BALANCED;
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.INCREMENTING;
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.ONE_THIRD_ZERO_WEIGHT;
 import static org.hiero.consensus.model.status.PlatformStatus.ACTIVE;
 import static org.hiero.consensus.model.status.PlatformStatus.CHECKING;
 import static org.hiero.consensus.model.status.PlatformStatus.OBSERVING;
 import static org.hiero.consensus.model.status.PlatformStatus.REPLAYING_EVENTS;
-import static org.hiero.consensus.test.fixtures.WeightGenerators.BALANCED;
-import static org.hiero.consensus.test.fixtures.WeightGenerators.INCREMENTING;
-import static org.hiero.consensus.test.fixtures.WeightGenerators.ONE_THIRD_ZERO_WEIGHT;
 import static org.hiero.otter.fixtures.OtterAssertions.assertThat;
 import static org.hiero.otter.fixtures.assertions.StatusProgressionStep.target;
 import static org.junit.jupiter.api.Named.named;
@@ -16,7 +16,7 @@ import static org.junit.jupiter.params.provider.Arguments.arguments;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.util.stream.Stream;
-import org.hiero.consensus.test.fixtures.WeightGenerator;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerator;
 import org.hiero.otter.fixtures.FalconTest;
 import org.hiero.otter.fixtures.Network;
 import org.hiero.otter.fixtures.TestEnvironment;

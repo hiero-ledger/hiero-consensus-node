@@ -2,10 +2,12 @@
 package com.hedera.node.app.service.token.impl.test.handlers.transfer.hooks;
 
 import static com.hedera.hapi.node.base.HederaFunctionality.CRYPTO_TRANSFER;
+import static com.hedera.node.app.service.token.impl.handlers.transfer.hooks.HookFeeRefunds.attemptedHookCallGasLimits;
 import static com.hedera.node.app.service.token.impl.handlers.transfer.hooks.HookFeeRefunds.unattemptedHookCallsFeeTinycents;
 import static org.hiero.hapi.support.fees.Extra.ACCOUNTS;
 import static org.hiero.hapi.support.fees.Extra.GAS;
 import static org.hiero.hapi.support.fees.Extra.HOOK_EXECUTION;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.hedera.hapi.node.base.AccountAmount;
@@ -127,6 +129,31 @@ class HookFeeRefundsTest {
         assertEquals(
                 HOOK_EXECUTION_FEE + MAX_GAS * GAS_FEE,
                 unattemptedHookCallsFeeTinycents(schedule(false, 0, 0), false, op, hookCalls, 2, MAX_GAS));
+    }
+
+    @Test
+    void noGasLimitsAreListedBeforeAnyHookCallWasAttempted() {
+        assertArrayEquals(new long[0], attemptedHookCallGasLimits(null, 0));
+        assertArrayEquals(new long[0], attemptedHookCallGasLimits(HOOK_CALLS, 0));
+    }
+
+    @Test
+    void gasLimitsOfAttemptedHookCallsAreListedInTheOrderTheCallsRan() {
+        final long otherPrePostGas = 40_000L;
+        final var hookCalls = new HookCalls(
+                new HookContext(null, "", 0L),
+                List.of(new HookInvocation(PRE_ONLY_OWNER, 1L, null, Bytes.EMPTY, PRE_ONLY_GAS)),
+                List.of(
+                        new HookInvocation(PRE_POST_OWNER, 1L, null, Bytes.EMPTY, PRE_POST_GAS),
+                        new HookInvocation(PRE_POST_OWNER, 2L, null, Bytes.EMPTY, otherPrePostGas)));
+
+        // Pre-only calls run first, then the pre calls of the pre-post hooks, then their post calls
+        assertArrayEquals(
+                new long[] {PRE_ONLY_GAS, PRE_POST_GAS, otherPrePostGas, PRE_POST_GAS},
+                attemptedHookCallGasLimits(hookCalls, 4));
+        assertArrayEquals(
+                new long[] {PRE_ONLY_GAS, PRE_POST_GAS, otherPrePostGas, PRE_POST_GAS, otherPrePostGas},
+                attemptedHookCallGasLimits(hookCalls, 5));
     }
 
     private static FeeSchedule schedule(final boolean free, final int includedCalls, final int includedGas) {

@@ -7,13 +7,11 @@ import java.util.Iterator;
 import java.util.Objects;
 
 /**
- * Base implementation of the {@link ReadableQueueState}. Caches the peeked element.
+ * Base implementation of the {@link ReadableQueueState}.
  *
  * @param <E> The type of the elements in this queue
  */
 public abstract class ReadableQueueStateBase<E> implements ReadableQueueState<E> {
-
-    private E peekedElement;
 
     protected final String label;
 
@@ -34,10 +32,7 @@ public abstract class ReadableQueueStateBase<E> implements ReadableQueueState<E>
     @Nullable
     @Override
     public E peek() {
-        if (peekedElement == null) {
-            peekedElement = peekOnDataSource();
-        }
-        return peekedElement;
+        return peekOnDataSource();
     }
 
     @NonNull

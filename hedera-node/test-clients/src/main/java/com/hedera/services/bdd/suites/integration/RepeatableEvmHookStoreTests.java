@@ -35,6 +35,7 @@ import static com.hedera.services.bdd.suites.HapiSuite.FUNDING;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HUNDRED_HBARS;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.ACCOUNT_DELETED;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.EVM_HOOK_STORAGE_UPDATE_BYTES_MUST_USE_MINIMAL_REPRESENTATION;
+import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.EVM_HOOK_STORAGE_UPDATE_BYTES_TOO_LONG;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.HOOK_NOT_FOUND;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_HOOK_ID;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.MAX_STORAGE_IN_PRICE_REGIME_HAS_BEEN_USED;
@@ -204,6 +205,19 @@ public class RepeatableEvmHookStoreTests {
                         HOOK_OWNER.name()));
     }
 
+    @Order(5)
+    @RepeatableHapiTest(NEEDS_STATE_ACCESS)
+    Stream<DynamicTest> mappingEntryKeyCannotBeLongerThanWord() {
+        final AtomicLong origCount = new AtomicLong();
+        final var keyLongerThanWord = Bytes.fromHex("01" + "00".repeat(32));
+        return hapiTest(
+                UtilVerbs.recordCurrentOwnerEvmHookSlotUsage(HOOK_OWNER.name(), origCount::set),
+                accountEvmHookStore(HOOK_OWNER.name(), EVM_HOOK_ID)
+                        .putMappingEntryWithKey(Bytes.EMPTY, keyLongerThanWord, A)
+                        .hasPrecheck(EVM_HOOK_STORAGE_UPDATE_BYTES_TOO_LONG),
+                assertOwnerHasEvmHookSlotUsageChange(HOOK_OWNER.name(), origCount, 0));
+    }
+
     @Order(6)
     @LeakyRepeatableHapiTest(value = NEEDS_STATE_ACCESS, overrides = "hooks.maxHookStoreUpdates")
     Stream<DynamicTest> cannotExceedMaxStorageUpdates() {
@@ -212,6 +226,10 @@ public class RepeatableEvmHookStoreTests {
                 accountEvmHookStore(HOOK_OWNER.name(), EVM_HOOK_ID)
                         .putSlot(B, C)
                         .putSlot(D, E)
+                        .hasKnownStatus(TOO_MANY_EVM_HOOK_STORAGE_UPDATES),
+                // A single update whose mapping entries write more slots than the limit
+                accountEvmHookStore(HOOK_OWNER.name(), EVM_HOOK_ID)
+                        .putMappingEntriesWithKeys(A, List.of(B, D), List.of(C, E))
                         .hasKnownStatus(TOO_MANY_EVM_HOOK_STORAGE_UPDATES));
     }
 
@@ -441,6 +459,34 @@ public class RepeatableEvmHookStoreTests {
                         .withPreHookFor("owner", 42L, 250_000L, ByteString.copyFrom(new byte[] {0x01})),
                 sourcing(assertZeroStorageCounts),
                 // Confirm the underlying hook storage slots didn't change either
+                doingContextual(spec -> {
+                    final ReadableKVState<EvmHookSlotKey, SlotValue> hookStorage =
+                            spec.repeatableEmbeddedHederaOrThrow()
+                                    .state()
+                                    .getReadableStates(ContractService.NAME)
+                                    .get(V065ContractSchema.EVM_HOOK_STORAGE_STATE_ID);
+                    assertEquals(totalHookStorageSlots.get(), hookStorage.size());
+                }));
+    }
+
+    @Order(17)
+    @RepeatableHapiTest(NEEDS_STATE_ACCESS)
+    Stream<DynamicTest> hookSetThenClearOfNewSlotsLeavesNoStorage(
+            @Contract(contract = "StorageLinkedListHook", creationGas = 5_000_000) SpecContract contract) {
+        final AtomicLong totalHookStorageSlots = new AtomicLong();
+        return hapiTest(
+                contract.getInfo(),
+                cryptoCreate("setThenClearOwner").withHooks(accountAllowanceHook(43L, contract.name())),
+                doingContextual(spec -> totalHookStorageSlots.set(spec.repeatableEmbeddedHederaOrThrow()
+                        .state()
+                        .getReadableStates(ContractService.NAME)
+                        .get(V065ContractSchema.EVM_HOOK_STORAGE_STATE_ID)
+                        .size())),
+                // On calldata 0x04, StorageLinkedListHook.allow() writes three new slots and zeroes them again
+                cryptoTransfer(movingHbar(1).between("setThenClearOwner", FUNDING))
+                        .withPreHookFor("setThenClearOwner", 43L, 250_000L, ByteString.copyFrom(new byte[] {0x04})),
+                viewAccount("setThenClearOwner", account -> assertEquals(0, account.numberEvmHookStorageSlots())),
+                // No zero entries may be left behind in hook storage
                 doingContextual(spec -> {
                     final ReadableKVState<EvmHookSlotKey, SlotValue> hookStorage =
                             spec.repeatableEmbeddedHederaOrThrow()

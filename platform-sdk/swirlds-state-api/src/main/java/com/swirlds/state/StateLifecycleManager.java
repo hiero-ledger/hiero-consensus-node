@@ -85,6 +85,18 @@ public interface StateLifecycleManager<S, D> {
     Future<Void> createSnapshotAsync(@NonNull S state, @NonNull Path targetPath);
 
     /**
+     * Returns a future that completes once no snapshot created by {@link #createSnapshot(Object, Path)} is in
+     * progress, whether the snapshots succeed or fail. Such a snapshot may hold a full copy of the state's
+     * in-memory indexes until it's written. Snapshots created by {@link #createSnapshotAsync(Object, Path)}
+     * aren't covered: they are written without such a copy, once the state is released, which may take as
+     * long as the caller keeps other states alive.
+     *
+     * @return a future that completes once no snapshot is in progress, already completed if none is
+     */
+    @NonNull
+    Future<Void> snapshotsWritten();
+
+    /**
      * Loads a snapshot of a state from disk, initializes the manager with the loaded state (replacing the
      * eagerly-created genesis state), and returns the hash of the original immutable snapshot as it was on disk.
      * After this call, the loaded state is available via {@link #getMutableState()}.

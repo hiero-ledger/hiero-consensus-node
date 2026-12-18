@@ -2,7 +2,7 @@
 package org.hiero.consensus.platformstate;
 
 import static java.util.Objects.requireNonNull;
-import static org.hiero.consensus.model.PbjConverters.fromPbjTimestamp;
+import static org.hiero.consensus.adapter.common.PbjConverters.fromPbjTimestamp;
 
 import com.hedera.hapi.node.base.SemanticVersion;
 import com.hedera.hapi.platform.state.ConsensusSnapshot;
@@ -50,7 +50,7 @@ public class ReadablePlatformStateStore implements PlatformStateAccessor {
     public long getRound() {
         final var consensusSnapshot = stateOrThrow().consensusSnapshot();
         if (consensusSnapshot == null) {
-            return GENESIS_ROUND;
+            return ConsensusLayerConstants.GENESIS_ROUND;
         } else {
             return consensusSnapshot.round();
         }
@@ -88,7 +88,7 @@ public class ReadablePlatformStateStore implements PlatformStateAccessor {
         requireNonNull(consensusSnapshot, "No minimum judge info found in state for round, snapshot is null");
         final var minimumJudgeInfos = consensusSnapshot.minimumJudgeInfoList();
         if (minimumJudgeInfos.isEmpty()) {
-            if (consensusSnapshot.round() == GENESIS_ROUND) {
+            if (consensusSnapshot.round() == ConsensusLayerConstants.GENESIS_ROUND) {
                 return ConsensusLayerConstants.ROUND_FIRST;
             }
             throw new IllegalStateException(

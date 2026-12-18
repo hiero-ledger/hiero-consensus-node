@@ -95,7 +95,6 @@ import com.hedera.node.app.spi.info.NodeInfo;
 import com.hedera.node.app.spi.workflows.record.StreamBuilder;
 import com.hedera.node.app.state.HederaRecordCache;
 import com.hedera.node.app.state.HederaRecordCache.DueDiligenceFailure;
-import com.hedera.node.app.state.recordcache.LegacyListRecordSource;
 import com.hedera.node.app.store.StoreFactoryImpl;
 import com.hedera.node.app.throttle.CongestionMetrics;
 import com.hedera.node.app.throttle.ThrottleServiceManager;
@@ -141,7 +140,7 @@ import javax.inject.Provider;
 import javax.inject.Singleton;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.adapter.common.transaction.ScopedSystemTransaction;
 import org.hiero.consensus.main.model.ConsensusEvent;
 import org.hiero.consensus.main.model.ConsensusTransaction;
 import org.hiero.consensus.main.model.EventDescriptorWrapper;
@@ -721,7 +720,7 @@ public class HandleWorkflow {
 
         final var handleOutput = executeSubmittedParent(topLevelTxn, eventBirthRound, state);
         if (streamMode != BLOCKS && !isNodeSubmittedTransaction) {
-            final var records = ((LegacyListRecordSource) handleOutput.recordSourceOrThrow()).precomputedRecords();
+            final var records = handleOutput.recordSourceOrThrow().precomputedRecords();
             blockRecordManager.endUserTransaction(records.stream(), state);
         }
         if (streamMode != RECORDS) {
@@ -857,6 +856,7 @@ public class HandleWorkflow {
             final var writableStates = state.getWritableStates(ScheduleService.NAME);
             // Configuration sets a maximum number of execution slots per user transaction
             int n = schedulingConfig.maxExecutionsPerUserTxn();
+            boolean anyTaken = false;
             while (iter.hasNext() && !nextTime.isAfter(lastUsableTime) && n > 0) {
                 final var executableTxn = iter.next();
                 if (schedulingConfig.longTermEnabled()) {
@@ -874,12 +874,12 @@ public class HandleWorkflow {
                         blockRecordManager.setLastUsedConsensusTime(handleOutput.lastAssignedConsensusTime(), state);
                     }
                     if (streamMode != BLOCKS) {
-                        final var records =
-                                ((LegacyListRecordSource) handleOutput.recordSourceOrThrow()).precomputedRecords();
+                        final var records = handleOutput.recordSourceOrThrow().precomputedRecords();
                         blockRecordManager.endUserTransaction(records.stream(), state);
                     }
                 }
                 executionEnd = executableTxn.nbf();
+                anyTaken = true;
                 doStreamingOnlyKvChanges(writableStates, entityIdWritableStates, iter::remove);
                 lastTime = streamMode == RECORDS
                         ? blockRecordManager.lastUsedConsensusTime()
@@ -894,7 +894,14 @@ public class HandleWorkflow {
             // If the iterator is not exhausted, we can only mark the second _before_ the last-executed NBF time
             // as complete; if it is exhausted, we mark the rightmost second of the interval as complete
             if (iter.hasNext()) {
-                lastExecutedSecond = executionEnd.getEpochSecond() - 1;
+                if (anyTaken) {
+                    lastExecutedSecond = executionEnd.getEpochSecond() - 1;
+                } else {
+                    // No consensus time was left for even the first due schedule (as after a ClprSubmitBundle
+                    // with many following records), so nothing in the interval is done; keep the interval start
+                    // and last executed second, so the next user transaction scans the interval again
+                    executionEnd = executionStart;
+                }
             } else {
                 // We exhausted the iterator, so jump back to the interval right endpoint
                 // no matter the last executed transaction
@@ -1064,8 +1071,11 @@ public class HandleWorkflow {
             @NonNull final ExecutableTxn<? extends StreamBuilder> executableTxn) {
         final var scheduledTxn = parentTxnFactory.createSystemTxn(
                 state, creatorInfo, consensusNow, ORDINARY_TRANSACTION, executableTxn.payerId(), executableTxn.body());
-        final var baseBuilder = baseBuilderFor(executableTxn, scheduledTxn);
+        // Everything that can fail for this one scheduled transaction stays inside the try, so that a failure
+        // (e.g. in its fee calculation) is externalized as FAIL_INVALID for it alone instead of escaping to the
+        // interval loop and skipping every other schedule due in the same interval
         try {
+            final var baseBuilder = baseBuilderFor(executableTxn, scheduledTxn);
             final var dispatch =
                     parentTxnFactory.createDispatch(scheduledTxn, baseBuilder, executableTxn.keyVerifier(), SCHEDULED);
             stakePeriodChanges.advanceTimeTo(scheduledTxn, true);

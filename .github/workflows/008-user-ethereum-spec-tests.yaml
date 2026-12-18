@@ -90,6 +90,7 @@ jobs:
       ref: ${{ inputs.ref || '' }}
       java-version: ${{ needs.extract-jdk-version.outputs.jdk-version }}
       solo-version: ${{ inputs.solo-version || needs.extract-citr-vars.outputs.adhoc-solo-version }}
+      mirror-node-version: ${{ needs.extract-citr-vars.outputs.citr-mirror-node-version }}
       spec-tests-ref: ${{ inputs.spec-tests-ref }}
       evm-testing-ref: ${{ inputs.evm-testing-ref }}
       forks: ${{ inputs.forks }}

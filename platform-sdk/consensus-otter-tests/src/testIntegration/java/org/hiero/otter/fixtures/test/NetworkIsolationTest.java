@@ -8,7 +8,7 @@ import static org.hiero.consensus.model.status.PlatformStatus.ACTIVE;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.util.List;
-import org.hiero.consensus.test.fixtures.WeightGenerators;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerators;
 import org.hiero.otter.fixtures.Network;
 import org.hiero.otter.fixtures.Node;
 import org.hiero.otter.fixtures.TestEnvironment;

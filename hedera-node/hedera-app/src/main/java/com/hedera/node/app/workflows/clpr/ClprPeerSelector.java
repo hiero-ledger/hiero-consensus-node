@@ -49,6 +49,8 @@ public final class ClprPeerSelector {
     private final Map<PeerKey, CircuitBreaker> circuitBreakers = new ConcurrentHashMap<>();
     private final Map<PeerKey, PeerReputation> peerReputations = new ConcurrentHashMap<>();
     private final Map<PeerKey, RetrySchedule> retrySchedules = new ConcurrentHashMap<>();
+    /** Syncs of each Channel that a peer closed for a {@link ClprSyncCloseReason} since its last successful one. */
+    private final Map<PeerKey, Long> deferralsWithoutSuccess = new ConcurrentHashMap<>();
 
     /**
      * A peer endpoint chosen for one sync.
@@ -143,8 +145,38 @@ public final class ClprPeerSelector {
     void recordSuccess(@NonNull final Bytes channelId, @NonNull final String peerId) {
         final var key = new PeerKey(channelId, peerId);
         retrySchedules.remove(key);
+        deferralsWithoutSuccess.remove(key);
         getCircuitBreaker(key).recordSuccess();
         getReputation(key).recordSuccess();
+    }
+
+    /**
+     * Records a sync of {@code channelId} with {@code peerId} that the peer closed for a {@link ClprSyncCloseReason}.
+     * The peer names the reason and this node cannot check it, so only the first
+     * {@code clpr.syncMaxDeferralsWithoutSuccess} such syncs of this Channel since the peer's last successful one leave
+     * its breaker, retry delay and reputation unchanged; each one after them counts as a failure.
+     *
+     * @return whether this sync counted as a failure
+     */
+    boolean recordDeferral(@NonNull final Bytes channelId, @NonNull final String peerId) {
+        final int allowed = configProvider
+                .getConfiguration()
+                .getConfigData(ClprConfig.class)
+                .syncMaxDeferralsWithoutSuccess();
+        final long deferrals = deferralsWithoutSuccess.merge(new PeerKey(channelId, peerId), 1L, Long::sum);
+        if (deferrals <= allowed) {
+            return false;
+        }
+        // Logged when the count first passes the allowance; the later ones in the same run are failures too.
+        if (deferrals == allowed + 1L) {
+            logger.info(
+                    "[CLPR-SYNC-OUTBOUND] peer closed more than {} syncs with a close reason since its last successful "
+                            + "one; counting this one and each further one as a failure peer={}",
+                    allowed,
+                    peerId);
+        }
+        recordFailure(channelId, peerId);
+        return true;
     }
 
     /**

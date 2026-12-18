@@ -2,10 +2,12 @@
 package org.hiero.otter.fixtures.network.simulation;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory.createEqualWeightRosterWrapper;
 
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.util.Random;
 import java.util.stream.IntStream;
+import org.hiero.base.utility.test.fixtures.Randotron;
 import org.hiero.consensus.crypto.DefaultEventHasher;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.EventOrigin;
@@ -18,8 +20,8 @@ import org.junit.jupiter.api.Test;
 @DisplayName("EventDeduplicator Test")
 class EventDeduplicatorTest {
 
-    private final EventDeduplicator deduplicator = new EventDeduplicator(
-            TestRosters.rosterOf(IntStream.range(0, 71).mapToObj(NodeId::of).toArray(NodeId[]::new)));
+    private final EventDeduplicator deduplicator = new EventDeduplicator(createEqualWeightRosterWrapper(
+            Randotron.create(), 1L, IntStream.range(0, 71).mapToObj(NodeId::of).toList()));
 
     @Test
     @DisplayName("a node submitting the same event again is a duplicate")

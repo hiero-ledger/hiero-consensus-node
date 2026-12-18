@@ -40,7 +40,7 @@ import static com.hedera.services.bdd.suites.freeze.CommonUpgradeResources.DEFAU
 import static com.hedera.services.bdd.suites.freeze.CommonUpgradeResources.FAKE_ASSETS_LOC;
 import static com.hedera.services.bdd.suites.freeze.CommonUpgradeResources.upgradeFileAppendsPerBurst;
 import static com.hedera.services.bdd.suites.freeze.CommonUpgradeResources.upgradeFileHashAt;
-import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.generateX509Certificates;
+import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.uniqueGossipCertificate;
 import static org.hiero.consensus.roster.RosterStateId.ROSTERS_STATE_ID;
 import static org.hiero.consensus.roster.RosterStateId.ROSTER_STATE_STATE_ID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -68,13 +68,10 @@ import com.hedera.services.bdd.spec.transactions.TxnUtils;
 import com.hedera.services.bdd.spec.utilops.streams.assertions.BlockStreamAssertion;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.security.cert.CertificateEncodingException;
-import java.security.cert.X509Certificate;
-import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Order;
@@ -85,12 +82,6 @@ import org.junit.jupiter.api.Tag;
 @Tag(INTEGRATION)
 @TargetEmbeddedMode(CONCURRENT)
 public class ConcurrentGenesisIntegrationTests {
-    private static List<X509Certificate> gossipCertificates;
-
-    @BeforeAll
-    static void setupAll() {
-        gossipCertificates = generateX509Certificates(2);
-    }
 
     @GenesisHapiTest(
             bootstrapOverrides = {
@@ -144,7 +135,7 @@ public class ConcurrentGenesisIntegrationTests {
                 nodeCreate("node4", classicFeeCollectorIdFor(4))
                         .adminKey(DEFAULT_PAYER)
                         .description(CLASSIC_NODE_NAMES[4])
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                        .gossipCaCertificate(uniqueGossipCertificate()),
                 mutateNode("4", node -> node.weight(123)),
                 // Let few nodes have non-zero stake
                 mutateStakingInfos("0", node -> node.stake(ONE_HUNDRED_HBARS)),
@@ -189,7 +180,7 @@ public class ConcurrentGenesisIntegrationTests {
         final AtomicReference<Bytes> oldRosterCert = new AtomicReference<>();
         final AtomicReference<ProtoBytes> candidateRosterHash = new AtomicReference<>();
         final AtomicLong candidateWeightBeforeBoundary = new AtomicLong();
-        final byte[] updatedCert = gossipCertificates.get(1).getEncoded();
+        final byte[] updatedCert = uniqueGossipCertificate();
 
         return hapiTest(
                 overriding("staking.periodMins", "1"),

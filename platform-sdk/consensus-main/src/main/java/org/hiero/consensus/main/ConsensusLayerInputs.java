@@ -7,6 +7,7 @@ import com.swirlds.config.api.Configuration;
 import com.swirlds.metrics.api.Metrics;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Instant;
+import org.hiero.base.file.FileSystemManager;
 import org.hiero.consensus.main.model.NodeId;
 
 /**
@@ -20,9 +21,9 @@ import org.hiero.consensus.main.model.NodeId;
  * a freeze round. In the current system, the freeze state contains a {@code lastFrozenTime} that is equal to the
  * {@code freezeTime}.
  *
- * @param configuration            the configuration the consensus layer should use
- * @param metrics                  the metrics framework for recording metric values
- * @param selfId                   the unique id of this local node
+ * @param configuration the configuration the consensus layer should use
+ * @param metrics       the metrics framework for recording metric values
+ * @param selfId        the unique id of this local node
  */
 public record ConsensusLayerInputs(
         @NonNull Configuration configuration,
@@ -30,9 +31,9 @@ public record ConsensusLayerInputs(
         @NonNull Time time,
         //        @NonNull ConsensusLayerRosterInputs rosterInputs,
         //        @NonNull KeysAndCerts keysAndCerts,
-        @NonNull NodeId selfId
+        @NonNull NodeId selfId,
         //        @NonNull RecycleBin recycleBin,
-        //        @NonNull FileSystemManager fileSystemManager,
+        @NonNull FileSystemManager fileSystemManager
         //        @NonNull ExecutionLayerCallbacks executionLayerCallbacks,
         //        @Nullable ConsensusSnapshot consensusSnapshot,
         //        @Nullable RunningEventHashOverride runningEventHashOverride,

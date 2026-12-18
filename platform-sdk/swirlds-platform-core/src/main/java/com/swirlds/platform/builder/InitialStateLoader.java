@@ -31,7 +31,7 @@ import org.hiero.base.crypto.Hash;
 import org.hiero.base.crypto.HashBuilder;
 import org.hiero.consensus.AdapterBuildingBlocks;
 import org.hiero.consensus.AdapterInputs;
-import org.hiero.consensus.hashgraph.config.ConsensusConfig;
+import org.hiero.consensus.main.model.ConsensusLayerConfig;
 import org.hiero.consensus.main.model.RunningEventHashOverride;
 import org.hiero.consensus.round.EventWindowUtils;
 import org.hiero.consensus.state.config.StateConfig;
@@ -112,8 +112,9 @@ public class InitialStateLoader {
             // We only load non-ancient events during start up, so the initial expired threshold will be
             // equal to the ancient threshold when the system first starts. Over time as we get more events,
             // the expired threshold will continue to expand until it reaches its full size.
-            final int roundsNonAncient =
-                    inputs.configuration().getConfigData(ConsensusConfig.class).roundsNonAncient();
+            final int roundsNonAncient = inputs.configuration()
+                    .getConfigData(ConsensusLayerConfig.class)
+                    .roundsNonAncient();
             buildingBlocks
                     .initialEventWindowDispatcher()
                     .getInputWire()

@@ -412,6 +412,9 @@ public class RecordStreamBuilder
 
         transactionReceiptBuilder.fileID((FileID) null);
         transactionReceiptBuilder.tokenID((TokenID) null);
+        transactionReceiptBuilder.topicID((TopicID) null);
+        transactionReceiptBuilder.nodeId(0L);
+        transactionReceiptBuilder.registeredNodeId(0L);
         if (status != IDENTICAL_SCHEDULE_ALREADY_CREATED) {
             transactionReceiptBuilder.scheduleID((ScheduleID) null);
             transactionReceiptBuilder.scheduledTransactionID((TransactionID) null);

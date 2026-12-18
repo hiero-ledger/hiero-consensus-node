@@ -116,8 +116,10 @@ public class ClprBundleValidator {
      *       peer status that advances this channel's shutdown, or this channel is {@code CLOSING} and may finish
      *       draining; or advances the endpoint manifest. A claimed acknowledgement is only matched against the
      *       outbound queue later, by {@link #validateReplies}, because the peer may legitimately defer a reply.</li>
-     *   <li><b>Size limits</b> (spec §3.5.4): at most {@link ClprThrottles#maxMessagesPerBundle()} messages, and, when
-     *       {@link ClprThrottles#maxMessagePayloadBytes()} is positive, no serialized DATA payload larger than that.</li>
+     *   <li><b>Size limits</b> (spec §3.5.4): when {@link ClprThrottles#maxMessagePayloadBytes()} is positive, no
+     *       serialized DATA payload larger than that. A bundle may carry more than
+     *       {@link ClprThrottles#maxMessagesPerBundle()} messages; the handler leaves the new messages past that limit
+     *       for a later bundle.</li>
      *   <li><b>Replay defense</b>: the bundle covers the peer's outbound ids that end at
      *       {@code metadata.next_message_id - 1}. Its first id must be at least 1 and at most
      *       {@code channel.received_message_id + 1}, so it skips nothing we have not received, and its last id must be
@@ -165,17 +167,18 @@ public class ClprBundleValidator {
             validateStateUpdateOnlyBundle(content, shouldUpdateManifest);
             return new ValidatedBundle(content, List.of(), channel.receivedRunningHash(), true, shouldUpdateManifest);
         }
-        final boolean hasStateProgress = validateProgress(channel, content, metadata, shouldUpdateManifest);
-        validateSizeLimits(messages, ledgerConfig.throttlesOrThrow());
-
         // The sender may overlap messages already processed, but it must not skip any unseen
-        // messages or claim to have sent fewer than we have received.
+        // messages or claim to have sent fewer than we have received. These checks come before
+        // the progress check, so a malformed range is never mistaken for a resubmitted bundle.
         final long lastIdBeforeBundle = metadata.nextMessageId() - messages.size() - 1;
         validateTruePreCheck(
                 lastIdBeforeBundle >= 0 && lastIdBeforeBundle <= channel.receivedMessageId(),
                 CLPR_BUNDLE_VERIFICATION_FAILED);
         final long skipCount = channel.receivedMessageId() - lastIdBeforeBundle;
         validateTruePreCheck(skipCount <= messages.size(), CLPR_BUNDLE_VERIFICATION_FAILED);
+        final boolean hasStateProgress = validateProgress(channel, content, metadata, shouldUpdateManifest);
+        validateSizeLimits(messages, ledgerConfig.throttlesOrThrow());
+
         final var newMessages = skipCount > 0 ? messages.subList((int) skipCount, messages.size()) : messages;
 
         final var computedHash = validateRunningHash(channel, metadata, newMessages);
@@ -236,13 +239,13 @@ public class ClprBundleValidator {
             validateStateUpdateOnlyBundle(content, shouldUpdateManifest);
             return new ValidatedBundle(content, List.of(), channel.receivedRunningHash(), true, shouldUpdateManifest);
         }
-        final boolean hasStateProgress = validateProgress(channel, content, metadata, shouldUpdateManifest);
-        validateSizeLimits(messages, ledgerConfig.throttlesOrThrow());
-
+        // As in validate, a malformed range is rejected before the progress check.
         final long lastIdBeforeBundle = metadata.nextMessageId() - messages.size() - 1;
         validateTruePreCheck(lastIdBeforeBundle >= 0, CLPR_BUNDLE_VERIFICATION_FAILED);
         final long skipCount = channel.receivedMessageId() - lastIdBeforeBundle;
         validateTruePreCheck(skipCount <= messages.size(), CLPR_BUNDLE_VERIFICATION_FAILED);
+        final boolean hasStateProgress = validateProgress(channel, content, metadata, shouldUpdateManifest);
+        validateSizeLimits(messages, ledgerConfig.throttlesOrThrow());
         // The channel is read as one record, so its received id, running hash and peer configuration timestamp always
         // describe the same point. When the bundle continues from that point, the tail can be checked against it.
         final var continuesChannel = skipCount >= 0;
@@ -458,26 +461,32 @@ public class ClprBundleValidator {
         final boolean hasStateProgress = hasTrustAnchorAdvancement
                 || isStateTransitionProgress(metadata.status(), channel.status())
                 || shouldUpdateManifest;
+        // Messages count only if the last one is past the received point. A bundle whose messages were all
+        // received already, such as a resubmitted bundle, makes no progress through them.
+        final boolean hasNewMessages =
+                !content.messages().isEmpty() && metadata.nextMessageId() - 1 > channel.receivedMessageId();
         validateTruePreCheck(
-                !content.messages().isEmpty()
-                        || hasStateProgress
-                        || metadata.receivedMessageId() > channel.ackedMessageId(),
+                hasNewMessages || hasStateProgress || metadata.receivedMessageId() > channel.ackedMessageId(),
                 CLPR_NO_PROGRESS);
         return hasStateProgress;
     }
 
     /**
-     * Checks the bundle's message count and, when the limit is positive, each data message's complete serialized payload size.
+     * Checks, when the limit is positive, each data message's complete serialized payload size.
+     *
+     * <p>The message count is not checked. A peer sizes its bundles by the {@code max_messages_per_bundle} we last
+     * sent it, and only learns a lower limit from a configuration update in one of our bundles, which we enqueue when
+     * we handle one of its bundles. Rejecting a larger bundle would keep a peer with a longer backlog from ever learning
+     * the lower limit, so {@code ClprSubmitBundleHandler} instead handles at most {@code max_messages_per_bundle} new
+     * messages and leaves the rest for a later bundle. {@link ClprThrottles#maxSyncBytes()} still bounds the bundle.
      *
      * @param messages the bundle's messages
      * @param throttles this ledger's throttles
-     * @throws PreCheckException with {@code CLPR_BUNDLE_VERIFICATION_FAILED} or {@code CLPR_PAYLOAD_TOO_LARGE} if a
-     *     limit is exceeded
+     * @throws PreCheckException with {@code CLPR_PAYLOAD_TOO_LARGE} if a data message is too large
      */
     private static void validateSizeLimits(
             @NonNull final List<ClprMessagePayload> messages, @NonNull final ClprThrottles throttles)
             throws PreCheckException {
-        validateTruePreCheck(messages.size() <= throttles.maxMessagesPerBundle(), CLPR_BUNDLE_VERIFICATION_FAILED);
         final long maxPayloadBytes = throttles.maxMessagePayloadBytes();
         if (maxPayloadBytes > 0) {
             for (final var payload : messages) {
@@ -500,9 +509,8 @@ public class ClprBundleValidator {
      * §4.5). Running out of replies is not a violation: the acknowledgement stops just before the first unanswered
      * data slot, whose reply may arrive in a later bundle (spec §5).
      *
-     * <p>A reply left over after that walk must target a one-way slot that is still queued, or a slot in the range this
-     * bundle acknowledges that is no longer queued. Any other leftover reply, such as one naming an unacknowledged
-     * data slot or a slot outside that range that is not queued, is also an ordering violation.
+     * <p>Any reply left over after that walk is an ordering violation. Control messages and replies do not generate
+     * replies, so a reply can only answer the data slot the walk paired it with.
      *
      * <p>A bundle without queue metadata acknowledges nothing new.
      *
@@ -575,23 +583,40 @@ public class ClprBundleValidator {
         validateTruePreCheck(
                 bundle.hasProgressOtherThanAck() || newAckedMessageId > oldAckedMessageId, CLPR_NO_PROGRESS);
 
+        // Control messages and replies generate no reply, so every reply must answer the data slot the walk paired
+        // it with
         for (; replyIndex < messages.size(); replyIndex++) {
             final var payload = messages.get(replyIndex);
-            if (!payload.hasMessageReply()) {
-                continue;
+            if (payload.hasMessageReply()) {
+                return new ReplyValidation.OrderingViolated(
+                        newAckedMessageId + 1, payload.messageReplyOrThrow().messageId());
             }
-            final long replyTargetId = payload.messageReplyOrThrow().messageId();
-            final var target = messageQueueStore.getMessage(channelId, replyTargetId);
-            final var targetPayload = target == null ? null : target.payload();
-            final boolean acknowledgedByThisBundle =
-                    target == null && replyTargetId > oldAckedMessageId && replyTargetId <= newAckedMessageId;
-            if (acknowledgedByThisBundle
-                    || (targetPayload != null && (targetPayload.hasControl() || targetPayload.hasMessageReply()))) {
-                continue;
-            }
-            return new ReplyValidation.OrderingViolated(newAckedMessageId + 1, replyTargetId);
         }
         return selectPrefix(channel, bundle, newAckedMessageId, checkpoints, maxQueueDepth);
+    }
+
+    /**
+     * Returns whether acknowledging past {@code channel}'s {@code acked_message_id} needs a reply: the next message to
+     * acknowledge is a DATA message, which {@link #validateReplies} acknowledges only together with its reply. A bundle
+     * with no reply among its new messages therefore leaves the acknowledgement where it is. The queue is read before
+     * gossip, while consensus may be changing it, so a missing message is inconclusive and returns {@code false}, which
+     * leaves the decision to consensus.
+     *
+     * @param channel the channel as read before gossip
+     * @param queue this ledger's outbound message queue
+     * @return whether the next message to acknowledge is a DATA message
+     */
+    public static boolean acknowledgementNeedsReply(
+            @NonNull final ClprChannel channel, @NonNull final ReadableMessageQueueStore queue) {
+        requireNonNull(channel);
+        requireNonNull(queue);
+        final var next = queue.getMessage(channel.channelId(), channel.ackedMessageId() + 1);
+        if (next == null) {
+            return false;
+        }
+        // As in validateReplies, every message other than a control or reply message waits for its reply.
+        final var payload = next.payload();
+        return payload == null || !(payload.hasControl() || payload.hasMessageReply());
     }
 
     private record AckCheckpoint(int replyIndex, long ackWithoutReply) {}
@@ -733,7 +758,7 @@ public class ClprBundleValidator {
      * @param b the later timestamp, or {@code null}
      * @return {@code true} if {@code a} is strictly before {@code b}
      */
-    private static boolean isTimestampBefore(@Nullable final Timestamp a, @Nullable final Timestamp b) {
+    public static boolean isTimestampBefore(@Nullable final Timestamp a, @Nullable final Timestamp b) {
         if (a == null || b == null) {
             return a == null && b != null;
         }
@@ -753,7 +778,7 @@ public class ClprBundleValidator {
      * @param localStatus this channel's stored status
      * @return {@code true} if the transition counts as progress
      */
-    private static boolean isStateTransitionProgress(
+    public static boolean isStateTransitionProgress(
             @NonNull final ClprChannelStatus peerStatus, @NonNull final ClprChannelStatus localStatus) {
         if ((peerStatus == ClprChannelStatus.CLOSING
                         || peerStatus == ClprChannelStatus.DRAINED
@@ -788,7 +813,7 @@ public class ClprBundleValidator {
             boolean hasStateProgress,
             boolean shouldUpdateManifest) {
         public boolean hasProgressOtherThanAck() {
-            return !content.messages().isEmpty() || hasStateProgress;
+            return !newMessages.isEmpty() || hasStateProgress;
         }
     }
 }
