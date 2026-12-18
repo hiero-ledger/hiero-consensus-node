@@ -329,11 +329,13 @@ admitted DATA has drained; supporting decreases would require an additional prot
 capacity mechanism in a future change.
 
 Peers must not enqueue new DATA beyond the latest advertised outstanding-DATA credit.
-Incoming peer configuration updates must also preserve all four delivery limits. A decrease
-rejects the entire bundle with `CLPR_BUNDLE_VERIFICATION_FAILED` before any application
-dispatch. Each update is compared with the most recent advertisement, including earlier updates
-in the same bundle. Omitting throttles preserves the previous advertisement. Limits lowered
-before this rule took effect cannot be reconstructed from the current configuration.
+Incoming peer configuration updates may lower any delivery limit. Hiero accepts such an update,
+as CLPR spec v0.2 (ledger-configuration §5.3) requires: the update stays in the peer's running
+hash, so rejecting it would reject every later bundle and stop the channel. Hiero applies the
+lower limits to the DATA it enqueues, the replies it builds and the bundles it sends from then
+on. Omitting throttles preserves the previous advertisement. DATA that Hiero queued under the
+earlier limits can still exceed a lowered `max_message_payload_bytes` or `max_sync_bytes`; the
+peer then rejects the bundles that carry it.
 
 An inbound bundle accepts the longest prefix whose generated replies fit the reserve.
 Its received ID/hash and outbound DATA acknowledgement advance only through that prefix.
