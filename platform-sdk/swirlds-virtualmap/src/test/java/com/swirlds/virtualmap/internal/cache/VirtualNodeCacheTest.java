@@ -2495,16 +2495,21 @@ class VirtualNodeCacheTest extends VirtualTestBase {
     @Test
     @DisplayName("Check merged node cache memory overhead")
     void mergedCachesMemoryOverhead() {
-        cache.putLeaf(appleLeaf(1));
-        final long cache0EstimatedSize = cache.getEstimatedSize();
+        final VirtualLeafBytes apple = appleLeaf(1);
+        final VirtualLeafBytes banana = bananaLeaf(2);
+        final long appleSize = apple.getSizeInBytes();
+        final long bananaSize = banana.getSizeInBytes();
+
+        cache.putLeaf(apple);
+        // Leaf sizes are measured in seal(), so before sealing the estimate only holds the other (path) overhead
+        final long cache0PreSealSize = cache.getEstimatedSize();
 
         final VirtualNodeCache cache1 = cache.copy();
-        cache1.putLeaf(bananaLeaf(2));
-        final long cache1EstimatedSize = cache1.getEstimatedSize();
+        cache1.putLeaf(banana);
+        final long cache1PreSealSize = cache1.getEstimatedSize();
 
         final VirtualNodeCache cache2 = cache1.copy();
-        final long cache2EstimatedSize = cache2.getEstimatedSize();
-        assertEquals(0, cache2EstimatedSize); // empty
+        assertEquals(0, cache2.getEstimatedSize()); // empty
 
         cache.seal();
         cache1.seal();
@@ -2512,15 +2517,19 @@ class VirtualNodeCacheTest extends VirtualTestBase {
 
         final int concurrentArraySubArrayCapacity = 1024; // keep in sync with ConcurrentArray
         // One empty array (hashes) and two arrays with one element - total 3 sub-arrays
-        assertEquals(concurrentArraySubArrayCapacity * 3 * Long.BYTES + cache0EstimatedSize, cache.getEstimatedSize());
-        assertEquals(concurrentArraySubArrayCapacity * 3 * Long.BYTES + cache1EstimatedSize, cache1.getEstimatedSize());
+        assertEquals(concurrentArraySubArrayCapacity * 3 * Long.BYTES + cache0PreSealSize + appleSize, cache.getEstimatedSize());
+        assertEquals(concurrentArraySubArrayCapacity * 3 * Long.BYTES + cache1PreSealSize + bananaSize, cache1.getEstimatedSize());
         // Three empty sub-arrays in cache2
         assertEquals(concurrentArraySubArrayCapacity * 3 * Long.BYTES, cache2.getEstimatedSize());
 
         cache.merge();
         // Hashes arrays are empty. Two empty sub-arrays are merged into one empty sub-array
         assertEquals(
-                concurrentArraySubArrayCapacity * 6 * Long.BYTES + cache0EstimatedSize + cache1EstimatedSize,
+                concurrentArraySubArrayCapacity * 6 * Long.BYTES
+                        + cache0PreSealSize
+                        + appleSize
+                        + cache1PreSealSize
+                        + bananaSize,
                 cache1.getEstimatedSize());
 
         cache1.merge();
@@ -2528,7 +2537,11 @@ class VirtualNodeCacheTest extends VirtualTestBase {
         // Cache2 is empty, all its concurrent arrays / sub-arrays are empty. During merge, no new sub-arrays
         // should be created. Concurrent array overhead for cache2 still contributes
         assertEquals(
-                concurrentArraySubArrayCapacity * 9 * Long.BYTES + cache0EstimatedSize + cache1EstimatedSize,
+                concurrentArraySubArrayCapacity * 9 * Long.BYTES
+                        + cache0PreSealSize
+                        + appleSize
+                        + cache1PreSealSize
+                        + bananaSize,
                 cache2.getEstimatedSize());
     }
 
