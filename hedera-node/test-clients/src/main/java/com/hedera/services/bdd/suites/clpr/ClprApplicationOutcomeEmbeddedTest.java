@@ -395,6 +395,44 @@ public class ClprApplicationOutcomeEmbeddedTest {
                 }));
     }
 
+    @LeakyEmbeddedHapiTest(
+            reason = NEEDS_STATE_ACCESS,
+            overrides = {"clpr.enabled", "clpr.messageExecutionCost", "clpr.endpointMarginPercent"})
+    final Stream<DynamicTest> systemContractTargetsAreNotCalledOrCharged() {
+        final long[] systemContracts = {0x167L, 0x168L, 0x169L, 0x16aL, 0x16bL, 0x16cL, 0x16eL, 0x16fL, 0x170L, 0x171L};
+        return hapiTest(setup(), withOpContext((spec, log) -> {
+            for (final long systemContract : systemContracts) {
+                final var channelId = Bytes.wrap(new ClprChannelCrypto().channelId());
+                seedChannel(spec, channelId, 256, List.of());
+                final long balanceBefore = connectorBalance(spec);
+                final var incoming = data(spec, asSolidityAddress(spec, systemContract), new byte[0]);
+                final var transaction = "systemContractTarget-" + Long.toHexString(systemContract);
+                allRunFor(
+                        spec,
+                        submit(channelId, 0, 0, ZERO_HASH, incoming, ZERO_HASH).via(transaction),
+                        getTxnRecord(transaction).andAllChildRecords().exposingAllTo(records -> {
+                            final var verifierId = spec.registry().getContractId(VERIFIER);
+                            assertTrue(
+                                    records.stream()
+                                            .filter(record -> record.hasContractCallResult())
+                                            .allMatch(record -> record.getContractCallResult()
+                                                    .getContractID()
+                                                    .equals(verifierId)),
+                                    "only the verifier may be called for target " + Long.toHexString(systemContract));
+                        }));
+
+                final var response =
+                        queueValue(spec, channelId, 1).payloadOrThrow().messageReplyOrThrow();
+                assertEquals(1, response.messageId());
+                assertEquals(
+                        com.hedera.hapi.node.state.clpr.ClprMessageReplyStatus.APPLICATION_ERROR, response.status());
+                assertEquals(0, response.messageReplyData().length());
+                assertEquals(balanceBefore, connectorBalance(spec), "the connector must not be charged");
+                assertReceived(spec, channelId, 1, runningHashAfter(ZERO_HASH, List.of(incoming)));
+            }
+        }));
+    }
+
     private static SpecOperation setup() {
         return setup(3_000_000L);
     }
@@ -580,13 +618,16 @@ public class ClprApplicationOutcomeEmbeddedTest {
     }
 
     private static ClprMessagePayload data(final HapiSpec spec, final byte[] payload) {
-        final var address =
-                ByteString.copyFrom(asSolidityAddress(spec.registry().getContractId(APPLICATION)));
+        return data(spec, asSolidityAddress(spec.registry().getContractId(APPLICATION)), payload);
+    }
+
+    private static ClprMessagePayload data(final HapiSpec spec, final byte[] target, final byte[] payload) {
+        final var sender = ByteString.copyFrom(asSolidityAddress(spec.registry().getContractId(APPLICATION)));
         return ClprMessagePayload.newBuilder()
                 .setMessage(ClprMessage.newBuilder()
                         .setConnectorId(ByteString.copyFrom(CONNECTOR_ID.toByteArray()))
-                        .setTargetApplication(address)
-                        .setSender(address)
+                        .setTargetApplication(ByteString.copyFrom(target))
+                        .setSender(sender)
                         .setMessageData(ByteString.copyFrom(payload)))
                 .build();
     }
