@@ -423,7 +423,7 @@ class TopToBottomTraversalOrderPrefetchTest {
             final var chunk = getActiveChunks(order).peekFirst();
             assertNotNull(chunk);
             // Invariant: every seeded internal has at least one leaf within the old range.
-            for (final long internal : chunk.internals) {
+            for (final long internal : chunk.internals.toArray()) {
                 final long leftmostLeaf = MerklePathUtils.getLeftGrandChildPath(
                         internal, chunk.chunkLastRank - MerklePathUtils.getRank(internal));
                 assertTrue(

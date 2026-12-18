@@ -10,6 +10,8 @@ import com.swirlds.virtualmap.sync.MerkleSynchronizationException;
 import com.swirlds.virtualmap.sync.streams.AsyncInputStream;
 import com.swirlds.virtualmap.sync.streams.AsyncOutputStream;
 import com.swirlds.virtualmap.sync.streams.YieldStrategy;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -67,26 +69,7 @@ public class TeacherPullVirtualTreeReceiveTask implements Runnable {
                 final PullVirtualTreeRequest request =
                         PullVirtualTreeRequest.parseFrom(BufferedData.wrap(requestBytes));
                 requestCounter++;
-
-                if (request.path() < 0) {
-                    throw new IllegalStateException("Invalid path received from learner: " + request.path());
-                }
-
-                final long path = request.path();
-                final Hash teacherHash = teacherView.findHash(path);
-                // The only valid scenario, when teacherHash may be null, is the empty tree
-                if ((teacherHash == null) && (path != 0)) {
-                    throw new MerkleSynchronizationException(
-                            "Cannot load node hash (bad request from learner?), path=" + path);
-                }
-                final boolean isClean = (teacherHash == null) || request.matches(teacherHash);
-                final VirtualLeafBytes<?> leafData =
-                        (!isClean && teacherView.isLeaf(path)) ? teacherView.findLeafRecord(path) : null;
-                final long firstLeafPath = teacherView.getMetadata().getFirstLeafPath();
-                final long lastLeafPath = teacherView.getMetadata().getLastLeafPath();
-                final PullVirtualTreeResponse response =
-                        new PullVirtualTreeResponse(path, isClean, firstLeafPath, lastLeafPath, leafData);
-                out.sendAsync(serializeMessage(response));
+                out.sendAsync(serializeMessage(createResponse(request)));
             }
             final long end = System.currentTimeMillis();
             final double requestRate = (end == start) ? 0.0 : (double) requestCounter / (end - start);
@@ -102,6 +85,41 @@ public class TeacherPullVirtualTreeReceiveTask implements Runnable {
         } finally {
             tasksDone.countDown();
         }
+    }
+
+    /**
+     * Creates the response to a request: compares the learner's hash prefix of every node with the teacher's hash,
+     * and loads the data of every dirty leaf.
+     *
+     * @param request the request from the learner, for leaves only or internal nodes only
+     * @return the response for the same nodes
+     */
+    private PullVirtualTreeResponse createResponse(final PullVirtualTreeRequest request) {
+        final long[] paths = request.paths();
+        int dirtyMask = 0;
+        final List<VirtualLeafBytes<?>> leaves = new ArrayList<>(0);
+        // Nodes of a request are mostly in a few hash chunks, which are loaded once for all of them
+        final Hash[] teacherHashes = teacherView.findHashes(paths);
+        for (int i = 0; i < paths.length; i++) {
+            final long path = paths[i];
+            final Hash teacherHash = teacherHashes[i];
+            // The only valid scenario, when teacherHash may be null, is the empty tree
+            if ((teacherHash == null) && (path != 0)) {
+                throw new MerkleSynchronizationException(
+                        "Cannot load node hash (bad request from learner?), path=" + path);
+            }
+            if ((teacherHash != null) && !request.matches(i, teacherHash)) {
+                dirtyMask |= 1 << i;
+                if (teacherView.isLeaf(path)) {
+                    leaves.add(teacherView.findLeafRecord(path));
+                }
+            }
+        }
+        if (!leaves.isEmpty() && (leaves.size() != Integer.bitCount(dirtyMask))) {
+            throw new MerkleSynchronizationException(
+                    "Request for both leaves and internal nodes (bad request from learner?): " + request);
+        }
+        return new PullVirtualTreeResponse(paths, dirtyMask, 0, 0, leaves);
     }
 
     /**

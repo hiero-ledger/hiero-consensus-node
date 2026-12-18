@@ -27,6 +27,7 @@ import com.swirlds.virtualmap.sync.streams.YieldStrategy;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import org.apache.logging.log4j.LogManager;
@@ -140,7 +141,11 @@ public class LearningSynchronizer {
                         + " PULL_TWO_PHASE_PESSIMISTIC, PULL_PARALLEL_SYNC");
         };
         return new LearnerTreeExchanger(
-                vmapLearner, traversalOrder, syncMetrics, leafBacklogThrottleThreshold(vmapLearner));
+                vmapLearner,
+                traversalOrder,
+                syncMetrics,
+                leafBacklogThrottleThreshold(vmapLearner),
+                syncConfig.maxPathsPerRequest());
     }
 
     /// Returns the leaf backlog threshold for the given learner: the configured one, or a larger one, if the
@@ -362,7 +367,9 @@ public class LearningSynchronizer {
             LearnerTreeExchanger exchanger, final AsyncInputStream in, final AsyncOutputStream out) {
         logger.info(RECONNECT.getMarker(), "Learner sending root node request to teacher");
         final PullVirtualTreeRequest rootRequest = new PullVirtualTreeRequest(
-                MerklePathUtils.ROOT_PATH, new Hash(Cryptography.DEFAULT_DIGEST_TYPE), hashPrefixLength);
+                new long[] {MerklePathUtils.ROOT_PATH},
+                List.of(new Hash(Cryptography.DEFAULT_DIGEST_TYPE)),
+                hashPrefixLength);
         final byte[] rootRequestBytes = new byte[rootRequest.getSizeInBytes()];
         rootRequest.writeTo(BufferedData.wrap(rootRequestBytes));
         try {
@@ -380,9 +387,8 @@ public class LearningSynchronizer {
         }
         final PullVirtualTreeResponse rootResponse =
                 PullVirtualTreeResponse.parseFrom(BufferedData.wrap(rootResponseBytes));
-        if (rootResponse.path() != MerklePathUtils.ROOT_PATH) {
-            throw new MerkleSynchronizationException(
-                    "Expected root node response, but received response for path " + rootResponse.path());
+        if (!rootResponse.isRoot()) {
+            throw new MerkleSynchronizationException("Expected root node response, but received " + rootResponse);
         }
         logger.info(RECONNECT.getMarker(), "Root node response received from teacher");
 

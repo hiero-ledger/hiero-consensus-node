@@ -25,6 +25,8 @@ import com.swirlds.virtualmap.test.fixtures.datasource.InMemoryDataSource;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.stream.LongStream;
 import java.util.stream.Stream;
 import org.hiero.base.crypto.Cryptography;
 import org.hiero.base.crypto.CryptographyProvider;
@@ -131,6 +133,60 @@ public class RecordAccessorTest {
     @DisplayName("findHash of deleted record returns null")
     void findHashWhenDeletedIsNull() {
         assertNull(records.findHash(OLD_DELETED_INTERNAL_PATH), "Deleted records should be null");
+    }
+
+    @Test
+    @DisplayName("findHashes returns the same hashes as findHash, in the order of the paths")
+    void findHashesMatchesFindHash() {
+        // From the root to beyond the last leaf, including deleted and bogus paths, in path order and reversed
+        final long[] ascending = LongStream.rangeClosed(0, BOGUS_LEAF_PATH).toArray();
+        final long[] descending = LongStream.rangeClosed(0, BOGUS_LEAF_PATH)
+                .map(i -> BOGUS_LEAF_PATH - i)
+                .toArray();
+        for (final long[] paths : new long[][] {ascending, descending}) {
+            final Hash[] hashes = records.findHashes(paths);
+            assertEquals(paths.length, hashes.length, "One hash per path");
+            for (int i = 0; i < paths.length; i++) {
+                assertEquals(records.findHash(paths[i]), hashes[i], "Wrong hash for path " + paths[i]);
+            }
+        }
+        final Hash[] hashes = records.findHashes(ascending);
+        assertNotNull(hashes[(int) UNCHANGED_INTERNAL_PATH], "Should have found a hash");
+        assertNull(hashes[(int) OLD_DELETED_INTERNAL_PATH], "Deleted records should be null");
+        assertEquals(0, records.findHashes().length, "No paths, no hashes");
+    }
+
+    @Test
+    @DisplayName("findHashes loads a hash chunk once for consecutive paths in it")
+    void findHashesLoadsChunkOnce() {
+        final long[] paths =
+                LongStream.rangeClosed(UNCHANGED_INTERNAL_PATH, MAX_PATH - 2).toArray();
+        final int hashChunkHeight = records.getHashChunkHeight();
+        final long chunks = Arrays.stream(paths)
+                .map(path -> VirtualHashChunk.pathToChunkId(path, hashChunkHeight))
+                .distinct()
+                .count();
+        assertTrue(chunks < paths.length, "Test paths must share chunks");
+
+        dataSource.hashChunkLoads = 0;
+        records.findHashes(paths);
+        assertEquals(chunks, dataSource.hashChunkLoads, "A chunk should be loaded once");
+
+        dataSource.hashChunkLoads = 0;
+        for (final long path : paths) {
+            records.findHash(path);
+        }
+        assertEquals(paths.length, dataSource.hashChunkLoads, "findHash loads a chunk for every path");
+    }
+
+    @Test
+    @DisplayName("findHashes with broken data source throws")
+    void findHashesOnDiskWhenBrokenThrows() {
+        dataSource.throwExceptionOnLoadHashChunk = true;
+        assertThrows(
+                UncheckedIOException.class,
+                () -> records.findHashes(UNCHANGED_INTERNAL_PATH, UNCHANGED_INTERNAL_PATH + 1),
+                "Should throw");
     }
 
     @Test
@@ -278,6 +334,7 @@ public class RecordAccessorTest {
         boolean throwExceptionOnLoadLeafRecordByKey = false;
         boolean throwExceptionOnLoadLeafRecordByPath = false;
         boolean throwExceptionOnLoadHashChunk = false;
+        int hashChunkLoads = 0;
 
         public BreakableDataSource() {
             super(new InMemoryBuilder().build("delegate", null, true));
@@ -304,6 +361,7 @@ public class RecordAccessorTest {
             if (throwExceptionOnLoadHashChunk) {
                 throw new IOException("Thrown by loadHashChunk");
             }
+            hashChunkLoads++;
             return super.loadHashChunk(chunkId);
         }
     }

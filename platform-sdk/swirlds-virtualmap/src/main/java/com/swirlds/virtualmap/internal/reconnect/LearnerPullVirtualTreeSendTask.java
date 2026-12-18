@@ -4,7 +4,6 @@ package com.swirlds.virtualmap.internal.reconnect;
 import static com.swirlds.logging.legacy.LogMarker.RECONNECT;
 
 import com.hedera.pbj.runtime.io.buffer.BufferedData;
-import com.swirlds.virtualmap.MerklePathUtils;
 import com.swirlds.virtualmap.sync.LearnerTreeExchanger;
 import com.swirlds.virtualmap.sync.streams.AsyncOutputStream;
 import java.util.concurrent.CountDownLatch;
@@ -18,7 +17,10 @@ import org.apache.logging.log4j.Logger;
  * performed synchronously by {@link com.swirlds.virtualmap.sync.LearningSynchronizer}, so the
  * traversal order is already fully initialized when this task begins.
  *
- * <p>This tasks terminates either on exception or when no path is available to send (when {@link MerklePathUtils#INVALID_PATH} is returned by the exchanger).
+ * <p>Every request is for several nodes, which the exchanger takes from the traversal order together, see
+ * {@link LearnerTreeExchanger#getNextPathsToSend()}.
+ *
+ * <p>This tasks terminates either on exception or when no path is left to send (when null is returned by the exchanger).
  */
 public class LearnerPullVirtualTreeSendTask implements Runnable {
 
@@ -54,24 +56,23 @@ public class LearnerPullVirtualTreeSendTask implements Runnable {
     }
 
     /**
-     * Main loop for the sender thread. Continuously queries the view for the next path to
-     * request. Task finishes when all paths are exhausted ({@link MerklePathUtils#INVALID_PATH} is returned).
+     * Main loop for the sender thread. Continuously queries the exchanger for the next paths to
+     * request. Task finishes when all paths are exhausted (null is returned).
      */
     @Override
     public void run() {
         try {
             while (!Thread.currentThread().isInterrupted()) {
-                final long path = treeExchanger.getNextPathToSend();
-                if (path == MerklePathUtils.INVALID_PATH) {
+                final long[] paths = treeExchanger.getNextPathsToSend();
+                if (paths == null) {
                     break;
                 }
-                if (path < 0) {
-                    assert path == NodeTraversalOrder.PATH_NOT_AVAILABLE_YET;
+                if (paths.length == 0) {
                     // No path available to send yet. Slow down
                     Thread.sleep(0, 1);
                     continue;
                 }
-                sendRequest(new PullVirtualTreeRequest(path, treeExchanger.getNodeHash(path), hashPrefixLength));
+                sendRequest(new PullVirtualTreeRequest(paths, treeExchanger.getNodeHashes(paths), hashPrefixLength));
                 treeExchanger.onRequestSend();
             }
         } catch (final InterruptedException ex) {
