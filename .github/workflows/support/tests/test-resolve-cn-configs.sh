@@ -37,12 +37,13 @@ trap 'rm -rf "${WORK}"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
 # commit_ref <branch> <solo> <jdk> <bn> [omit-key]; BN_OVERRIDE=0 writes a BlockNodeContainer without BLOCK_NODE_VERSION
+# MN_KEY / MN_VERSION change the key and value the mirror node version is pinned under
 commit_ref() {
   git -C "${WORK}/origin" checkout -q -B "$1"
   mkdir -p "${WORK}/origin/.github/workflows/support/citr" "${WORK}/origin/gradle"
   {
     echo "citr-solo-version=$2"
-    echo "bn-mirror-node-version=v0.165.0"
+    echo "${MN_KEY:-mirror-node-version}=${MN_VERSION:-v0.165.0}"
     echo "tck-version=v0.14.0"
     echo "js-sdk-version=v2.90.1"
     echo "block-node-version=$4"
@@ -62,9 +63,10 @@ commit_ref() {
 
 git init -q "${WORK}/origin"
 commit_ref main v0.91.0 25.0.2 v0.44.1
-BN_OVERRIDE=0 commit_ref release/0.72 v0.60.0 21.0.1 v0.43.0
+BN_OVERRIDE=0 MN_KEY=bn-mirror-node-version MN_VERSION=v0.164.2 commit_ref release/0.72 v0.60.0 21.0.1 v0.43.0
 commit_ref old-solo v0.43.0 21.0.1 v0.43.0
 commit_ref no-tck v0.91.0 25.0.2 v0.44.1 tck-version
+commit_ref no-mn v0.91.0 25.0.2 v0.44.1 mirror-node-version
 commit_ref release-0.72 v0.60.0 21.0.1 v0.43.0
 git clone -q "${WORK}/origin" "${WORK}/clone"
 cd "${WORK}/clone"
@@ -76,11 +78,14 @@ check "each ref gets its own versions" 'v0.91.0/25.0.2|v0.60.0/21.0.1' \
   "$(echo "${out}" | jq -r '[.[] | ."solo-version" + "/" + ."java-version"] | join("|")')"
 check "other pinned versions are read" 'v0.165.0 v0.14.0 v0.91.0 v2.90.1' \
   "$(echo "${out}" | jq -r '.[0] | [."bn-mirror-node-version", ."tck-version", ."solo-version", ."js-sdk-version"] | join(" ")')"
+check "older refs fall back to bn-mirror-node-version" 'v0.165.0|v0.164.2' \
+  "$(echo "${out}" | jq -r '[.[] | ."bn-mirror-node-version"] | join("|")')"
 check "override flag detected per ref" 'true|false' \
   "$(echo "${out}" | jq -r '[.[] | ."bn-version-override"] | join("|")')"
 
 check_fails "solo < 0.44.0" env CN_REFS=old-solo "${RESOLVE}"
 check_fails "missing key in .citr-env" env CN_REFS=no-tck "${RESOLVE}"
+check_fails "no mirror node version under either key" env CN_REFS=no-mn "${RESOLVE}"
 check_fails "refs with the same slug" env CN_REFS="release/0.72,release-0.72" "${RESOLVE}"
 check_fails "unknown ref" env CN_REFS=does-not-exist "${RESOLVE}"
 check_fails "empty refs" env CN_REFS=" , " "${RESOLVE}"

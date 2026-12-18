@@ -73,9 +73,8 @@ jobs:
             "${{ needs.extract-citr-vars.outputs.cutover-solo-version }}" == "" || \
             "${{ needs.extract-citr-vars.outputs.tck-version }}" == "" || \
             "${{ needs.extract-citr-vars.outputs.js-sdk-version }}" == "" || \
-            "${{ needs.extract-citr-vars.outputs.citr-mirror-node-version }}" == "" || \
+            "${{ needs.extract-citr-vars.outputs.mirror-node-version }}" == "" || \
             "${{ needs.extract-citr-vars.outputs.bn-release-version }}" == "" || \
-            "${{ needs.extract-citr-vars.outputs.bn-mirror-node-version }}" == "" || \
             "${{ needs.extract-citr-vars.outputs.json-rpc-relay-version }}" == "" ]]; then
             echo "::error::One or more required CITR variables are missing. Failing the job."
             exit 1
@@ -404,8 +403,7 @@ jobs:
       tck-version: "${{ needs.extract-citr-vars.outputs.tck-version }}"
       js-sdk-version: "${{ needs.extract-citr-vars.outputs.js-sdk-version }}"
       bn-release-version: "${{ needs.extract-citr-vars.outputs.bn-release-version }}"
-      bn-mirror-node-version: "${{ needs.extract-citr-vars.outputs.bn-mirror-node-version }}"
-      mirror-node-version: ${{ needs.extract-citr-vars.outputs.citr-mirror-node-version }}
+      mirror-node-version: ${{ needs.extract-citr-vars.outputs.mirror-node-version }}
       json-rpc-relay-version: "${{ needs.extract-citr-vars.outputs.json-rpc-relay-version }}"
     secrets:
       access-token: ${{ secrets.GITHUB_TOKEN }}

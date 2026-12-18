@@ -267,7 +267,7 @@ jobs:
     with:
       ref: "${{ inputs.ref || github.ref }}"
       bnref: "${{ needs.extract-citr-vars.outputs.bn-release-version }}"
-      mirrorref: "${{ needs.extract-citr-vars.outputs.bn-mirror-node-version }}"
+      mirrorref: "${{ needs.extract-citr-vars.outputs.mirror-node-version }}"
       explorerref: "${{ needs.extract-citr-vars.outputs.mirror-node-explorer-version }}"
       relayref: "${{ needs.extract-citr-vars.outputs.json-rpc-relay-version }}"
       solo-version: "${{ needs.extract-citr-vars.outputs.adhoc-solo-version }}"

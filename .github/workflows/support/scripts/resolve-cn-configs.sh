@@ -66,7 +66,9 @@ while IFS= read -r ref; do
 
   # plain assignments so that a missing key aborts the script (a failing $(...) inside an argument would not)
   java=$(echo "${toolchain}" | get jdk "${TOOLCHAIN}")
-  mn=$(echo "${citr}" | get bn-mirror-node-version "${CITR_ENV}")
+  # refs from before the single mirror-node-version key pin it as bn-mirror-node-version
+  if grep -q '^mirror-node-version=' <<< "${citr}"; then mn_key=mirror-node-version; else mn_key=bn-mirror-node-version; fi
+  mn=$(echo "${citr}" | get "${mn_key}" "${CITR_ENV}")
   tck=$(echo "${citr}" | get tck-version "${CITR_ENV}")
   sdk=$(echo "${citr}" | get js-sdk-version "${CITR_ENV}")
 
