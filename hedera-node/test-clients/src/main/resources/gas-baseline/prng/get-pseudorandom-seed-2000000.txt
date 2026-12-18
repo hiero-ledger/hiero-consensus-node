@@ -1,0 +1,68 @@
+# parent
+receipt {
+  status: SUCCESS
+  contractID {
+    contractNum: <masked>
+  }
+}
+transactionID {
+  transactionValidStart {
+    seconds: <masked>
+    nanos: <masked>
+  }
+  accountID {
+    accountNum: <masked>
+  }
+}
+contractCallResult {
+  contractID {
+    contractNum: <masked>
+  }
+  contractCallResult: "\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000"
+  gasUsed: 38315
+}
+transferList {
+  accountAmounts {
+    accountID {
+      accountNum: <masked>
+    }
+    amount: -2720365
+  }
+  accountAmounts {
+    accountID {
+      accountNum: <masked>
+    }
+    amount: 2720365
+  }
+}
+
+# child 1
+receipt {
+  status: SUCCESS
+}
+transactionID {
+  transactionValidStart {
+    seconds: <masked>
+    nanos: <masked>
+  }
+  accountID {
+    accountNum: <masked>
+  }
+  nonce: <masked>
+}
+contractCallResult {
+  contractID {
+    contractNum: <masked>
+  }
+  contractCallResult: "\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000"
+  gasUsed: 13875
+  gas: 1945001
+  functionParameters: "\000\000\000\000"
+  sender_id {
+    accountNum: <masked>
+  }
+}
+transferList {
+}
+prng_bytes: "\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000"
+
