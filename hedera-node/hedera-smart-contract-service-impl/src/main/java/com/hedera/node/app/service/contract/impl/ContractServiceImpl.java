@@ -133,10 +133,7 @@ public class ContractServiceImpl implements ContractService {
         contractMetrics.createContractSecondaryMetrics();
     }
 
-    /**
-     * Builds the EVMs of all versions now; left to Dagger, the first contract transaction would build them,
-     * including the KZG trusted setup, on the handle thread.
-     */
+    /** Builds all EVM versions at node startup. */
     public void initializeEvms() {
         component.transactionProcessors();
     }
