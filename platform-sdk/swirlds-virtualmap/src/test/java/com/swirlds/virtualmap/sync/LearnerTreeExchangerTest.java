@@ -4,6 +4,7 @@ package com.swirlds.virtualmap.sync;
 import static com.swirlds.virtualmap.MerklePathUtils.INVALID_PATH;
 import static com.swirlds.virtualmap.internal.reconnect.NodeTraversalOrder.PATH_NOT_AVAILABLE_YET;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -31,6 +32,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongConsumer;
+import org.hiero.base.crypto.Cryptography;
+import org.hiero.base.crypto.DigestType;
+import org.hiero.base.crypto.Hash;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -100,6 +104,26 @@ class LearnerTreeExchangerTest {
             Thread.onSpinWait();
         }
         return fail("No path to send after the in-flight leaves were applied");
+    }
+
+    @Test
+    @DisplayName("Node hashes come from the learner's original state, with null hashes beyond its last leaf")
+    void nodeHashes() {
+        final Hash hash3 = new Hash(new byte[DigestType.SHA_384.digestLength()], DigestType.SHA_384);
+        final byte[] bytes7 = new byte[DigestType.SHA_384.digestLength()];
+        bytes7[0] = 7;
+        final Hash hash7 = new Hash(bytes7, DigestType.SHA_384);
+        when(learner.getOriginalMetadata()).thenReturn(new VirtualMap.Metadata(5, 10));
+        // The learner has no hash beyond its last leaf path 10
+        when(learner.findHashes(any(long[].class))).thenReturn(new Hash[] {hash7, null, hash3});
+        final LearnerTreeExchanger exchanger = createExchanger(10);
+
+        assertEquals(List.of(hash7, Cryptography.NULL_HASH, hash3), exchanger.getNodeHashes(new long[] {7, 11, 3}));
+        verify(learner).findHashes(new long[] {7, 11, 3});
+
+        // A missing hash within the original tree is an error
+        when(learner.findHashes(any(long[].class))).thenReturn(new Hash[] {hash7, null});
+        assertThrows(MerkleSynchronizationException.class, () -> exchanger.getNodeHashes(new long[] {7, 8}));
     }
 
     @Test

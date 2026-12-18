@@ -6,12 +6,9 @@ import static com.swirlds.logging.legacy.LogMarker.RECONNECT;
 import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.swirlds.virtualmap.sync.LearnerTreeExchanger;
 import com.swirlds.virtualmap.sync.streams.AsyncOutputStream;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.hiero.base.crypto.Hash;
 
 /**
  * A task running on the learner side, which is responsible for sending requests to the teacher.
@@ -75,7 +72,7 @@ public class LearnerPullVirtualTreeSendTask implements Runnable {
                     Thread.sleep(0, 1);
                     continue;
                 }
-                sendRequest(new PullVirtualTreeRequest(paths, nodeHashes(paths), hashPrefixLength));
+                sendRequest(new PullVirtualTreeRequest(paths, treeExchanger.getNodeHashes(paths), hashPrefixLength));
                 treeExchanger.onRequestSend();
             }
         } catch (final InterruptedException ex) {
@@ -84,20 +81,6 @@ public class LearnerPullVirtualTreeSendTask implements Runnable {
         } finally {
             tasksDone.countDown();
         }
-    }
-
-    /**
-     * Returns the learner's hashes of the nodes at the given paths.
-     *
-     * @param paths the node paths
-     * @return the node hashes, in the order of the paths
-     */
-    private List<Hash> nodeHashes(final long[] paths) {
-        final List<Hash> hashes = new ArrayList<>(paths.length);
-        for (final long path : paths) {
-            hashes.add(treeExchanger.getNodeHash(path));
-        }
-        return hashes;
     }
 
     /**

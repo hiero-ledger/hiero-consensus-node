@@ -13,7 +13,9 @@ import com.swirlds.virtualmap.internal.reconnect.PullVirtualTreeResponse;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
@@ -437,28 +439,32 @@ public final class LearnerTreeExchanger {
     }
 
     /**
-     * Get the hash of a node. If this view represents a tree that has null nodes within it, those nodes should cause
-     * this method to return a {@link Cryptography#NULL_HASH null hash}.
+     * Get the hashes of nodes, in the order of their paths. A node beyond the original tree gets a
+     * {@link Cryptography#NULL_HASH null hash}. A hash chunk is looked up once for consecutive paths in it.
      *
-     * @param originalNodePath the original node path
-     * @return the hash of the node
+     * @param originalNodePaths the node paths in the original tree
+     * @return the hashes of the nodes
      */
-    public Hash getNodeHash(final Long originalNodePath) {
-        // The path given is the _ORIGINAL_ node. Each call to this
-        // method will be made only for the original state from the original tree.
-
-        // Make sure the path is valid for the original state
-        if (originalNodePath > vmapLearner.getOriginalMetadata().getLastLeafPath()) {
-            return Cryptography.NULL_HASH;
+    public List<Hash> getNodeHashes(@NonNull final long[] originalNodePaths) {
+        // The paths are of _ORIGINAL_ nodes. This method is only called for the original state from the original tree
+        final Hash[] hashes = vmapLearner.findHashes(originalNodePaths);
+        final long lastLeafPath = vmapLearner.getOriginalMetadata().getLastLeafPath();
+        final List<Hash> result = new ArrayList<>(hashes.length);
+        for (int i = 0; i < hashes.length; i++) {
+            final long path = originalNodePaths[i];
+            // Make sure the path is valid for the original state
+            if (path > lastLeafPath) {
+                result.add(Cryptography.NULL_HASH);
+                continue;
+            }
+            // The hash must have been specified by this point. The original tree was hashed before
+            // we started running on the learner, so either the hash is in cache or on disk, but it
+            // definitely exists at this point. If it is null, something bad happened elsewhere.
+            if (hashes[i] == null) {
+                throw new MerkleSynchronizationException("Node found, but hash was null. path=" + path);
+            }
+            result.add(hashes[i]);
         }
-
-        final Hash hash = vmapLearner.findHash(originalNodePath);
-        // The hash must have been specified by this point. The original tree was hashed before
-        // we started running on the learner, so either the hash is in cache or on disk, but it
-        // definitely exists at this point. If it is null, something bad happened elsewhere.
-        if (hash == null) {
-            throw new MerkleSynchronizationException("Node found, but hash was null. path=" + originalNodePath);
-        }
-        return hash;
+        return result;
     }
 }

@@ -98,9 +98,11 @@ public class TeacherPullVirtualTreeReceiveTask implements Runnable {
         final long[] paths = request.paths();
         int dirtyMask = 0;
         final List<VirtualLeafBytes<?>> leaves = new ArrayList<>(0);
+        // Nodes of a request are mostly in a few hash chunks, which are loaded once for all of them
+        final Hash[] teacherHashes = teacherView.findHashes(paths);
         for (int i = 0; i < paths.length; i++) {
             final long path = paths[i];
-            final Hash teacherHash = teacherView.findHash(path);
+            final Hash teacherHash = teacherHashes[i];
             // The only valid scenario, when teacherHash may be null, is the empty tree
             if ((teacherHash == null) && (path != 0)) {
                 throw new MerkleSynchronizationException(
