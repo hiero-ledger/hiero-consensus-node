@@ -407,8 +407,9 @@ class SystemTransactionsTest {
         verify(stack).commitFullStack();
     }
 
-    @Test
-    void resyncsFromRemainingStateWhenSystemDispatchThrows() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void resyncsFromRemainingStateWhenSystemDispatchThrows(final boolean resyncFails) {
         final var adminId = AccountID.newBuilder().accountNum(50).build();
         given(entityIdFactory.newAccountId(50)).willReturn(adminId);
         final var parentTxn = mock(ParentTxn.class);
@@ -427,6 +428,12 @@ class SystemTransactionsTest {
         given(writableStates.<EntityNumber>getSingleton(ENTITY_ID_STATE_ID)).willReturn(entityNumber);
         given(entityNumber.get()).willReturn(new EntityNumber(1000));
         doThrow(new IllegalStateException("abandoned")).when(dispatchProcessor).processDispatch(dispatch);
+        if (resyncFails) {
+            // A failed resync must not keep the abandoned transaction from being externalized as FAIL_INVALID
+            doThrow(new IllegalStateException("resync failed"))
+                    .when(dispatchProcessor)
+                    .resyncAfterAbandonedTransaction(state);
+        }
         // What the failure record needs
         final var txnInfo = mock(TransactionInfo.class);
         given(txnInfo.txBody())
@@ -452,6 +459,8 @@ class SystemTransactionsTest {
         assertDoesNotThrow(() -> context.dispatchAdmin(body -> body.memo("internal admin transaction")));
 
         verify(dispatchProcessor).resyncAfterAbandonedTransaction(state);
+        // The abandoned transaction is still externalized
+        verify(recordCache).addRecordSource(anyLong(), any(), any(), any());
     }
 
     @Test

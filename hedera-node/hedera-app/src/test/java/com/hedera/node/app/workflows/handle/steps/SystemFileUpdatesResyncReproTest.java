@@ -28,14 +28,19 @@ import com.hedera.node.app.spi.fixtures.ids.FakeEntityIdFactoryImpl;
 import com.hedera.node.app.throttle.ThrottleServiceManager;
 import com.hedera.node.config.VersionedConfigImpl;
 import com.hedera.node.config.converter.BytesConverter;
+import com.hedera.node.config.converter.CongestionMultipliersConverter;
+import com.hedera.node.config.converter.EntityScaleFactorsConverter;
 import com.hedera.node.config.converter.LongPairConverter;
 import com.hedera.node.config.data.BlockStreamConfig;
 import com.hedera.node.config.data.ContractsConfig;
+import com.hedera.node.config.data.FeesConfig;
 import com.hedera.node.config.data.FilesConfig;
 import com.hedera.node.config.data.HederaConfig;
 import com.hedera.node.config.data.JumboTransactionsConfig;
 import com.hedera.node.config.data.LedgerConfig;
 import com.hedera.node.config.types.BlockStreamWriterMode;
+import com.hedera.node.config.types.CongestionMultipliers;
+import com.hedera.node.config.types.EntityScaleFactors;
 import com.hedera.node.config.types.LongPair;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.config.api.Configuration;
@@ -303,12 +308,15 @@ class SystemFileUpdatesResyncReproTest {
         final var builder = new TestConfigBuilder(false)
                 .withConverter(Bytes.class, new BytesConverter())
                 .withConverter(LongPair.class, new LongPairConverter())
+                .withConverter(CongestionMultipliers.class, new CongestionMultipliersConverter())
+                .withConverter(EntityScaleFactors.class, new EntityScaleFactorsConverter())
                 .withConfigDataType(FilesConfig.class)
                 .withConfigDataType(HederaConfig.class)
                 .withConfigDataType(LedgerConfig.class)
                 .withConfigDataType(BlockStreamConfig.class)
                 .withConfigDataType(ContractsConfig.class)
-                .withConfigDataType(JumboTransactionsConfig.class);
+                .withConfigDataType(JumboTransactionsConfig.class)
+                .withConfigDataType(FeesConfig.class);
         settings.forEach(builder::withValue);
         return builder.getOrCreateConfig();
     }

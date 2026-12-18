@@ -241,6 +241,9 @@ class ThrottleServiceManagerTest {
         final var differentBytes = HederaTestConfigBuilder.create()
                 .withValue("jumboTransactions.maxBytesPerSec", 1L)
                 .getOrCreateConfig();
+        final var differentCongestionMultipliers = HederaTestConfigBuilder.create()
+                .withValue("fees.percentCongestionMultipliers", "90,10x,95,50x,99,100x")
+                .getOrCreateConfig();
 
         assertThat(ThrottleServiceManager.throttleConfigurationChanged(base, base))
                 .isFalse();
@@ -249,6 +252,8 @@ class ThrottleServiceManagerTest {
         assertThat(ThrottleServiceManager.throttleConfigurationChanged(base, differentGas))
                 .isTrue();
         assertThat(ThrottleServiceManager.throttleConfigurationChanged(base, differentBytes))
+                .isTrue();
+        assertThat(ThrottleServiceManager.throttleConfigurationChanged(base, differentCongestionMultipliers))
                 .isTrue();
     }
 

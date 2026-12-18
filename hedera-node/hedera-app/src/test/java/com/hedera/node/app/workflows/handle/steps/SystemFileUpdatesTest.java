@@ -46,14 +46,19 @@ import com.hedera.node.app.throttle.ThrottleServiceManager;
 import com.hedera.node.app.util.FileUtilities;
 import com.hedera.node.config.VersionedConfigImpl;
 import com.hedera.node.config.converter.BytesConverter;
+import com.hedera.node.config.converter.CongestionMultipliersConverter;
+import com.hedera.node.config.converter.EntityScaleFactorsConverter;
 import com.hedera.node.config.converter.LongPairConverter;
 import com.hedera.node.config.data.BlockStreamConfig;
 import com.hedera.node.config.data.ContractsConfig;
+import com.hedera.node.config.data.FeesConfig;
 import com.hedera.node.config.data.FilesConfig;
 import com.hedera.node.config.data.HederaConfig;
 import com.hedera.node.config.data.JumboTransactionsConfig;
 import com.hedera.node.config.data.LedgerConfig;
 import com.hedera.node.config.types.BlockStreamWriterMode;
+import com.hedera.node.config.types.CongestionMultipliers;
+import com.hedera.node.config.types.EntityScaleFactors;
 import com.hedera.node.config.types.LongPair;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.config.api.Configuration;
@@ -121,12 +126,15 @@ class SystemFileUpdatesTest implements TransactionFactory {
         final var config = new TestConfigBuilder(false)
                 .withConverter(Bytes.class, new BytesConverter())
                 .withConverter(LongPair.class, new LongPairConverter())
+                .withConverter(CongestionMultipliers.class, new CongestionMultipliersConverter())
+                .withConverter(EntityScaleFactors.class, new EntityScaleFactorsConverter())
                 .withConfigDataType(FilesConfig.class)
                 .withConfigDataType(HederaConfig.class)
                 .withConfigDataType(LedgerConfig.class)
                 .withConfigDataType(BlockStreamConfig.class)
                 .withConfigDataType(ContractsConfig.class)
                 .withConfigDataType(JumboTransactionsConfig.class)
+                .withConfigDataType(FeesConfig.class)
                 .getOrCreateConfig();
         when(configProvider.getConfiguration()).thenReturn(new VersionedConfigImpl(config, 1L));
         SHARD = config.getConfigData(HederaConfig.class).shard();
@@ -923,6 +931,41 @@ class SystemFileUpdatesTest implements TransactionFactory {
     }
 
     @Test
+    void congestionMultipliersOnlyNetworkPropertiesUpdateRefreshesThrottles() {
+        final var networkPropsId = givenCongestionMultipliersUpdate();
+        final var txBody = fileUpdateOf(networkPropsId);
+
+        subject.handleTxBody(state, txBody);
+
+        // Only the congestion multipliers changed, but a running node must still reset them here, or it would keep
+        // pricing from the previous tiers while a node restarted from the saved state prices from the new ones
+        verify(throttleServiceManager).refreshThrottleConfiguration();
+    }
+
+    @Test
+    void rolledBackCongestionMultipliersOnlyUpdateRefreshesAndRestoresTheCapturedUsage() {
+        final var networkPropsId = givenCongestionMultipliersUpdate();
+        final var usage = new ThrottleServiceManager.PreservedThrottleUsage(
+                List.of(new ThrottleUsageSnapshot(7L, null)),
+                new ThrottleUsageSnapshot(8L, null),
+                new ThrottleUsageSnapshot(9L, null),
+                null,
+                null);
+        when(throttleServiceManager.captureThrottleUsage()).thenReturn(usage);
+        final var txBody = fileUpdateOf(networkPropsId);
+
+        final var target = subject.resyncTarget(state, txBody).orElseThrow();
+        subject.handleTxBody(state, txBody);
+        // The update rolls back, so the committed file still holds the prior properties
+        commitFile(networkPropsId, COMMITTED_PROPERTIES);
+        subject.resyncIfChanged(state, target.asRolledBack());
+
+        // Recovery moves the multipliers back to the committed tiers, so it resets them again and restores the
+        // usage and congestion starts captured before the update
+        verify(throttleServiceManager).recoverThrottleConfiguration(true, usage);
+    }
+
+    @Test
     void rolledBackTargetIsResyncedEvenWhenCommittedContentsMatchAppliedContents() {
         final var config = configProvider.getConfiguration().getConfigData(FilesConfig.class);
         final var fileID = idFactory.newFileId(config.throttleDefinitions());
@@ -998,6 +1041,54 @@ class SystemFileUpdatesTest implements TransactionFactory {
         return networkPropsId;
     }
 
+    private static final String PRIOR_CONGESTION_MULTIPLIERS = "90,10x,95,25x,99,100x";
+    private static final String UPDATED_CONGESTION_MULTIPLIERS = "90,10x,95,50x,99,100x";
+
+    /**
+     * Sets up a network-properties update that changes only {@code fees.percentCongestionMultipliers}: applying the
+     * updated properties switches the active configuration to the updated tiers, and applying any other properties
+     * switches it back to the prior ones.
+     *
+     * @return the network-properties file ID
+     */
+    private FileID givenCongestionMultipliersUpdate() {
+        activeConfig.set(congestionMultipliersConfig(PRIOR_CONGESTION_MULTIPLIERS));
+        when(configProvider.getConfiguration()).thenAnswer(inv -> new VersionedConfigImpl(activeConfig.get(), 1L));
+        doAnswer(inv -> {
+                    final Bytes properties = inv.getArgument(0);
+                    activeConfig.set(congestionMultipliersConfig(
+                            UPDATED_PROPERTIES.equals(properties)
+                                    ? UPDATED_CONGESTION_MULTIPLIERS
+                                    : PRIOR_CONGESTION_MULTIPLIERS));
+                    return null;
+                })
+                .when(configProvider)
+                .update(any(), any());
+        final var filesConfig = activeConfig.get().getConfigData(FilesConfig.class);
+        final var networkPropsId = idFactory.newFileId(filesConfig.networkProperties());
+        final var permissionsId = idFactory.newFileId(filesConfig.hapiPermissions());
+        files.put(networkPropsId, File.newBuilder().contents(UPDATED_PROPERTIES).build());
+        files.put(permissionsId, File.newBuilder().contents(Bytes.wrap("perms")).build());
+        return networkPropsId;
+    }
+
+    private Configuration congestionMultipliersConfig(final String congestionMultipliers) {
+        return new TestConfigBuilder(false)
+                .withConverter(Bytes.class, new BytesConverter())
+                .withConverter(LongPair.class, new LongPairConverter())
+                .withConverter(CongestionMultipliers.class, new CongestionMultipliersConverter())
+                .withConverter(EntityScaleFactors.class, new EntityScaleFactorsConverter())
+                .withConfigDataType(FilesConfig.class)
+                .withConfigDataType(HederaConfig.class)
+                .withConfigDataType(LedgerConfig.class)
+                .withConfigDataType(BlockStreamConfig.class)
+                .withConfigDataType(ContractsConfig.class)
+                .withConfigDataType(JumboTransactionsConfig.class)
+                .withConfigDataType(FeesConfig.class)
+                .withValue("fees.percentCongestionMultipliers", congestionMultipliers)
+                .getOrCreateConfig();
+    }
+
     /**
      * Like {@link #givenWriterModeUpdate(BlockStreamWriterMode, BlockStreamWriterMode)}, but the updated contents are
      * in the HAPI-permissions file, which is a source of the configuration as well.
@@ -1029,12 +1120,15 @@ class SystemFileUpdatesTest implements TransactionFactory {
         return new TestConfigBuilder(false)
                 .withConverter(Bytes.class, new BytesConverter())
                 .withConverter(LongPair.class, new LongPairConverter())
+                .withConverter(CongestionMultipliers.class, new CongestionMultipliersConverter())
+                .withConverter(EntityScaleFactors.class, new EntityScaleFactorsConverter())
                 .withConfigDataType(FilesConfig.class)
                 .withConfigDataType(HederaConfig.class)
                 .withConfigDataType(LedgerConfig.class)
                 .withConfigDataType(BlockStreamConfig.class)
                 .withConfigDataType(ContractsConfig.class)
                 .withConfigDataType(JumboTransactionsConfig.class)
+                .withConfigDataType(FeesConfig.class)
                 .withValue("blockStream.writerMode", writerMode)
                 .getOrCreateConfig();
     }

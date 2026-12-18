@@ -24,6 +24,7 @@ import com.hedera.node.app.service.token.ReadableTokenRelationStore;
 import com.hedera.node.app.throttle.annotations.BackendThrottle;
 import com.hedera.node.app.throttle.annotations.IngestThrottle;
 import com.hedera.node.config.data.ContractsConfig;
+import com.hedera.node.config.data.FeesConfig;
 import com.hedera.node.config.data.JumboTransactionsConfig;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.config.api.Configuration;
@@ -328,8 +329,10 @@ public class ThrottleServiceManager {
     }
 
     /**
-     * The settings that {@link #refreshThrottleConfiguration()} builds the gas, bytes and ops-duration throttles from.
-     * (The congestion multipliers read their own settings when they update, so they need no refresh on a change.)
+     * The settings that {@link #refreshThrottleConfiguration()} builds the gas, bytes and ops-duration throttles and
+     * the congestion multipliers from. The congestion multipliers must be included: between a change to them and the
+     * next multiplier update, a running node would still price from the previous tiers while a node restarted from
+     * the same state would price from the new ones, so a change must reset them on every node at the same point.
      */
     private record ThrottleSettings(
             long maxGasPerSec,
@@ -339,7 +342,8 @@ public class ThrottleServiceManager {
             long opsDurationThrottleUnitsFreedPerSecond,
             boolean throttleByOpsDuration,
             long maxBytesPerSec,
-            boolean jumboTransactionsEnabled) {
+            boolean jumboTransactionsEnabled,
+            com.hedera.node.config.types.CongestionMultipliers percentCongestionMultipliers) {
         static ThrottleSettings from(@NonNull final Configuration configuration) {
             final var contractsConfig = configuration.getConfigData(ContractsConfig.class);
             final var jumboConfig = configuration.getConfigData(JumboTransactionsConfig.class);
@@ -351,7 +355,8 @@ public class ThrottleServiceManager {
                     contractsConfig.opsDurationThrottleUnitsFreedPerSecond(),
                     contractsConfig.throttleThrottleByOpsDuration(),
                     jumboConfig.maxBytesPerSec(),
-                    jumboConfig.isEnabled());
+                    jumboConfig.isEnabled(),
+                    configuration.getConfigData(FeesConfig.class).percentCongestionMultipliers());
         }
     }
 

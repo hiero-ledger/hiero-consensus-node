@@ -1043,7 +1043,7 @@ public class HandleWorkflow {
             return handleOutput;
         } catch (Exception e) {
             logger.error("{} - exception thrown while handling user transaction", ALERT_MESSAGE, e);
-            dispatchProcessor.resyncAfterAbandonedTransaction(state);
+            resyncAfterAbandonedTransaction(state);
             return HandleOutput.failInvalidStreamItems(
                     parentTxn, exchangeRateManager.exchangeRates(), streamMode, recordCache);
         } finally {
@@ -1105,9 +1105,23 @@ public class HandleWorkflow {
             return handleOutput;
         } catch (final Exception e) {
             logger.error("{} - exception thrown while handling scheduled transaction", ALERT_MESSAGE, e);
-            dispatchProcessor.resyncAfterAbandonedTransaction(state);
+            resyncAfterAbandonedTransaction(state);
             return HandleOutput.failInvalidStreamItems(
                     scheduledTxn, exchangeRateManager.exchangeRates(), streamMode, recordCache);
+        }
+    }
+
+    /**
+     * Re-derives the in-memory facilities after an abandoned transaction, without letting a failure to do so escape:
+     * the caller must still externalize the {@code FAIL_INVALID} output for the abandoned transaction.
+     *
+     * @param state the state that remains after the abandoned transaction
+     */
+    private void resyncAfterAbandonedTransaction(@NonNull final State state) {
+        try {
+            dispatchProcessor.resyncAfterAbandonedTransaction(state);
+        } catch (final Exception e) {
+            logger.error("{} - exception thrown while resyncing after an abandoned transaction", ALERT_MESSAGE, e);
         }
     }
 

@@ -2301,8 +2301,9 @@ class HandleWorkflowTest {
      * the same interval still execute, the failed schedule is still removed from state, and the interval is
      * marked processed up to its checked end rather than skipped to the current consensus time.
      */
-    @Test
-    void scheduledTxnFailingBeforeItsDispatchDoesNotAbortTheInterval() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void scheduledTxnFailingBeforeItsDispatchDoesNotAbortTheInterval(final boolean resyncFails) {
         final var creatorId = NodeId.of(0);
         given(event.getCreatorId()).willReturn(creatorId);
         given(event.getTransactions()).willReturn(emptyList());
@@ -2355,8 +2356,16 @@ class HandleWorkflowTest {
                 .willReturn(laterDispatch);
         given(laterParent.stack().buildHandleOutput(any(), any(), any()))
                 .willReturn(new HandleOutput(new BlockRecordSource(List.of()), null, NOW.plusNanos(1)));
+        if (resyncFails) {
+            willThrow(new IllegalStateException("resync failed"))
+                    .given(dispatchProcessor)
+                    .resyncAfterAbandonedTransaction(state);
+        }
 
         subject.handleRound(state, round, txns -> {});
+
+        // The failed schedule is abandoned and the in-memory facilities resynced, even if that resync fails
+        verify(dispatchProcessor).resyncAfterAbandonedTransaction(state);
 
         // Only the later schedule is dispatched, and both are removed from state
         verify(dispatchProcessor).processDispatch(laterDispatch);
@@ -2510,6 +2519,65 @@ class HandleWorkflowTest {
         verify(dispatchProcessor).processDispatch(same(laterDispatch));
         verify(blockRecordManager, times(2)).endUserTransaction(any(), same(state));
         verify(schedIter, times(2)).remove();
+    }
+
+    /**
+     * A user transaction that fails unexpectedly is abandoned: the in-memory facilities are resynced from the state
+     * that remains, and the transaction is still externalized as {@code FAIL_INVALID}, even if the resync fails too.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void abandonedUserTransactionResyncsAndIsStillExternalizedEvenIfTheResyncFails(final boolean resyncFails) {
+        final var txn = new TransactionWrapper(Bytes.EMPTY);
+        txn.setConsensusTimestamp(NOW);
+        final var creatorId = NodeId.of(0);
+        given(event.getCreatorId()).willReturn(creatorId);
+        given(event.getEventCore())
+                .willReturn(EventCore.newBuilder().birthRound(1L).build());
+        given(event.getTransactions()).willAnswer(ignore -> List.of(txn));
+        given(networkInfo.nodeInfo(creatorId.id())).willReturn(mock(NodeInfo.class));
+        given(round.getConsensusEvents()).willAnswer(ignore -> List.of(event));
+        given(blockRecordManager.consTimeOfLastHandledTxn()).willReturn(NOW);
+        given(blockRecordManager.lastIntervalProcessTime()).willReturn(NOW);
+        given(blockRecordManager.lastUsedConsensusTime()).willReturn(NOW);
+        final var entityIdStates =
+                mock(WritableStates.class, withSettings().extraInterfaces(CommittableWritableStates.class));
+        given(state.getWritableStates(EntityIdService.NAME)).willReturn(entityIdStates);
+        given(state.getWritableStates(ScheduleService.NAME)).willReturn(mock(WritableStates.class));
+        given(scheduleService.executableTxns(any(), any(), any())).willReturn(mock(ExecutableTxnIterator.class));
+        final var parentTxn = mock(ParentTxn.class, RETURNS_DEEP_STUBS);
+        given(parentTxn.functionality()).willReturn(HederaFunctionality.CRYPTO_TRANSFER);
+        given(parentTxn.consensusNow()).willReturn(NOW);
+        given(parentTxnFactory.createTopLevelTxn(eq(state), any(), eq(txn), eq(NOW), any()))
+                .willReturn(parentTxn);
+        given(parentTxnFactory.createDispatch(eq(parentTxn), any()))
+                .willThrow(new IllegalStateException("unexpected failure while dispatching"));
+        if (resyncFails) {
+            willThrow(new IllegalStateException("resync failed"))
+                    .given(dispatchProcessor)
+                    .resyncAfterAbandonedTransaction(state);
+        }
+        final var record = new SingleTransactionRecord(
+                Transaction.DEFAULT,
+                TransactionRecord.DEFAULT,
+                List.of(),
+                new SingleTransactionRecord.TransactionOutputs(null));
+        final var failureOutput = new HandleOutput(null, new LegacyListRecordSource(List.of(record), List.of()), NOW);
+        givenSubjectWith(RECORDS, BlockStreamWriterMode.FILE, emptyList());
+
+        try (final var handleOutput = Mockito.mockStatic(HandleOutput.class)) {
+            handleOutput
+                    .when(() -> HandleOutput.failInvalidStreamItems(same(parentTxn), any(), any(), any()))
+                    .thenReturn(failureOutput);
+
+            subject.handleRound(state, round, txns -> {});
+
+            handleOutput.verify(() -> HandleOutput.failInvalidStreamItems(same(parentTxn), any(), any(), any()));
+        }
+        verify(dispatchProcessor).resyncAfterAbandonedTransaction(state);
+        final ArgumentCaptor<Stream<SingleTransactionRecord>> streamed = ArgumentCaptor.forClass(Stream.class);
+        verify(blockRecordManager).endUserTransaction(streamed.capture(), same(state));
+        assertEquals(List.of(record), streamed.getValue().toList());
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.hedera.services.bdd.suites.file.batch;
 
 import static com.hedera.services.bdd.junit.TestTags.ATOMIC_BATCH;
 import static com.hedera.services.bdd.spec.HapiSpec.hapiTest;
+import static com.hedera.services.bdd.spec.assertions.TransactionRecordAsserts.recordWith;
 import static com.hedera.services.bdd.spec.queries.QueryVerbs.getFileContents;
 import static com.hedera.services.bdd.spec.queries.QueryVerbs.getScheduleInfo;
 import static com.hedera.services.bdd.spec.queries.QueryVerbs.getTxnRecord;
@@ -33,6 +34,7 @@ import static com.hedera.services.bdd.suites.HapiSuite.SIMPLE_FEE_SCHEDULE;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.BATCH_TRANSACTION_IN_BLACKLIST;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INNER_TRANSACTION_FAILED;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INSUFFICIENT_ACCOUNT_BALANCE;
+import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.SUCCESS;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -180,6 +182,68 @@ class AtomicBatchSystemFileBlacklistTest {
                 getFileContents(EXCHANGE_RATES).consumedBy(fileAfter::set),
                 cryptoTransfer(tinyBarsFromTo(GENESIS, FUNDING, 1)).via("after"),
                 getTxnRecord("after")
+                        .exposingTo(r ->
+                                rateAfter.set(r.getReceipt().getExchangeRate().getCurrentRate())),
+                withOpContext((spec, log) -> {
+                    assertArrayEquals(fileBefore.get(), fileAfter.get(), "file 0.0.112 unchanged");
+                    assertEquals(rateBefore.get(), rateAfter.get(), "active rate must still match committed 0.0.112");
+                }));
+    }
+
+    /**
+     * The same scheduled exchange-rate update, triggered by an inner {@code ScheduleSign} of a batch that otherwise
+     * succeeds: the triggered child itself is rejected with {@code BATCH_TRANSACTION_IN_BLACKLIST}, so the file and
+     * the active rate stay unchanged even though nothing rolls the batch back.
+     */
+    @LeakyHapiTest(overrides = {"atomicBatch.whitelist"})
+    final Stream<DynamicTest> scheduledExchangeRateUpdateTriggeredInSucceedingBatchIsRejected() {
+        final AtomicReference<byte[]> fileBefore = new AtomicReference<>();
+        final AtomicReference<byte[]> fileAfter = new AtomicReference<>();
+        final AtomicReference<ExchangeRate> rateBefore = new AtomicReference<>();
+        final AtomicReference<ExchangeRate> rateAfter = new AtomicReference<>();
+        return hapiTest(
+                overriding("atomicBatch.whitelist", WHITELIST_WITH_SCHEDULE_SIGN),
+                cryptoCreate(BATCH_OPERATOR).balance(ONE_MILLION_HBARS),
+                fileUpdate(EXCHANGE_RATES)
+                        .payingWith(EXCHANGE_RATE_CONTROL)
+                        .fee(ADEQUATE_FUNDS)
+                        .contents(
+                                spec -> spec.ratesProvider().rateSetWith(1, 12).toByteString()),
+                cryptoTransfer(tinyBarsFromTo(GENESIS, EXCHANGE_RATE_CONTROL, ADEQUATE_FUNDS))
+                        .fee(ONE_HUNDRED_HBARS),
+                scheduleCreate(
+                                "rateUpdateInSucceedingBatch",
+                                fileUpdate(EXCHANGE_RATES)
+                                        .contents(spec -> spec.ratesProvider()
+                                                .rateSetWith(10, 121)
+                                                .toByteString()))
+                        .designatingPayer(EXCHANGE_RATE_CONTROL)
+                        .payingWith(BATCH_OPERATOR)
+                        .via("rateUpdateCreation"),
+                getScheduleInfo("rateUpdateInSucceedingBatch").isNotExecuted(),
+                getFileContents(EXCHANGE_RATES).consumedBy(fileBefore::set),
+                cryptoTransfer(tinyBarsFromTo(GENESIS, FUNDING, 1)).via("beforeSucceedingBatch"),
+                getTxnRecord("beforeSucceedingBatch")
+                        .exposingTo(r ->
+                                rateBefore.set(r.getReceipt().getExchangeRate().getCurrentRate())),
+                atomicBatch(scheduleSign("rateUpdateInSucceedingBatch")
+                                .alsoSigningWith(EXCHANGE_RATE_CONTROL)
+                                .payingWith(BATCH_OPERATOR)
+                                .batchKey(BATCH_OPERATOR)
+                                .via("triggeringSign"))
+                        .payingWith(BATCH_OPERATOR)
+                        .via("succeedingBatch"),
+                // The batch and its inner ScheduleSign succeed and execute the schedule, while the update they
+                // triggered is rejected
+                getScheduleInfo("rateUpdateInSucceedingBatch").isExecuted(),
+                getTxnRecord("succeedingBatch").hasPriority(recordWith().status(SUCCESS)),
+                getTxnRecord("triggeringSign").hasPriority(recordWith().status(SUCCESS)),
+                getTxnRecord("rateUpdateCreation")
+                        .scheduled()
+                        .hasPriority(recordWith().status(BATCH_TRANSACTION_IN_BLACKLIST)),
+                getFileContents(EXCHANGE_RATES).consumedBy(fileAfter::set),
+                cryptoTransfer(tinyBarsFromTo(GENESIS, FUNDING, 1)).via("afterSucceedingBatch"),
+                getTxnRecord("afterSucceedingBatch")
                         .exposingTo(r ->
                                 rateAfter.set(r.getReceipt().getExchangeRate().getCurrentRate())),
                 withOpContext((spec, log) -> {
