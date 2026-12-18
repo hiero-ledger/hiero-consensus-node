@@ -16,13 +16,14 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Random;
+import org.hiero.base.crypto.test.fixtures.CryptoRandotron;
 import org.hiero.base.crypto.test.fixtures.EqualsVerifier;
 import org.hiero.base.io.streams.SerializableDataInputStream;
 import org.hiero.base.io.streams.SerializableDataOutputStream;
 import org.hiero.base.utility.test.fixtures.RandomUtils;
+import org.hiero.base.utility.test.fixtures.Randotron;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.test.fixtures.event.TestingEventBuilder;
-import org.hiero.consensus.test.fixtures.Randotron;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -85,7 +86,7 @@ class PlatformEventTest {
 
     @Test
     void validateDescriptor() {
-        final Randotron r = Randotron.create();
+        final CryptoRandotron r = CryptoRandotron.create();
         final PlatformEvent event = new TestingEventBuilder(r).build();
         event.invalidateHash();
         assertThatThrownBy(event::getDescriptor)

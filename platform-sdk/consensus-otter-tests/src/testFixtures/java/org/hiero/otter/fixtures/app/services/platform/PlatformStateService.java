@@ -2,7 +2,7 @@
 package org.hiero.otter.fixtures.app.services.platform;
 
 import static com.swirlds.logging.legacy.LogMarker.STARTUP;
-import static org.hiero.consensus.model.PbjConverters.fromPbjTimestamp;
+import static org.hiero.consensus.adapter.common.PbjConverters.fromPbjTimestamp;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.isInFreezePeriod;
 
 import com.hedera.hapi.node.base.Timestamp;

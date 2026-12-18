@@ -252,7 +252,8 @@ public class BlockStreamRecoveryWorkflow {
                     selfId,
                     outputPath,
                     signedState.reserve("BlockStreamWorkflow.applyBlocks()"),
-                    stateLifecycleManager);
+                    stateLifecycleManager,
+                    null);
         } catch (IOException e) {
             throw new RuntimeException(e);
         }

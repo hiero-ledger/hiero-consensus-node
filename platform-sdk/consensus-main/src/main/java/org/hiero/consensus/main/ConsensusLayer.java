@@ -5,6 +5,7 @@ import com.hedera.hapi.node.state.roster.Roster;
 import com.hedera.hapi.platform.state.ConsensusSnapshot;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
+import java.nio.file.Path;
 import java.time.Instant;
 import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.main.model.Round;
@@ -96,6 +97,16 @@ public interface ConsensusLayer {
     void oldestRestartableSnapshot(@NonNull final ConsensusSnapshot consensusSnapshot);
 
     /**
+     * Causes the Consensus Layer to write the PCES files necessary to start from the provided {@code ConsensusSnapshot}
+     * to a directory. PCES files are required for restarting from a state, so it is necessary to bundle with the state
+     * if it is to be used for bootstrapping a network.
+     *
+     * @param stateDirectory the directory to write the PCES files to
+     * @param consensusSnapshot the snapshot of the state to copy PCES files for
+     */
+    void writePcesFilesForState(@NonNull final Path stateDirectory, @NonNull final ConsensusSnapshot consensusSnapshot);
+
+    /**
      * Sets the reconnect peer protocol factory, which is provided by the adapter.
      *
      * <p>This method is temporary and will be deleted when reconnect teaching moves to the block node.
@@ -133,7 +144,7 @@ public interface ConsensusLayer {
     /**
      * This method is temporary and will be removed when the adapter work is complete.
      *
-     * @param roundNum the round number of the state just written to disk
+     * @param roundNum      the round number of the state just written to disk
      * @param isFreezeState true if the state written to disk is the freeze state
      */
     @Deprecated

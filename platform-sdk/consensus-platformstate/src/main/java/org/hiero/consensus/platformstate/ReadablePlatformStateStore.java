@@ -2,7 +2,7 @@
 package org.hiero.consensus.platformstate;
 
 import static java.util.Objects.requireNonNull;
-import static org.hiero.consensus.model.PbjConverters.fromPbjTimestamp;
+import static org.hiero.consensus.adapter.common.PbjConverters.fromPbjTimestamp;
 
 import com.hedera.hapi.node.base.SemanticVersion;
 import com.hedera.hapi.platform.state.ConsensusSnapshot;

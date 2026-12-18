@@ -39,6 +39,7 @@ import org.hiero.consensus.io.RecycleBin;
 import org.hiero.consensus.io.SimpleRecycleBin;
 import org.hiero.consensus.iss.detection.FatalErrorConsumer;
 import org.hiero.consensus.iss.detection.IssDetectionModule;
+import org.hiero.consensus.main.ConsensusLayer;
 import org.hiero.consensus.main.ConsensusModuleBuilder;
 import org.hiero.consensus.main.ModulesConfig;
 import org.hiero.consensus.main.model.KeysAndCerts;
@@ -332,7 +333,8 @@ public class ConsensusNoOpModules {
             @NonNull final FileSystemManager fileSystemManager,
             @NonNull final Metrics metrics,
             @NonNull final Time time,
-            @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager) {
+            @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager,
+            @NonNull final ConsensusLayer consensusLayer) {
         final NodeId selfId = NodeId.FIRST_NODE_ID;
         final KeysAndCerts keysAndCerts;
         try {
@@ -358,7 +360,8 @@ public class ConsensusNoOpModules {
                 swirldName,
                 stateLifecycleManager,
                 latestCompleteStateNexus,
-                savedStateController);
+                savedStateController,
+                consensusLayer);
     }
 
     /**

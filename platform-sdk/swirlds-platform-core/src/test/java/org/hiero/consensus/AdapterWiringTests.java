@@ -29,7 +29,6 @@ import com.swirlds.common.notification.NotificationEngine;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.config.extensions.test.fixtures.TestConfigBuilder;
 import com.swirlds.metrics.api.Metrics;
-import com.swirlds.platform.builder.ExecutionLayer;
 import com.swirlds.platform.components.AppNotifier;
 import com.swirlds.platform.wiring.components.RunningEventHashOverrideWiring;
 import com.swirlds.state.NoOpStateLifecycleManager;
@@ -45,6 +44,7 @@ import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 import org.hiero.base.crypto.KeyGeneratingException;
 import org.hiero.base.utility.test.fixtures.file.TestFileSystemManager;
+import org.hiero.consensus.adapter.ExecutionLayer;
 import org.hiero.consensus.adapter.common.NodeStatusProxy;
 import org.hiero.consensus.event.creator.EventCreatorModule;
 import org.hiero.consensus.event.intake.EventIntakeModule;
@@ -161,7 +161,7 @@ class AdapterWiringTests {
         final TransactionHandlingModule transactionHandlingModule = createNoOpTransactionHandlingModule(
                 model, configuration, metrics, time, stateLifecycleManager, nodeStatusProxy);
         final StateModule stateModule = createNoOpStateManagementModule(
-                model, configuration, fileSystemManager, metrics, time, stateLifecycleManager);
+                model, configuration, fileSystemManager, metrics, time, stateLifecycleManager, consensusLayer);
         when(consensusLayer.getStatusMonitorModule()).thenReturn(statusMonitorModule);
 
         final AdapterBuildingBlocks buildingBlocks = new AdapterBuildingBlocks(

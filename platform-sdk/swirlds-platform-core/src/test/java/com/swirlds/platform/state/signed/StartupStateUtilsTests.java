@@ -155,7 +155,8 @@ public class StartupStateUtilsTests {
                 savedStateDirectory,
                 StateToDiskReason.PERIODIC_SNAPSHOT,
                 signedState.reserve("test"),
-                stateLifecycleManager);
+                stateLifecycleManager,
+                null);
 
         if (corrupted) {
             final Path metadataFilePath = savedStateDirectory.resolve("data/state/table_metadata.pbj");

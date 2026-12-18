@@ -32,6 +32,7 @@ import org.hiero.consensus.AdapterBuildingBlocks;
 import org.hiero.consensus.AdapterFactory;
 import org.hiero.consensus.AdapterInputs;
 import org.hiero.consensus.AdapterWiring;
+import org.hiero.consensus.adapter.ExecutionLayer;
 import org.hiero.consensus.adapter.common.BasicConfig;
 import org.hiero.consensus.crypto.PlatformSigner;
 import org.hiero.consensus.io.RecycleBin;

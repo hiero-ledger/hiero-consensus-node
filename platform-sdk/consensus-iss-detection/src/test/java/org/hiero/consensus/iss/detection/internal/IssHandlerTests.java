@@ -12,9 +12,9 @@ import org.hiero.base.io.SerializableLong;
 import org.hiero.consensus.adapter.common.IssNotification;
 import org.hiero.consensus.adapter.common.IssNotification.IssType;
 import org.hiero.consensus.adapter.common.scratchpad.Scratchpad;
+import org.hiero.consensus.adapter.common.test.fixtures.SimpleScratchpad;
 import org.hiero.consensus.iss.detection.FatalErrorConsumer;
 import org.hiero.consensus.state.config.StateConfig_;
-import org.hiero.consensus.test.fixtures.scratchpad.SimpleScratchpad;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

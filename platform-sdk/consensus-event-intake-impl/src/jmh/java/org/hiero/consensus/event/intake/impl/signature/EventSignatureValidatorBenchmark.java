@@ -4,9 +4,9 @@ package org.hiero.consensus.event.intake.impl.signature;
 import static org.hiero.consensus.benchmark.tools.event.EmpiricalDistribution.constant;
 import static org.hiero.consensus.benchmark.tools.event.EventShape.MAINNET;
 import static org.hiero.consensus.main.model.ConsensusLayerConstants.ROUND_FIRST;
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.GAUSSIAN;
 import static org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory.randomRosterWithKeys;
 import static org.hiero.consensus.model.test.fixtures.roster.RosterWrapperHistoryFactory.createRosterWrapperHistory;
-import static org.hiero.consensus.test.fixtures.WeightGenerators.GAUSSIAN;
 
 import com.swirlds.base.time.Time;
 import com.swirlds.config.api.Configuration;

@@ -17,6 +17,7 @@ import java.util.concurrent.ForkJoinPool;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.concurrent.ExecutorFactory;
+import org.hiero.base.file.FileSystemManager;
 import org.hiero.consensus.main.internal.ConsensusLayerImpl;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.pces.PcesModule;
@@ -33,6 +34,9 @@ public class ConsensusLayerFactory {
 
     @NonNull
     private final Configuration configuration;
+
+    @NonNull
+    private final FileSystemManager fileSystemManager;
 
     @NonNull
     final ModulesConfig modulesConfig;
@@ -78,6 +82,7 @@ public class ConsensusLayerFactory {
             @Nullable final SecureRandom secureRandom,
             @NonNull final Map<String, Object> additionalProperties) {
         configuration = inputs.configuration();
+        fileSystemManager = inputs.fileSystemManager();
         modulesConfig = configuration.getConfigData(ModulesConfig.class);
         metrics = inputs.metrics();
         time = inputs.time();
@@ -95,7 +100,7 @@ public class ConsensusLayerFactory {
     public ConsensusLayer create() {
         final StatusMonitorModule statusMonitorModule = createStatusMonitorModule();
         final PcesModule pcesModule = createModule(PcesModule.class, modulesConfig.pces());
-        return new ConsensusLayerImpl(pcesModule, statusMonitorModule);
+        return new ConsensusLayerImpl(configuration, selfId, fileSystemManager, pcesModule, statusMonitorModule);
     }
 
     @NonNull

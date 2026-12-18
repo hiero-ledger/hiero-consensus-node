@@ -23,10 +23,10 @@ import org.hiero.base.utility.test.fixtures.RandomUtils;
 import org.hiero.consensus.fakes.crypto.KeysAndCertsGenerator;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerator;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerators;
 import org.hiero.consensus.model.roster.RosterEntryWrapper;
 import org.hiero.consensus.model.roster.RosterWrapper;
-import org.hiero.consensus.test.fixtures.WeightGenerator;
-import org.hiero.consensus.test.fixtures.WeightGenerators;
 import org.hiero.consensus.test.fixtures.crypto.PreGeneratedX509Certs;
 
 /**

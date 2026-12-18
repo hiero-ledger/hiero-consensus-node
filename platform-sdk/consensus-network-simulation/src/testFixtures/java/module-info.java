@@ -10,9 +10,9 @@ open module org.hiero.consensus.network.simulation.test.fixtures {
     requires com.swirlds.base;
     requires com.swirlds.metrics.api;
     requires org.hiero.base.crypto;
+    requires org.hiero.base.utility.test.fixtures;
     requires org.hiero.consensus.event.creator.impl;
     requires org.hiero.consensus.model.test.fixtures;
-    requires org.hiero.consensus.utility.test.fixtures;
     requires org.hiero.consensus.utility;
     requires com.swirlds.platform.core.test.fixtures;
     requires transitive com.swirlds.platform.core;

@@ -7,7 +7,6 @@ import static com.hedera.services.bdd.spec.queries.QueryUtils.reflectForPrecheck
 import static com.hedera.services.bdd.spec.transactions.TxnUtils.asTransferList;
 import static com.hedera.services.bdd.spec.transactions.TxnUtils.tinyBarsFromTo;
 import static com.hedera.services.bdd.spec.transactions.TxnUtils.txnToString;
-import static com.hedera.services.bdd.suites.HapiSuite.ONE_HUNDRED_HBARS;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.OK;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.UNKNOWN;
 import static java.lang.Thread.sleep;
@@ -127,12 +126,6 @@ public abstract class HapiQueryOp<T extends HapiQueryOp<T>> extends HapiSpecOper
     public T withUnknownFieldIn(final UnknownFieldLocation location) {
         unknownFieldLocation = location;
         return self();
-    }
-
-    protected long costOnlyNodePayment(HapiSpec spec) throws Throwable {
-        // A generous default node payment that only bootstraps the COST_ANSWER query, which returns
-        // the real cost; the actual query is then paid with that returned amount.
-        return ONE_HUNDRED_HBARS;
     }
 
     public Query getQuery() {
@@ -280,18 +273,12 @@ public abstract class HapiQueryOp<T extends HapiQueryOp<T>> extends HapiSpecOper
         } else if (nodePayment.isPresent()) {
             return finalizedTxn(spec, opDef(spec, nodePayment.get()));
         } else {
-            long initNodePayment = costOnlyNodePayment(spec);
-            Transaction payment = finalizedTxn(spec, opDef(spec, initNodePayment), true);
+            // A COST_ANSWER query is free, so it carries no payment
+            final Transaction payment = Transaction.getDefaultInstance();
             if (!loggingOff) {
-                String message;
-                if (asNodeOperator) {
-                    message = String.format(
-                            "%sNode operator sending COST_ANSWER query for %s with %s",
-                            spec.logPrefix(), this, txnToString(payment));
-                } else {
-                    message = String.format(
-                            "%sPaying for COST_ANSWER of %s with %s", spec.logPrefix(), this, txnToString(payment));
-                }
+                final String message = String.format(
+                        "%s%s COST_ANSWER query for %s",
+                        spec.logPrefix(), asNodeOperator ? "Node operator sending" : "Sending", this);
                 log.info(message);
             }
             query = maybeModified(queryFor(spec, payment, ResponseType.COST_ANSWER), spec);
@@ -427,11 +414,6 @@ public abstract class HapiQueryOp<T extends HapiQueryOp<T>> extends HapiSpecOper
 
     public T withYahcliLogging() {
         yahcliLogger = true;
-        return self();
-    }
-
-    public T useEmptyTxnAsCostPayment() {
-        useDefaultTxnAsCostAnswerPayment = true;
         return self();
     }
 

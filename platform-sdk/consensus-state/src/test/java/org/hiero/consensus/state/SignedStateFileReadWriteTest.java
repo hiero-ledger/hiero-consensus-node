@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 
 import com.hedera.hapi.node.base.SemanticVersion;
@@ -49,6 +50,7 @@ import org.hiero.base.utility.test.fixtures.RandomUtils;
 import org.hiero.base.utility.test.fixtures.file.TestFileSystemManager;
 import org.hiero.consensus.constructable.ConstructableRegistration;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
+import org.hiero.consensus.main.ConsensusLayer;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.state.saved.DeserializedSignedState;
 import org.hiero.consensus.state.signed.ReservedSignedState;
@@ -72,6 +74,7 @@ class SignedStateFileReadWriteTest {
     private static SemanticVersion platformVersion;
     private FileSystemManager fileSystemManager;
     private StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager;
+    private ConsensusLayer consensusLayer;
 
     @BeforeAll
     static void beforeAll() throws ConstructableRegistryException {
@@ -92,6 +95,7 @@ class SignedStateFileReadWriteTest {
         fileSystemManager = new TestFileSystemManager(testDirectory);
         stateLifecycleManager =
                 new VirtualMapStateLifecycleManager(new NoOpMetrics(), time, configuration, fileSystemManager);
+        consensusLayer = mock(ConsensusLayer.class);
     }
 
     @AfterEach
@@ -199,7 +203,8 @@ class SignedStateFileReadWriteTest {
                 directory,
                 StateToDiskReason.PERIODIC_SNAPSHOT,
                 signedState.reserve("test"),
-                stateLifecycleManager);
+                stateLifecycleManager,
+                consensusLayer);
 
         assertTrue(exists(hashInfoFile), "hash info file should exist");
         assertTrue(exists(settingsUsedFile), "settings used file should exist");
@@ -242,7 +247,8 @@ class SignedStateFileReadWriteTest {
                     testDirectory.resolve("state"),
                     StateToDiskReason.PERIODIC_SNAPSHOT,
                     reservedSignedState,
-                    stateLifecycleManager);
+                    stateLifecycleManager,
+                    consensusLayer);
 
             assertTrue(reservedSignedState.isClosed(), "the reservation should be released");
             assertFalse(readAfterRelease.get(), "the round should not be read after the reservation is released");

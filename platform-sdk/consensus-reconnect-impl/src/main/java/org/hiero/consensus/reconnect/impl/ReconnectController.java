@@ -25,11 +25,16 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.concurrent.BlockingResourceProvider;
 import org.hiero.base.concurrent.locks.locked.LockedResource;
+import org.hiero.base.concurrent.throttle.RateLimitedLogger;
 import org.hiero.base.crypto.Hash;
 import org.hiero.consensus.adapter.common.system.SystemExitCode;
 import org.hiero.consensus.adapter.common.system.SystemExitUtils;
@@ -62,6 +67,17 @@ public class ReconnectController implements Runnable {
 
     private static final Logger logger = LogManager.getLogger(ReconnectController.class);
 
+    /**
+     * How often a reconnect that waits for state snapshots checks whether the controller is stopped.
+     */
+    private static final Duration SNAPSHOT_WAIT_CHECK_INTERVAL = Duration.ofSeconds(1);
+
+    /**
+     * Writing a state's snapshot takes under a minute even for the largest states. A reconnect that has waited
+     * longer than this for one is logged as a warning, since the write may be stuck.
+     */
+    private static final Duration SNAPSHOT_WAIT_WARNING_THRESHOLD = Duration.ofMinutes(2);
+
     private final Roster roster;
     private final SignedStateValidator signedStateValidator;
     private final Platform platform;
@@ -77,6 +93,11 @@ public class ReconnectController implements Runnable {
     private final Instant startupTime;
     private final FallenBehindMonitor fallenBehindMonitor;
     private final AtomicBoolean run = new AtomicBoolean(true);
+    /**
+     * A rate limited logger for when a reconnect still waits for a state snapshot after
+     * {@link #SNAPSHOT_WAIT_WARNING_THRESHOLD}.
+     */
+    private final RateLimitedLogger snapshotWaitWarningLogger;
 
     public ReconnectController(
             @NonNull final Configuration configuration,
@@ -105,6 +126,7 @@ public class ReconnectController implements Runnable {
         this.time = requireNonNull(time);
         this.selfId = selfId;
         this.startupTime = time.now();
+        this.snapshotWaitWarningLogger = new RateLimitedLogger(logger, time, Duration.ofMinutes(1));
     }
 
     /**
@@ -145,6 +167,9 @@ public class ReconnectController implements Runnable {
                 currentState.getHash(); // hash the state
                 int failedReconnectsInARow = 0;
                 do {
+                    if (!waitForStateSnapshots()) {
+                        break; // the controller is stopped
+                    }
                     final AttemptReconnectResult result = attemptReconnect(currentState);
                     if (result.success()) {
                         // reset the monitor to the initial state
@@ -176,6 +201,58 @@ public class ReconnectController implements Runnable {
                 SystemExitUtils.exitSystem(SystemExitCode.RECONNECT_FAILURE);
             }
         }
+    }
+
+    /**
+     * Waits until no state snapshot is being written, before a reconnect attempt lets peers provide a state. A
+     * snapshot may hold a copy of the state's in-memory indexes until it's written, and the learner makes another
+     * copy. For large states, each copy takes tens of GiB, so both at once may not fit in memory. If the snapshot
+     * is written without a copy, the learner's copy waits for it, while the teacher waits too. This happens when
+     * the node falls behind again right after a reconnect, while the reconnect state is being written.
+     *
+     * <p>No peer starts a reconnect meanwhile, as peers can only provide a state while this controller waits for
+     * one. The wait lasts for as long as a snapshot is in progress, since after any time limit the memory for
+     * both copies may be needed again. If the write is stuck, the node can't write states either way, so a wait
+     * longer than {@link #SNAPSHOT_WAIT_WARNING_THRESHOLD} is logged as a warning to make it visible.
+     *
+     * @return true if no snapshot is in progress anymore, false if the controller was stopped meanwhile
+     * @throws InterruptedException if the thread is interrupted while waiting
+     */
+    private boolean waitForStateSnapshots() throws InterruptedException {
+        Future<Void> snapshotsWritten = stateLifecycleManager.snapshotsWritten();
+        if (snapshotsWritten.isDone()) {
+            return run.get();
+        }
+        logger.info(RECONNECT.getMarker(), "Delaying the reconnect until no state snapshot is in progress");
+        final long waitStart = time.nanoTime();
+        while (run.get()) {
+            if (snapshotsWritten.isDone()) {
+                // Another snapshot may have started since the future was returned
+                snapshotsWritten = stateLifecycleManager.snapshotsWritten();
+                if (snapshotsWritten.isDone()) {
+                    logger.info(
+                            RECONNECT.getMarker(),
+                            "No state snapshot is in progress anymore, resuming the reconnect after waiting {} ms",
+                            Duration.ofNanos(time.nanoTime() - waitStart).toMillis());
+                    return true;
+                }
+            }
+            try {
+                snapshotsWritten.get(SNAPSHOT_WAIT_CHECK_INTERVAL.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (final TimeoutException e) {
+                final Duration waited = Duration.ofNanos(time.nanoTime() - waitStart);
+                if (waited.compareTo(SNAPSHOT_WAIT_WARNING_THRESHOLD) >= 0) {
+                    snapshotWaitWarningLogger.warn(
+                            RECONNECT.getMarker(),
+                            "The reconnect has been waiting for {} seconds for state snapshots to finish. A "
+                                    + "snapshot may be stuck",
+                            waited.toSeconds());
+                }
+            } catch (final ExecutionException e) {
+                // Not expected: the future completes normally, also if a snapshot fails
+            }
+        }
+        return false;
     }
 
     /** One reconnect attempt; returns true on success. */

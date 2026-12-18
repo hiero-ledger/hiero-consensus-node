@@ -4,10 +4,11 @@ open module org.hiero.consensus.roster.test.fixtures {
 
     requires transitive com.hedera.node.hapi;
     requires transitive org.hiero.consensus.main.model;
+    requires transitive org.hiero.consensus.main.model.test.fixtures;
     requires transitive org.hiero.consensus.roster;
-    requires transitive org.hiero.consensus.utility.test.fixtures;
     requires com.hedera.pbj.runtime;
     requires org.hiero.base.utility.test.fixtures;
+    requires org.hiero.consensus.utility.test.fixtures;
     requires org.hiero.consensus.platformstate;
     requires org.mockito;
     requires org.hiero.base.crypto;

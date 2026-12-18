@@ -2,7 +2,7 @@
 package org.hiero.consensus.transaction.handling.internal;
 
 import static com.swirlds.merkledb.test.fixtures.MerkleDbTestUtils.assertAllDatabasesClosed;
-import static org.hiero.consensus.model.PbjConverters.toPbjTimestamp;
+import static org.hiero.consensus.adapter.common.PbjConverters.toPbjTimestamp;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.eventCutoverMinBirthRoundOf;
 import static org.hiero.consensus.state.test.fixtures.RandomSignedStateGenerator.releaseAllBuiltSignedStates;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -20,6 +20,7 @@ import com.hedera.hapi.platform.state.MinimumJudgeInfo;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Instant;
 import java.util.List;
+import org.hiero.base.crypto.test.fixtures.CryptoRandotron;
 import org.hiero.consensus.main.model.ConsensusEvent;
 import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.model.event.PlatformEvent;
@@ -29,7 +30,6 @@ import org.hiero.consensus.model.hashgraph.EventWindow;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.model.test.fixtures.event.TestingEventBuilder;
 import org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory;
-import org.hiero.consensus.test.fixtures.Randotron;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -41,12 +41,12 @@ import org.junit.jupiter.params.provider.CsvSource;
  * Unit tests for {@link DefaultTransactionHandler}.
  */
 class DefaultTransactionHandlerTests {
-    private Randotron random;
+    private CryptoRandotron random;
     private RosterWrapper roster;
 
     @BeforeEach
     void setUp() {
-        random = Randotron.create();
+        random = CryptoRandotron.create();
         roster = RosterWrapperFactory.randomRoster(random, 4);
     }
 
@@ -145,7 +145,7 @@ class DefaultTransactionHandlerTests {
                             .get()
                             .isPcesRound(),
                     "the state should match the PCES boolean");
-            verify(tester.getStateEventHandler())
+            verify(tester.getTransactionCallbacks())
                     .onSealConsensusRound(
                             consensusRound, tester.getStateLifecycleManager().getLatestImmutableState());
         }

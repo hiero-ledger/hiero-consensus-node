@@ -2,7 +2,7 @@
 package org.hiero.consensus.hashgraph.impl.test.fixtures.consensus;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
-import org.hiero.consensus.test.fixtures.WeightGenerator;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerator;
 
 public record ConsensusTestParams(
         int numNodes,
