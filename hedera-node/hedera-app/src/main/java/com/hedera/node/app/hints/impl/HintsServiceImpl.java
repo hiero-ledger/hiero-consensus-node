@@ -44,7 +44,6 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executor;
@@ -258,16 +257,60 @@ public class HintsServiceImpl implements HintsService, OnHintsFinished {
         installSigningConstruction(construction, crsState, historyConstruction);
     }
 
+    /**
+     * Returns whether the given construction equals the installed one, checking reference identity first. When an
+     * equal but distinct instance is given, it replaces the installed one so that later checks hit the identity path.
+     * This is called every round, so it avoids a deep {@code equals()} when the same instance is passed again.
+     */
+    private boolean sameAsInstalled(@NonNull final HintsConstruction construction) {
+        if (installedConstruction == construction) {
+            return true;
+        }
+        if (installedConstruction != null && installedConstruction.equals(construction)) {
+            installedConstruction = construction;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * As {@link #sameAsInstalled(HintsConstruction)}, for the CRS state.
+     */
+    private boolean sameAsInstalled(@NonNull final CRSState crsState) {
+        if (installedCrs == crsState) {
+            return true;
+        }
+        if (installedCrs != null && installedCrs.equals(crsState)) {
+            installedCrs = crsState;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * As {@link #sameAsInstalled(HintsConstruction)}, for the history proof construction, which may be null.
+     */
+    private boolean sameAsInstalled(@Nullable final HistoryProofConstruction historyConstruction) {
+        if (installedHistory == historyConstruction) {
+            return true;
+        }
+        if (installedHistory != null && installedHistory.equals(historyConstruction)) {
+            installedHistory = historyConstruction;
+            return true;
+        }
+        return false;
+    }
+
     private void installSigningConstruction(
             @NonNull final HintsConstruction construction,
             @NonNull final CRSState crsState,
             @Nullable final HistoryProofConstruction historyConstruction) {
         final var context = component.signingContext();
         final boolean requiresHistory = context.requiresHistory();
-        if (Objects.equals(installedConstruction, construction)
-                && Objects.equals(installedCrs, crsState)
+        if (sameAsInstalled(construction)
+                && sameAsInstalled(crsState)
                 && installedRequiresHistory == requiresHistory
-                && (!requiresHistory || Objects.equals(installedHistory, historyConstruction))
+                && (!requiresHistory || sameAsInstalled(historyConstruction))
                 && context.isReady()) {
             return;
         }
