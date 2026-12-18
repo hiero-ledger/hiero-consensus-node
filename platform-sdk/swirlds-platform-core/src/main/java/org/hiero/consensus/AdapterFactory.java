@@ -208,11 +208,46 @@ public class AdapterFactory {
         final StatusMonitorModule statusMonitorModule = consensusLayer.getStatusMonitorModule();
         final NodeStatusProxy nodeStatusProxy = new NodeStatusProxy(consensusLayer);
 
-        final EventCreatorModule eventCreatorModule = createEventCreatorModule();
-        final IntakeEventCounter intakeEventCounter = createIntakeEventCounter();
+        final EventCreatorModule eventCreatorModule = consensusLayer.getEventCreatorModule();
+        eventCreatorModule.initialize(
+                wiringModel,
+                configuration,
+                metrics,
+                time,
+                secureRandom,
+                keysAndCerts,
+                rosterHistory.activeRoster(),
+                selfId,
+                executionLayer,
+                executionLayer);
+
         final EventPipelineTracker eventPipelineTracker = createEventPipelineTracker(eventCreatorModule);
-        final EventIntakeModule eventIntakeModule = createEventIntakeModule(intakeEventCounter, eventPipelineTracker);
-        final HashgraphModule hashgraphModule = createHashgraphModule(eventPipelineTracker);
+        final EventIntakeModule eventIntakeModule = consensusLayer.getEventIntakeModule();
+        final IntakeEventCounter intakeEventCounter = createIntakeEventCounter();
+        eventIntakeModule.initialize(
+                wiringModel,
+                configuration,
+                metrics,
+                time,
+                rosterHistory,
+                intakeEventCounter,
+                executionLayer.getTransactionLimits(),
+                eventPipelineTracker);
+
+        final HashgraphModule hashgraphModule = consensusLayer.getHashgraphModule();
+        hashgraphModule.initialize(
+                wiringModel,
+                configuration,
+                metrics,
+                time,
+                rosterHistory.activeRoster(),
+                selfId,
+                instant -> isInFreezePeriod(instant, stateLifecycleManager.getMutableState()),
+                eventPipelineTracker,
+                transactionOffsetNanos);
+
+        final PcesModule pcesModule = consensusLayer.getPcesModule();
+
         final LatestCompleteStateNexus latestCompleteStateNexus =
                 new DefaultLatestCompleteStateNexus(configuration, metrics);
         final BlockingResourceProvider<ReservedSignedStateResult> reservedSignedStateResultPromise =
@@ -231,8 +266,6 @@ public class AdapterFactory {
         final SavedStateController savedStateController = new DefaultSavedStateController(configuration);
         final StateModule stateModule =
                 createStateModule(latestCompleteStateNexus, savedStateController, consensusLayer);
-
-        final PcesModule pcesModule = consensusLayer.getPcesModule();
 
         final ComponentWiring<ConsensusEventStream, Void> eventStreamWiring = createConsensusEventStreamWiring();
 
@@ -428,22 +461,6 @@ public class AdapterFactory {
         return module;
     }
 
-    @NonNull
-    private HashgraphModule createHashgraphModule(@Nullable final EventPipelineTracker eventPipelineTracker) {
-        final HashgraphModule module = createModule(HashgraphModule.class, modulesConfig.hashgraph());
-        module.initialize(
-                wiringModel,
-                configuration,
-                metrics,
-                time,
-                rosterHistory.activeRoster(),
-                selfId,
-                instant -> isInFreezePeriod(instant, stateLifecycleManager.getMutableState()),
-                eventPipelineTracker,
-                transactionOffsetNanos);
-        return module;
-    }
-
     private void initializePcesModule(
             @NonNull final PcesModule module,
             @NonNull final PipelineFlusher pipelineFlusher,
@@ -489,40 +506,6 @@ public class AdapterFactory {
         } else {
             return new NoOpIntakeEventCounter();
         }
-    }
-
-    @NonNull
-    private EventIntakeModule createEventIntakeModule(
-            @NonNull final IntakeEventCounter intakeEventCounter,
-            @Nullable final EventPipelineTracker eventPipelineTracker) {
-        final EventIntakeModule module = createModule(EventIntakeModule.class, modulesConfig.eventIntake());
-        module.initialize(
-                wiringModel,
-                configuration,
-                metrics,
-                time,
-                rosterHistory,
-                intakeEventCounter,
-                executionLayer.getTransactionLimits(),
-                eventPipelineTracker);
-        return module;
-    }
-
-    @NonNull
-    private EventCreatorModule createEventCreatorModule() {
-        final EventCreatorModule module = createModule(EventCreatorModule.class, modulesConfig.eventCreator());
-        module.initialize(
-                wiringModel,
-                configuration,
-                metrics,
-                time,
-                secureRandom,
-                keysAndCerts,
-                rosterHistory.activeRoster(),
-                selfId,
-                executionLayer,
-                executionLayer);
-        return module;
     }
 
     @NonNull

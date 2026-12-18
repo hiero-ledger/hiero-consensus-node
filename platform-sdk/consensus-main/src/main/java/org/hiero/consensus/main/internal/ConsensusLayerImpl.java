@@ -15,6 +15,9 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import org.hiero.base.file.FileSystemManager;
+import org.hiero.consensus.event.creator.EventCreatorModule;
+import org.hiero.consensus.event.intake.EventIntakeModule;
+import org.hiero.consensus.hashgraph.HashgraphModule;
 import org.hiero.consensus.main.ConsensusLayer;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.QuiescenceCommand;
@@ -37,6 +40,15 @@ public class ConsensusLayerImpl implements ConsensusLayer {
     private final FileSystemManager fileSystemManager;
 
     @NonNull
+    private final EventIntakeModule eventIntakeModule;
+
+    @NonNull
+    private final EventCreatorModule eventCreatorModule;
+
+    @NonNull
+    private final HashgraphModule hashgraphModule;
+
+    @NonNull
     private final PcesModule pcesModule;
 
     @NonNull
@@ -46,11 +58,17 @@ public class ConsensusLayerImpl implements ConsensusLayer {
             @NonNull final Configuration configuration,
             @NonNull final NodeId selfId,
             @NonNull final FileSystemManager fileSystemManager,
+            @NonNull final EventIntakeModule eventIntakeModule,
+            @NonNull final EventCreatorModule eventCreatorModule,
+            @NonNull final HashgraphModule hashgraphModule,
             @NonNull final PcesModule pcesModule,
             @NonNull final StatusMonitorModule statusMonitorModule) {
         this.configuration = requireNonNull(configuration);
         this.selfId = requireNonNull(selfId);
         this.fileSystemManager = requireNonNull(fileSystemManager);
+        this.eventIntakeModule = requireNonNull(eventIntakeModule);
+        this.eventCreatorModule = requireNonNull(eventCreatorModule);
+        this.hashgraphModule = requireNonNull(hashgraphModule);
         this.pcesModule = requireNonNull(pcesModule);
         this.statusMonitorModule = requireNonNull(statusMonitorModule);
     }
@@ -109,6 +127,21 @@ public class ConsensusLayerImpl implements ConsensusLayer {
     @Override
     public StatusMonitorModule getStatusMonitorModule() {
         return statusMonitorModule;
+    }
+
+    @Override
+    public EventIntakeModule getEventIntakeModule() {
+        return eventIntakeModule;
+    }
+
+    @Override
+    public EventCreatorModule getEventCreatorModule() {
+        return eventCreatorModule;
+    }
+
+    @Override
+    public HashgraphModule getHashgraphModule() {
+        return hashgraphModule;
     }
 
     @Override
