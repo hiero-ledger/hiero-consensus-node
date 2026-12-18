@@ -438,9 +438,10 @@ The Hiero proof bytes are a serialized `StateProof` message, defined in
 // For CLPR, each proven state element (queue metadata, message entries,
 // channel config) is carried as a state_item_leaf within a MerklePath.
 message StateProof {
-  // Merkle paths proving state leaves and the consensus timestamp.
-  // Paths are ordered: previous-block-root path first, then timestamp path,
-  // then the block merkle root path, followed by per-state-item paths.
+  // Merkle paths proving the block's consensus timestamp and state leaves.
+  // Every path is a standalone leaf-to-block-root path with
+  // next_path_index = UINT32_MAX. The first path is a state-item path.
+  // One path is the timestamp path.
   repeated MerklePath paths = 1;
 
   oneof proof {
@@ -462,7 +463,7 @@ message MerklePath {
     bytes hash            = 3; // internal node hash (no leaf)
     bytes state_item_leaf = 4; // serialized StateItem (CLPR queue/message/channel data)
     bytes block_item_leaf = 5;
-    bytes timestamp_leaf  = 6;
+    bytes timestamp_leaf  = 6; // serialized proto.Timestamp (the block's consensus timestamp)
   }
 }
 
@@ -478,6 +479,29 @@ message TssSignedBlockProof {
 }
 ```
 
+**Timestamp path.** The block root is `hashInternalNode(hashLeaf(timestamp), R)`: the block's consensus
+timestamp is its left child, and `R` is the root of everything else in the block, including the state. One
+entry of `paths` carries that timestamp in the clear:
+
+```
+MerklePath {
+  siblings        = [ SiblingNode { is_left = false, hash = R } ]
+  next_path_index = UINT32_MAX
+  timestamp_leaf  = serialized proto.Timestamp
+}
+```
+
+With SHA-256 hashing its canonical serialization is
+`0a 22 12 20 <R: 32 bytes> 10 ff ff ff ff 0f 32 <len> <timestamp bytes>`, where the timestamp is 1 to 16 bytes.
+
+**State-item paths.** Each other path starts at a `state_item_leaf` and climbs through the state tree and
+the block tree to the block root. Its last sibling is `SiblingNode { is_left = true, hash = hashLeaf(timestamp) }`,
+so it reaches the block root without the timestamp path.
+
+Bundle proofs carry the Channel path, an optional endpoint-manifest path, the timestamp path, and one path per
+message, in that order. The ledger-configuration and endpoint-manifest proofs carry one singleton path, then the
+timestamp path.
+
 ## 5.3 Verification by Peer
 
 A Hiero verifier contract on a peer ledger implements `verifyBundle()` (cross-platform spec §3.1) by:
@@ -487,8 +511,10 @@ A Hiero verifier contract on a peer ledger implements `verifyBundle()` (cross-pl
    transitions; the verifier applies these to advance its trust anchor before checking the signature.
 
 2. **Verify Merkle paths.** For each `MerklePath` with a `state_item_leaf`, recompute the root hash by hashing
-   the leaf value and walking the `siblings` entries upward through linked `next_path_index` paths. The computed
-   root MUST match the block root authenticated by the TSS signature.
+   the leaf value and walking the `siblings` entries upward. The computed root MUST match the block root
+   authenticated by the TSS signature. A verifier that reads the block's consensus timestamp MUST also fold the
+   timestamp path to that same root. The native Hiero verifier does not read the timestamp: `verifyBundle` skips
+   the timestamp path, and `verifyConfig` requires every path of the proof to reach one root.
 
 3. **Extract verified data.** Decode each `state_item_leaf` (a serialized `StateItem`) to obtain the
    `ClprQueueMetadata` and `ClprMessagePayload[]` return values.

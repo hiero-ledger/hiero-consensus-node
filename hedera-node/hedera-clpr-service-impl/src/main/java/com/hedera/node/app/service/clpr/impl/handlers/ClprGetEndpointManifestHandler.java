@@ -92,7 +92,7 @@ public class ClprGetEndpointManifestHandler extends FreeQueryHandler {
         if (header.nodeTransactionPrecheckCode() == OK) {
             final boolean forRecovery =
                     context.query().clprGetEndpointManifestOrThrow().forManifestRecovery();
-            final var proven = stateProofManager.buildManifestStateProofWithValue(forRecovery);
+            final var proven = stateProofManager.buildManifestStateProofWithValue();
             if (proven != null) {
                 // Value and proof come from the same block-proven snapshot, so the returned
                 // manifest.version() is exactly what the proof attests. This is what lets a recovery

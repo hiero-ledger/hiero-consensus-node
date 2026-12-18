@@ -128,10 +128,10 @@ public class VerifyBundleCall extends AbstractCall {
                 : configOf(frame).getConfigData(BlockStreamConfig.class).digestType();
         final MessageDigest digest = CommonUtils.digestOrThrow(digestType);
 
-        // 1. The bundle paths are independent leaf-to-block-root paths, so we cannot use
-        //    computeBlockRootHash (which assumes a single connected proof tree). Each path
-        //    independently authenticates to the block root, so we compute the block root hash
-        //    from the first state-item-leaf path and then verify the remaining paths against it.
+        // 1. The bundle paths are independent leaf-to-block-root paths: each one authenticates to
+        //    the block root on its own, so we compute the block root hash from the first
+        //    state-item-leaf path and then verify the remaining state-item paths against it. The
+        //    proof's timestamp-leaf path is skipped: this verifier does not read the block timestamp.
         if (!proof.hasSignedBlockProof()) {
             return fail();
         }

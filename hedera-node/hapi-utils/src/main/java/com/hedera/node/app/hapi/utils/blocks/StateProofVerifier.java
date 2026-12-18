@@ -28,8 +28,9 @@ import org.hiero.base.crypto.DigestType;
  * (e.g. {@link NativeTssVerifier}) to perform the BLS aggregate signature check against the peer ledger's
  * verification key.
  *
- * <p>{@link #verifyPath(MerklePath, byte[], MessageDigest)} performs Merkle reconstruction only and only
- * accepts {@code stateItemLeaf} paths (the only leaf type CLPR produces).
+ * <p>{@link #verifyPath(MerklePath, byte[], MessageDigest)} performs Merkle reconstruction only. It accepts
+ * the leaf types CLPR produces: {@code stateItemLeaf} paths, and the {@code timestampLeaf} path that carries
+ * the block's consensus timestamp.
  */
 public final class StateProofVerifier {
 
@@ -95,11 +96,16 @@ public final class StateProofVerifier {
      * signature check. Used by callers (e.g. CLPR system-contract verifiers) that need the
      * hash to hand off to an external TSS verifier.
      *
+     * <p>The paths form either one connected proof tree, or several independent trees that each end with
+     * {@code nextPathIndex = -1} and reach the same root — the shape of a CLPR singleton proof, whose
+     * {@code timestampLeaf} path and state-item path each climb to the block root on their own.
+     *
      * @param stateProof the state proof to compute the root hash of
      * @param digest the digest instance to hash with
      * @return the computed block root hash
      * @throws NullPointerException  if {@code stateProof} or {@code digest} is null
-     * @throws IllegalStateException if the paths are structurally invalid
+     * @throws IllegalStateException if the paths are structurally invalid, or independent trees reach
+     *                               different roots
      */
     @NonNull
     public static byte[] computeBlockRootHash(
@@ -119,8 +125,8 @@ public final class StateProofVerifier {
      * {@link MerklePath} — the form used by CLPR bundle paths, where each path independently
      * authenticates to the block root and has {@code nextPathIndex = -1}.
      *
-     * <p>Unlike {@link #computeBlockRootHash(StateProof, MessageDigest)} (which expects a single connected
-     * proof tree), this works on one independent path; callers should subsequently verify the
+     * <p>Unlike {@link #computeBlockRootHash(StateProof, MessageDigest)} (which reconstructs the whole
+     * proof), this works on one independent path; callers should subsequently verify the
      * remaining bundle paths against the returned hash via
      * {@link #verifyPath(MerklePath, byte[], MessageDigest)}.
      *
@@ -151,13 +157,10 @@ public final class StateProofVerifier {
      * Verifies a single independent {@link MerklePath} against an expected block-root hash.
      *
      * <p>Use this for CLPR bundle paths, which are each fully self-contained leaf-to-block-root
-     * paths with {@code nextPathIndex = -1}. Passing them to
-     * {@link #computeBlockRootHash(StateProof, MessageDigest)} would fail because the stack-based
-     * reconstruction requires a single root entry; N independent paths leave N entries on the stack
-     * and throw {@link IllegalStateException}.
+     * paths with {@code nextPathIndex = -1}, when the caller chooses which paths to verify.
      *
-     * <p>The leaf hash is computed via {@link HashUtils#computeVirtualMapStateLeafHash} —
-     * CLPR state proofs contain only {@code stateItemLeaf} paths from VirtualMap.
+     * <p>A {@code stateItemLeaf} is hashed via {@link HashUtils#computeVirtualMapStateLeafHash} and a
+     * {@code timestampLeaf} via {@link HashUtils#computeRawLeafHash}; both use the {@code 0x00} leaf prefix.
      *
      * @param path the merkle path to verify (must have a leaf or explicit hash)
      * @param expectedBlockRootHash the expected block root hash to compare against
@@ -179,9 +182,9 @@ public final class StateProofVerifier {
         try {
             computed = computeBasePathHash(path, digest);
         } catch (final IllegalStateException e) {
-            // Defensive: hasBaseHash currently admits leaf types that computeLeafHash does not yet
-            // support (blockItemLeaf, timestampLeaf), which would otherwise propagate as an
-            // unstructured runtime error to the caller. Treat as a verification failure instead so
+            // Defensive: hasBaseHash admits a leaf type that computeLeafHash does not support
+            // (blockItemLeaf), which would otherwise propagate as an unstructured runtime error
+            // to the caller. Treat as a verification failure instead so
             // the CLPR precompile can revert with CLPR_BUNDLE_VERIFICATION_FAILED rather than
             // consuming all gas via a precompile-internal error.
             log.debug("verifyPath: could not compute base hash for path: {}", e.getMessage());
@@ -205,7 +208,7 @@ public final class StateProofVerifier {
      * <ul>
      *   <li>Leaf paths: Compute their hash and push to stack with parent index</li>
      *   <li>Internal paths: Pop child hashes from stack, combine them, push result</li>
-     *   <li>Final result: Single hash on stack with {@code nextPathIndex = -1}</li>
+     *   <li>Final result: every hash left on the stack has {@code nextPathIndex = -1}, and all are equal</li>
      * </ul>
      *
      * <p><b>Data Structure Invariants:</b>
@@ -223,7 +226,8 @@ public final class StateProofVerifier {
      *       <li>If internal path: collect all children from stack, combine based on count (1 or 2), push result</li>
      *     </ul>
      *   </li>
-     *   <li>Verify single root hash remains with {@code nextPathIndex = -1}</li>
+     *   <li>Verify every remaining hash has {@code nextPathIndex = -1} and that they are all the same root;
+     *       more than one remains when the paths are independent trees under one root</li>
      * </ol>
      *
      * <p>This ensures efficient reconstruction with O(total nodes) time complexity.
@@ -270,13 +274,19 @@ public final class StateProofVerifier {
             }
         }
 
-        // Verify exactly one root hash remains
-        if (stack.size() != 1 || stack.peek().nextPathIndex() != -1) {
-            throw new IllegalStateException(
-                    "Expected exactly one root hash with nextPathIndex=-1, but found " + stack.size() + " hashes");
+        // Each remaining entry is the root of an independent tree; all of them must be the same root
+        final byte[] rootHash = stack.peek().hash();
+        for (final var entry : stack) {
+            if (entry.nextPathIndex() != -1) {
+                throw new IllegalStateException(
+                        "Expected only root hashes with nextPathIndex=-1, but found " + stack.size() + " hashes");
+            }
+            if (!Arrays.equals(entry.hash(), rootHash)) {
+                throw new IllegalStateException("Independent paths reach different root hashes");
+            }
         }
 
-        return stack.pop().hash();
+        return rootHash;
     }
 
     /**
@@ -316,14 +326,13 @@ public final class StateProofVerifier {
             @NonNull final MerklePath path,
             @NonNull final List<byte[]> childHashes,
             @NonNull final MessageDigest digest) {
-        final byte[] baseHash =
-                switch (childHashes.size()) {
-                    case 1 -> computeSingleChildHash(childHashes.get(0), digest);
-                    case 2 -> joinHashes(childHashes.get(0), childHashes.get(1), digest);
-                    default ->
-                        throw new IllegalStateException(
-                                "Internal path must have 1 or 2 children, but found " + childHashes.size());
-                };
+        final byte[] baseHash = switch (childHashes.size()) {
+            case 1 -> computeSingleChildHash(childHashes.get(0), digest);
+            case 2 -> joinHashes(childHashes.get(0), childHashes.get(1), digest);
+            default ->
+                throw new IllegalStateException(
+                        "Internal path must have 1 or 2 children, but found " + childHashes.size());
+        };
 
         return computeRootOfSiblings(path.siblings(), baseHash, digest);
     }
@@ -370,18 +379,22 @@ public final class StateProofVerifier {
     }
 
     /**
-     * Computes SHA-256(0x00 || stateItemBytes) for a VirtualMap state-item leaf.
+     * Computes the leaf hash {@code hash(0x00 || leafBytes)} of a VirtualMap state-item leaf or a
+     * timestamp leaf.
      *
-     * @param path a merkle path containing a {@code stateItemLeaf}
+     * @param path a merkle path containing a {@code stateItemLeaf} or a {@code timestampLeaf}
      * @return the computed leaf hash
-     * @throws IllegalStateException if no stateItemLeaf is set
+     * @throws IllegalStateException if neither leaf is set
      */
     @NonNull
     private static byte[] computeLeafHash(@NonNull final MerklePath path, @NonNull final MessageDigest digest) {
         if (path.hasStateItemLeaf()) {
             return HashUtils.computeVirtualMapStateLeafHash(digest, path.stateItemLeaf());
         }
-        throw new IllegalStateException("MerklePath does not contain a stateItemLeaf");
+        if (path.hasTimestampLeaf()) {
+            return HashUtils.computeRawLeafHash(digest, path.timestampLeaf());
+        }
+        throw new IllegalStateException("MerklePath does not contain a stateItemLeaf or a timestampLeaf");
     }
 
     /**

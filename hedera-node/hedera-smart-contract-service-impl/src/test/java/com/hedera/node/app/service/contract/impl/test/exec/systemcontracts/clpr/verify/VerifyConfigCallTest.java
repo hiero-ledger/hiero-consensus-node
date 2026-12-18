@@ -13,10 +13,12 @@ import com.hedera.hapi.block.stream.MerklePath;
 import com.hedera.hapi.block.stream.SiblingNode;
 import com.hedera.hapi.block.stream.StateProof;
 import com.hedera.hapi.block.stream.TssSignedBlockProof;
+import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
 import com.hedera.hapi.platform.state.StateItem;
 import com.hedera.hapi.platform.state.StateValue;
+import com.hedera.node.app.hapi.utils.blocks.HashUtils;
 import com.hedera.node.app.hapi.utils.blocks.NativeTssVerifier;
 import com.hedera.node.app.hapi.utils.blocks.StateProofVerifier;
 import com.hedera.node.app.hapi.utils.blocks.TssVerifier;
@@ -287,6 +289,93 @@ class VerifyConfigCallTest extends CallTestBase {
         assertThat(result.responseCode()).isEqualTo(SUCCESS);
     }
 
+    @Test
+    @DisplayName("verifies config + manifest proofs that carry the block timestamp path")
+    void verifiesProofsCarryingTheTimestampPath() {
+        final var configValue = StateValue.newBuilder()
+                .clprServiceILedgerConfiguration(testConfig())
+                .build();
+        final var manifestValue = StateValue.newBuilder()
+                .clprServiceIEndpointManifest(ClprEndpointManifest.newBuilder()
+                        .version(2L)
+                        .serviceAddress(SERVICE_ADDR)
+                        .build())
+                .build();
+        final var roots = List.of(blockRootUnderTimestamp(configValue), blockRootUnderTimestamp(manifestValue));
+        final TssVerifier acceptingOnlyBlockRoots =
+                (ledgerId, signature, root) -> roots.stream().anyMatch(r -> Arrays.equals(r, root.toByteArray()));
+
+        final var result = invokeWithManifest(
+                proofBytesWithTimestampPath(configValue),
+                proofBytesWithTimestampPath(manifestValue),
+                acceptingOnlyBlockRoots);
+
+        assertThat(result.responseCode()).isEqualTo(SUCCESS);
+    }
+
+    @Test
+    @DisplayName("rejects a config proof whose timestamp path reaches a different root than its leaf path")
+    void rejectsTimestampPathReachingADifferentRoot() {
+        final var configValue = StateValue.newBuilder()
+                .clprServiceILedgerConfiguration(testConfig())
+                .build();
+        final var leafPath = MerklePath.newBuilder()
+                .stateItemLeaf(StateItem.PROTOBUF.toBytes(
+                        StateItem.newBuilder().value(configValue).build()))
+                .nextPathIndex(-1)
+                .build();
+        final var timestampPath = MerklePath.newBuilder()
+                .timestampLeaf(BLOCK_TIMESTAMP)
+                .nextPathIndex(-1)
+                .build();
+
+        final var result = invokeWithManifest(
+                signedProofBytes(leafPath, timestampPath),
+                validManifestProofBytes(),
+                (ledgerId, signature, root) -> true);
+
+        assertThat(result.responseCode()).isEqualTo(CLPR_VERIFIER_CONFIG_FAILED);
+    }
+
+    private static final Bytes BLOCK_TIMESTAMP = Timestamp.PROTOBUF.toBytes(new Timestamp(1_700_000_000L, 0));
+
+    /** The block root of {@link #proofBytesWithTimestampPath}: the hashed timestamp joined with the hashed leaf. */
+    private static byte[] blockRootUnderTimestamp(@NonNull final StateValue stateValue) {
+        final var digest = DigestType.SHA_256.buildDigest();
+        final var leaf = StateItem.PROTOBUF.toBytes(
+                StateItem.newBuilder().value(stateValue).build());
+        return HashUtils.joinHashes(
+                digest,
+                HashUtils.computeRawLeafHash(digest, BLOCK_TIMESTAMP),
+                HashUtils.computeVirtualMapStateLeafHash(digest, leaf));
+    }
+
+    /**
+     * Wraps a {@link StateValue} in a SHA-256 {@link StateProof} of the shape the node builds: the state-item path
+     * ending in the hashed-timestamp sibling, then the timestamp path.
+     */
+    private static byte[] proofBytesWithTimestampPath(@NonNull final StateValue stateValue) {
+        final var digest = DigestType.SHA_256.buildDigest();
+        final var leaf = StateItem.PROTOBUF.toBytes(
+                StateItem.newBuilder().value(stateValue).build());
+        final var timestampPath = MerklePath.newBuilder()
+                .timestampLeaf(BLOCK_TIMESTAMP)
+                .siblings(SiblingNode.newBuilder()
+                        .hash(Bytes.wrap(HashUtils.computeVirtualMapStateLeafHash(digest, leaf)))
+                        .build())
+                .nextPathIndex(-1)
+                .build();
+        final var leafPath = MerklePath.newBuilder()
+                .stateItemLeaf(leaf)
+                .siblings(SiblingNode.newBuilder()
+                        .isLeft(true)
+                        .hash(Bytes.wrap(HashUtils.computeRawLeafHash(digest, BLOCK_TIMESTAMP)))
+                        .build())
+                .nextPathIndex(-1)
+                .build();
+        return signedProofBytes(leafPath, timestampPath);
+    }
+
     /** A {@link TssVerifier} that accepts only the block roots of the given proofs computed with {@code digest}. */
     private static TssVerifier tssAcceptingRootsOf(@NonNull final DigestType digest, @NonNull final byte[]... proofs)
             throws ParseException {
@@ -354,8 +443,12 @@ class VerifyConfigCallTest extends CallTestBase {
                 .siblings(siblings)
                 .nextPathIndex(-1)
                 .build();
+        return signedProofBytes(path);
+    }
+
+    private static byte[] signedProofBytes(@NonNull final MerklePath... paths) {
         final var proof = StateProof.newBuilder()
-                .paths(path)
+                .paths(paths)
                 .signedBlockProof(TssSignedBlockProof.newBuilder()
                         .blockSignature(Bytes.wrap(new byte[] {9, 9, 9, 9}))
                         .build())

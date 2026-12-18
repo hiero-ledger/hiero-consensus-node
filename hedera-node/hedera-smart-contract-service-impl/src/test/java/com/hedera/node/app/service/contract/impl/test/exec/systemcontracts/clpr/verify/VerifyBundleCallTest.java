@@ -22,6 +22,7 @@ import static org.mockito.Mockito.withSettings;
 
 import com.esaulpaugh.headlong.abi.Tuple;
 import com.hedera.hapi.block.stream.MerklePath;
+import com.hedera.hapi.block.stream.SiblingNode;
 import com.hedera.hapi.block.stream.StateProof;
 import com.hedera.hapi.block.stream.TssSignedBlockProof;
 import com.hedera.hapi.node.base.ContractID;
@@ -613,6 +614,49 @@ class VerifyBundleCallTest {
                             mock(TssVerifier.class))
                     .execute(frame);
             assertThat(result.responseCode()).isEqualTo(CLPR_BUNDLE_VERIFICATION_FAILED);
+        }
+
+        @Test
+        @DisplayName("a bundle that carries the block timestamp path verifies against the leaf path's block root")
+        void acceptsBundleCarryingTheTimestampPath() {
+            final var digest = DigestType.SHA_256.buildDigest();
+            final var timestamp = Timestamp.PROTOBUF.toBytes(new Timestamp(1_700_000_000L, 0));
+            final var channelLeaf = channelLeaf(CHANNEL);
+            final var hashedTimestamp = HashUtils.computeRawLeafHash(digest, timestamp);
+            final var rightChild = HashUtils.computeVirtualMapStateLeafHash(digest, channelLeaf);
+            final var blockRoot = HashUtils.joinHashes(digest, hashedTimestamp, rightChild);
+            final var timestampPath = MerklePath.newBuilder()
+                    .timestampLeaf(timestamp)
+                    .siblings(SiblingNode.newBuilder()
+                            .hash(Bytes.wrap(rightChild))
+                            .build())
+                    .nextPathIndex(-1)
+                    .build();
+            final var channelPath = MerklePath.newBuilder()
+                    .stateItemLeaf(channelLeaf)
+                    .siblings(SiblingNode.newBuilder()
+                            .isLeft(true)
+                            .hash(Bytes.wrap(hashedTimestamp))
+                            .build())
+                    .nextPathIndex(-1)
+                    .build();
+            final TssVerifier acceptingOnlyBlockRoot =
+                    (ledgerId, signature, root) -> Arrays.equals(root.toByteArray(), blockRoot);
+
+            final var result = new VerifyBundleCall(
+                            mockEnhancement(),
+                            gasCalculator,
+                            proofOf(channelPath, timestampPath),
+                            TRUST_ANCHOR,
+                            CHANNEL_ID.toByteArray(),
+                            acceptingOnlyBlockRoot)
+                    .execute(frame);
+
+            assertThat(result.responseCode()).isEqualTo(SUCCESS);
+            final Tuple metadata = ClprVerifierAbi.VERIFY_BUNDLE_RETURN
+                    .decode(result.fullResult().output().toArray())
+                    .get(0);
+            assertThat(nextMessageIdOf(metadata)).isEqualTo(CHANNEL.nextMessageId());
         }
 
         @Test
