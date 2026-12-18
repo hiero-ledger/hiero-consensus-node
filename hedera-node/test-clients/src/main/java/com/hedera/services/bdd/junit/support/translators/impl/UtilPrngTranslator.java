@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.services.bdd.junit.support.translators.impl;
 
+import static com.hedera.hapi.node.base.ResponseCodeEnum.REVERTED_SUCCESS;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
 
 import com.hedera.hapi.block.stream.output.StateChange;
@@ -30,7 +31,8 @@ public class UtilPrngTranslator implements BlockTransactionPartsTranslator {
         return baseTranslator.recordFrom(
                 parts,
                 (receiptBuilder, recordBuilder) -> {
-                    if (parts.status() == SUCCESS) {
+                    // A reverted child keeps its entropy in both the record and the block stream
+                    if (parts.status() == SUCCESS || parts.status() == REVERTED_SUCCESS) {
                         parts.outputIfPresent(TransactionOutput.TransactionOneOfType.UTIL_PRNG)
                                 .map(TransactionOutput::utilPrngOrThrow)
                                 .ifPresent(utilPrng -> {
