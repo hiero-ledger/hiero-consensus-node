@@ -4,6 +4,7 @@ package com.hedera.node.app.fees.congestion;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -130,6 +131,30 @@ class ThrottleMultiplierTest {
     }
 
     @Test
+    void stateGenerationChangesExactlyWhenTheCongestionLevelStartsAreDiscarded() {
+        when(congestionMultipliers.multipliers()).thenReturn(new long[] {2L, 3L});
+        when(congestionMultipliers.usagePercentTriggers()).thenReturn(new int[] {50, 90});
+        subject.resetExpectations();
+        final var afterReset = subject.stateGeneration();
+
+        // An update under the same configuration keeps the starts
+        subject.updateMultiplier(Instant.ofEpochSecond(1L));
+        assertEquals(afterReset, subject.stateGeneration());
+
+        // A changed configuration makes the next update discard them
+        congestionMultipliers = mock(CongestionMultipliers.class);
+        when(congestionMultipliers.multipliers()).thenReturn(new long[] {2L, 4L});
+        when(congestionMultipliers.usagePercentTriggers()).thenReturn(new int[] {50, 90});
+        subject.updateMultiplier(Instant.ofEpochSecond(2L));
+        final var afterConfigChange = subject.stateGeneration();
+        assertNotEquals(afterReset, afterConfigChange);
+
+        // And so does an explicit reset
+        subject.resetExpectations();
+        assertNotEquals(afterConfigChange, subject.stateGeneration());
+    }
+
+    @Test
     void refreshedMultiplierAfterRestoringStartsMatchesRunningInstance() {
         givenThreeTiersAtNinetyFivePercentUsage();
         final var running = subjectWithMinCongestionPeriod(60L);
@@ -175,6 +200,45 @@ class ThrottleMultiplierTest {
         subject.refreshMultiplier(Instant.now());
 
         assertEquals(DEFAULT_MULTIPLIER, subject.currentMultiplier());
+    }
+
+    @Test
+    void multiplierChangeDuringCongestionPricesTheSameOnRunningAndRestartedNodesOnlyAfterAReset() {
+        givenThreeTiersAtNinetyFivePercentUsage();
+        final var running = subjectWithMinCongestionPeriod(60L);
+        running.resetExpectations();
+        final var congestionStart = Instant.ofEpochSecond(1_000_000L);
+        running.updateMultiplier(congestionStart);
+        final var lastTracked = congestionStart.plusSeconds(61);
+        running.updateMultiplier(lastTracked);
+        assertEquals(4L, running.currentMultiplier());
+
+        // A network-properties update changes only the top multiplier, keeping the tier count
+        congestionMultipliers = mock(CongestionMultipliers.class);
+        when(congestionMultipliers.multipliers()).thenReturn(new long[] {2L, 3L, 8L});
+        when(congestionMultipliers.usagePercentTriggers()).thenReturn(new int[] {5, 10, 90});
+        final var nextTxnTime = lastTracked.plusSeconds(1);
+
+        // Without a reset, the running node still prices from the previous tiers, while a node restarted from the
+        // same saved starts prices from the new ones
+        final var savedStarts = running.congestionLevelStarts();
+        final var restartedWithoutReset = subjectWithMinCongestionPeriod(60L);
+        restartedWithoutReset.resetExpectations();
+        restartedWithoutReset.resetCongestionLevelStarts(savedStarts);
+        running.refreshMultiplier(nextTxnTime);
+        restartedWithoutReset.refreshMultiplier(nextTxnTime);
+        assertEquals(4L, running.currentMultiplier());
+        assertEquals(8L, restartedWithoutReset.currentMultiplier());
+
+        // With the reset the update now triggers, the running node discards its starts, and a node restarted from
+        // the state saved after the update restores those discarded starts, so both price the same
+        running.resetExpectations();
+        final var restarted = subjectWithMinCongestionPeriod(60L);
+        restarted.resetExpectations();
+        restarted.resetCongestionLevelStarts(running.congestionLevelStarts());
+        running.refreshMultiplier(nextTxnTime);
+        restarted.refreshMultiplier(nextTxnTime);
+        assertEquals(running.currentMultiplier(), restarted.currentMultiplier());
     }
 
     private void givenThreeTiersAtNinetyFivePercentUsage() {
