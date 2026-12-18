@@ -69,6 +69,37 @@ class PathRangesTest {
     }
 
     @Test
+    @DisplayName("A range is removed by the poll that takes its last path")
+    void removedOnLastPath() {
+        final PathRanges ranges = new PathRanges();
+        final long[] paths = new long[4];
+
+        // A batch claim that ends exactly at the last path of the range
+        ranges.add(1, 4);
+        assertEquals(4, ranges.poll(paths, 0, 4));
+        assertArrayEquals(new long[] {1, 2, 3, 4}, paths);
+        assertEquals(0, ranges.rangeCount());
+        assertTrue(ranges.isEmpty());
+        assertEquals(0, ranges.poll(paths, 0, 4));
+        assertEquals(INVALID_PATH, ranges.poll());
+
+        // A single poll of the last path
+        ranges.add(10, 11);
+        assertEquals(10, ranges.poll());
+        assertEquals(1, ranges.rangeCount());
+        assertEquals(11, ranges.poll());
+        assertEquals(0, ranges.rangeCount());
+
+        // A batch claim past the end of the range, then into the next range
+        ranges.add(20, 21);
+        ranges.add(30, 32);
+        assertEquals(3, ranges.poll(paths, 0, 3));
+        assertArrayEquals(new long[] {20, 21, 30}, Arrays.copyOf(paths, 3));
+        assertEquals(1, ranges.rangeCount());
+        assertArrayEquals(new long[] {31, 32}, ranges.toArray());
+    }
+
+    @Test
     @DisplayName("Batch polls take paths in order, across ranges, and put them at the given index")
     void batchPoll() {
         final PathRanges ranges = new PathRanges();
@@ -155,6 +186,7 @@ class PathRangesTest {
         assertFalse(failed.get(), "A batch poll returned a wrong count or wrote outside its paths");
         assertTakenOnce(taken);
         assertTrue(ranges.isEmpty());
+        assertEquals(0, ranges.rangeCount());
     }
 
     @Test
@@ -176,6 +208,7 @@ class PathRangesTest {
         });
         assertTakenOnce(taken);
         assertTrue(ranges.isEmpty());
+        assertEquals(0, ranges.rangeCount());
         assertEquals(INVALID_PATH, ranges.poll());
     }
 
@@ -233,6 +266,7 @@ class PathRangesTest {
         assertFalse(failed.get(), "A path that was never added was taken");
         assertTakenOnce(taken);
         assertTrue(ranges.isEmpty());
+        assertEquals(0, ranges.rangeCount());
     }
 
     private static void runConcurrently(final int threads, final Runnable task) throws Exception {

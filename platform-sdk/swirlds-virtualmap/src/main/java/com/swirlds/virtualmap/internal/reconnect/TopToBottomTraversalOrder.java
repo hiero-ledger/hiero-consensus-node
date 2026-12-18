@@ -199,7 +199,10 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
 
             final long last;
 
-            /** The next path to take. Grows past {@code last + 1} while threads race for an exhausted range. */
+            /**
+             * The next path to take. May grow past {@code last}, when several threads claim paths from the range
+             * at once. The range is exhausted once it's past {@code last}.
+             */
             volatile long next;
 
             Range(final long first, final long last) {
@@ -228,20 +231,21 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
          * @return the next path, or {@link MerklePathUtils#INVALID_PATH} if the queue is empty
          */
         long poll() {
-            Range range;
-            while ((range = ranges.peek()) != null) {
+            for (final Range range : ranges) {
+                if (range.next > range.last) {
+                    // Exhausted, and the thread that took its last path is removing it
+                    continue;
+                }
                 final long path = Range.NEXT.getAndIncrement(range);
                 if (path <= range.last) {
+                    if (path == range.last) {
+                        // Exactly one thread takes the last path, and it removes the exhausted range. The range is
+                        // at or near the head of the queue, so the removal doesn't scan far
+                        ranges.remove(range);
+                    }
                     return path;
                 }
-                if (path == range.last + 1) {
-                    // Exactly one thread gets last + 1, and it removes the exhausted range. Ranges are only removed
-                    // here, so the range is still the head of the queue, and the removal doesn't scan the queue
-                    ranges.remove(range);
-                } else {
-                    // Another thread is removing the range
-                    Thread.onSpinWait();
-                }
+                // Other threads took the rest of the range, try the next one
             }
             return MerklePathUtils.INVALID_PATH;
         }
@@ -255,24 +259,25 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
          */
         int poll(final long[] paths, final int from, final int max) {
             int count = 0;
-            Range range;
-            while ((count < max) && ((range = ranges.peek()) != null)) {
+            for (final Range range : ranges) {
+                if (count == max) {
+                    break;
+                }
+                if (range.next > range.last) {
+                    // Exhausted, and the thread that took its last path is removing it
+                    continue;
+                }
                 final int wanted = max - count;
-                // This thread claims paths [first, end), possibly past the end of the range
+                // This thread claims paths [first, first + wanted), possibly past the end of the range
                 final long first = Range.NEXT.getAndAdd(range, wanted);
-                final long end = first + wanted;
-                final long last = Math.min(range.last, end - 1);
+                final long last = Math.min(range.last, first + wanted - 1);
                 for (long path = first; path <= last; path++) {
                     paths[from + count++] = path;
                 }
-                final long pastLast = range.last + 1;
-                if ((first <= pastLast) && (pastLast < end)) {
-                    // Claims of all threads are disjoint, so exactly one of them includes last + 1, and that
+                if ((first <= range.last) && (last == range.last)) {
+                    // Claims of all threads are disjoint, so exactly one of them includes the last path, and that
                     // thread removes the exhausted range, like in poll()
                     ranges.remove(range);
-                } else if (first > pastLast) {
-                    // Another thread is removing the range
-                    Thread.onSpinWait();
                 }
             }
             return count;
@@ -291,6 +296,13 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
 
         boolean isEmpty() {
             return size() == 0;
+        }
+
+        /**
+         * Returns the number of ranges in the queue, including exhausted ranges not removed yet. For tests.
+         */
+        int rangeCount() {
+            return ranges.size();
         }
 
         /**
