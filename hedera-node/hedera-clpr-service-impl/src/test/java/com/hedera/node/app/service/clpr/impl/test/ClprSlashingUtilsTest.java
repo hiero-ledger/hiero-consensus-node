@@ -20,6 +20,7 @@ import com.hedera.node.app.service.entityid.WritableEntityCounters;
 import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.service.token.api.TokenServiceApi;
 import com.hedera.node.config.data.ClprConfig;
+import com.hedera.node.config.testfixtures.ClprConfigBuilder;
 import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.state.spi.WritableStates;
@@ -283,13 +284,15 @@ class ClprSlashingUtilsTest {
 
         @BeforeEach
         void setUpNegativeMultiplierConfig() {
-            negativeMultiplierConfig = HederaTestConfigBuilder.create()
-                    .withValue("clpr.slashBasePenalty", String.valueOf(BASE_PENALTY))
-                    .withValue("clpr.slashMultiplier", String.valueOf(NEGATIVE_MULTIPLIER))
-                    .withValue("clpr.slashBanThreshold", "5")
-                    .withValue("clpr.stakingAccount", STAKING_ACCOUNT_NUM)
-                    .getOrCreateConfig()
-                    .getConfigData(ClprConfig.class);
+            // ClprConfig's @Min(1) on clpr.slashMultiplier rejects a negative value when it is set, so this config
+            // cannot come from HederaTestConfigBuilder. The slashing code must stay safe anyway if such a value
+            // ever reaches it, so the record is built directly.
+            negativeMultiplierConfig = ClprConfigBuilder.newBuilder()
+                    .slashBasePenalty(BASE_PENALTY)
+                    .slashMultiplier(NEGATIVE_MULTIPLIER)
+                    .slashBanThreshold(5)
+                    .stakingAccount(STAKING_ACCOUNT_NUM)
+                    .build();
         }
 
         @Test
