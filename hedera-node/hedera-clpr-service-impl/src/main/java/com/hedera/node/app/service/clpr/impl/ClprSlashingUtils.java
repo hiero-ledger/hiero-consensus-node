@@ -32,13 +32,14 @@ public final class ClprSlashingUtils {
 
     /**
      * Computes the geometric penalty: {@code basePenalty * multiplier^slashCount},
-     * capped at the connector's remaining {@code lockedStake}.
+     * clamped to {@code [0, lockedStake]}. A multiplier below zero alternates the sign of the
+     * escalation, so the result is floored at zero: a slash may never raise a connector's stake.
      *
      * @param basePenalty the base penalty in tinybars
      * @param multiplier the geometric multiplier
      * @param slashCount the connector's current slash count
      * @param lockedStake the connector's remaining locked stake
-     * @return the penalty amount, never exceeding lockedStake
+     * @return the penalty amount, never negative and never exceeding lockedStake
      */
     public static long computePenalty(
             final long basePenalty, final int multiplier, final int slashCount, final long lockedStake) {
@@ -52,7 +53,11 @@ public final class ClprSlashingUtils {
                 return lockedStake;
             }
         }
-        return Math.min(penalty, lockedStake);
+        // Clamp to [0, lockedStake]. A multiplier below zero alternates the sign of the geometric
+        // escalation, and a negative penalty would *raise* the connector's locked_stake in applySlash
+        // while reimburseEndpoint moves no hbar to back the increase — leaving the staking account
+        // recording more stake than it holds, so another connector could not withdraw its own.
+        return Math.clamp(penalty, 0L, lockedStake);
     }
 
     /**
