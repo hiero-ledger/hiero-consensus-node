@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Pull request triage and local repairs for hiero-consensus-node."""
+
+from tools.factory.cli import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())

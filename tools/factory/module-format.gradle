@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// Older Spotless GitRatchet versions cannot find the repository from a linked checkout.
+// Check all Java files in the requested modules, without filtering by Git history.
+gradle.lifecycle.afterProject { project ->
+    def spotless = project.extensions.findByName('spotless')
+    if (spotless != null) {
+        spotless.setRatchetFrom(null)
+    }
+}

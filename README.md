@@ -46,6 +46,17 @@ Contributions are welcome. Please see the
 [contributing guide](https://github.com/hashgraph/.github/blob/main/CONTRIBUTING.md) to see how you
 can get involved.
 
+Run `./factory scan` to triage open pull requests, `./factory diagnose <number>` to inspect a
+single PR or `./factory run --dry-run` to preview autonomous processing. The
+[factory guide](tools/factory/README.md) covers isolated repairs, automatic test selection,
+HAPI and Otter diagnostics, [Claude repairs and agent review](tools/factory/README.md#ai-repairs-and-agent-review),
+[Claude in GitHub Actions](tools/factory/README.md#run-claude-in-github-actions),
+[automatic retries](tools/factory/README.md#automatic-repair-retries),
+[human approval and publication previews](tools/factory/README.md#human-approval-and-publication-previews),
+[publishing and CI monitoring](tools/factory/README.md#publishing-an-approved-commit),
+[automatic repair after CI failures](tools/factory/README.md#automatic-repair-after-ci-failures), and
+[merge readiness and human confirmation](tools/factory/README.md#merge-readiness-and-human-confirmation).
+
 ## Code of Conduct
 
 This project is governed by the
