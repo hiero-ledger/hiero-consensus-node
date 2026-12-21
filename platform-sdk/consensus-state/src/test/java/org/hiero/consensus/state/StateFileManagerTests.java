@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 
 import com.hedera.pbj.runtime.ParseException;
@@ -45,6 +46,7 @@ import org.hiero.base.constructable.ConstructableRegistryException;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.consensus.constructable.ConstructableRegistration;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
+import org.hiero.consensus.main.ConsensusLayer;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.state.config.StateConfig_;
 import org.hiero.consensus.state.persistence.DefaultSavedStateController;
@@ -87,6 +89,7 @@ class StateFileManagerTests {
     private Path testDirectory;
     private FileSystemManager fileSystemManager;
     private StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager;
+    private ConsensusLayer consensusLayer;
 
     @BeforeAll
     static void beforeAll() throws ConstructableRegistryException {
@@ -102,6 +105,7 @@ class StateFileManagerTests {
         time = Time.getCurrent();
         signedStateFilePath = new SignedStateFilePath(fileSystemManager, MAIN_CLASS_NAME, SELF_ID, SWIRLD_NAME);
         stateLifecycleManager = new VirtualMapStateLifecycleManager(metrics, time, configuration, fileSystemManager);
+        consensusLayer = mock(ConsensusLayer.class);
     }
 
     @AfterEach
@@ -173,7 +177,8 @@ class StateFileManagerTests {
                 MAIN_CLASS_NAME,
                 SELF_ID,
                 SWIRLD_NAME,
-                stateLifecycleManager);
+                stateLifecycleManager,
+                consensusLayer);
 
         final StateSavingResult stateSavingResult = manager.saveStateTask(signedState.reserve("test"));
         // This state is irrelevant in this test context and thus should be released
@@ -205,7 +210,8 @@ class StateFileManagerTests {
                 MAIN_CLASS_NAME,
                 SELF_ID,
                 SWIRLD_NAME,
-                stateLifecycleManager);
+                stateLifecycleManager,
+                consensusLayer);
 
         // Once released, the state may be the last copy of its virtual map, and then its data source
         // is closed right after the snapshot is written
@@ -244,7 +250,8 @@ class StateFileManagerTests {
                 MAIN_CLASS_NAME,
                 SELF_ID,
                 SWIRLD_NAME,
-                stateLifecycleManager);
+                stateLifecycleManager,
+                consensusLayer);
         signedState.markAsStateToSave(ISS);
         initLifecycleManagerAndMakeStateImmutable(signedState);
         manager.dumpStateTask(StateDumpRequest.create(signedState.reserve("test")));
@@ -287,7 +294,8 @@ class StateFileManagerTests {
                 MAIN_CLASS_NAME,
                 SELF_ID,
                 SWIRLD_NAME,
-                stateLifecycleManager);
+                stateLifecycleManager,
+                consensusLayer);
         final SavedStateController controller = new DefaultSavedStateController(configuration);
 
         Instant timestamp;
@@ -415,7 +423,8 @@ class StateFileManagerTests {
                 MAIN_CLASS_NAME,
                 SELF_ID,
                 SWIRLD_NAME,
-                stateLifecycleManager);
+                stateLifecycleManager,
+                consensusLayer);
 
         final Path statesDirectory = signedStateFilePath.getSignedStatesDirectoryForSwirld();
 
@@ -497,7 +506,8 @@ class StateFileManagerTests {
                 MAIN_CLASS_NAME,
                 SELF_ID,
                 SWIRLD_NAME,
-                stateLifecycleManager);
+                stateLifecycleManager,
+                consensusLayer);
 
         saveState(manager, random, 1);
 

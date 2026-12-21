@@ -1563,7 +1563,22 @@ public class SystemTransactions {
             return handleOutput;
         } catch (final Exception e) {
             log.error("{} - exception thrown while handling system transaction", ALERT_MESSAGE, e);
+            resyncAfterAbandonedTransaction(state);
             return failInvalidStreamItems(parentTxn, exchangeRateManager.exchangeRates(), streamMode, recordCache);
+        }
+    }
+
+    /**
+     * Re-derives the in-memory facilities after an abandoned transaction, without letting a failure to do so escape:
+     * the caller must still externalize the {@code FAIL_INVALID} output for the abandoned transaction.
+     *
+     * @param state the state that remains after the abandoned transaction
+     */
+    private void resyncAfterAbandonedTransaction(@NonNull final State state) {
+        try {
+            dispatchProcessor.resyncAfterAbandonedTransaction(state);
+        } catch (final Exception e) {
+            log.error("{} - exception thrown while resyncing after an abandoned transaction", ALERT_MESSAGE, e);
         }
     }
 

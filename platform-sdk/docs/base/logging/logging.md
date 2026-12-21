@@ -9,7 +9,9 @@
 ### Introduction
 
 The Hedera Logging API is a custom logging API which is crafted to meet our unique requirements, ensuring compatibility with various software integrations.
-In addition, it acts as a bridge, redirecting log events from e.g. [SLF4J](https://www.slf4j.org) to our library, providing flexibility for all dependencies used in the project.
+In addition, it acts as a bridge, redirecting log events from [Log4j 2](https://logging.apache.org/log4j/2.x/) to our library, providing flexibility for the dependencies that log with Log4j 2.
+The bridge is the module `swirlds-logging-log4j-appender`. To use it, add the module to the classpath or module path and set `logging.provider.log4j.enabled = true` in the configuration file.
+Without that property, the module still replaces Log4j Core, and the emergency logger prints the Log4j 2 messages on standard error.
 Our goal was to create a logging library that is lightweight, efficient, and easy to use, while also being highly performant and flexible.
 
 ### Architecture
@@ -47,9 +49,10 @@ To integrate the new logging API within your Java application, begin by establis
 Here’s how you can set it up:
 
 1. **Import the Logger Class**:
-   Start by importing the `Loggers` class from the `com.swirlds.logging.api` package.
+   Start by importing the `Logger` and `Loggers` classes from the `com.swirlds.logging.api` package.
 
    ```java
+   import com.swirlds.logging.api.Logger;
    import com.swirlds.logging.api.Loggers;
    ```
 2. **Create a Logger Instance**:
@@ -90,9 +93,9 @@ Here’s how to use it:
 The configuration syntax is designed for clarity and ease of use.
 It allows setting a global default logging level and specific levels for packages or classes, with an option to introduce filters for markers.
 
-For practicality, the `logging.properties` file will reload every second, ensuring up-to-date logging configurations at all times.
+The configuration is read from the file `log.properties` in the current working directory. To use another file, set the `LOG_CONFIG_PATH` environment variable to the path of that file.
 
-The default search path for the properties file is the current working directory. It can be modified by setting the `LOG_CONFIG_PATH` environment variable.
+The file is reloaded periodically, see [Update the configuration at runtime](#update-the-configuration-at-runtime).
 
 The format of the logging configuration is user-friendly and self-explanatory.
 
@@ -105,14 +108,14 @@ Here's an example representation of the syntax for setting logging levels:
 logging.level = INFO
 
 # Specific logging levels for packages or classes
-logging.level.com.swirlds.common.crypto = DEBUG
+logging.level.org.hiero.base.crypto = DEBUG
 logging.level.org.hiero.base.crypto.Signature = WARN
 logging.level.com.hashgraph = WARN
 ```
 
 This configuration demonstrates how to set a global default logging level (`INFO`).
 It also illustrates how to specify logging levels for packages and classes.
-For example, everything under `com.swirlds.common.crypto` is set to `DEBUG`, except for `org.hiero.base.crypto.Signature`, which is explicitly set to `WARN`.
+For example, everything under `org.hiero.base.crypto` is set to `DEBUG`, except for `org.hiero.base.crypto.Signature`, which is explicitly set to `WARN`.
 Similarly, all loggers within `com.hashgraph` default to `WARN`.
 This approach ensures that loggers inherit the most specific level defined in the configuration, providing both flexibility and precision in logging management.
 
@@ -126,11 +129,13 @@ Here's a sample configuration for marker filters:
 # Marker filter configuration
 logging.marker.CONFIG = ENABLED
 logging.marker.CRYPTO = DISABLED
-logging.marker.OTHER = DEFAULT
+logging.marker.OTHER = UNDEFINED
 ```
 
-In this configuration, the `logging.marker.NAME` pattern is used, where `NAME` represents the marker's name, and the value can be set to `ENABLED`, `DISABLED`, or `DEFAULT`.
+In this configuration, the `logging.marker.NAME` pattern is used, where `NAME` represents the marker's name, and the value can be set to `ENABLED`, `DISABLED`, or `UNDEFINED`.
 For example, `logging.marker.CONFIG = ENABLED` would ensure that all log messages tagged with the `CONFIG` marker are displayed, irrespective of their log level.
+`logging.marker.CRYPTO = DISABLED` hides log messages tagged with the `CRYPTO` marker, irrespective of their log level, unless they also have a marker that is `ENABLED`.
+With `UNDEFINED` the marker has no effect, and the log level decides.
 
 ### Example Configuration
 
@@ -139,7 +144,7 @@ A typical logging configuration file, incorporating these marker filters, might 
 ```properties
 # General logging level configuration
 logging.level = INFO
-logging.level.com.swirlds.common.crypto = DEBUG
+logging.level.org.hiero.base.crypto = DEBUG
 logging.level.org.hiero.base.crypto.Signature = WARN
 logging.level.com.hashgraph = WARN
 
@@ -153,6 +158,18 @@ The logging framework will automatically reload the configuration file periodica
 By default, the configuration file is reloaded every 10 seconds.
 This can be changed by setting the `logging.reloadConfigPeriod` property in the configuration file.
 A reload will only update levels and markers, all other properties (like new handlers) will be ignored today.
+
+### Malformed values
+
+A malformed value does not stop the application. It is reported on standard error.
+
+- If a level, a marker or `logging.reloadConfigPeriod` is malformed, the whole file is rejected.
+  This includes the levels and markers of handlers that are disabled or have no `type`, and a
+  `logging.reloadConfigPeriod` below 1 ms.
+  At startup the default configuration is used. At a reload the current configuration stays active, and the failure is
+  reported once.
+- A handler that can not be created, for example because of a malformed `file-rolling.maxFileSize`, is skipped.
+  All other handlers are installed.
 
 ## Handlers
 
@@ -182,15 +199,15 @@ logging.handler.CRYPTO_FILE.level = OFF
 logging.handler.CRYPTO_FILE.marker.CRYPTO = ENABLED
 ```
 
-In this configuration, the `CRYPTO_FILE` handler is set to ignore the global log level settings (`level = OFF`) but is specifically enabled to log messages tagged with the `CRYPTO` marker (`marker.CRYPTO = ENABLED`).
+In this configuration, `inheritLevels = false` makes the `CRYPTO_FILE` handler ignore the global level and marker settings, and `level = OFF` turns off its own default level. The handler only logs messages tagged with the `CRYPTO` marker (`marker.CRYPTO = ENABLED`).
 
 ### File Handler
 
 Configure your file handlers with these properties to control logging behavior:
 
 - **File Path (`logging.handler.NAME.file`)**: Specifies the file to write logs to.
-- **Append Mode (`logging.handler.NAME.append`)**: If `true` (default), logs are appended to the file; if `false`, the file is overwritten on new logs. With file rolling enabled, an existing file is not overwritten but kept as a rolled file.
-- **Maximum File Size (`logging.handler.NAME.file-rolling.maxFileSize`)**: Enables file rolling. When the file reaches this size, it is moved to a rolled file and a new file is started. The value is a number of bytes, or a number with one of the units `kb`, `mb`, `gb` or `tb`, for example `100MB`. The size is checked after each write, so a file can be larger than the limit.
+- **Append Mode (`logging.handler.NAME.append`)**: If `true` (default), logs are appended to the file; if `false`, an existing file is overwritten when the handler is created. With file rolling enabled, an existing file is not overwritten but kept as a rolled file.
+- **Maximum File Size (`logging.handler.NAME.file-rolling.maxFileSize`)**: Enables file rolling. When the file reaches this size, it is moved to a rolled file and a new file is started. The value is a number of bytes, or a number with one of the units `kb`, `mb`, `gb` or `tb`, for example `100MB`. The size is checked after each write, so a file can be larger than the limit. A size below 1 is rejected, and the handler is not created.
 - **Maximum Number of Rolled Files (`logging.handler.NAME.file-rolling.maxFiles`)**: How many rolled files are kept besides the current file, from 1 to 100. The default is 1. A value outside this range is replaced by the nearest value inside it.
 
 Rolled files carry an index in their name, for example `logfile.0.log` for the file `logfile.log`.

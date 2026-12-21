@@ -3,13 +3,13 @@ package org.hiero.consensus.hashgraph.impl.consensus;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import org.hiero.base.utility.test.fixtures.Randotron;
 import org.hiero.consensus.hashgraph.impl.EventImpl;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.graph.SimpleGraph;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.graph.SimpleGraphs;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.graph.internal.SimpleEventImplGraph;
 import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.model.hashgraph.ConsensusConstants;
-import org.hiero.consensus.test.fixtures.Randotron;
 import org.junit.jupiter.api.Test;
 
 /**

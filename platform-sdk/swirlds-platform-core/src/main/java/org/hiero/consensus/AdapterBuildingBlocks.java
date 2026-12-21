@@ -7,7 +7,7 @@ import com.swirlds.platform.components.AppNotifier;
 import com.swirlds.platform.wiring.components.RunningEventHashOverrideWiring;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import org.hiero.base.concurrent.BlockingResourceProvider;
-import org.hiero.consensus.adapter.NodeStatusProxy;
+import org.hiero.consensus.adapter.common.NodeStatusProxy;
 import org.hiero.consensus.event.IntakeEventCounter;
 import org.hiero.consensus.event.creator.EventCreatorModule;
 import org.hiero.consensus.event.intake.EventIntakeModule;

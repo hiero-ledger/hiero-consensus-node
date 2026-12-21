@@ -14,7 +14,6 @@ import com.swirlds.base.time.Time;
 import com.swirlds.common.notification.NotificationEngine;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.metrics.api.Metrics;
-import com.swirlds.platform.builder.ExecutionLayer;
 import com.swirlds.platform.components.AppNotifier;
 import com.swirlds.platform.components.DefaultAppNotifier;
 import com.swirlds.platform.reconnect.ReconnectModule;
@@ -40,8 +39,9 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.concurrent.BlockingResourceProvider;
 import org.hiero.base.concurrent.ExecutorFactory;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.adapter.NodeStatusProxy;
-import org.hiero.consensus.adapter.system.SystemExitUtils;
+import org.hiero.consensus.adapter.ExecutionLayer;
+import org.hiero.consensus.adapter.common.NodeStatusProxy;
+import org.hiero.consensus.adapter.common.system.SystemExitUtils;
 import org.hiero.consensus.crypto.PlatformSigner;
 import org.hiero.consensus.event.DefaultIntakeEventCounter;
 import org.hiero.consensus.event.IntakeEventCounter;
@@ -201,7 +201,7 @@ public class AdapterFactory {
     @NonNull
     public AdapterBuildingBlocks create() {
         final ConsensusLayerInputs consensusLayerInputs =
-                new ConsensusLayerInputs(configuration, metrics, time, selfId);
+                new ConsensusLayerInputs(configuration, metrics, time, selfId, fileSystemManager);
         final ConsensusLayerFactory factory =
                 new ConsensusLayerFactory(consensusLayerInputs, wiringModel, null, Map.of());
         final ConsensusLayer consensusLayer = factory.create();
@@ -229,7 +229,8 @@ public class AdapterFactory {
                 new ExecutionLayerCallbacksImpl(transactionHandlingModule);
 
         final SavedStateController savedStateController = new DefaultSavedStateController(configuration);
-        final StateModule stateModule = createStateModule(latestCompleteStateNexus, savedStateController);
+        final StateModule stateModule =
+                createStateModule(latestCompleteStateNexus, savedStateController, consensusLayer);
 
         final PcesModule pcesModule = consensusLayer.getPcesModule();
 
@@ -366,7 +367,8 @@ public class AdapterFactory {
     @NonNull
     private StateModule createStateModule(
             @NonNull final LatestCompleteStateNexus latestCompleteStateNexus,
-            @NonNull final SavedStateController savedStateController) {
+            @NonNull final SavedStateController savedStateController,
+            @NonNull final ConsensusLayer consensusLayer) {
         return new StateModule(
                 wiringModel,
                 configuration,
@@ -379,7 +381,8 @@ public class AdapterFactory {
                 swirldName,
                 stateLifecycleManager,
                 latestCompleteStateNexus,
-                savedStateController);
+                savedStateController,
+                consensusLayer);
     }
 
     @NonNull

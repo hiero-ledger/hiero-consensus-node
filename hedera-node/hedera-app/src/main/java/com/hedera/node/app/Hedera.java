@@ -24,8 +24,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Objects.requireNonNull;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
-import static org.hiero.consensus.adapter.system.SystemExitCode.UPGRADE_FROM_NON_FREEZE_STATE;
-import static org.hiero.consensus.adapter.system.SystemExitUtils.exitSystem;
+import static org.hiero.consensus.adapter.common.system.SystemExitCode.UPGRADE_FROM_NON_FREEZE_STATE;
+import static org.hiero.consensus.adapter.common.system.SystemExitUtils.exitSystem;
 import static org.hiero.consensus.main.model.ConsensusLayerConstants.GENESIS_ROUND;
 import static org.hiero.consensus.model.status.PlatformStatus.STARTING_UP;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.consensusTimestampOf;
@@ -191,8 +191,8 @@ import org.hiero.base.constructable.RuntimeConstructable;
 import org.hiero.base.crypto.Hash;
 import org.hiero.base.crypto.Signature;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.adapter.transaction.ScopedSystemTransaction;
-import org.hiero.consensus.adapter.transaction.TransactionPoolNexus;
+import org.hiero.consensus.adapter.common.transaction.ScopedSystemTransaction;
+import org.hiero.consensus.adapter.common.transaction.TransactionPoolNexus;
 import org.hiero.consensus.main.model.Event;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.main.model.Round;
@@ -740,10 +740,6 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
         // No-op if quiescence is disabled
         app.quiescenceController().platformStatusUpdate(platformStatus);
         logger.info("HederaNode#{} is {}", platform.getSelfId(), platformStatus.name());
-        final var streamToBlockNodes = configProvider
-                .getConfiguration()
-                .getConfigData(BlockStreamConfig.class)
-                .streamToBlockNodes();
         switch (platformStatus) {
             case ACTIVE -> {
                 startGrpcServer();
@@ -763,7 +759,9 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
                 shutdownGrpcServer();
                 daggerApp.clprRuntime().stop();
                 closeRecordStreams();
-                if (streamToBlockNodes && isNotEmbedded()) {
+                // Not conditioned on the configuration in effect, which a transaction may still be trying out; the
+                // shutdown does nothing if the connections were never started
+                if (isNotEmbedded()) {
                     logger.info("FREEZE_COMPLETE - Shutting down connections to Block Nodes");
                     app.blockNodeConnectionManager().shutdown();
                 }
@@ -788,7 +786,7 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
                 // (see FailureBlockStagingConfig for the DevOps deployment prerequisites).
                 app.issDetectionStagingCoordinator().stageDetectedIssOnFailure();
 
-                if (streamToBlockNodes && isNotEmbedded()) {
+                if (isNotEmbedded()) {
                     logger.info("CATASTROPHIC_FAILURE - Shutting down connections to Block Nodes");
                     app.blockNodeConnectionManager().shutdown();
                 }

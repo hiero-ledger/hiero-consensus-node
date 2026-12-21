@@ -12,6 +12,7 @@ description = "Consensus Model"
 testModuleInfo {
     requires("org.hiero.base.crypto.test.fixtures")
     requires("org.hiero.base.utility.test.fixtures")
+    requires("org.hiero.consensus.main.model.test.fixtures")
     requires("org.hiero.consensus.model.test.fixtures")
     requires("org.hiero.consensus.utility")
     requires("org.hiero.consensus.utility.test.fixtures")

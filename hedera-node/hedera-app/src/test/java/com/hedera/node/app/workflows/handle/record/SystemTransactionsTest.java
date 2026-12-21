@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -45,6 +46,7 @@ import com.hedera.hapi.node.addressbook.RegisteredServiceEndpoint;
 import com.hedera.hapi.node.base.AccountAmount;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.FileID;
+import com.hedera.hapi.node.base.HederaFunctionality;
 import com.hedera.hapi.node.base.Key;
 import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.base.Transaction;
@@ -62,6 +64,7 @@ import com.hedera.hapi.node.state.roster.RosterEntry;
 import com.hedera.hapi.node.state.roster.RosterState;
 import com.hedera.hapi.node.state.token.Account;
 import com.hedera.hapi.node.transaction.ExchangeRateSet;
+import com.hedera.hapi.node.transaction.SignedTransaction;
 import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.hapi.node.transaction.TransactionRecord;
 import com.hedera.hapi.platform.state.NodeId;
@@ -402,6 +405,62 @@ class SystemTransactionsTest {
         assertEquals(entityNum, metadata.getValue().getMetadataIfPresent(SYSTEM_TXN_CREATION_ENTITY_NUM, Long.class));
         verify(dispatchProcessor).processDispatch(dispatch);
         verify(stack).commitFullStack();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void resyncsFromRemainingStateWhenSystemDispatchThrows(final boolean resyncFails) {
+        final var adminId = AccountID.newBuilder().accountNum(50).build();
+        given(entityIdFactory.newAccountId(50)).willReturn(adminId);
+        final var parentTxn = mock(ParentTxn.class);
+        final var stack = mock(SavepointStackImpl.class);
+        final var builder = mock(StreamBuilder.class);
+        final var dispatch = mock(Dispatch.class);
+        final var writableStates = mock(WritableStates.class);
+        final WritableSingletonState<EntityNumber> entityNumber = mock(WritableSingletonState.class);
+        given(parentTxnFactory.createSystemTxn(any(), any(), any(), any(), any(), any()))
+                .willReturn(parentTxn);
+        given(parentTxn.baseBuilder()).willReturn(builder);
+        given(parentTxnFactory.createDispatch(eq(parentTxn), eq(builder), any(), eq(NODE), any()))
+                .willReturn(dispatch);
+        given(dispatch.stack()).willReturn(stack);
+        given(stack.getWritableStates(EntityIdService.NAME)).willReturn(writableStates);
+        given(writableStates.<EntityNumber>getSingleton(ENTITY_ID_STATE_ID)).willReturn(entityNumber);
+        given(entityNumber.get()).willReturn(new EntityNumber(1000));
+        doThrow(new IllegalStateException("abandoned")).when(dispatchProcessor).processDispatch(dispatch);
+        if (resyncFails) {
+            // A failed resync must not keep the abandoned transaction from being externalized as FAIL_INVALID
+            doThrow(new IllegalStateException("resync failed"))
+                    .when(dispatchProcessor)
+                    .resyncAfterAbandonedTransaction(state);
+        }
+        // What the failure record needs
+        final var txnInfo = mock(TransactionInfo.class);
+        given(txnInfo.txBody())
+                .willReturn(TransactionBody.newBuilder()
+                        .transactionID(TransactionID.DEFAULT)
+                        .build());
+        given(txnInfo.signedTx()).willReturn(SignedTransaction.DEFAULT);
+        given(txnInfo.functionality()).willReturn(HederaFunctionality.CRYPTO_CREATE);
+        given(txnInfo.serializedSignedTx()).willReturn(Bytes.EMPTY);
+        given(parentTxn.txnInfo()).willReturn(txnInfo);
+        given(parentTxn.stack()).willReturn(stack);
+        given(parentTxn.consensusNow()).willReturn(NOW);
+        given(exchangeRateManager.exchangeRates()).willReturn(ExchangeRateSet.DEFAULT);
+        given(parentTxn.creatorInfo()).willReturn(creatorNodeInfo);
+        given(txnInfo.transactionID()).willReturn(TransactionID.DEFAULT);
+        final var context = subject.newSystemContext(
+                NOW,
+                state,
+                _ -> {},
+                SystemTransactions.UseReservedConsensusTimes.NO,
+                SystemTransactions.TriggerStakePeriodSideEffects.NO);
+
+        assertDoesNotThrow(() -> context.dispatchAdmin(body -> body.memo("internal admin transaction")));
+
+        verify(dispatchProcessor).resyncAfterAbandonedTransaction(state);
+        // The abandoned transaction is still externalized
+        verify(recordCache).addRecordSource(anyLong(), any(), any(), any());
     }
 
     @Test

@@ -2,15 +2,15 @@
 package org.hiero.consensus.hashgraph.impl.test.fixtures.event.signing;
 
 import com.hedera.pbj.runtime.io.buffer.Bytes;
+import org.hiero.base.crypto.test.fixtures.CryptoRandotron;
 import org.hiero.consensus.model.event.UnsignedEvent;
-import org.hiero.consensus.test.fixtures.Randotron;
 
 /**
  * An {@link GeneratorEventSigner} that produces random (non-cryptographic) signature bytes. Useful in tests where signature
  * validity is not checked.
  */
 public class RandomEventSigner implements GeneratorEventSigner {
-    private final Randotron randotron;
+    private final CryptoRandotron randotron;
 
     /**
      * Creates a new {@code RandomEventSigner} with the given seed for deterministic random output.
@@ -18,7 +18,7 @@ public class RandomEventSigner implements GeneratorEventSigner {
      * @param seed the random seed
      */
     public RandomEventSigner(final long seed) {
-        this.randotron = Randotron.create(seed);
+        this.randotron = CryptoRandotron.create(seed);
     }
 
     @Override

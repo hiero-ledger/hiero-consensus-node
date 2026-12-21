@@ -1,0 +1,68 @@
+# parent
+receipt {
+  status: CONTRACT_REVERT_EXECUTED
+  contractID {
+    contractNum: <masked>
+  }
+}
+transactionID {
+  transactionValidStart {
+    seconds: <masked>
+    nanos: <masked>
+  }
+  accountID {
+    accountNum: <masked>
+  }
+}
+contractCallResult {
+  contractID {
+    contractNum: <masked>
+  }
+  errorMessage: "0x"
+  gasUsed: 37862
+}
+transferList {
+  accountAmounts {
+    accountID {
+      accountNum: <masked>
+    }
+    amount: -2688202
+  }
+  accountAmounts {
+    accountID {
+      accountNum: <masked>
+    }
+    amount: 2688202
+  }
+}
+
+# child 1
+receipt {
+  status: REVERTED_SUCCESS
+}
+transactionID {
+  transactionValidStart {
+    seconds: <masked>
+    nanos: <masked>
+  }
+  accountID {
+    accountNum: <masked>
+  }
+  nonce: <masked>
+}
+contractCallResult {
+  contractID {
+    contractNum: <masked>
+  }
+  contractCallResult: "\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000"
+  gasUsed: 13875
+  gas: 13658
+  functionParameters: "\000\000\000\000"
+  sender_id {
+    accountNum: <masked>
+  }
+}
+transferList {
+}
+prng_bytes: "\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000"
+
