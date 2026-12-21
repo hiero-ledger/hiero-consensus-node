@@ -20,7 +20,7 @@ public abstract class WritableKVStateBase<K, V> extends ReadableKVStateBase<K, V
     private final Map<K, V> modifications;
 
     /** A list of listeners to be notified of changes to the state */
-    private final List<KVChangeListener<K, V>> listeners = new ArrayList<>();
+    private final ArrayList<KVChangeListener<K, V>> listeners = new ArrayList<>();
 
     /**
      * Create a new StateBase.
@@ -84,15 +84,27 @@ public abstract class WritableKVStateBase<K, V> extends ReadableKVStateBase<K, V
      * cast and commit unless you own the instance!
      */
     public void commit() {
-        for (final var entry : modifications.entrySet()) {
-            final var key = entry.getKey();
-            final var value = entry.getValue();
-            if (value == null) {
-                removeFromDataSource(key);
-                listeners.forEach(listener -> listener.mapDeleteChange(key));
-            } else {
-                putIntoDataSource(key, value);
-                listeners.forEach(listener -> listener.mapUpdateChange(key, value));
+        // Most states are untouched by any given transaction; don't allocate an iterator just to find that out
+        if (!modifications.isEmpty()) {
+            final boolean notify = !listeners.isEmpty();
+            for (final var entry : modifications.entrySet()) {
+                final var key = entry.getKey();
+                final var value = entry.getValue();
+                if (value == null) {
+                    removeFromDataSource(key);
+                    if (notify) {
+                        for (int i = 0, n = listeners.size(); i < n; i++) {
+                            listeners.get(i).mapDeleteChange(key);
+                        }
+                    }
+                } else {
+                    putIntoDataSource(key, value);
+                    if (notify) {
+                        for (int i = 0, n = listeners.size(); i < n; i++) {
+                            listeners.get(i).mapUpdateChange(key, value);
+                        }
+                    }
+                }
             }
         }
         reset();
@@ -107,7 +119,9 @@ public abstract class WritableKVStateBase<K, V> extends ReadableKVStateBase<K, V
     @Override
     public final void reset() {
         super.reset();
-        modifications.clear();
+        if (!modifications.isEmpty()) {
+            modifications.clear();
+        }
     }
 
     /** {@inheritDoc} */
