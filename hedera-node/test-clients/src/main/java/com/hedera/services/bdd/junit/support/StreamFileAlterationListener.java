@@ -2,14 +2,13 @@
 package com.hedera.services.bdd.junit.support;
 
 import static com.hedera.node.app.hapi.utils.blocks.BlockStreamAccess.isBlockMarkerFile;
-import static com.hedera.node.app.hapi.utils.exports.recordstreaming.RecordStreamingUtils.isRecordFile;
-import static com.hedera.node.app.hapi.utils.exports.recordstreaming.RecordStreamingUtils.isSidecarMarkerFile;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 import com.hedera.node.app.hapi.utils.blocks.BlockStreamAccess;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.File;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
@@ -26,6 +25,10 @@ public class StreamFileAlterationListener extends FileAlterationListenerAdaptor 
 
     private static final int NUM_RETRIES = 512;
     private static final long RETRY_BACKOFF_MS = 500L;
+    // A node writes X.rcd_sig only once X.rcd.gz and all its sidecars are complete
+    private static final String RECORD_SIGNATURE_EXTENSION = ".rcd_sig";
+    // The node's default hedera.recordStream.sidecarDir, which the stream validators assume too
+    private static final String SIDECAR_DIR = "sidecar";
 
     private final List<StreamDataListener> listeners = new CopyOnWriteArrayList<>();
 
@@ -45,8 +48,7 @@ public class StreamFileAlterationListener extends FileAlterationListenerAdaptor 
     }
 
     enum FileType {
-        RECORD_STREAM_FILE,
-        SIDE_CAR_FILE,
+        RECORD_SIGNATURE_FILE,
         BLOCK_FILE,
         OTHER
     }
@@ -54,8 +56,7 @@ public class StreamFileAlterationListener extends FileAlterationListenerAdaptor 
     @Override
     public void onFileCreate(final File file) {
         switch (typeOf(file)) {
-            case RECORD_STREAM_FILE -> retryExposingVia(this::exposeItems, "record", file);
-            case SIDE_CAR_FILE -> retryExposingVia(this::exposeSidecars, "sidecar", file);
+            case RECORD_SIGNATURE_FILE -> retryExposingVia(this::exposeRecordFileSet, "record", file);
             case BLOCK_FILE -> retryExposingVia(this::exposeBlock, "block", file);
             case OTHER -> {
                 // Nothing to expose
@@ -121,36 +122,38 @@ public class StreamFileAlterationListener extends FileAlterationListenerAdaptor 
         });
     }
 
-    private void exposeSidecars(final File file) {
-        // Get Sidecar file path using marker file path
-        final var markerPath = file.toPath();
-        final var baseName = file.getName().replace(".mf", "");
-        final var gzPath = markerPath.resolveSibling(baseName + ".rcd.gz");
-        final var plainPath = markerPath.resolveSibling(baseName + ".rcd");
-        final var sidecarPath = Files.exists(gzPath) ? gzPath : plainPath;
-
-        final var contents = StreamFileAccess.ensurePresentSidecarFile(sidecarPath.toString());
-        contents.getSidecarRecordsList()
-                .forEach(sidecar -> listeners.forEach(l -> {
-                    try {
-                        l.onNewSidecar(sidecar);
-                    } catch (Exception e) {
-                        log.error("{} failed to process sidecar from {}", l.name(), file.getAbsolutePath(), e);
-                    }
-                }));
-    }
-
-    private void exposeItems(final File file) {
-        final var contents = StreamFileAccess.ensurePresentRecordFile(file.getAbsolutePath());
+    // Reads the record file and all its sidecars before exposing any of them, so a retry never exposes anything twice
+    private void exposeRecordFileSet(@NonNull final File signatureFile) {
+        final var dir = signatureFile.toPath().getParent();
+        final var name = signatureFile.getName().replace(RECORD_SIGNATURE_EXTENSION, "");
+        final var recordPath = maybeCompressed(dir, name);
+        final var contents = StreamFileAccess.ensurePresentRecordFile(recordPath);
+        final var sidecarFiles = contents.getSidecarsList().stream()
+                .map(sidecar -> StreamFileAccess.ensurePresentSidecarFile(
+                        maybeCompressed(dir.resolve(SIDECAR_DIR), "%s_%02d".formatted(name, sidecar.getId()))))
+                .toList();
         contents.getRecordStreamItemsList()
                 .forEach(item -> listeners.forEach(l -> {
                     try {
                         l.onNewItem(item);
                     } catch (Exception e) {
-                        log.error(
-                                "{} failed to process record stream item from {}", l.name(), file.getAbsolutePath(), e);
+                        log.error("{} failed to process record stream item from {}", l.name(), recordPath, e);
                     }
                 }));
+        sidecarFiles.forEach(sidecarFile -> sidecarFile
+                .getSidecarRecordsList()
+                .forEach(sidecar -> listeners.forEach(l -> {
+                    try {
+                        l.onNewSidecar(sidecar);
+                    } catch (Exception e) {
+                        log.error("{} failed to process sidecar of {}", l.name(), recordPath, e);
+                    }
+                })));
+    }
+
+    private static String maybeCompressed(@NonNull final Path dir, @NonNull final String name) {
+        final var compressed = dir.resolve(name + ".rcd.gz");
+        return (Files.exists(compressed) ? compressed : dir.resolve(name + ".rcd")).toString();
     }
 
     public int numListeners() {
@@ -158,15 +161,12 @@ public class StreamFileAlterationListener extends FileAlterationListenerAdaptor 
     }
 
     private FileType typeOf(final File file) {
-        // Ignore empty files, which are likely to be in the process of being written
         if (isBlockMarkerFile(file)) {
             return FileType.BLOCK_FILE;
-        } else if (isSidecarMarkerFile(file.getName())) {
-            return FileType.SIDE_CAR_FILE;
-        } else if (file.length() == 0L) {
-            return FileType.OTHER;
-        } else if (isRecordFile(file.getName())) {
-            return FileType.RECORD_STREAM_FILE;
+        } else if (file.getName().endsWith(RECORD_SIGNATURE_EXTENSION)) {
+            // Not the record file itself: a node creates that when its block starts, so a monitor started
+            // mid-block never sees it created
+            return FileType.RECORD_SIGNATURE_FILE;
         } else {
             return FileType.OTHER;
         }
