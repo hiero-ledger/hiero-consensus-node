@@ -3,7 +3,7 @@ package com.hedera.node.app.service.contract.impl.exec.systemcontracts.canton.ve
 
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_VERIFIER_CONFIG_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
-import static com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi.manifestStructTuple;
+import static com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi.encodeVerifyConfigReturn;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.ordinalRevertResult;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.successResult;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.canton.verify.CantonVerifierGas.BASE_GAS;
@@ -11,10 +11,8 @@ import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.can
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.Call.PricedResult.gasOnly;
 import static java.util.Objects.requireNonNull;
 
-import com.esaulpaugh.headlong.abi.Tuple;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
-import com.hedera.hapi.node.state.clpr.ClprThrottles;
 import com.hedera.node.app.service.clpr.impl.verifier.VerifiedConfig;
 import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonProofException;
 import com.hedera.node.app.service.clpr.impl.verifier.canton.CantonProofVerifier;
@@ -24,7 +22,7 @@ import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.Abs
 import com.hedera.node.app.service.contract.impl.hevm.HederaWorldUpdater;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
-import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -122,47 +120,18 @@ public class CantonVerifyConfigCall extends AbstractCall {
             @NonNull final ClprLedgerConfiguration config,
             @NonNull final ClprEndpointManifest manifest,
             final long gasRequirement) {
-        final byte[] serviceAddress = config.serviceAddress().toByteArray();
-        final byte[] channelContext = new byte[channelId32.length + serviceAddress.length];
-        System.arraycopy(channelId32, 0, channelContext, 0, channelId32.length);
-        System.arraycopy(serviceAddress, 0, channelContext, channelId32.length, serviceAddress.length);
-
-        // headlong requires a Long for each uint32 throttle field and a BigInteger for each uint64 field. PBJ holds
-        // each protobuf uint32 in an int, so widen without sign extension: the Canton reference accepts the full
-        // uint32 range, and a value of 2^31 or more would otherwise reach headlong as negative.
-        final ClprThrottles t = config.throttlesOrElse(ClprThrottles.DEFAULT);
-        final Tuple throttles = Tuple.from(
-                Integer.toUnsignedLong(t.maxMessagesPerBundle()),
-                BigInteger.valueOf(Integer.toUnsignedLong(t.maxMessagePayloadBytes())),
-                BigInteger.valueOf(t.maxGasPerMessage()),
-                Integer.toUnsignedLong(t.maxQueueDepth()),
-                BigInteger.valueOf(t.maxSyncBytes()),
-                Integer.toUnsignedLong(t.maxLocalEndpoints()),
-                Integer.toUnsignedLong(t.maxPeerEndpoints()));
-        final var ts = config.timestamp();
-        final long peerConfigNanos = ts != null ? ts.seconds() * 1_000_000_000L + ts.nanos() : 0L;
-
+        final ByteBuffer output = encodeVerifyConfigReturn(channelId32, config, manifest);
+        if (output == null) {
+            log.debug(
+                    "[CantonVerifier] verifyConfig: proven config cannot be encoded: timestamp={}", config.timestamp());
+            return fail(gasRequirement);
+        }
         log.info(
                 "[CantonVerifier] verifyConfig EXIT: SUCCESS chainId={} manifestVersion={} manifestEndpoints={}",
                 config.chainId(),
                 manifest.version(),
                 manifest.endpoints().size());
-        return gasOnly(
-                successResult(
-                        CantonVerifyConfigTranslator.VERIFY_CONFIG
-                                .getOutputs()
-                                .encode(Tuple.from(
-                                        channelContext,
-                                        config.chainId(),
-                                        serviceAddress,
-                                        BigInteger.valueOf(peerConfigNanos),
-                                        throttles,
-                                        config.initialTrustAnchor().toByteArray(),
-                                        config.initialTrustAnchorId().toByteArray(),
-                                        manifestStructTuple(manifest))),
-                        gasRequirement),
-                SUCCESS,
-                false);
+        return gasOnly(successResult(output, gasRequirement), SUCCESS, false);
     }
 
     @NonNull

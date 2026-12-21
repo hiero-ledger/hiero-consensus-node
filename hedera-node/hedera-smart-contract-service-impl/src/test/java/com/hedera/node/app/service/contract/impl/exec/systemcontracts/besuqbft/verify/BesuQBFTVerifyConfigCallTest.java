@@ -9,6 +9,7 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mockConstruction;
 
 import com.esaulpaugh.headlong.abi.Tuple;
+import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.state.clpr.ClprEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
@@ -155,6 +156,66 @@ class BesuQBFTVerifyConfigCallTest extends CallTestBase {
         }
     }
 
+    @Test
+    void encodesThrottlesAtTheSignBitAsUnsigned() {
+        // PBJ reads a protobuf uint32 of 2^32 - 1 as the int -1 and a uint64 of 2^64 - 1 as the long -1
+        final var config = minimalConfig()
+                .copyBuilder()
+                .throttles(ClprThrottles.newBuilder()
+                        .maxMessagesPerBundle(-1)
+                        .maxMessagePayloadBytes(-1)
+                        .maxGasPerMessage(-1L)
+                        .maxQueueDepth(Integer.MIN_VALUE)
+                        .maxSyncBytes(Long.MIN_VALUE)
+                        .maxLocalEndpoints(-1)
+                        .maxPeerEndpoints(-1))
+                .build();
+        final long uint32Max = 0xFFFF_FFFFL;
+        final BigInteger uint64Max = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+
+        try (final var ignored = mockVerifier(config)) {
+            final var result = subject().execute(frame);
+
+            assertThat(result.responseCode()).isEqualTo(SUCCESS);
+            final Tuple out = BesuQBFTVerifyConfigTranslator.VERIFY_CONFIG
+                    .getOutputs()
+                    .decode(result.fullResult().output().toArray());
+            assertThat((Tuple) out.get(4))
+                    .isEqualTo(Tuple.from(
+                            uint32Max,
+                            BigInteger.valueOf(uint32Max),
+                            uint64Max,
+                            1L << 31,
+                            BigInteger.ONE.shiftLeft(63),
+                            uint32Max,
+                            uint32Max));
+        }
+    }
+
+    @Test
+    void revertsOnANegativeTimestamp() {
+        final var config = minimalConfig()
+                .copyBuilder()
+                .timestamp(Timestamp.newBuilder().seconds(-1L))
+                .build();
+
+        try (final var ignored = mockVerifier(config)) {
+            assertFailed(subject().execute(frame));
+        }
+    }
+
+    @Test
+    void revertsOnATimestampTooLateToEncode() {
+        final var config = minimalConfig()
+                .copyBuilder()
+                .timestamp(Timestamp.newBuilder().seconds(Long.MAX_VALUE))
+                .build();
+
+        try (final var ignored = mockVerifier(config)) {
+            assertFailed(subject().execute(frame));
+        }
+    }
+
     private BesuQBFTVerifyConfigCall subject() {
         return new BesuQBFTVerifyConfigCall(mockEnhancement(), gasCalculator, STATE_PROOF, new byte[32], new byte[0]);
     }
@@ -174,13 +235,16 @@ class BesuQBFTVerifyConfigCallTest extends CallTestBase {
 
     private static MockedConstruction<BesuQbftVerifier> mockVerifier(
             final ClprLedgerConfiguration config, final byte[] endpointManifestBytes) {
-        return mockConstruction(BesuQbftVerifier.class, (mock, ctx) -> given(mock.verifyConfigPayload(any(), any()))
-                .willReturn(new BesuQbftVerifier.VerifiedConfig(new byte[32], config, endpointManifestBytes)));
+        return mockConstruction(
+                BesuQbftVerifier.class,
+                (mock, ctx) -> given(mock.verifyConfigPayload(any(), any()))
+                        .willReturn(new BesuQbftVerifier.VerifiedConfig(new byte[32], config, endpointManifestBytes)));
     }
 
     private static MockedConstruction<BesuQbftVerifier> mockVerifierThrowing(final RuntimeException toThrow) {
-        return mockConstruction(BesuQbftVerifier.class, (mock, ctx) -> given(mock.verifyConfigPayload(any(), any()))
-                .willThrow(toThrow));
+        return mockConstruction(
+                BesuQbftVerifier.class,
+                (mock, ctx) -> given(mock.verifyConfigPayload(any(), any())).willThrow(toThrow));
     }
 
     private static void assertFailed(final PricedResult result) {
