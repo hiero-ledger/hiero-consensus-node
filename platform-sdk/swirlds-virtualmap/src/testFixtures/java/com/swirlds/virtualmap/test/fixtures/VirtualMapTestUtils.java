@@ -44,8 +44,12 @@ public final class VirtualMapTestUtils {
     private static final WritableMessageDigest DIGEST_WRITER = new WritableMessageDigest(MESSAGE_DIGEST);
 
     public static VirtualMap createMap() {
+        return createMap(DEFAULT_CONFIGURATION);
+    }
+
+    public static VirtualMap createMap(final Configuration config) {
         final VirtualDataSourceBuilder builder = new InMemoryBuilder();
-        return new VirtualMap(builder, DEFAULT_CONFIGURATION);
+        return new VirtualMap(builder, config);
     }
 
     public static Hash hash(final long t) {

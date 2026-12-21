@@ -2,12 +2,12 @@
 package org.hiero.consensus.pcli.utility;
 
 import com.hedera.hapi.platform.event.StateSignatureTransaction;
-import com.swirlds.platform.builder.ExecutionLayer;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.util.List;
+import org.hiero.consensus.adapter.ExecutionLayer;
+import org.hiero.consensus.main.model.TimestampedTransaction;
 import org.hiero.consensus.model.status.PlatformStatus;
-import org.hiero.consensus.model.transaction.TimestampedTransaction;
 
 /**
  * A no-op implementation of the {@link ExecutionLayer} interface.

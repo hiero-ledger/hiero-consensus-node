@@ -44,13 +44,17 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hedera.hapi.node.base.AccountAmount;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
+import com.hedera.hapi.node.base.EvmHookCall;
+import com.hedera.hapi.node.base.HookCall;
 import com.hedera.hapi.node.base.Key;
+import com.hedera.hapi.node.base.NftTransfer;
 import com.hedera.hapi.node.base.ScheduleID;
 import com.hedera.hapi.node.base.SignatureMap;
 import com.hedera.hapi.node.base.TokenID;
@@ -85,6 +89,7 @@ import com.hedera.node.app.hapi.utils.throttles.DeterministicThrottle;
 import com.hedera.node.app.hapi.utils.throttles.LeakyBucketDeterministicThrottle;
 import com.hedera.node.app.hapi.utils.throttles.OpsDurationDeterministicThrottle;
 import com.hedera.node.app.service.entityid.EntityIdService;
+import com.hedera.node.app.service.token.ReadableTokenRelationStore;
 import com.hedera.node.app.service.token.TokenService;
 import com.hedera.node.app.spi.fixtures.util.LogCaptor;
 import com.hedera.node.app.spi.fixtures.util.LogCaptureExtension;
@@ -144,6 +149,12 @@ public class ThrottleAccumulatorTest {
             AccountID.newBuilder().accountNum(1234L).build();
     private static final AccountID RECEIVER_ID =
             AccountID.newBuilder().accountNum(1256L).build();
+    private static final AccountID HOOK_OWNER_ID =
+            AccountID.newBuilder().accountNum(5678L).build();
+    private static final AccountID EXEMPT_PAYER_ID =
+            AccountID.newBuilder().accountNum(2L).build();
+    private static final long HOOK_GAS_CAPACITY = 100_000L;
+    private static final long MAX_HOOK_GAS_LIMIT = 50_000L;
     private static final TokenID TOKEN_ID = TokenID.newBuilder().tokenNum(3333L).build();
     private static final Key A_PRIMITIVE_KEY = Key.newBuilder()
             .ed25519(Bytes.wrap("01234567890123456789012345678901"))
@@ -1452,6 +1463,133 @@ public class ThrottleAccumulatorTest {
 
         // then
         assertTrue(ans);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void hookTransferClaimsReservableGas(ThrottleAccumulator.ThrottleType throttleType)
+            throws IOException, ParseException {
+        givenHookGasThrottle(throttleType, true);
+        given(state.getReadableStates(any())).willReturn(readableStates);
+        final List<ThrottleUsage> usages = new ArrayList<>();
+
+        final var throttled = subject.checkAndEnforceThrottle(
+                hookTransfer(PAYER_ID, 40_000L, 20_000L), TIME_INSTANT, state, usages, false);
+
+        assertFalse(throttled);
+        final long expectedGas = 40_000L + 2 * 20_000L;
+        assertEquals(expectedGas, subject.gasLimitThrottle().used());
+        assertThat(usages).contains(new BucketThrottleUsage(subject.gasLimitThrottle(), expectedGas));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void hookTransferOverGasCapacityIsThrottled(ThrottleAccumulator.ThrottleType throttleType)
+            throws IOException, ParseException {
+        givenHookGasThrottle(throttleType, true);
+        final List<ThrottleUsage> usages = new ArrayList<>();
+
+        final var throttled = subject.checkAndEnforceThrottle(
+                hookTransfer(PAYER_ID, MAX_HOOK_GAS_LIMIT, HOOK_GAS_CAPACITY / 4 + 1),
+                TIME_INSTANT,
+                state,
+                usages,
+                false);
+
+        assertTrue(throttled);
+        assertTrue(subject.wasLastTxnGasThrottled());
+        assertEquals(0, subject.gasLimitThrottle().used());
+        assertThat(usages).isEmpty();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void overCapHookReservesNoGas(ThrottleAccumulator.ThrottleType throttleType) throws IOException, ParseException {
+        givenHookGasThrottle(throttleType, true);
+        given(state.getReadableStates(any())).willReturn(readableStates);
+        final List<ThrottleUsage> usages = new ArrayList<>();
+
+        final var throttled = subject.checkAndEnforceThrottle(
+                hookTransfer(PAYER_ID, MAX_HOOK_GAS_LIMIT + 1, 20_000L), TIME_INSTANT, state, usages, false);
+
+        assertFalse(throttled);
+        assertEquals(2 * 20_000L, subject.gasLimitThrottle().used());
+        assertThat(usages).contains(new BucketThrottleUsage(subject.gasLimitThrottle(), 2 * 20_000L));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void hookTransferClaimsNoGasWhenGasThrottlingIsOff(ThrottleAccumulator.ThrottleType throttleType)
+            throws IOException, ParseException {
+        givenHookGasThrottle(throttleType, false);
+        given(state.getReadableStates(any())).willReturn(readableStates);
+        final List<ThrottleUsage> usages = new ArrayList<>();
+
+        final var throttled = subject.checkAndEnforceThrottle(
+                hookTransfer(PAYER_ID, 40_000L, 20_000L), TIME_INSTANT, state, usages, false);
+
+        assertFalse(throttled);
+        assertEquals(0, subject.gasLimitThrottle().used());
+        assertThat(usages).noneMatch(BucketThrottleUsage.class::isInstance);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void hookTransferClaimsNoGasForThrottleExemptPayer(ThrottleAccumulator.ThrottleType throttleType)
+            throws IOException, ParseException {
+        givenHookGasThrottle(throttleType, true);
+        final List<ThrottleUsage> usages = new ArrayList<>();
+
+        final var throttled = subject.checkAndEnforceThrottle(
+                hookTransfer(EXEMPT_PAYER_ID, 40_000L, 20_000L), TIME_INSTANT, state, usages, false);
+
+        assertFalse(throttled);
+        assertEquals(0, subject.gasLimitThrottle().used());
+        assertThat(usages).isEmpty();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void transferWithoutHooksClaimsNoGas(ThrottleAccumulator.ThrottleType throttleType)
+            throws IOException, ParseException {
+        givenHookGasThrottle(throttleType, true);
+        given(state.getReadableStates(any())).willReturn(readableStates);
+        final List<ThrottleUsage> usages = new ArrayList<>();
+        final var transfer = transferOf(
+                PAYER_ID,
+                AccountAmount.newBuilder().accountID(HOOK_OWNER_ID).amount(-1L).build(),
+                AccountAmount.newBuilder().accountID(RECEIVER_ID).amount(+1L).build());
+
+        final var throttled = subject.checkAndEnforceThrottle(transfer, TIME_INSTANT, state, usages, false);
+
+        assertFalse(throttled);
+        assertEquals(0, subject.gasLimitThrottle().used());
+        assertThat(usages).noneMatch(BucketThrottleUsage.class::isInstance);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void defaultTransferBodyClaimsNoGas(ThrottleAccumulator.ThrottleType throttleType)
+            throws IOException, ParseException {
+        givenHookGasThrottle(throttleType, true);
+        given(state.getReadableStates(any())).willReturn(readableStates);
+        final List<ThrottleUsage> usages = new ArrayList<>();
+        final var feePaymentTransfer = new TransactionInfo(
+                SignedTransaction.DEFAULT,
+                TransactionBody.DEFAULT,
+                TransactionID.DEFAULT,
+                AccountID.DEFAULT,
+                SignatureMap.DEFAULT,
+                Bytes.EMPTY,
+                CRYPTO_TRANSFER,
+                null);
+
+        final boolean throttled = assertDoesNotThrow(
+                () -> subject.checkAndEnforceThrottle(feePaymentTransfer, TIME_INSTANT, state, usages, false));
+
+        assertFalse(throttled);
+        assertEquals(0, subject.gasLimitThrottle().used());
+        assertThat(usages).noneMatch(BucketThrottleUsage.class::isInstance);
     }
 
     @ParameterizedTest
@@ -2791,6 +2929,192 @@ public class ThrottleAccumulatorTest {
                 "Fixture should include a high-volume throttle for CRYPTO_TRANSFER");
     }
 
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void highVolumeCryptoTransferWithImplicitCreationStillUsesNormalTransferCapacity(
+            ThrottleAccumulator.ThrottleType throttleType) throws IOException, ParseException {
+        // given
+        givenHighVolumeTransferThrottles(throttleType);
+        givenTransferWithImplicitCreations(1, true);
+
+        // when - submit high-volume transfers, each with one implicit creation, until throttled
+        var throttled = false;
+        for (int i = 0; i < 250 && !throttled; i++) {
+            throttled = subject.checkAndEnforceThrottle(transactionInfo, TIME_INSTANT, state, null, false);
+        }
+
+        // then - the normal transfer capacity runs out while the high-volume creation bucket still has room
+        assertTrue(throttled, "High-volume transfers must also be limited by the normal CryptoTransfer capacity");
+        assertEquals(
+                1_000,
+                subject.getHighVolumeThrottleInstantaneousUtilizationBps(CRYPTO_CREATE, TIME_INSTANT),
+                "Each admitted transfer takes one unit of the high-volume CryptoCreate bucket");
+        // and a plain transfer now finds the normal CryptoTransfer capacity used up
+        assertEquals(0, admittedPlainTransfers());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void highVolumeCryptoTransferThrottledOnItsCreationsReturnsItsNormalTransferCapacity(
+            ThrottleAccumulator.ThrottleType throttleType) throws IOException, ParseException {
+        // given - each transfer takes 20 of the 1,000 high-volume creations and 1 of the 100 normal transfers
+        givenHighVolumeTransferThrottles(throttleType);
+        givenTransferWithImplicitCreations(20, true);
+
+        // when - 50 transfers use up the high-volume creations, and the next 30 are throttled on them
+        int admitted = 0;
+        for (int i = 0; i < 80; i++) {
+            final List<ThrottleUsage> usages = new ArrayList<>();
+            if (subject.checkAndEnforceThrottle(transactionInfo, TIME_INSTANT, state, usages, false)) {
+                assertTrue(usages.isEmpty(), "A throttled transfer should keep no usage");
+            } else {
+                admitted++;
+            }
+        }
+
+        // then - the throttled transfers gave their normal CryptoTransfer capacity back
+        assertEquals(50, admitted);
+        assertEquals(50, admittedPlainTransfers());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void reclaimingHighVolumeCryptoTransferUsageReturnsItsNormalTransferCapacity(
+            ThrottleAccumulator.ThrottleType throttleType) throws IOException, ParseException {
+        // given - an admitted high-volume transfer with one implicit creation
+        givenHighVolumeTransferThrottles(throttleType);
+        givenTransferWithImplicitCreations(1, true);
+        final List<ThrottleUsage> usages = new ArrayList<>();
+        assertFalse(subject.checkAndEnforceThrottle(transactionInfo, TIME_INSTANT, state, usages, false));
+
+        // when - a later check fails the transaction, so its recorded usage is reclaimed
+        usages.forEach(ThrottleUsage::reclaimCapacity);
+
+        // then - both its normal CryptoTransfer and its high-volume CryptoCreate capacity are back
+        assertEquals(0, subject.getHighVolumeThrottleInstantaneousUtilizationBps(CRYPTO_CREATE, TIME_INSTANT));
+        assertEquals(100, admittedPlainTransfers());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void highVolumeCryptoTransferIsThrottledWithoutNormalTransferBucket(ThrottleAccumulator.ThrottleType throttleType)
+            throws IOException, ParseException {
+        // given - only the high-volume bucket lists CryptoTransfer
+        givenHighVolumeTransferThrottles(throttleType);
+        final var defs = getThrottleDefs("bootstrap/high-volume-throttles.json");
+        subject.rebuildFor(ThrottleDefinitions.newBuilder()
+                .throttleBuckets(defs.throttleBuckets().stream()
+                        .filter(bucket -> bucket.highVolume()
+                                || bucket.throttleGroups().stream()
+                                        .noneMatch(group -> group.operations().contains(CRYPTO_TRANSFER)))
+                        .toList())
+                .build());
+        givenTransferWithImplicitCreations(1, true);
+
+        // when
+        final var throttled = subject.checkAndEnforceThrottle(transactionInfo, TIME_INSTANT, state, null, false);
+
+        // then - with no normal CryptoTransfer capacity to take, it is throttled like a plain transfer
+        assertTrue(throttled, "A high-volume transfer must also take normal CryptoTransfer capacity");
+        assertEquals(0, subject.getHighVolumeThrottleInstantaneousUtilizationBps(CRYPTO_CREATE, TIME_INSTANT));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ThrottleAccumulator.ThrottleType.class, mode = EnumSource.Mode.EXCLUDE, names = "NOOP_THROTTLE")
+    void legacyScheduledTransferImplicitCreationsUseNormalCryptoCreateCapacity(
+            ThrottleAccumulator.ThrottleType throttleType) throws IOException, ParseException {
+        // given - long-term scheduling off, and a high-volume CryptoCreate bucket with capacity to spare
+        subject = new ThrottleAccumulator(
+                () -> CAPACITY_SPLIT,
+                configProvider::getConfiguration,
+                throttleType,
+                throttleMetrics,
+                gasThrottle,
+                bytesThrottle,
+                opsDurationThrottle);
+        given(configProvider.getConfiguration()).willReturn(configuration);
+        given(configuration.getConfigData(AccountsConfig.class)).willReturn(accountsConfig);
+        given(accountsConfig.lastThrottleExempt()).willReturn(100L);
+        given(configuration.getConfigData(ContractsConfig.class)).willReturn(contractsConfig);
+        given(contractsConfig.throttleThrottleByGas()).willReturn(false);
+        given(configuration.getConfigData(JumboTransactionsConfig.class)).willReturn(jumboTransactionsConfig);
+        given(jumboTransactionsConfig.isEnabled()).willReturn(false);
+        given(configuration.getConfigData(SchedulingConfig.class)).willReturn(schedulingConfig);
+        given(schedulingConfig.longTermEnabled()).willReturn(false);
+        given(state.getReadableStates(any())).willReturn(readableStates);
+        given(readableStates.get(anyInt())).willReturn(aliases);
+        final var buckets = new ArrayList<>(
+                getThrottleDefs("bootstrap/schedule-create-throttles.json").throttleBuckets());
+        getThrottleDefs("bootstrap/high-volume-throttles.json").throttleBuckets().stream()
+                .filter(ThrottleBucket::highVolume)
+                .forEach(buckets::add);
+        subject.rebuildFor(
+                ThrottleDefinitions.newBuilder().throttleBuckets(buckets).build());
+        // a high-volume ScheduleCreate of a transfer to an alias that would be auto-created
+        final var scheduledTransfer = SchedulableTransactionBody.newBuilder()
+                .cryptoTransfer(CryptoTransferTransactionBody.newBuilder()
+                        .transfers(TransferList.newBuilder()
+                                .accountAmounts(AccountAmount.newBuilder()
+                                        .accountID(AccountID.newBuilder()
+                                                .alias(Bytes.wrap("abcdeabcdeabcdeabcde"))
+                                                .build())
+                                        .amount(1)
+                                        .build())
+                                .build()))
+                .build();
+        final var txnInfo = scheduleCreate(scheduledTransfer, false, null, true);
+
+        // when - submit until throttled
+        int admitted = 0;
+        while (admitted < 10 && !subject.checkAndEnforceThrottle(txnInfo, TIME_INSTANT, state, null, false)) {
+            admitted++;
+        }
+
+        // then - the creations took the normal CryptoCreate capacity (1 op/s per node, 3 s burst)
+        assertEquals(3, admitted);
+        assertEquals(0, subject.getHighVolumeThrottleInstantaneousUtilizationBps(CRYPTO_CREATE, TIME_INSTANT));
+    }
+
+    private void givenHighVolumeTransferThrottles(@NonNull final ThrottleAccumulator.ThrottleType throttleType)
+            throws IOException, ParseException {
+        subject = new ThrottleAccumulator(
+                () -> CAPACITY_SPLIT,
+                configProvider::getConfiguration,
+                throttleType,
+                throttleMetrics,
+                gasThrottle,
+                bytesThrottle,
+                opsDurationThrottle);
+        given(configProvider.getConfiguration()).willReturn(configuration);
+        given(configuration.getConfigData(AccountsConfig.class)).willReturn(accountsConfig);
+        given(accountsConfig.lastThrottleExempt()).willReturn(100L);
+        given(configuration.getConfigData(ContractsConfig.class)).willReturn(contractsConfig);
+        given(contractsConfig.throttleThrottleByGas()).willReturn(false);
+        given(configuration.getConfigData(JumboTransactionsConfig.class)).willReturn(jumboTransactionsConfig);
+        given(jumboTransactionsConfig.isEnabled()).willReturn(false);
+        given(configuration.getConfigData(EntitiesConfig.class)).willReturn(entitiesConfig);
+        given(entitiesConfig.unlimitedAutoAssociationsEnabled()).willReturn(false);
+        given(state.getReadableStates(any())).willReturn(readableStates);
+        given(readableStates.get(anyInt())).willReturn(aliases);
+        given(transactionInfo.payerID()).willReturn(PAYER_ID);
+        given(transactionInfo.functionality()).willReturn(CRYPTO_TRANSFER);
+        // The fixture's normal CryptoTransfer buckets hold a tenth of its high-volume CryptoCreate bucket
+        subject.rebuildFor(getThrottleDefs("bootstrap/high-volume-throttles.json"));
+    }
+
+    private int admittedPlainTransfers() {
+        given(transactionInfo.txBody())
+                .willReturn(TransactionBody.newBuilder()
+                        .cryptoTransfer(CryptoTransferTransactionBody.DEFAULT)
+                        .build());
+        int admitted = 0;
+        while (admitted < 1_000
+                && !subject.checkAndEnforceThrottle(transactionInfo, TIME_INSTANT, state, null, false)) {
+            admitted++;
+        }
+        return admitted;
+    }
+
     @Test
     void usesHighVolumeBucketForImplicitCreationsMirrorsClaimRouting() {
         subject = new ThrottleAccumulator(
@@ -2888,6 +3212,11 @@ public class ThrottleAccumulatorTest {
 
     private TransactionInfo scheduleCreate(
             final SchedulableTransactionBody inner, boolean waitForExpiry, AccountID customPayer) {
+        return scheduleCreate(inner, waitForExpiry, customPayer, false);
+    }
+
+    private TransactionInfo scheduleCreate(
+            final SchedulableTransactionBody inner, boolean waitForExpiry, AccountID customPayer, boolean highVolume) {
         final var schedule = ScheduleCreateTransactionBody.newBuilder()
                 .waitForExpiry(waitForExpiry)
                 .scheduledTransactionBody(inner);
@@ -2897,6 +3226,7 @@ public class ThrottleAccumulatorTest {
         final var body = TransactionBody.newBuilder()
                 .transactionID(TransactionID.newBuilder().accountID(PAYER_ID).build())
                 .scheduleCreate(schedule)
+                .highVolume(highVolume)
                 .build();
         final var signedTx = SignedTransaction.newBuilder()
                 .bodyBytes(TransactionBody.PROTOBUF.toBytes(body))
@@ -2932,6 +3262,56 @@ public class ThrottleAccumulatorTest {
                 null);
     }
 
+    private void givenHookGasThrottle(@NonNull final ThrottleType throttleType, final boolean throttleByGas)
+            throws IOException, ParseException {
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("contracts.throttle.throttleByGas", throttleByGas)
+                .withValue("contracts.maxGasPerSec", HOOK_GAS_CAPACITY)
+                .withValue("contracts.maxGasPerSecBackend", HOOK_GAS_CAPACITY)
+                .withValue("contracts.maxGasPerTransaction", MAX_HOOK_GAS_LIMIT)
+                .getOrCreateConfig();
+        subject = new ThrottleAccumulator(() -> config, () -> CAPACITY_SPLIT, throttleType);
+        subject.applyGasConfig();
+        subject.rebuildFor(getThrottleDefs("bootstrap/throttles.json"));
+    }
+
+    private static TransactionInfo hookTransfer(
+            @NonNull final AccountID payerId, final long preHookGasLimit, final long prePostHookGasLimit) {
+        return transferOf(
+                payerId,
+                AccountAmount.newBuilder()
+                        .accountID(HOOK_OWNER_ID)
+                        .amount(-1L)
+                        .preTxAllowanceHook(hookCallWithGas(preHookGasLimit))
+                        .build(),
+                AccountAmount.newBuilder()
+                        .accountID(RECEIVER_ID)
+                        .amount(+1L)
+                        .prePostTxAllowanceHook(hookCallWithGas(prePostHookGasLimit))
+                        .build());
+    }
+
+    private static TransactionInfo transferOf(
+            @NonNull final AccountID payerId, @NonNull final AccountAmount... adjustments) {
+        final var body = TransactionBody.newBuilder()
+                .transactionID(TransactionID.newBuilder().accountID(payerId).build())
+                .cryptoTransfer(CryptoTransferTransactionBody.newBuilder()
+                        .transfers(TransferList.newBuilder()
+                                .accountAmounts(adjustments)
+                                .build())
+                        .build())
+                .build();
+        return new TransactionInfo(
+                SignedTransaction.DEFAULT, body, SignatureMap.DEFAULT, Bytes.EMPTY, CRYPTO_TRANSFER, null);
+    }
+
+    private static HookCall hookCallWithGas(final long gasLimit) {
+        return HookCall.newBuilder()
+                .hookId(1L)
+                .evmHookCall(EvmHookCall.newBuilder().gasLimit(gasLimit).build())
+                .build();
+    }
+
     private ThrottleDefinitions getThrottleDefs(String testResource) throws IOException, ParseException {
         try (InputStream in = ThrottleDefinitions.class.getClassLoader().getResourceAsStream(testResource)) {
             var om = new ObjectMapper();
@@ -2962,6 +3342,10 @@ public class ThrottleAccumulatorTest {
     }
 
     private void givenTransferWithImplicitCreations(int numImplicitCreations) {
+        givenTransferWithImplicitCreations(numImplicitCreations, false);
+    }
+
+    private void givenTransferWithImplicitCreations(int numImplicitCreations, boolean highVolume) {
         var accountAmounts = new ArrayList<AccountAmount>();
         for (int i = 1; i <= numImplicitCreations; i++) {
             accountAmounts.add(AccountAmount.newBuilder()
@@ -2977,8 +3361,10 @@ public class ThrottleAccumulatorTest {
                         TransferList.newBuilder().accountAmounts(accountAmounts).build())
                 .build();
 
-        final var txn =
-                TransactionBody.newBuilder().cryptoTransfer(cryptoTransferBody).build();
+        final var txn = TransactionBody.newBuilder()
+                .cryptoTransfer(cryptoTransferBody)
+                .highVolume(highVolume)
+                .build();
         given(transactionInfo.txBody()).willReturn(txn);
     }
 
@@ -3033,5 +3419,51 @@ public class ThrottleAccumulatorTest {
         final var txn =
                 TransactionBody.newBuilder().cryptoTransfer(cryptoTransferBody).build();
         given(transactionInfo.txBody()).willReturn(txn);
+    }
+
+    @Test
+    void autoAssociationsCountSkipsUnsetIds() {
+        subject = new ThrottleAccumulator(
+                () -> CAPACITY_SPLIT,
+                configProvider::getConfiguration,
+                FRONTEND_THROTTLE,
+                throttleMetrics,
+                gasThrottle,
+                bytesThrottle,
+                opsDurationThrottle);
+        // No relations exist, so every receiver with an id would need an auto-association
+        final var relationStore = mock(ReadableTokenRelationStore.class);
+        final var body = TransactionBody.newBuilder()
+                .cryptoTransfer(CryptoTransferTransactionBody.newBuilder()
+                        .tokenTransfers(
+                                TokenTransferList.newBuilder()
+                                        .token(TOKEN_ID)
+                                        .transfers(
+                                                AccountAmount.newBuilder()
+                                                        .accountID(PAYER_ID)
+                                                        .amount(-2)
+                                                        .build(),
+                                                AccountAmount.newBuilder()
+                                                        .accountID(RECEIVER_ID)
+                                                        .amount(1)
+                                                        .build(),
+                                                AccountAmount.newBuilder()
+                                                        .amount(1)
+                                                        .build())
+                                        .nftTransfers(NftTransfer.newBuilder()
+                                                .senderAccountID(PAYER_ID)
+                                                .serialNumber(1L)
+                                                .build())
+                                        .build(),
+                                TokenTransferList.newBuilder()
+                                        .transfers(AccountAmount.newBuilder()
+                                                .accountID(RECEIVER_ID)
+                                                .amount(1)
+                                                .build())
+                                        .build())
+                        .build())
+                .build();
+
+        assertEquals(1, subject.getAutoAssociationsCount(body, relationStore));
     }
 }

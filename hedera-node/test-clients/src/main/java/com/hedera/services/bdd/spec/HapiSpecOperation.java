@@ -75,7 +75,6 @@ public abstract class HapiSpecOperation implements SpecOperation {
     protected boolean omitNodeAccount = false;
     protected boolean verboseLoggingOn = false;
     protected boolean shouldRegisterTxn = false;
-    protected boolean useDefaultTxnAsCostAnswerPayment = false;
     protected boolean useDefaultTxnAsAnswerOnlyPayment = false;
     protected boolean usePresetTimestamp = false;
     protected boolean asTxnWithOnlySigMap = false;
@@ -272,13 +271,7 @@ public abstract class HapiSpecOperation implements SpecOperation {
 
     protected Transaction finalizedTxn(final HapiSpec spec, final Consumer<TransactionBody.Builder> opDef)
             throws Throwable {
-        return finalizedTxn(spec, opDef, false);
-    }
-
-    protected Transaction finalizedTxn(
-            final HapiSpec spec, final Consumer<TransactionBody.Builder> opDef, final boolean forCost)
-            throws Throwable {
-        if ((forCost && useDefaultTxnAsCostAnswerPayment) || (!forCost && useDefaultTxnAsAnswerOnlyPayment)) {
+        if (useDefaultTxnAsAnswerOnlyPayment) {
             return Transaction.getDefaultInstance();
         }
 

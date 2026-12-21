@@ -5,11 +5,10 @@ import static com.swirlds.logging.legacy.LogMarker.EXCEPTION;
 import static com.swirlds.logging.legacy.LogMarker.STATE_TO_DISK;
 import static java.util.Objects.requireNonNull;
 import static org.hiero.base.file.FileUtils.executeAndRename;
-import static org.hiero.consensus.platformstate.PlatformStateUtils.ancientThresholdOf;
 import static org.hiero.consensus.platformstate.PlatformStateUtils.getInfoString;
-import static org.hiero.consensus.state.SignedStateFileConstants.ACTIVE_ROSTER_FILE_NAME;
-import static org.hiero.consensus.state.SignedStateFileConstants.HASH_INFO_FILE_NAME;
-import static org.hiero.consensus.state.SignedStateFileConstants.SIGNATURE_SET_FILE_NAME;
+import static org.hiero.consensus.state.SignedStateFileUtils.ACTIVE_ROSTER_FILE_NAME;
+import static org.hiero.consensus.state.SignedStateFileUtils.HASH_INFO_FILE_NAME;
+import static org.hiero.consensus.state.SignedStateFileUtils.SIGNATURE_SET_FILE_NAME;
 
 import com.hedera.hapi.node.state.roster.Roster;
 import com.hedera.hapi.platform.state.ConsensusSnapshot;
@@ -41,9 +40,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.crypto.Mnemonics;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.pces.PcesModule;
-import org.hiero.consensus.pces.impl.DefaultPcesModule;
+import org.hiero.consensus.main.ConsensusLayer;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.platformstate.PlatformStateUtils;
 import org.hiero.consensus.state.config.StateConfig;
 import org.hiero.consensus.state.saved.SavedStateMetadata;
@@ -161,6 +159,7 @@ public final class SignedStateFileWriter {
      * @param reservedSignedState   the reserved state to be written. Must be reserved by the caller;
      *                              this method takes ownership and will release the reservation
      * @param stateLifecycleManager the state lifecycle manager
+     * @param consensusLayer        the consensus layer of this node, or null if no PCES files need to be copied
      * @throws IOException if the snapshot creation fails, times out, or is interrupted
      */
     public static void writeSignedStateFilesToDirectory(
@@ -169,7 +168,8 @@ public final class SignedStateFileWriter {
             @Nullable final NodeId selfId,
             @NonNull final Path directory,
             @NonNull final ReservedSignedState reservedSignedState,
-            @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager)
+            @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager,
+            @Nullable final ConsensusLayer consensusLayer)
             throws IOException {
         requireNonNull(directory);
         requireNonNull(reservedSignedState);
@@ -177,7 +177,6 @@ public final class SignedStateFileWriter {
 
         final StateConfig stateConfig = configuration.getConfigData(StateConfig.class);
         final SignedState signedState = reservedSignedState.get();
-        final long pcesLowerBound = ancientThresholdOf(signedState.getState());
         final long round = signedState.getRound();
 
         Future<Void> snapshotFuture = null;
@@ -206,7 +205,10 @@ public final class SignedStateFileWriter {
             // Keep this after snapshot creation. BestEffortPcesFileCopy only scans files currently visible
             // on disk and does not coordinate with the PCES writer; scanning before the snapshot has
             // previously raced with PCES writes and found no files to copy.
-            copyPcesFiles(selfId, directory, configuration, fileSystemManager, pcesLowerBound, round);
+            final ConsensusSnapshot snapshot = PlatformStateUtils.consensusSnapshotOf(signedState.getState());
+            if (snapshot != null && consensusLayer != null) {
+                consensusLayer.writePcesFilesForState(directory, snapshot);
+            }
         } catch (final TimeoutException e) {
             logger.error(
                     EXCEPTION.getMarker(),
@@ -283,33 +285,6 @@ public final class SignedStateFileWriter {
     }
 
     /**
-     * Copy PCES files for a state snapshot.
-     *
-     * @param selfId        the id of the platform
-     * @param directory     the directory to write to
-     * @param configuration the platform configuration
-     * @param fileSystemManager the file system manager
-     * @param lowerBound    the lower bound of events that are non-ancient with respect to the saved state
-     * @param round         the round of the saved state
-     */
-    private static void copyPcesFiles(
-            @Nullable final NodeId selfId,
-            @NonNull final Path directory,
-            @NonNull final Configuration configuration,
-            @NonNull final FileSystemManager fileSystemManager,
-            final long lowerBound,
-            final long round) {
-        if (selfId == null) {
-            return;
-        }
-
-        // This is a temporary measure that allows us to move this functionality into the consensus module
-        // with the minimal amount of refactoring. The whole approach has to be revisited (issue #23415).
-        final PcesModule pcesModule = new DefaultPcesModule();
-        pcesModule.copyPcesFilesRetryOnFailure(configuration, selfId, fileSystemManager, directory, lowerBound, round);
-    }
-
-    /**
      * Write the consensus snapshot file. This is a JSON file that contains a human-readable summary of the state of
      * consensus at the time the signed state was created. It is useful for debugging and replaying PCES files on top of
      * the state snapshot.
@@ -319,7 +294,7 @@ public final class SignedStateFileWriter {
      */
     private static void writeConsensusSnapshotFile(
             @NonNull final Path directory, @NonNull final SignedState signedState) {
-        final Path consensusSnapshotFile = directory.resolve(SignedStateFileConstants.CONSENSUS_SNAPSHOT_FILE_NAME);
+        final Path consensusSnapshotFile = directory.resolve(SignedStateFileUtils.CONSENSUS_SNAPSHOT_FILE_NAME);
         final ConsensusSnapshot snapshot = PlatformStateUtils.consensusSnapshotOf(signedState.getState());
         if (snapshot == null) {
             logger.error(
@@ -415,6 +390,7 @@ public final class SignedStateFileWriter {
      * @param stateToDiskReason   the reason the state is being written to disk
      * @param reservedSignedState the state, which should be written to a directory
      * @param stateLifecycleManager the state lifecycle manager
+     * @param consensusLayer        the consensus layer of this node, or null if PCES files do not need to be copied
      */
     public static void writeSignedStateToDisk(
             @NonNull final Configuration configuration,
@@ -423,7 +399,8 @@ public final class SignedStateFileWriter {
             @NonNull final Path savedStateDirectory,
             @Nullable final StateToDiskReason stateToDiskReason,
             @NonNull final ReservedSignedState reservedSignedState,
-            @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager)
+            @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> stateLifecycleManager,
+            @Nullable final ConsensusLayer consensusLayer)
             throws IOException {
 
         requireNonNull(reservedSignedState);
@@ -452,14 +429,17 @@ public final class SignedStateFileWriter {
                             selfId,
                             directory,
                             reservedSignedState,
-                            stateLifecycleManager));
+                            stateLifecycleManager,
+                            consensusLayer));
 
-            logger.info(STATE_TO_DISK.getMarker(), () -> new StateSavedToDiskPayload(
-                            round,
-                            signedState.isFreezeState(),
-                            stateToDiskReason == null ? "UNKNOWN" : stateToDiskReason.toString(),
-                            savedStateDirectory)
-                    .toString());
+            logger.info(
+                    STATE_TO_DISK.getMarker(),
+                    () -> new StateSavedToDiskPayload(
+                                    round,
+                                    signedState.isFreezeState(),
+                                    stateToDiskReason == null ? "UNKNOWN" : stateToDiskReason.toString(),
+                                    savedStateDirectory)
+                            .toString());
         } catch (final Throwable e) {
             logger.error(
                     EXCEPTION.getMarker(), "Exception when writing the signed state for round {} to disk:", round, e);

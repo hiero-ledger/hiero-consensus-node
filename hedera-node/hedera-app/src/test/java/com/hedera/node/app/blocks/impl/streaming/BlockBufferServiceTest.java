@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.doubleThat;
 import static org.mockito.ArgumentMatchers.longThat;
@@ -27,6 +28,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.hedera.hapi.block.internal.BufferedBlock;
 import com.hedera.hapi.block.stream.BlockItem;
 import com.hedera.hapi.block.stream.BlockItem.ItemOneOfType;
 import com.hedera.hapi.block.stream.output.BlockHeader;
@@ -59,6 +61,7 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.AbstractList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -80,6 +83,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.MockedConstruction;
 import org.mockito.Mockito;
@@ -926,6 +931,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(4);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(4);
         verify(blockStreamMetrics).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
         assertThat(buffer).hasSize(4);
 
         // reset the block stream metrics mock to capture the next interaction that has the same value as before
@@ -956,6 +962,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(5);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(5);
         verify(blockStreamMetrics).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
 
         // reset the block stream metrics mock to capture the next interaction that has the same value as before
         verifyBlockSizingMetrics();
@@ -984,6 +991,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(6);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(6);
         verify(blockStreamMetrics).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
 
         verifyBlockSizingMetrics();
         verifyNoMoreInteractions(blockStreamMetrics);
@@ -1017,6 +1025,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(5);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(3);
         verify(blockStreamMetrics).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
 
         verifyNoMoreInteractions(blockStreamMetrics);
         reset(blockStreamMetrics);
@@ -1042,6 +1051,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(5);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(0);
         verify(blockStreamMetrics).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
 
         verifyNoMoreInteractions(blockStreamMetrics);
         reset(blockStreamMetrics);
@@ -1071,6 +1081,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(5);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(1);
         verify(blockStreamMetrics).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
 
         verifyBlockSizingMetrics();
         verifyNoMoreInteractions(blockStreamMetrics);
@@ -1310,6 +1321,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics, atLeastOnce()).recordBufferedBlocks(anyInt());
         verify(blockStreamMetrics, atLeastOnce()).recordBufferedBlocksPendingAck(anyInt());
         verify(blockStreamMetrics, atLeastOnce()).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics, atLeastOnce()).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
     }
 
@@ -1441,6 +1453,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(10);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(10);
         verify(blockStreamMetrics).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
     }
 
@@ -1575,6 +1588,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics, times(2)).recordBufferedBlocks(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferedBlocksPendingAck(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics, times(2)).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
     }
 
@@ -1637,6 +1651,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics, times(2)).recordBufferedBlocks(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferedBlocksPendingAck(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics, times(2)).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
     }
 
@@ -1696,6 +1711,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics, times(2)).recordBufferedBlocks(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferedBlocksPendingAck(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics, times(2)).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
     }
 
@@ -1760,6 +1776,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics, times(2)).recordBufferedBlocks(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferedBlocksPendingAck(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics, times(2)).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
     }
 
@@ -1817,6 +1834,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics, times(2)).recordBufferedBlocks(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferedBlocksPendingAck(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics, times(2)).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
     }
 
@@ -1869,6 +1887,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics, times(2)).recordBufferedBlocks(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferedBlocksPendingAck(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics, times(2)).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
     }
 
@@ -1916,6 +1935,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics, times(2)).recordBufferedBlocks(10);
         verify(blockStreamMetrics, times(2)).recordBufferedBlocksPendingAck(10);
         verify(blockStreamMetrics, times(2)).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics, times(2)).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
     }
 
@@ -1970,6 +1990,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics, times(2)).recordBufferedBlocks(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferedBlocksPendingAck(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics, times(2)).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
     }
 
@@ -2024,6 +2045,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics, times(2)).recordBufferedBlocks(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferedBlocksPendingAck(anyInt());
         verify(blockStreamMetrics, times(2)).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics, times(2)).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
     }
 
@@ -2078,6 +2100,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(10);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(10);
         verify(blockStreamMetrics).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
         verifyBlockSizingMetrics();
         verifyNoMoreInteractions(blockStreamMetrics);
         reset(blockStreamMetrics);
@@ -2135,6 +2158,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(10);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(8);
         verify(blockStreamMetrics).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
         reset(blockStreamMetrics);
 
@@ -2185,6 +2209,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(10);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(7);
         verify(blockStreamMetrics).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
         reset(blockStreamMetrics);
 
@@ -2236,6 +2261,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(10);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(0);
         verify(blockStreamMetrics).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
     }
 
@@ -2281,6 +2307,283 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
     }
 
     @Test
+    void testStartWithCallerDecisionSchedulesTheWorkerWhateverTheCurrentConfigurationSays() {
+        // The configuration in effect says streaming is off, but the caller knows the committed mode enables it
+        final Configuration config = HederaTestConfigBuilder.create()
+                .withConfigDataType(BlockStreamConfig.class)
+                .withConfigDataType(BlockBufferConfig.class)
+                .withValue("blockStream.writerMode", "FILE")
+                .withValue("blockStream.buffer.isBufferPersistenceEnabled", false)
+                .getOrCreateConfig();
+        when(configProvider.getConfiguration()).thenReturn(new VersionedConfigImpl(config, 1));
+        blockBufferService = new BlockBufferService(configProvider, blockStreamMetrics, streamingObs);
+
+        blockBufferService.start(true);
+
+        assertThat(isStarted(blockBufferService)).isTrue();
+        final ScheduledExecutorService execSvc = (ScheduledExecutorService) execSvcHandle.get(blockBufferService);
+        assertThat(execSvc).isNotNull();
+        // The worker task is waiting for its first run
+        assertThat(execSvc.shutdownNow()).hasSize(1);
+    }
+
+    @Test
+    void testStartedServiceKeepsBufferingWhateverTheCurrentConfigurationSays() {
+        // Started for a committed configuration that streams to block nodes
+        blockBufferService = initBufferService(configProvider);
+        final ConcurrentMap<Long, BlockState> buffer = blockBuffer(blockBufferService);
+        blockBufferService.openBlock(TEST_BLOCK_NUMBER);
+
+        // A transaction is now trying out a configuration that turns streaming off; it has not been committed, so
+        // the service has not been shut down
+        final Configuration tentativeConfig = HederaTestConfigBuilder.create()
+                .withConfigDataType(BlockStreamConfig.class)
+                .withConfigDataType(BlockBufferConfig.class)
+                .withValue("blockStream.writerMode", "FILE")
+                .withValue("blockStream.buffer.isBufferPersistenceEnabled", false)
+                .getOrCreateConfig();
+        when(configProvider.getConfiguration()).thenReturn(new VersionedConfigImpl(tentativeConfig, 2));
+
+        // Items and block boundaries that arrive meanwhile are still buffered
+        addItem(
+                blockBufferService,
+                TEST_BLOCK_NUMBER,
+                BlockItem.newBuilder()
+                        .blockHeader(BlockHeader.newBuilder()
+                                .number(TEST_BLOCK_NUMBER)
+                                .build())
+                        .build());
+        blockBufferService.closeBlock(TEST_BLOCK_NUMBER);
+        blockBufferService.openBlock(TEST_BLOCK_NUMBER + 1);
+
+        assertThat(buffer).containsOnlyKeys(TEST_BLOCK_NUMBER, TEST_BLOCK_NUMBER + 1);
+        assertThat(buffer.get(TEST_BLOCK_NUMBER).itemCount()).isEqualTo(1);
+        assertThat(buffer.get(TEST_BLOCK_NUMBER).isClosed()).isTrue();
+        assertThat(blockBufferService.getLastBlockNumberProduced()).isEqualTo(TEST_BLOCK_NUMBER + 1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"FILE", "FILE_AND_GRPC"})
+    void testAcknowledgementIsCountedAgainstTheHeldConfiguration(final String tentativeWriterMode) {
+        // Two acknowledgements are required per block
+        final Configuration committedConfig = HederaTestConfigBuilder.create()
+                .withConfigDataType(BlockStreamConfig.class)
+                .withConfigDataType(BlockBufferConfig.class)
+                .withValue("blockStream.writerMode", "GRPC")
+                .withValue("blockStream.buffer.isBufferPersistenceEnabled", false)
+                .withValue("blockStream.buffer.minAcksRequiredPerBlock", 2)
+                .getOrCreateConfig();
+        when(configProvider.getConfiguration()).thenReturn(new VersionedConfigImpl(committedConfig, 1));
+        blockBufferService = initBufferService(configProvider);
+        blockBufferService.openBlock(TEST_BLOCK_NUMBER);
+        blockBufferService.closeBlock(TEST_BLOCK_NUMBER);
+
+        // A transaction is now trying out a configuration that lowers the requirement to one acknowledgement; it
+        // has not been committed, and the committed configuration is held meanwhile
+        blockBufferService.holdConfiguration(committedConfig);
+        final Configuration tentativeConfig = HederaTestConfigBuilder.create()
+                .withConfigDataType(BlockStreamConfig.class)
+                .withConfigDataType(BlockBufferConfig.class)
+                .withValue("blockStream.writerMode", tentativeWriterMode)
+                .withValue("blockStream.buffer.isBufferPersistenceEnabled", false)
+                .withValue("blockStream.buffer.minAcksRequiredPerBlock", 1)
+                .getOrCreateConfig();
+        lenient().when(configProvider.getConfiguration()).thenReturn(new VersionedConfigImpl(tentativeConfig, 2));
+
+        // One acknowledgement is counted, but does not satisfy the committed requirement
+        blockBufferService.acknowledgeBlock(TEST_BLOCK_NUMBER, bn1StreamingEndpoint);
+        assertThat(blockBufferService.getHighestAckedBlockNumber()).isEqualTo(-1L);
+        assertThat(blockBufferService.isAcked(TEST_BLOCK_NUMBER)).isFalse();
+
+        // The update is rolled back and the configuration released; a second acknowledgement completes the two
+        when(configProvider.getConfiguration()).thenReturn(new VersionedConfigImpl(committedConfig, 1));
+        blockBufferService.releaseConfiguration();
+        blockBufferService.acknowledgeBlock(TEST_BLOCK_NUMBER, bn2StreamingEndpoint);
+        assertThat(blockBufferService.getHighestAckedBlockNumber()).isEqualTo(TEST_BLOCK_NUMBER);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"FILE", "FILE_AND_GRPC"})
+    void testSaturatedBufferKeepsUnacknowledgedBlocksUnderTheHeldConfiguration(final String tentativeWriterMode)
+            throws Throwable {
+        // Block nodes are the only sink of the stream, so unacknowledged blocks must be kept even when over the limit
+        final int maxBlocks = 2;
+        final Configuration committedConfig = HederaTestConfigBuilder.create()
+                .withConfigDataType(BlockStreamConfig.class)
+                .withConfigDataType(BlockBufferConfig.class)
+                .withValue("blockStream.writerMode", "GRPC")
+                .withValue("blockStream.streamMode", "BLOCKS")
+                .withValue("blockStream.buffer.maxBlocks", maxBlocks)
+                .withValue("blockStream.buffer.isBufferPersistenceEnabled", false)
+                .getOrCreateConfig();
+        when(configProvider.getConfiguration()).thenReturn(new VersionedConfigImpl(committedConfig, 1));
+        blockBufferService = initBufferService(configProvider);
+        final ConcurrentMap<Long, BlockState> buffer = blockBuffer(blockBufferService);
+        for (long blockNumber = 1; blockNumber <= 4; blockNumber++) {
+            blockBufferService.openBlock(blockNumber);
+            blockBufferService.closeBlock(blockNumber);
+        }
+
+        // A transaction is now trying out a configuration with a file writer, under which back pressure would be off
+        // and unacknowledged blocks over the limit could be pruned; it has not been committed, and the committed
+        // configuration is held meanwhile
+        blockBufferService.holdConfiguration(committedConfig);
+        final Configuration tentativeConfig = HederaTestConfigBuilder.create()
+                .withConfigDataType(BlockStreamConfig.class)
+                .withConfigDataType(BlockBufferConfig.class)
+                .withValue("blockStream.writerMode", tentativeWriterMode)
+                .withValue("blockStream.streamMode", "BLOCKS")
+                .withValue("blockStream.buffer.maxBlocks", maxBlocks)
+                .withValue("blockStream.buffer.isBufferPersistenceEnabled", false)
+                .getOrCreateConfig();
+        lenient().when(configProvider.getConfiguration()).thenReturn(new VersionedConfigImpl(tentativeConfig, 2));
+        final PruneResult beforeCheck = lastPruningResultRef(blockBufferService).get();
+        checkBufferHandle.invoke(blockBufferService);
+
+        // The buffer was checked, under the held configuration, and kept every unacknowledged block
+        assertThat(lastPruningResultRef(blockBufferService).get()).isNotSameAs(beforeCheck);
+        assertThat(buffer).containsOnlyKeys(1L, 2L, 3L, 4L);
+    }
+
+    @Test
+    void testHeldConfigurationIsTheFirstOneHeldUntilReleased() throws Throwable {
+        final Configuration first = HederaTestConfigBuilder.create()
+                .withConfigDataType(BlockStreamConfig.class)
+                .withConfigDataType(BlockBufferConfig.class)
+                .withValue("blockStream.writerMode", "GRPC")
+                .withValue("blockStream.buffer.maxBytes", "100m")
+                .getOrCreateConfig();
+        final Configuration second = HederaTestConfigBuilder.create()
+                .withConfigDataType(BlockStreamConfig.class)
+                .withConfigDataType(BlockBufferConfig.class)
+                .withValue("blockStream.writerMode", "GRPC")
+                .withValue("blockStream.buffer.maxBytes", "250m")
+                .getOrCreateConfig();
+        when(configProvider.getConfiguration()).thenReturn(new VersionedConfigImpl(second, 2));
+        blockBufferService = initBufferService(configProvider);
+
+        blockBufferService.holdConfiguration(first);
+        // A second update in the same transaction would hold what is by then a tentative configuration
+        blockBufferService.holdConfiguration(second);
+        assertThat(maxBufferedBytes(blockBufferService)).isEqualTo(BlockStreamingUtils.MB_TO_BYTES * 100L);
+
+        blockBufferService.releaseConfiguration();
+        assertThat(maxBufferedBytes(blockBufferService)).isEqualTo(BlockStreamingUtils.MB_TO_BYTES * 250L);
+    }
+
+    @Test
+    void testReaderThatFoundNoHoldDoesNotUseAnUpdateAppliedBeforeItReadTheProvider() {
+        final Configuration committed = bufferConfigurationWithMaxBytes("100m");
+        final Configuration tentative = bufferConfigurationWithMaxBytes("250m");
+        when(configProvider.getConfiguration()).thenReturn(new VersionedConfigImpl(committed, 1));
+        blockBufferService = initBufferService(configProvider);
+        // The reader has found no hold; before it reads the provider's configuration, a dispatch holds the committed
+        // configuration and applies an update
+        final AtomicBoolean dispatchRan = new AtomicBoolean();
+        when(configProvider.getConfiguration()).thenAnswer(invocation -> {
+            if (dispatchRan.compareAndSet(false, true)) {
+                blockBufferService.holdConfiguration(committed);
+            }
+            return new VersionedConfigImpl(tentative, 2);
+        });
+
+        assertThat(blockBufferService.bufferConfig().maxBytes()).isEqualTo("100m");
+        assertThat(dispatchRan).isTrue();
+    }
+
+    @Test
+    void testReaderThatFoundNoHoldDoesNotUseAnUpdateRolledBackBeforeItReturned() {
+        final Configuration committed = bufferConfigurationWithMaxBytes("100m");
+        final Configuration tentative = bufferConfigurationWithMaxBytes("250m");
+        final Configuration recovered = bufferConfigurationWithMaxBytes("100m");
+        when(configProvider.getConfiguration()).thenReturn(new VersionedConfigImpl(committed, 1));
+        blockBufferService = initBufferService(configProvider);
+        // The reader has found no hold and reads the updated configuration; before it returns, the transaction rolls
+        // back, the configuration is recovered and the hold is released, so no hold is there to correct the reader
+        final AtomicBoolean transactionRan = new AtomicBoolean();
+        when(configProvider.getConfiguration()).thenAnswer(invocation -> {
+            if (transactionRan.compareAndSet(false, true)) {
+                blockBufferService.holdConfiguration(committed);
+                blockBufferService.releaseConfiguration();
+                return new VersionedConfigImpl(tentative, 2);
+            }
+            return new VersionedConfigImpl(recovered, 3);
+        });
+
+        assertThat(blockBufferService.bufferConfig()).isSameAs(recovered.getConfigData(BlockBufferConfig.class));
+        assertThat(transactionRan).isTrue();
+    }
+
+    private static Configuration bufferConfigurationWithMaxBytes(final String maxBytes) {
+        return HederaTestConfigBuilder.create()
+                .withConfigDataType(BlockStreamConfig.class)
+                .withConfigDataType(BlockBufferConfig.class)
+                .withValue("blockStream.writerMode", "GRPC")
+                .withValue("blockStream.buffer.maxBytes", maxBytes)
+                .getOrCreateConfig();
+    }
+
+    @Test
+    void testServiceThatIsNotStartedBuffersNothingWhateverTheCurrentConfigurationSays() {
+        // The configuration in effect streams to block nodes, but no committed decision has started the service
+        blockBufferService = new BlockBufferService(configProvider, blockStreamMetrics, streamingObs);
+
+        blockBufferService.openBlock(TEST_BLOCK_NUMBER);
+        addItem(
+                blockBufferService,
+                TEST_BLOCK_NUMBER,
+                BlockItem.newBuilder()
+                        .blockHeader(BlockHeader.newBuilder()
+                                .number(TEST_BLOCK_NUMBER)
+                                .build())
+                        .build());
+        blockBufferService.closeBlock(TEST_BLOCK_NUMBER);
+
+        assertThat(blockBufferService.isStarted()).isFalse();
+        assertThat(blockBuffer(blockBufferService)).isEmpty();
+        verifyNoInteractions(blockStreamMetrics);
+    }
+
+    @Test
+    void testStartWithCallerDecisionNotToStreamDoesNothing() {
+        blockBufferService = new BlockBufferService(configProvider, blockStreamMetrics, streamingObs);
+
+        blockBufferService.start(false);
+
+        assertThat(isStarted(blockBufferService)).isFalse();
+        assertThat(execSvcHandle.get(blockBufferService)).isNull();
+    }
+
+    @Test
+    void testStartupRestoredBlocksAreEarliestAvailableBeforeFirstPrune() throws Exception {
+        final Configuration config = HederaTestConfigBuilder.create()
+                .withConfigDataType(BlockStreamConfig.class)
+                .withConfigDataType(BlockBufferConfig.class)
+                .withValue("blockStream.writerMode", "GRPC")
+                .withValue("blockStream.blockPeriod", Duration.ofSeconds(1))
+                .withValue("blockStream.buffer.workerInterval", Duration.ofMinutes(10))
+                .withValue("blockStream.buffer.isBufferPersistenceEnabled", true)
+                .withValue("blockStream.buffer.bufferDirectory", testDir)
+                .getOrCreateConfig();
+        when(configProvider.getConfiguration()).thenReturn(new VersionedConfigImpl(config, 1));
+
+        final File blockDir = new File(testDirFile, Long.toString(Instant.now().toEpochMilli()));
+        Files.createDirectories(blockDir.toPath());
+        for (long blockNumber = 5; blockNumber <= 9; ++blockNumber) {
+            final BlockState block = BlockTestUtils.generateRandomBlock(blockNumber);
+            writeBlockToDisk(block, false, new File(blockDir, "block-" + blockNumber + ".bin"));
+        }
+
+        blockBufferService = new BlockBufferService(configProvider, blockStreamMetrics, streamingObs);
+        blockBufferService.start();
+        // the worker interval is long, so no prune runs before the assertion
+        blockBufferService.openBlock(10L);
+
+        assertThat(blockBuffer(blockBufferService)).containsOnlyKeys(5L, 6L, 7L, 8L, 9L, 10L);
+        assertThat(blockBufferService.getEarliestAvailableBlockNumber()).isEqualTo(5L);
+    }
+
+    @Test
     void testStartupSkipsInvalidBlockOnDisk() throws Exception {
         final Configuration config = HederaTestConfigBuilder.create()
                 .withConfigDataType(BlockStreamConfig.class)
@@ -2314,6 +2617,56 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         assertThat(blockBuffer(blockBufferService)).containsOnlyKeys(0L, 1L, 2L);
         // The worker is scheduled, so the service finished starting
         assertThat(execSvcHandle.get(blockBufferService)).isNotNull();
+    }
+
+    @Test
+    void testStartupSkipsPersistDuringRestore() throws Exception {
+        final Configuration config = HederaTestConfigBuilder.create()
+                .withConfigDataType(BlockStreamConfig.class)
+                .withConfigDataType(BlockBufferConfig.class)
+                .withValue("blockStream.writerMode", "GRPC")
+                .withValue("blockStream.blockPeriod", Duration.ofSeconds(1))
+                .withValue("blockStream.buffer.maxBlocks", 10)
+                .withValue("blockStream.buffer.isBufferPersistenceEnabled", true)
+                .withValue("blockStream.buffer.bufferDirectory", testDir)
+                .getOrCreateConfig();
+        when(configProvider.getConfiguration()).thenReturn(new VersionedConfigImpl(config, 1));
+
+        final File blockDir = new File(testDirFile, Long.toString(Instant.now().toEpochMilli()));
+        Files.createDirectories(blockDir.toPath());
+        for (final BlockState block : generateRandomBlocks(10)) {
+            writeBlockToDisk(block, false, new File(blockDir, "block-" + block.blockNumber() + ".bin"));
+        }
+        final BlockBufferIO diskIO = new BlockBufferIO(testDir, 512);
+
+        try (final MockedConstruction<BlockBufferIO> mockBufferIO = mockConstruction(
+                BlockBufferIO.class,
+                (bufferIO, ctx) -> when(bufferIO.read()).thenAnswer(_ -> {
+                    final List<BufferedBlock> blocks = diskIO.read();
+                    // a persist triggered by a saved state lands halfway through the restore
+                    return new AbstractList<BufferedBlock>() {
+                        @Override
+                        public BufferedBlock get(final int index) {
+                            if (index == blocks.size() / 2) {
+                                blockBufferService.persistBuffer();
+                            }
+                            return blocks.get(index);
+                        }
+
+                        @Override
+                        public int size() {
+                            return blocks.size();
+                        }
+                    };
+                }))) {
+            blockBufferService = new BlockBufferService(configProvider, blockStreamMetrics, streamingObs);
+            blockBufferService.start();
+
+            // writing the half-restored buffer would replace the complete copy on disk
+            verify(mockBufferIO.constructed().getFirst(), never()).write(anyList(), anyLong());
+        }
+
+        assertThat(blockBuffer(blockBufferService)).hasSize(10);
     }
 
     @Test
@@ -2710,6 +3063,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(3);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(0);
         verify(blockStreamMetrics).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
         verifyBlockSizingMetrics();
         verifyNoMoreInteractions(blockStreamMetrics);
     }
@@ -2766,6 +3120,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(5);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(4);
         verify(blockStreamMetrics).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
         verifyBlockSizingMetrics();
         verifyNoMoreInteractions(blockStreamMetrics);
     }
@@ -2817,6 +3172,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(1);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(1);
         verify(blockStreamMetrics).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
         verifyBlockSizingMetrics();
         verifyNoMoreInteractions(blockStreamMetrics);
     }
@@ -2867,6 +3223,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(4);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(4);
         verify(blockStreamMetrics).recordBufferSizeInBytes(anyLong());
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
         verifyBlockSizingMetrics();
         verifyNoMoreInteractions(blockStreamMetrics);
     }
@@ -2982,6 +3339,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         when(configProvider.getConfiguration())
                 .thenReturn(
                         new VersionedConfigImpl(config1, 1), // first config read should be 100 MB
+                        new VersionedConfigImpl(config1, 1),
                         new VersionedConfigImpl(config1, 1),
                         new VersionedConfigImpl(config1, 1),
                         new VersionedConfigImpl(config2, 2) // second config read should be 250 MB
@@ -3106,6 +3464,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBufferedBlocks(9);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(12);
         verify(blockStreamMetrics).recordBufferedBlocksPendingAck(0);
+        verify(blockStreamMetrics, times(2)).recordMinimumAcknowledgementsRequired(anyLong());
         verify(blockStreamMetrics)
                 .recordBufferSizeInBytes(longThat(val -> val > BlockStreamingUtils.MB_TO_BYTES * 100L));
         verify(blockStreamMetrics)
@@ -3188,6 +3547,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics)
                 .recordBufferSizeInBytes(longThat(val -> val < BlockStreamingUtils.MB_TO_BYTES * 100L));
         verify(blockStreamMetrics).recordBackPressureActionStage();
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
     }
 
@@ -3258,6 +3618,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
                 backpressureCompletableFutureRef(blockBufferService);
         assertThat(backPressureFutureRef).hasNullValue();
 
+        verify(blockStreamMetrics).recordMinimumAcknowledgementsRequired(anyLong());
         verify(blockStreamMetrics, times(6)).recordLatestBlockOpened(anyLong());
         verify(blockStreamMetrics, times(6)).recordBlockOpened();
         verify(blockStreamMetrics, times(5)).recordBlockClosed();
@@ -3425,6 +3786,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics).recordBackPressureActive();
         verify(blockStreamMetrics, times(2)).recordBackPressureDisabled();
         verify(blockStreamMetrics).recordLatestBlockAcked(0L);
+        verify(blockStreamMetrics, times(3)).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
     }
 
@@ -3543,6 +3905,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics, times(2)).recordBufferSizeInBytes(anyLong());
         verify(blockStreamMetrics).recordNumberOfBlocksPruned(10);
         verify(blockStreamMetrics).recordNumberOfBlocksPruned(0);
+        verify(blockStreamMetrics, times(2)).recordMinimumAcknowledgementsRequired(anyLong());
         verifyNoMoreInteractions(blockStreamMetrics);
     }
 
@@ -3728,6 +4091,7 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         verify(blockStreamMetrics, times(4)).recordBufferedBlocks(anyInt());
         verify(blockStreamMetrics, times(4)).recordBufferSizeInBytes(anyLong());
         verify(blockStreamMetrics, times(4)).recordBufferedBlocksPendingAck(anyInt());
+        verify(blockStreamMetrics, times(4)).recordMinimumAcknowledgementsRequired(anyLong());
         verify(blockStreamMetrics).recordBackPressureActive();
         verify(blockStreamMetrics).recordBackPressureActionStage();
         verify(blockStreamMetrics, times(2)).recordBackPressureDisabled();
@@ -3844,9 +4208,12 @@ class BlockBufferServiceTest extends BlockNodeCommunicationTestBase {
         if (realStart) {
             svc.start();
         } else {
-            // "fake" starting the service
+            // "fake" starting the service; like a real start, it only takes effect if streaming is enabled
             final AtomicBoolean isStarted = isStarted(svc);
-            isStarted.set(true);
+            isStarted.set(configProvider
+                    .getConfiguration()
+                    .getConfigData(BlockStreamConfig.class)
+                    .streamToBlockNodes());
         }
         return svc;
     }

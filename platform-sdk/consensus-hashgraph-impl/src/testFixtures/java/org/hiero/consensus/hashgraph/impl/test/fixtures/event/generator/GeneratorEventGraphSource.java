@@ -14,15 +14,15 @@ import java.util.List;
 import java.util.Objects;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
+import org.hiero.base.utility.test.fixtures.Randotron;
 import org.hiero.consensus.crypto.PbjStreamHasher;
 import org.hiero.consensus.event.EventGraphSource;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.event.signing.GeneratorEventSigner;
-import org.hiero.consensus.model.event.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.model.event.EventOrigin;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.event.UnsignedEvent;
 import org.hiero.consensus.model.roster.RosterWrapper;
-import org.hiero.consensus.test.fixtures.Randotron;
 
 /**
  * A utility class for generating a graph of events.

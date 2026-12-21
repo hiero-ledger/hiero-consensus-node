@@ -20,6 +20,7 @@ import com.hedera.node.config.VersionedConfiguration;
 import com.hedera.node.config.data.ClprConfig;
 import com.hedera.node.config.data.GrpcConfig;
 import com.hedera.node.config.testfixtures.ClprConfigBuilder;
+import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -161,6 +162,17 @@ class ClprPeerSelectorTest {
                             .peerId())
                     .isEqualTo(PEER_2_ID);
             assertThat(subject.selectEndpoint(channel(), List.of(malformed))).isNull();
+        }
+
+        @Test
+        @DisplayName("given an endpoint with an empty address, then it is skipped")
+        void givenEndpointWithEmptyAddress_thenItIsSkipped() {
+            final var outboundOnly = endpoint("");
+
+            assertThat(requireNonNull(subject.selectEndpoint(channel(), List.of(outboundOnly, PEER_2)))
+                            .peerId())
+                    .isEqualTo(PEER_2_ID);
+            assertThat(subject.selectEndpoint(channel(), List.of(outboundOnly))).isNull();
         }
 
         @Test
@@ -483,6 +495,149 @@ class ClprPeerSelectorTest {
 
             assertThat(subject.getReputation(PEER_2_ID).rawScore()).isCloseTo(1.0, offset(0.0001));
             assertThat(subject.getCircuitBreaker(PEER_2_ID).state()).isEqualTo(CircuitBreaker.State.CLOSED);
+        }
+    }
+
+    @Nested
+    @DisplayName("syncs a peer closes for a close reason")
+    class Deferrals {
+
+        @BeforeEach
+        void allowTwoDeferrals() {
+            givenDeferralAllowance(2);
+        }
+
+        @Test
+        @DisplayName("given no more than the allowance since the last success, then the peer is left as it was")
+        void withinTheAllowance_thenThePeerIsLeftAsItWas() {
+            assertThat(subject.recordDeferral(PEER_1_ID)).isFalse();
+            assertThat(subject.recordDeferral(PEER_1_ID)).isFalse();
+
+            thenUntouched(PEER_1_ID, PEER_1);
+        }
+
+        @Test
+        @DisplayName("given each one past the allowance, then each counts as a failure")
+        void pastTheAllowance_thenEachCountsAsAFailure() {
+            subject.recordDeferral(PEER_1_ID);
+            subject.recordDeferral(PEER_1_ID);
+
+            assertThat(subject.recordDeferral(PEER_1_ID)).isTrue();
+            assertThat(subject.getReputation(PEER_1_ID).rawScore()).isCloseTo(0.7, offset(0.0001));
+            // Like any failure, it holds the peer back for the retry delay...
+            assertThat(subject.selectEndpoint(channel(), List.of(PEER_1))).isNull();
+            advanceMillis(1_000);
+            assertThat(subject.selectEndpoint(channel(), List.of(PEER_1)).peerId())
+                    .isEqualTo(PEER_1_ID);
+
+            assertThat(subject.recordDeferral(PEER_1_ID)).isTrue();
+            assertThat(subject.getReputation(PEER_1_ID).rawScore()).isCloseTo(0.4, offset(0.0001));
+            // ...which doubles with the next one.
+            advanceMillis(1_999);
+            assertThat(subject.selectEndpoint(channel(), List.of(PEER_1))).isNull();
+            advanceMillis(1);
+            assertThat(subject.selectEndpoint(channel(), List.of(PEER_1)).peerId())
+                    .isEqualTo(PEER_1_ID);
+        }
+
+        @Test
+        @DisplayName("given enough of them past the allowance, then the peer's breaker opens")
+        void enoughPastTheAllowance_thenTheBreakerOpens() {
+            for (int i = 0; i < 2 + FAILURES_TO_OPEN - 1; i++) {
+                subject.recordDeferral(PEER_1_ID);
+            }
+            assertThat(subject.getCircuitBreaker(PEER_1_ID).state()).isEqualTo(CircuitBreaker.State.CLOSED);
+
+            subject.recordDeferral(PEER_1_ID);
+
+            assertThat(subject.getCircuitBreaker(PEER_1_ID).state()).isEqualTo(CircuitBreaker.State.OPEN);
+        }
+
+        @Test
+        @DisplayName("given a successful sync, then the count starts again")
+        void aSuccess_thenTheCountStartsAgain() {
+            subject.recordDeferral(PEER_1_ID);
+            subject.recordDeferral(PEER_1_ID);
+            subject.recordSuccess(PEER_1_ID);
+
+            assertThat(subject.recordDeferral(PEER_1_ID)).isFalse();
+            assertThat(subject.recordDeferral(PEER_1_ID)).isFalse();
+            assertThat(subject.recordDeferral(PEER_1_ID)).isTrue();
+        }
+
+        @Test
+        @DisplayName("given a failed sync in between, then the count goes on")
+        void aFailure_thenTheCountGoesOn() {
+            subject.recordDeferral(PEER_1_ID);
+            subject.recordDeferral(PEER_1_ID);
+            subject.recordFailure(PEER_1_ID);
+
+            assertThat(subject.recordDeferral(PEER_1_ID)).isTrue();
+        }
+
+        @Test
+        @DisplayName("given one peer's deferrals, then another peer's count is unaffected")
+        void onePeersDeferrals_thenAnotherPeersCountIsUnaffected() {
+            subject.recordDeferral(PEER_1_ID);
+            subject.recordDeferral(PEER_1_ID);
+            subject.recordDeferral(PEER_1_ID);
+
+            assertThat(subject.recordDeferral(PEER_2_ID)).isFalse();
+            assertThat(subject.recordDeferral(PEER_2_ID)).isFalse();
+            thenUntouched(PEER_2_ID, PEER_2);
+        }
+
+        @Test
+        @DisplayName("given an allowance of zero, then every one counts as a failure")
+        void zeroAllowance_thenEveryOneCounts() {
+            givenDeferralAllowance(0);
+
+            assertThat(subject.recordDeferral(PEER_1_ID)).isTrue();
+            assertThat(subject.getReputation(PEER_1_ID).rawScore()).isCloseTo(0.7, offset(0.0001));
+        }
+
+        @Test
+        @DisplayName("given a lowered allowance, then it applies to the deferrals already counted")
+        void aLoweredAllowance_thenItAppliesToTheDeferralsAlreadyCounted() {
+            subject.recordDeferral(PEER_1_ID);
+            subject.recordDeferral(PEER_1_ID);
+            givenDeferralAllowance(1);
+
+            assertThat(subject.recordDeferral(PEER_1_ID)).isTrue();
+        }
+
+        @Test
+        @DisplayName("given the default configuration, then five are allowed")
+        void defaultConfiguration_thenFiveAreAllowed() {
+            given(versionedConfig.getConfigData(ClprConfig.class))
+                    .willReturn(HederaTestConfigBuilder.createConfig().getConfigData(ClprConfig.class));
+
+            for (int i = 0; i < 5; i++) {
+                assertThat(subject.recordDeferral(PEER_1_ID)).isFalse();
+            }
+            assertThat(subject.recordDeferral(PEER_1_ID)).isTrue();
+        }
+
+        private void givenDeferralAllowance(final int allowance) {
+            lenient()
+                    .when(versionedConfig.getConfigData(ClprConfig.class))
+                    .thenReturn(ClprConfigBuilder.newBuilder()
+                            .enabled(true)
+                            .syncPeerExclusionEnabled(false)
+                            .syncMaxDeferralsWithoutSuccess(allowance)
+                            .build());
+        }
+
+        private void thenUntouched(final String peerId, final ClprEndpoint endpoint) {
+            assertThat(subject.getReputation(peerId).rawScore()).isCloseTo(1.0, offset(0.0001));
+            assertThat(subject.getCircuitBreaker(peerId).state()).isEqualTo(CircuitBreaker.State.CLOSED);
+            // No retry delay holds it back.
+            assertThat(subject.selectEndpoint(channel(), List.of(endpoint)).peerId())
+                    .isEqualTo(peerId);
+        }
+
+        private void advanceMillis(final long millis) {
+            nanoTime.addAndGet(TimeUnit.MILLISECONDS.toNanos(millis));
         }
     }
 

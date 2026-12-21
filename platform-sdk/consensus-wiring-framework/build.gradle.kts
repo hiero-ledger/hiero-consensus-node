@@ -21,7 +21,6 @@ testModuleInfo {
     requires("org.hiero.base.concurrent.test.fixtures")
     requires("org.hiero.base.utility.test.fixtures")
     requires("org.hiero.consensus.fakes")
-    requires("org.hiero.consensus.utility.test.fixtures")
     requires("org.assertj.core")
     requires("org.junit.jupiter.api")
     requires("org.junit.jupiter.params")
@@ -34,8 +33,8 @@ jmhModuleInfo {
     requires("com.swirlds.config.extensions.test.fixtures")
     requires("org.hiero.base.concurrent")
     requires("org.hiero.consensus.benchmark.tools")
+    requires("org.hiero.consensus.main.model")
     requires("org.hiero.consensus.metrics")
-    requires("org.hiero.consensus.model")
     requires("org.hiero.consensus.wiring.framework")
     requires("jmh.core")
 }

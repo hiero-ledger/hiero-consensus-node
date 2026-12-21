@@ -8,6 +8,7 @@ import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.node.app.service.clpr.ClprService;
 import com.hedera.node.app.service.clpr.impl.calculator.ClprFeeCalculator;
 import com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema;
+import com.hedera.node.app.service.clpr.impl.schemas.V0800ClprSchema;
 import com.hedera.node.app.spi.fees.ServiceFeeCalculator;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.state.lifecycle.SchemaRegistry;
@@ -23,6 +24,7 @@ public final class ClprServiceImpl implements ClprService {
     @Override
     public void registerSchemas(@NonNull final SchemaRegistry registry) {
         registry.register(new V0780ClprSchema());
+        registry.register(new V0800ClprSchema());
     }
 
     @Override
@@ -44,14 +46,9 @@ public final class ClprServiceImpl implements ClprService {
                 new ClprFeeCalculator(
                         HederaFunctionality.CLPR_DELETE_CHANNEL, TransactionBody.DataOneOfType.CLPR_DELETE_CHANNEL),
                 new ClprFeeCalculator(
-                        HederaFunctionality.CLPR_REGISTER_CONNECTOR,
-                        TransactionBody.DataOneOfType.CLPR_REGISTER_CONNECTOR),
+                        HederaFunctionality.CLPR_CREATE_CONNECTOR, TransactionBody.DataOneOfType.CLPR_CREATE_CONNECTOR),
                 new ClprFeeCalculator(
-                        HederaFunctionality.CLPR_COMPLETE_CONNECTOR,
-                        TransactionBody.DataOneOfType.CLPR_COMPLETE_CONNECTOR),
-                new ClprFeeCalculator(
-                        HederaFunctionality.CLPR_DEREGISTER_CONNECTOR,
-                        TransactionBody.DataOneOfType.CLPR_DEREGISTER_CONNECTOR),
+                        HederaFunctionality.CLPR_DELETE_CONNECTOR, TransactionBody.DataOneOfType.CLPR_DELETE_CONNECTOR),
                 new ClprFeeCalculator(
                         HederaFunctionality.CLPR_SUBMIT_BUNDLE, TransactionBody.DataOneOfType.CLPR_SUBMIT_BUNDLE),
                 new ClprFeeCalculator(

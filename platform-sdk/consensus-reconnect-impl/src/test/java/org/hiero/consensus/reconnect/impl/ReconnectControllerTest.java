@@ -16,8 +16,10 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.hedera.hapi.node.state.roster.Roster;
 import com.swirlds.base.test.fixtures.time.FakeTime;
@@ -38,6 +40,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -47,9 +51,12 @@ import org.hiero.base.concurrent.ThrowingRunnable;
 import org.hiero.base.concurrent.test.fixtures.RunnableCompletionControl;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.base.utility.test.fixtures.file.TestFileSystemManager;
+import org.hiero.consensus.adapter.common.system.SystemExitCode;
+import org.hiero.consensus.adapter.common.system.SystemExitUtils;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.gossip.ReservedSignedStateResult;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerators;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.monitoring.FallenBehindMonitor;
 import org.hiero.consensus.roster.test.fixtures.RosterFactory;
@@ -61,9 +68,6 @@ import org.hiero.consensus.state.signed.SignedState;
 import org.hiero.consensus.state.test.fixtures.RandomSignedStateGenerator;
 import org.hiero.consensus.status.monitor.actions.FallenBehindAction;
 import org.hiero.consensus.status.monitor.actions.ReconnectCompleteAction;
-import org.hiero.consensus.system.SystemExitCode;
-import org.hiero.consensus.system.SystemExitUtils;
-import org.hiero.consensus.test.fixtures.WeightGenerators;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -72,6 +76,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.stubbing.Answer;
+import org.mockito.stubbing.OngoingStubbing;
 
 /**
  * Comprehensive unit-integration test for {@link ReconnectController}. Tests focus on retry logic, promise lifecycle,
@@ -446,6 +451,111 @@ class ReconnectControllerTest {
                 .stop(LONG_TIMEOUT, "Controller did not finished when expected");
 
         assertEquals(1, counter.get());
+    }
+
+    @Test
+    @DisplayName("A reconnect waits for a state snapshot in progress before peers may provide a state")
+    void reconnectWaitsForStateSnapshot() {
+        final CompletableFuture<Void> snapshotsWritten = new CompletableFuture<>();
+        final StateLifecycleManager<VirtualMapState, VirtualMap> lifecycleManager =
+                mockLifecycleManager(List.of(snapshotsWritten));
+        final var scenario = new ReconnectScenario(createController(lifecycleManager, Time.getCurrent()))
+                .start()
+                .reportFallenBehind(nodeIds[1], nodeIds[2]);
+        // The controller got the future, which isn't completed, so it's waiting for it
+        verify(lifecycleManager, timeout(LONG_TIMEOUT.toMillis())).snapshotsWritten();
+        assertNoStateIsRequested();
+
+        snapshotsWritten.complete(null);
+        scenario.waitForReconnectToRequestState().stop(LONG_TIMEOUT, "Controller did not finished when expected");
+    }
+
+    @Test
+    @DisplayName("A reconnect waits for a state snapshot that starts while it waits for another one")
+    void reconnectWaitsForConsecutiveStateSnapshots() {
+        final CompletableFuture<Void> firstWritten = new CompletableFuture<>();
+        final CompletableFuture<Void> secondWritten = new CompletableFuture<>();
+        final StateLifecycleManager<VirtualMapState, VirtualMap> lifecycleManager =
+                mockLifecycleManager(List.of(firstWritten, secondWritten));
+        final var scenario = new ReconnectScenario(createController(lifecycleManager, Time.getCurrent()))
+                .start()
+                .reportFallenBehind(nodeIds[1], nodeIds[2]);
+        verify(lifecycleManager, timeout(LONG_TIMEOUT.toMillis())).snapshotsWritten();
+
+        // The second snapshot is in progress, when the first one is finished
+        firstWritten.complete(null);
+        verify(lifecycleManager, timeout(LONG_TIMEOUT.toMillis()).times(2)).snapshotsWritten();
+        assertNoStateIsRequested();
+
+        secondWritten.complete(null);
+        scenario.waitForReconnectToRequestState().stop(LONG_TIMEOUT, "Controller did not finished when expected");
+    }
+
+    @Test
+    @DisplayName("A reconnect keeps waiting for a state snapshot after the warning, until the controller is stopped")
+    void reconnectWaitingForStateSnapshotEndsWhenStopped() {
+        // The snapshot is never finished
+        final StateLifecycleManager<VirtualMapState, VirtualMap> lifecycleManager =
+                mockLifecycleManager(List.of(new CompletableFuture<>()));
+        final FakeTime time = new FakeTime();
+        final ReconnectController controller = createController(lifecycleManager, time);
+        final var scenario = new ReconnectScenario(controller).start().reportFallenBehind(nodeIds[1], nodeIds[2]);
+        verify(lifecycleManager, timeout(LONG_TIMEOUT.toMillis())).snapshotsWritten();
+
+        // Past the warning threshold, the next check logs a warning, and the reconnect keeps waiting
+        time.tick(Duration.ofMinutes(3));
+        scenario.wait(1500);
+        assertNoStateIsRequested();
+
+        // The controller stops waiting within a check interval, without being interrupted
+        controller.stopReconnectLoop();
+        scenario.waitForFinish(LONG_TIMEOUT);
+        assertFalse(stateProvider.isWaitingForResource(), "The controller must never have waited for a state");
+    }
+
+    /**
+     * Mocks a state lifecycle manager, whose {@link StateLifecycleManager#snapshotsWritten()} returns the given futures
+     * in order, and then the last one again.
+     */
+    @SuppressWarnings("unchecked")
+    private static StateLifecycleManager<VirtualMapState, VirtualMap> mockLifecycleManager(
+            @NonNull final List<Future<Void>> futures) {
+        final StateLifecycleManager<VirtualMapState, VirtualMap> lifecycleManager = mock(StateLifecycleManager.class);
+        when(lifecycleManager.getMutableState()).thenReturn(mock(VirtualMapState.class));
+        OngoingStubbing<Future<Void>> snapshotsWritten = when(lifecycleManager.snapshotsWritten());
+        for (final Future<Void> future : futures) {
+            snapshotsWritten = snapshotsWritten.thenReturn(future);
+        }
+        return lifecycleManager;
+    }
+
+    /**
+     * Asserts that the controller doesn't wait for a state, and no peer may provide one.
+     */
+    private void assertNoStateIsRequested() {
+        assertFalse(stateProvider.isWaitingForResource(), "The controller must not wait for a state yet");
+        assertFalse(stateProvider.acquireProvidePermit(), "No peer may provide a state while a snapshot is written");
+    }
+
+    /**
+     * Helper method to create a ReconnectController instance with the given state lifecycle manager
+     */
+    private ReconnectController createController(
+            @NonNull final StateLifecycleManager<VirtualMapState, VirtualMap> lifecycleManager,
+            @NonNull final Time time) {
+        return new ReconnectController(
+                configuration,
+                time,
+                roster,
+                platform,
+                reconnectCoordinator,
+                lifecycleManager,
+                savedStateController,
+                consensusStateEventHandler,
+                stateProvider,
+                selfId,
+                fallenBehindMonitor,
+                signedStateValidator);
     }
 
     @Test

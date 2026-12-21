@@ -13,10 +13,10 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.model.quiescence.QuiescenceCommand;
 import org.hiero.otter.fixtures.InstrumentedNode;
 import org.hiero.otter.fixtures.MiniNode;
 import org.hiero.otter.fixtures.Node;
@@ -152,7 +152,7 @@ class NetworkMiniNodeTest {
         private Map<ConnectionKey, ConnectionState> lastConnections = Map.of();
 
         TestableNetwork() {
-            super(new Random(42), false);
+            super(new Random(42), NodeIdAssignment.SEQUENTIAL);
         }
 
         private static <T extends MiniNode> T mockNode(@NonNull final Class<T> type, @NonNull final NodeId nodeId) {

@@ -15,6 +15,7 @@ public final class ClprConfigBuilder {
     private int protocolVersion = 1;
     private String ledgerConfigurationFile = "data/config/clprLedgerConfiguration.json";
     private String upgradeLedgerConfigurationFile = "clprLedgerConfiguration.json";
+    private int maxQueueDepthCeiling = 10_000;
     private long minLockedStake = 100_000_000L;
     private long stakingAccount = 803L;
     private long slashBasePenalty = 10_000_000L;
@@ -31,14 +32,27 @@ public final class ClprConfigBuilder {
     private long retryMaxDelayMs = 30_000L;
     private int retryMaxAttempts = 5;
     private int circuitBreakerCooldownSeconds = 120;
+    private int syncMaxDeferralsWithoutSuccess = 5;
     private boolean publishDnsEndpoints = false;
     private boolean allowDnsPeerEndpoints = false;
     private Set<String> additionalPeerEndpointCidrs = Set.of();
     private boolean syncPeerExclusionEnabled = false;
+    private int inboundSyncMaxStreams = 32;
+    private int inboundSyncMaxStreamsPerSourceAddress = 4;
+    private Duration inboundSyncFirstFrameTimeout = Duration.ofSeconds(2);
+    private Duration inboundSyncIdleTimeout = Duration.ofSeconds(10);
+    private int inboundVerificationsPerSecond = 4;
+    private int inboundVerificationsPerSecondPerChannel = 2;
+    private int inboundVerificationsPerSecondPerSourceAddress = 2;
+    private int inboundBundleBuildsPerSecond = 20;
+    private int inboundBundleBuildsPerSecondPerChannel = 4;
+    private int inboundBundleBuildsPerSecondPerSourceAddress = 4;
+    private Duration bundleSubmissionInFlightWindow = Duration.ofSeconds(10);
+    private Duration bundleSubmissionStaggerStep = Duration.ofSeconds(3);
+    private Duration bundleSubmissionStaggerMax = Duration.ofSeconds(9);
     private int connectorQueueQuotaPct = 50;
     private long verifierGasLimit = 300_000L;
     private boolean verifyProofsAtSender = true;
-    private String peerEndpointsFile = "data/clpr/peer-endpoints.json";
     private long nodeSubmitBundleMaxFee = 1_000_000_000L;
     private Duration manifestGracePeriod = Duration.ofSeconds(300);
     private Duration manifestGraceExtension = Duration.ofSeconds(300);
@@ -75,6 +89,11 @@ public final class ClprConfigBuilder {
 
     public ClprConfigBuilder minLockedStake(final long minLockedStake) {
         this.minLockedStake = minLockedStake;
+        return this;
+    }
+
+    public ClprConfigBuilder maxQueueDepthCeiling(final int maxQueueDepthCeiling) {
+        this.maxQueueDepthCeiling = maxQueueDepthCeiling;
         return this;
     }
 
@@ -153,6 +172,11 @@ public final class ClprConfigBuilder {
         return this;
     }
 
+    public ClprConfigBuilder syncMaxDeferralsWithoutSuccess(final int syncMaxDeferralsWithoutSuccess) {
+        this.syncMaxDeferralsWithoutSuccess = syncMaxDeferralsWithoutSuccess;
+        return this;
+    }
+
     public ClprConfigBuilder publishDnsEndpoints(final boolean publishDnsEndpoints) {
         this.publishDnsEndpoints = publishDnsEndpoints;
         return this;
@@ -178,6 +202,74 @@ public final class ClprConfigBuilder {
         return this;
     }
 
+    public ClprConfigBuilder inboundSyncMaxStreams(final int inboundSyncMaxStreams) {
+        this.inboundSyncMaxStreams = inboundSyncMaxStreams;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundSyncMaxStreamsPerSourceAddress(final int inboundSyncMaxStreamsPerSourceAddress) {
+        this.inboundSyncMaxStreamsPerSourceAddress = inboundSyncMaxStreamsPerSourceAddress;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundSyncFirstFrameTimeout(final Duration inboundSyncFirstFrameTimeout) {
+        this.inboundSyncFirstFrameTimeout = inboundSyncFirstFrameTimeout;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundSyncIdleTimeout(final Duration inboundSyncIdleTimeout) {
+        this.inboundSyncIdleTimeout = inboundSyncIdleTimeout;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundVerificationsPerSecond(final int inboundVerificationsPerSecond) {
+        this.inboundVerificationsPerSecond = inboundVerificationsPerSecond;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundVerificationsPerSecondPerChannel(
+            final int inboundVerificationsPerSecondPerChannel) {
+        this.inboundVerificationsPerSecondPerChannel = inboundVerificationsPerSecondPerChannel;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundVerificationsPerSecondPerSourceAddress(
+            final int inboundVerificationsPerSecondPerSourceAddress) {
+        this.inboundVerificationsPerSecondPerSourceAddress = inboundVerificationsPerSecondPerSourceAddress;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundBundleBuildsPerSecond(final int inboundBundleBuildsPerSecond) {
+        this.inboundBundleBuildsPerSecond = inboundBundleBuildsPerSecond;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundBundleBuildsPerSecondPerChannel(final int inboundBundleBuildsPerSecondPerChannel) {
+        this.inboundBundleBuildsPerSecondPerChannel = inboundBundleBuildsPerSecondPerChannel;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundBundleBuildsPerSecondPerSourceAddress(
+            final int inboundBundleBuildsPerSecondPerSourceAddress) {
+        this.inboundBundleBuildsPerSecondPerSourceAddress = inboundBundleBuildsPerSecondPerSourceAddress;
+        return this;
+    }
+
+    public ClprConfigBuilder bundleSubmissionInFlightWindow(final Duration bundleSubmissionInFlightWindow) {
+        this.bundleSubmissionInFlightWindow = bundleSubmissionInFlightWindow;
+        return this;
+    }
+
+    public ClprConfigBuilder bundleSubmissionStaggerStep(final Duration bundleSubmissionStaggerStep) {
+        this.bundleSubmissionStaggerStep = bundleSubmissionStaggerStep;
+        return this;
+    }
+
+    public ClprConfigBuilder bundleSubmissionStaggerMax(final Duration bundleSubmissionStaggerMax) {
+        this.bundleSubmissionStaggerMax = bundleSubmissionStaggerMax;
+        return this;
+    }
+
     public ClprConfigBuilder verifierGasLimit(final long verifierGasLimit) {
         this.verifierGasLimit = verifierGasLimit;
         return this;
@@ -190,11 +282,6 @@ public final class ClprConfigBuilder {
 
     public ClprConfigBuilder verifyProofsAtSender(final boolean verifyProofsAtSender) {
         this.verifyProofsAtSender = verifyProofsAtSender;
-        return this;
-    }
-
-    public ClprConfigBuilder peerEndpointsFile(final String peerEndpointsFile) {
-        this.peerEndpointsFile = peerEndpointsFile;
         return this;
     }
 
@@ -234,6 +321,7 @@ public final class ClprConfigBuilder {
                 protocolVersion,
                 ledgerConfigurationFile,
                 upgradeLedgerConfigurationFile,
+                maxQueueDepthCeiling,
                 minLockedStake,
                 stakingAccount,
                 slashBasePenalty,
@@ -250,15 +338,28 @@ public final class ClprConfigBuilder {
                 retryMaxDelayMs,
                 retryMaxAttempts,
                 circuitBreakerCooldownSeconds,
+                syncMaxDeferralsWithoutSuccess,
                 publishDnsEndpoints,
                 allowDnsPeerEndpoints,
                 additionalPeerEndpointCidrs,
                 syncPeerExclusionEnabled,
+                inboundSyncMaxStreams,
+                inboundSyncMaxStreamsPerSourceAddress,
+                inboundSyncFirstFrameTimeout,
+                inboundSyncIdleTimeout,
+                inboundVerificationsPerSecond,
+                inboundVerificationsPerSecondPerChannel,
+                inboundVerificationsPerSecondPerSourceAddress,
+                inboundBundleBuildsPerSecond,
+                inboundBundleBuildsPerSecondPerChannel,
+                inboundBundleBuildsPerSecondPerSourceAddress,
+                bundleSubmissionInFlightWindow,
+                bundleSubmissionStaggerStep,
+                bundleSubmissionStaggerMax,
                 connectorQueueQuotaPct,
                 verifierGasLimit,
                 nodeSubmitBundleMaxFee,
                 verifyProofsAtSender,
-                peerEndpointsFile,
                 manifestGracePeriod,
                 manifestGraceExtension,
                 manifestMaxGraceExtensions,

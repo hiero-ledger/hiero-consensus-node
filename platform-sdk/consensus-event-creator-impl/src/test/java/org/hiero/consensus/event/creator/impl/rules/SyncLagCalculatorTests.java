@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.event.creator.impl.rules;
 
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.BALANCED_1000_PER_NODE;
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.GAUSSIAN;
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.SINGLE_NODE_HAS_ALL;
 import static org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory.randomRoster;
-import static org.hiero.consensus.test.fixtures.WeightGenerators.BALANCED_1000_PER_NODE;
-import static org.hiero.consensus.test.fixtures.WeightGenerators.GAUSSIAN;
-import static org.hiero.consensus.test.fixtures.WeightGenerators.SINGLE_NODE_HAS_ALL;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.concurrent.atomic.AtomicLong;
 import org.hiero.base.utility.test.fixtures.RandomUtils;
 import org.hiero.base.utility.test.fixtures.ResettableRandom;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

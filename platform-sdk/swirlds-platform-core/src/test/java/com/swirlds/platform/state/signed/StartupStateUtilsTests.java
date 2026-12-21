@@ -41,14 +41,14 @@ import org.hiero.base.constructable.ConstructableRegistryException;
 import org.hiero.base.crypto.config.CryptoConfig;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.base.file.FileUtils;
-import org.hiero.consensus.BasicConfig;
 import org.hiero.consensus.PathsConfig;
 import org.hiero.consensus.PathsConfig_;
+import org.hiero.consensus.adapter.common.BasicConfig;
 import org.hiero.consensus.constructable.ConstructableRegistration;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.io.RecycleBin;
 import org.hiero.consensus.io.RecycleBinImpl;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.reconnect.config.ReconnectConfig;
 import org.hiero.consensus.state.config.StateConfig;
 import org.hiero.consensus.state.config.StateConfig_;
@@ -155,7 +155,8 @@ public class StartupStateUtilsTests {
                 savedStateDirectory,
                 StateToDiskReason.PERIODIC_SNAPSHOT,
                 signedState.reserve("test"),
-                stateLifecycleManager);
+                stateLifecycleManager,
+                null);
 
         if (corrupted) {
             final Path metadataFilePath = savedStateDirectory.resolve("data/state/table_metadata.pbj");

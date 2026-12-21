@@ -7,14 +7,13 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_NOT_ENABLED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BODY;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CHANNELS_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.PENDING_COMMITMENTS_STATE_ID;
+import static com.hedera.node.app.service.clpr.impl.test.handlers.ChannelIndexStubs.stubChannelIndex;
 import static com.hedera.node.app.spi.fixtures.workflows.ExceptionConditions.responseCode;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.lenient;
-import static org.mockito.BDDMockito.then;
-import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.mock;
 
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.TransactionID;
@@ -23,10 +22,10 @@ import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
 import com.hedera.hapi.node.state.primitives.ProtoBytes;
 import com.hedera.hapi.node.transaction.TransactionBody;
-import com.hedera.node.app.service.clpr.ClprChannelLifecycle;
 import com.hedera.node.app.service.clpr.impl.WritableChannelStore;
 import com.hedera.node.app.service.clpr.impl.WritablePendingCommitmentStore;
 import com.hedera.node.app.service.clpr.impl.handlers.ClprDeleteChannelHandler;
+import com.hedera.node.app.service.entityid.WritableEntityCounters;
 import com.hedera.node.app.spi.store.StoreFactory;
 import com.hedera.node.app.spi.workflows.HandleContext;
 import com.hedera.node.app.spi.workflows.HandleException;
@@ -67,9 +66,6 @@ class ClprDeleteChannelHandlerTest {
     @Mock
     private WritableStates writableStates;
 
-    @Mock
-    private ClprChannelLifecycle channelLifecycle;
-
     private ClprDeleteChannelHandler subject;
     private WritableChannelStore channelStore;
     private WritablePendingCommitmentStore commitmentStore;
@@ -77,7 +73,7 @@ class ClprDeleteChannelHandlerTest {
 
     @BeforeEach
     void setUp() {
-        subject = new ClprDeleteChannelHandler(channelLifecycle);
+        subject = new ClprDeleteChannelHandler();
 
         writableChannels = MapWritableKVState.<ProtoBytes, ClprChannel>builder(
                         CHANNELS_STATE_ID, "ClprService:CHANNELS")
@@ -85,7 +81,8 @@ class ClprDeleteChannelHandlerTest {
         lenient()
                 .when(writableStates.<ProtoBytes, ClprChannel>get(CHANNELS_STATE_ID))
                 .thenReturn(writableChannels);
-        channelStore = new WritableChannelStore(writableStates);
+        stubChannelIndex(writableStates);
+        channelStore = new WritableChannelStore(writableStates, mock(WritableEntityCounters.class));
 
         final var writableCommitments = MapWritableKVState.<ProtoBytes, ProtoBytes>builder(
                         PENDING_COMMITMENTS_STATE_ID, "ClprService:PENDING_COMMITMENTS")
@@ -180,7 +177,6 @@ class ClprDeleteChannelHandlerTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertThat(updated).isNotNull();
         assertThat(updated.status()).isEqualTo(ClprChannelStatus.DRAINED);
-        then(channelLifecycle).should(never()).onChannelClosed(any());
     }
 
     @Test
@@ -194,7 +190,6 @@ class ClprDeleteChannelHandlerTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertThat(updated).isNotNull();
         assertThat(updated.status()).isEqualTo(ClprChannelStatus.CLOSING);
-        then(channelLifecycle).should(never()).onChannelClosed(any());
     }
 
     @Test
@@ -208,7 +203,6 @@ class ClprDeleteChannelHandlerTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertThat(updated).isNotNull();
         assertThat(updated.status()).isEqualTo(ClprChannelStatus.DRAINED);
-        then(channelLifecycle).should(never()).onChannelClosed(any());
     }
 
     @Test
@@ -222,11 +216,10 @@ class ClprDeleteChannelHandlerTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertThat(updated).isNotNull();
         assertThat(updated.status()).isEqualTo(ClprChannelStatus.CLOSING);
-        then(channelLifecycle).should(never()).onChannelClosed(any());
     }
 
     @Test
-    @DisplayName("should transition DRAINED channel to CLOSED and call onChannelClosed")
+    @DisplayName("should transition DRAINED channel to CLOSED")
     void transitionsDrainedToClosed() {
         putChannel(ClprChannelStatus.DRAINED);
         setupHandleContext(validTxn());
@@ -236,7 +229,6 @@ class ClprDeleteChannelHandlerTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertThat(updated).isNotNull();
         assertThat(updated.status()).isEqualTo(ClprChannelStatus.CLOSED);
-        then(channelLifecycle).should().onChannelClosed(CHANNEL_ID);
     }
 
     @Test
@@ -250,7 +242,6 @@ class ClprDeleteChannelHandlerTest {
         final var updated = channelStore.getChannel(CHANNEL_ID);
         assertThat(updated).isNotNull();
         assertThat(updated.status()).isEqualTo(ClprChannelStatus.DRAINED);
-        then(channelLifecycle).should(never()).onChannelClosed(any());
     }
 
     @Test
@@ -291,7 +282,6 @@ class ClprDeleteChannelHandlerTest {
 
         assertThat(channelStore.getChannel(CHANNEL_ID)).isNull();
         assertThat(commitmentStore.contains(COMMITMENT)).isFalse();
-        then(channelLifecycle).should(never()).onChannelClosed(any());
     }
 
     @Test
@@ -310,7 +300,6 @@ class ClprDeleteChannelHandlerTest {
         assertThat(commitmentStore.contains(COMMITMENT)).isFalse();
         assertThat(channelStore.getChannel(CHANNEL_ID)).isNull();
         // No Channel ever existed — orchestrator was never tracking this id.
-        then(channelLifecycle).should(never()).onChannelClosed(any());
     }
 
     @Test

@@ -70,6 +70,26 @@ public final class SyncCommitteeProofs {
     /** Every member signs the config payload's update. */
     private static final int[] NO_NON_SIGNERS = {};
 
+    // ── Mainnet proof sizes (otherwise the proofs are as small as they can be) ──
+    /**
+     * Full branch nodes above the CLPR service account's leaf in a mainnet-sized account proof. With ~300M accounts,
+     * the top 7 levels of the mainnet state trie are full, so {@code eth_getProof} returns ~4 KB; 8 full branches
+     * (~4.4 KB) err on the large side.
+     */
+    private static final int MAINNET_ACCOUNT_PROOF_BRANCHES = 8;
+
+    /** Full branch nodes above the manifest commitment slot's leaf in a mainnet-sized storage proof (~1.7 KB). */
+    private static final int MAINNET_STORAGE_PROOF_BRANCHES = 3;
+
+    /** Size of the bloom filter of an execution block header. */
+    private static final int LOGS_BLOOM_SIZE = 256;
+
+    /** Size of the {@code extraData} of an execution block header: the 32-byte maximum. */
+    private static final int MAX_EXTRA_DATA_SIZE = 32;
+
+    /** The gas limit of a mainnet execution block. */
+    private static final long MAINNET_BLOCK_GAS_LIMIT = 45_000_000L;
+
     // ── Gloas generalized indices (consensus-specs light-client constants) ──
     private static final long FINALIZED_ROOT_GINDEX = 735L;
     private static final long CURRENT_SYNC_COMMITTEE_GINDEX = 2945L;
@@ -236,6 +256,28 @@ public final class SyncCommitteeProofs {
      * {@code keccak256(manifestBytes)} at slot {@value #MANIFEST_COMMITMENT_SLOT_INDEX}.
      */
     public static byte[] configManifestProof(final byte[] manifestBytes) {
+        return configManifestProof(configManifestDelivery(manifestBytes));
+    }
+
+    /**
+     * A {@link #configManifestProof} with the sizes a proof built from Ethereum mainnet data has: {@code nonSignerCount}
+     * members of the 512-member committee, spread across it, do not sign its header, so it carries that many
+     * non-signer proofs. Its account proof and manifest storage proof pass through full branch nodes, as mainnet tries
+     * do, and its execution block header has every field of a mainnet header.
+     *
+     * @param manifestBytes the {@code ClprEndpointManifest} preimage to prove
+     * @param nonSignerCount the number of committee members that do not sign, from 0 to 512
+     * @throws IllegalArgumentException if {@code nonSignerCount} is out of range
+     */
+    public static byte[] mainnetConfigManifestProof(final byte[] manifestBytes, final int nonSignerCount) {
+        final Delivery delivery = configManifestDelivery(manifestBytes);
+        delivery.nonSigners = spreadNonSigners(Preset.MAINNET, nonSignerCount);
+        delivery.mainnetSized = true;
+        return configManifestProof(delivery);
+    }
+
+    /** A delivery signed by the initial committee in the configured period, proving {@code manifestBytes}. */
+    private static Delivery configManifestDelivery(final byte[] manifestBytes) {
         final Delivery delivery = new Delivery(
                 Preset.MAINNET,
                 CONFIG_PERIOD,
@@ -243,6 +285,24 @@ public final class SyncCommitteeProofs {
                 new byte[32],
                 ClprBundleContent.getDefaultInstance());
         delivery.manifestBytes = manifestBytes;
+        return delivery;
+    }
+
+    /** {@code count} member indices spread evenly across the committee of {@code preset}, in ascending order. */
+    private static int[] spreadNonSigners(final Preset preset, final int count) {
+        if (count < 0 || count > preset.committeeSize) {
+            throw new IllegalArgumentException(
+                    "nonSignerCount must be between 0 and " + preset.committeeSize + ", got " + count);
+        }
+        final int[] nonSigners = new int[count];
+        for (int i = 0; i < count; i++) {
+            nonSigners[i] = i * preset.committeeSize / count;
+        }
+        return nonSigners;
+    }
+
+    /** The delivery's RLP items without the Channel slot proofs and the bundle content. */
+    private static byte[] configManifestProof(final Delivery delivery) {
         final List<Object> items = delivery.toRlpItems();
         final List<Object> proof = new ArrayList<>(items.subList(0, DELIVERY_INDEX_STORAGE_PROOF));
         proof.addAll(items.subList(DELIVERY_INDEX_MANIFEST_PROOF, items.size()));
@@ -348,6 +408,27 @@ public final class SyncCommitteeProofs {
     }
 
     /**
+     * A valid mainnet bundle with no rotation, signed by the initial committee, whose last message is
+     * {@code lastMessageId}: its proven Channel slots of {@code channelId} encode {@code content}'s metadata and
+     * {@code ackedMessageId}, and the proven running-hash slot of {@code lastMessageId} holds
+     * {@code lastMessageRunningHash}. Unlike {@link #bundlePayload(byte[], ClprBundleContent)}, the bundle may stop
+     * before the last queued message.
+     */
+    static byte[] bundlePayloadEndingAt(
+            final byte[] channelId,
+            final ClprBundleContent content,
+            final long ackedMessageId,
+            final long lastMessageId,
+            final byte[] lastMessageRunningHash) {
+        final Delivery delivery =
+                new Delivery(Preset.MAINNET, CONFIG_PERIOD, Committee.initial(Preset.MAINNET), channelId, content);
+        delivery.ackedMessageId = ackedMessageId;
+        delivery.lastMessageId = lastMessageId;
+        delivery.lastMessageRunningHash = lastMessageRunningHash;
+        return bundle(List.of(), delivery.toRlpItems());
+    }
+
+    /**
      * A bundle payload with one byte of the account proof flipped, so the account Merkle-Patricia proof
      * fails to verify against the proven execution state root and the verifier rejects the bundle with
      * {@code CLPR_BUNDLE_VERIFICATION_FAILED}.
@@ -448,8 +529,12 @@ public final class SyncCommitteeProofs {
         final byte[] bodyRoot = generateBytes(32, 0x62);
         return List.of(
                 header(attestedSlot, 11L, parentRoot, stateRoot, bodyRoot),
-                syncAggregate(signer, preset, beaconHeaderRoot(attestedSlot, 11L, parentRoot, stateRoot, bodyRoot)),
-                signer.nonSignerEntries(),
+                syncAggregate(
+                        signer,
+                        preset,
+                        beaconHeaderRoot(attestedSlot, 11L, parentRoot, stateRoot, bodyRoot),
+                        NON_SIGNERS),
+                signer.nonSignerEntries(NON_SIGNERS),
                 header(finalizedSlot, 5L, finalizedParentRoot, finalizedStateRoot, finalizedBodyRoot),
                 byteList(sparseBranch(state, FINALIZED_ROOT_GINDEX)),
                 List.of(next.pubkeysRoot, next.uncompressedAggregate),
@@ -461,7 +546,13 @@ public final class SyncCommitteeProofs {
      * body commits the execution block
      * hash ({@code keccak256(blockHeaderRlp)}, gindex 2856); the block header carries the execution state root that
      * commits the CLPR service account; the account's storage trie holds the Channel slots of {@code channelId}
-     * encoding {@code content}'s metadata, and the manifest commitment when one is set.
+     * encoding {@code content}'s metadata and {@link #ackedMessageId} (by default 0), the running hash of message
+     * {@link #lastMessageId} (by default the last
+     * queued one) when there is one, and the manifest commitment when one is set.
+     *
+     * <p>When {@link #mainnetSized}, the account and storage proofs pass through full branch nodes and the block
+     * header has every field of a mainnet header. The storage trie must then hold a single non-zero slot, as in a
+     * config manifest proof.
      */
     private static final class Delivery {
         private final Preset preset;
@@ -472,6 +563,20 @@ public final class SyncCommitteeProofs {
         private boolean tamperAccountProof;
         private boolean signOtherRoot;
         private byte[] manifestBytes;
+        private int[] nonSigners = NON_SIGNERS;
+        private boolean mainnetSized;
+        /**
+         * The peer's acked message id: the last of its messages it has seen the receiving channel acknowledge.
+         */
+        private long ackedMessageId;
+        /**
+         * The message whose running-hash slot is proven; none when below 1.
+         */
+        private long lastMessageId;
+        /**
+         * The running hash proven at {@link #lastMessageId}'s slot.
+         */
+        private byte[] lastMessageRunningHash;
 
         private Delivery(
                 final Preset preset,
@@ -484,38 +589,49 @@ public final class SyncCommitteeProofs {
             this.signer = signer;
             this.channelId = channelId;
             this.content = content;
+            // By default the bundle runs to the end of the queue: the last queued message, whose running hash is the
+            // queue's sent running hash.
+            this.lastMessageId = content.getMetadata().getNextMessageId() - 1;
+            this.lastMessageRunningHash =
+                    content.getMetadata().getSentRunningHash().toByteArray();
         }
 
         /** The RLP items of the delivery. */
         private List<Object> toRlpItems() {
             // 1) Storage trie over the Channel slots (and the manifest commitment), keyed by keccak(slot).
-            final byte[][] channelSlots =
-                    channelSlots(channelId, content.getMetadata().getNextMessageId());
+            final byte[][] channelSlots = channelSlots(channelId, lastMessageId);
             final List<byte[]> slots = new ArrayList<>(Arrays.asList(channelSlots));
-            final List<byte[]> values = new ArrayList<>(Arrays.asList(computeSlotValues(content.getMetadata())));
+            final List<byte[]> values = new ArrayList<>(Arrays.asList(
+                    computeSlotValues(content.getMetadata(), ackedMessageId, lastMessageId, lastMessageRunningHash)));
             if (manifestBytes != null) {
                 slots.add(slotKey(MANIFEST_COMMITMENT_SLOT_INDEX));
                 values.add(MiscCryptoUtils.keccak256DigestOf(manifestBytes));
             }
-            final StorageTrie storageTrie = StorageTrie.of(slots, values);
+            final StorageTrie storageTrie =
+                    StorageTrie.of(slots, values, mainnetSized ? MAINNET_STORAGE_PROOF_BRANCHES : 0);
 
-            // 2) Account proof: single leaf for SERVICE_ADDRESS committing the storage root. When tampering, the
-            //    served leaf no longer hashes to the execution state root.
-            final byte[] accountLeaf = accountLeaf(SERVICE_ADDRESS, storageTrie.root);
-            final byte[] executionStateRoot = MiscCryptoUtils.keccak256DigestOf(accountLeaf);
-            final byte[] servedAccountLeaf = accountLeaf.clone();
+            // 2) Account proof: the leaf for SERVICE_ADDRESS committing the storage root, under its branch nodes. When
+            //    tampering, the served leaf no longer hashes to the node above it.
+            final SingleLeafProof accountProof =
+                    accountProof(SERVICE_ADDRESS, storageTrie.root, mainnetSized ? MAINNET_ACCOUNT_PROOF_BRANCHES : 0);
+            final byte[] executionStateRoot = accountProof.root();
+            final List<Object> servedAccountProof = new ArrayList<>(accountProof.nodes());
             if (tamperAccountProof) {
+                final byte[] servedAccountLeaf = accountProof.nodes().getLast().clone();
                 servedAccountLeaf[servedAccountLeaf.length - 1] ^= 0x01;
+                servedAccountProof.set(servedAccountProof.size() - 1, servedAccountLeaf);
             }
 
             // 3) Execution block header committing the state root; the finalized body commits its hash.
-            final byte[] blockHeaderRlp = RLPEncoder.list(List.of(
-                    generateBytes(32, 0x31),
-                    generateBytes(32, 0x32),
-                    generateBytes(20, 0x33),
-                    executionStateRoot,
-                    generateBytes(32, 0x34),
-                    generateBytes(32, 0x35)));
+            final byte[] blockHeaderRlp = mainnetSized
+                    ? mainnetBlockHeader(executionStateRoot)
+                    : RLPEncoder.list(List.of(
+                            generateBytes(32, 0x31),
+                            generateBytes(32, 0x32),
+                            generateBytes(20, 0x33),
+                            executionStateRoot,
+                            generateBytes(32, 0x34),
+                            generateBytes(32, 0x35)));
             final Map<Long, byte[]> finalizedBody =
                     Map.of(EXECUTION_BLOCK_HASH_GINDEX, MiscCryptoUtils.keccak256DigestOf(blockHeaderRlp));
             final byte[] finalizedBodyRoot = sparseRoot(finalizedBody);
@@ -548,14 +664,14 @@ public final class SyncCommitteeProofs {
             return List.of(
                     header(attestedSlot, 7L, attestedParentRoot, attestedStateRoot, attestedBodyRoot),
                     minimalBE(attestedSlot + 1), // signature slot
-                    syncAggregate(signer, preset, signedRoot),
-                    signer.nonSignerEntries(),
+                    syncAggregate(signer, preset, signedRoot, nonSigners),
+                    signer.nonSignerEntries(nonSigners),
                     List.of(
                             header(finalizedSlot, 3L, finalizedParentRoot, finalizedStateRoot, finalizedBodyRoot),
                             byteList(sparseBranch(finalizedBody, EXECUTION_BLOCK_HASH_GINDEX)),
                             blockHeaderRlp),
                     byteList(sparseBranch(state, FINALIZED_ROOT_GINDEX)),
-                    List.of((Object) servedAccountLeaf),
+                    servedAccountProof,
                     storageEntries,
                     content.toByteArray(),
                     manifestProof,
@@ -564,31 +680,58 @@ public final class SyncCommitteeProofs {
     }
 
     /**
-     * {@code signer}'s sync aggregate over an attested header: every member signs except {@link #NON_SIGNERS}.
+     * An execution block header with every field of a mainnet header (Prague): its size is what matters, so every
+     * field but {@code stateRoot} is filler of the field's mainnet size.
      */
-    private static Object syncAggregate(final Committee signer, final Preset preset, final byte[] attestedRoot) {
+    private static byte[] mainnetBlockHeader(final byte[] stateRoot) {
+        return RLPEncoder.list(List.of(
+                generateBytes(32, 0x31), // parentHash
+                generateBytes(32, 0x32), // ommersHash
+                generateBytes(20, 0x33), // coinbase
+                stateRoot,
+                generateBytes(32, 0x34), // transactionsRoot
+                generateBytes(32, 0x35), // receiptsRoot
+                generateBytes(LOGS_BLOOM_SIZE, 0x36), // logsBloom
+                new byte[0], // difficulty, zero since the merge
+                minimalBE(24_000_000L), // number
+                minimalBE(MAINNET_BLOCK_GAS_LIMIT), // gasLimit
+                minimalBE(MAINNET_BLOCK_GAS_LIMIT / 2), // gasUsed
+                minimalBE(1_780_000_000L), // timestamp
+                generateBytes(MAX_EXTRA_DATA_SIZE, 0x37), // extraData
+                generateBytes(32, 0x38), // prevRandao
+                new byte[8], // nonce, zero since the merge
+                minimalBE(1_000_000_000L), // baseFeePerGas
+                generateBytes(32, 0x39), // withdrawalsRoot
+                minimalBE(786_432L), // blobGasUsed
+                minimalBE(80_000_000L), // excessBlobGas
+                generateBytes(32, 0x3A), // parentBeaconBlockRoot
+                generateBytes(32, 0x3B))); // requestsHash
+    }
+
+    /** {@code signer}'s sync aggregate over an attested header: every member signs except {@code nonSigners}. */
+    private static Object syncAggregate(
+            final Committee signer, final Preset preset, final byte[] attestedRoot, final int[] nonSigners) {
         final byte[] bits = new byte[preset.committeeSize / 8];
         Arrays.fill(bits, (byte) 0xFF);
-        for (final int index : NON_SIGNERS) {
+        for (final int index : nonSigners) {
             bits[index / 8] &= (byte) ~(1 << (index % 8));
         }
         final byte[] signingRoot = computeSigningRoot(attestedRoot, FORK_VERSION, GENESIS_VALIDATORS_ROOT);
-        return List.of(bits, signer.sign(signingRoot, NON_SIGNERS));
+        return List.of(bits, signer.sign(signingRoot, nonSigners));
     }
 
     // ── Storage-slot layout and packing (mirrors the ClprService Channel struct) ──
 
     /**
      * The storage keys a bundle for {@code channelId} must prove, in the order {@link #computeSlotValues} fills: the
-     * five Channel fields {@code keccak256(channelId ‖ uint256(11)) + {1, 2, 4, 5, 15}} and, when at least one
-     * message has been sent, the running-hash slot of the last one. The verifier derives that last key from the proven
-     * {@code nextMessageId}, so the two must agree.
+     * five Channel fields {@code keccak256(channelId ‖ uint256(11)) + {1, 2, 4, 5, 15}} and, when the bundle carries a
+     * message, {@code _messageQueues[channelId][lastMessageId].runningHashAfterProcessing}, the running hash after its
+     * last message. The verifier finds that message from the proven key.
      *
      * @param channelId the 32-byte channel ID
-     * @param nextMessageId the queue's next message ID; message IDs start at 1, so the last sent message is
-     *     {@code nextMessageId - 1}
+     * @param lastMessageId the bundle's last message; message IDs start at 1, so below 1 there is none
      */
-    private static byte[][] channelSlots(final byte[] channelId, final long nextMessageId) {
+    private static byte[][] channelSlots(final byte[] channelId, final long lastMessageId) {
         if (channelId.length != 32) {
             throw new IllegalArgumentException("Channel proofs require a bytes32 channel ID");
         }
@@ -596,8 +739,7 @@ public final class SyncCommitteeProofs {
         System.arraycopy(channelId, 0, mappingKey, 0, 32);
         mappingKey[63] = CHANNELS_BASE_SLOT;
         final BigInteger base = new BigInteger(1, MiscCryptoUtils.keccak256DigestOf(mappingKey));
-        // nextMessageId 0 or 1 means no message has been sent yet, so there is no last-message slot to prove.
-        final boolean hasLastMessage = nextMessageId > 1;
+        final boolean hasLastMessage = lastMessageId > 0;
         final byte[][] slots = new byte[CHANNEL_SLOT_OFFSETS.length + (hasLastMessage ? 1 : 0)][];
         for (int i = 0; i < CHANNEL_SLOT_OFFSETS.length; i++) {
             final byte[] raw = base.add(BigInteger.valueOf(CHANNEL_SLOT_OFFSETS[i]))
@@ -610,7 +752,7 @@ public final class SyncCommitteeProofs {
             // and the running hash is field +1 of that entry.
             final byte[] queueBase = mappingSlot(channelId, slotKey(1));
             slots[CHANNEL_SLOT_OFFSETS.length] =
-                    addSlotOffset(mappingSlot(leftPad32(minimalBE(nextMessageId - 1)), queueBase), 1);
+                    addSlotOffset(mappingSlot(leftPad32(minimalBE(lastMessageId)), queueBase), 1);
         }
         return slots;
     }
@@ -635,21 +777,27 @@ public final class SyncCommitteeProofs {
         return result;
     }
 
-    /** The Channel slot values, in {@link #channelSlots} order, encoding {@code metadata}. */
-    private static byte[][] computeSlotValues(final ClprQueueMetadata metadata) {
-        final boolean hasLastMessage = metadata.getNextMessageId() > 1;
+    /**
+     * The Channel slot values, in {@link #channelSlots} order, encoding {@code metadata} and {@code ackedMessageId},
+     * then {@code lastMessageRunningHash} when there is a {@code lastMessageId}.
+     */
+    private static byte[][] computeSlotValues(
+            final ClprQueueMetadata metadata,
+            final long ackedMessageId,
+            final long lastMessageId,
+            final byte[] lastMessageRunningHash) {
+        final boolean hasLastMessage = lastMessageId > 0;
         final byte[][] slotValues = new byte[CHANNEL_SLOT_OFFSETS.length + (hasLastMessage ? 1 : 0)][];
         slotValues[0] = packedStatusSlot(
                 metadata.getNextMessageId(), metadata.getStatus().getNumber());
-        slotValues[1] = packedReceivedMessageIdSlot(metadata.getReceivedMessageId());
+        slotValues[1] = packedReceivedMessageIdSlot(metadata.getReceivedMessageId(), ackedMessageId);
         slotValues[2] = leftPad32(metadata.getSentRunningHash().toByteArray());
         slotValues[3] = leftPad32(metadata.getReceivedRunningHash().toByteArray());
         // Slot +15: endpointManifestVersion, a lone uint64 in the low 8 bytes.
         slotValues[4] = new byte[32];
         putUint64BigEndian(slotValues[4], 24, metadata.getEndpointManifestVersion());
         if (hasLastMessage) {
-            // The queue's sent running hash is the running hash stored with the last sent message.
-            slotValues[5] = leftPad32(metadata.getSentRunningHash().toByteArray());
+            slotValues[5] = leftPad32(lastMessageRunningHash);
         }
         return slotValues;
     }
@@ -663,9 +811,10 @@ public final class SyncCommitteeProofs {
     }
 
     /** Slot +2: MSB→LSB = 8B pad | 8B nextExpectedReplyId | 8B receivedMessageId | 8B ackedMessageId. */
-    private static byte[] packedReceivedMessageIdSlot(final long receivedMessageId) {
+    private static byte[] packedReceivedMessageIdSlot(final long receivedMessageId, final long ackedMessageId) {
         final byte[] slot = new byte[32];
         putUint64BigEndian(slot, 16, receivedMessageId);
+        putUint64BigEndian(slot, 24, ackedMessageId);
         return slot;
     }
 
@@ -772,10 +921,10 @@ public final class SyncCommitteeProofs {
             return sum.mod(BlsSigner.SUBGROUP_ORDER);
         }
 
-        /** One {@code key128 ‖ siblings} entry per {@link #NON_SIGNERS} member, in ascending index order. */
-        List<Object> nonSignerEntries() {
+        /** One {@code key128 ‖ siblings} entry per {@code nonSigners} member, in the order given (ascending index). */
+        List<Object> nonSignerEntries(final int[] nonSigners) {
             final List<Object> entries = new ArrayList<>();
-            for (final int index : NON_SIGNERS) {
+            for (final int index : nonSigners) {
                 final List<byte[]> parts = new ArrayList<>(List.of(uncompressedKeys[index]));
                 byte[][] level = leaves;
                 int position = index;
@@ -822,8 +971,14 @@ public final class SyncCommitteeProofs {
             this.nodes = nodes;
         }
 
-        /** Trie over the non-zero {@code values}, each keyed by {@code keccak256} of the slot at the same position. */
-        static StorageTrie of(final List<byte[]> slots, final List<byte[]> values) {
+        /**
+         * Trie over the non-zero {@code values}, each keyed by {@code keccak256} of the slot at the same position. With
+         * {@code fullBranches > 0} the single non-zero slot's leaf sits under that many full branch nodes, as in a
+         * populated trie.
+         *
+         * @throws IllegalArgumentException if {@code fullBranches > 0} and there is not exactly one non-zero slot
+         */
+        static StorageTrie of(final List<byte[]> slots, final List<byte[]> values, final int fullBranches) {
             final List<int[]> keyHashes = new ArrayList<>();
             final List<byte[]> nonZeroValues = new ArrayList<>();
             for (int i = 0; i < slots.size(); i++) {
@@ -832,7 +987,16 @@ public final class SyncCommitteeProofs {
                     nonZeroValues.add(values.get(i));
                 }
             }
-            return build(keyHashes, nonZeroValues);
+            if (fullBranches == 0) {
+                return build(keyHashes, nonZeroValues);
+            }
+            if (keyHashes.size() != 1) {
+                throw new IllegalArgumentException(
+                        "full branches need exactly one non-zero slot, got " + keyHashes.size());
+            }
+            final SingleLeafProof proof =
+                    singleLeafProof(keyHashes.getFirst(), RLPEncoder.sequence(nonZeroValues.getFirst()), fullBranches);
+            return new StorageTrie(proof.root(), new ArrayList<>(proof.nodes()));
         }
 
         private static StorageTrie build(final List<int[]> keyHashes, final List<byte[]> values) {
@@ -920,12 +1084,45 @@ public final class SyncCommitteeProofs {
         }
     }
 
-    /** A single-leaf account proof committing {@code storageRoot} and {@link #CODE_HASH}; returns the leaf node RLP. */
-    private static byte[] accountLeaf(final byte[] address20, final byte[] storageRoot32) {
+    /**
+     * The account proof of {@code address20}, committing {@code storageRoot} and {@link #CODE_HASH}: its leaf under
+     * {@code fullBranches} full branch nodes.
+     */
+    private static SingleLeafProof accountProof(
+            final byte[] address20, final byte[] storageRoot32, final int fullBranches) {
         final int[] path = nibbles(MiscCryptoUtils.keccak256DigestOf(address20));
         // account = [nonce=0, balance=0, storageRoot, codeHash]
         final byte[] account = RLPEncoder.list(List.of(new byte[0], new byte[0], storageRoot32, CODE_HASH));
-        return RLPEncoder.list(List.of(hexPrefix(path, 0, 64, true), account));
+        return singleLeafProof(path, account, fullBranches);
+    }
+
+    /**
+     * A Merkle-Patricia proof of one key, from the root down to its leaf.
+     *
+     * @param root the root hash
+     * @param nodes the RLP nodes, root first
+     */
+    private record SingleLeafProof(byte[] root, List<byte[]> nodes) {}
+
+    /**
+     * The proof of the leaf holding {@code encodedValue} at {@code path}, under {@code fullBranches} branch nodes. Each
+     * branch's 15 other children are filler hashes, as in a populated trie: a proof never opens them, but they give
+     * the proof its mainnet size.
+     */
+    private static SingleLeafProof singleLeafProof(
+            final int[] path, final byte[] encodedValue, final int fullBranches) {
+        final byte[][] nodes = new byte[fullBranches + 1][];
+        nodes[fullBranches] = RLPEncoder.list(List.of(hexPrefix(path, fullBranches, 64, true), encodedValue));
+        for (int depth = fullBranches - 1; depth >= 0; depth--) {
+            final Object[] branch = new Object[17];
+            for (int i = 0; i < 16; i++) {
+                branch[i] = generateBytes(32, depth * 16 + i);
+            }
+            branch[path[depth]] = childRef(nodes[depth + 1]);
+            branch[16] = new byte[0];
+            nodes[depth] = RLPEncoder.list(branch);
+        }
+        return new SingleLeafProof(MiscCryptoUtils.keccak256DigestOf(nodes[0]), List.of(nodes));
     }
 
     /** A storage/leaf node {@code [hexPrefix(path[from..64], leaf), rlp(value32)]}. */
@@ -1077,7 +1274,7 @@ public final class SyncCommitteeProofs {
         return new ArrayList<>(Arrays.asList((Object[]) items));
     }
 
-    private static byte[] serializePayload(final ClprMessagePayload payload) {
+    static byte[] serializePayload(final ClprMessagePayload payload) {
         final var pbj = protoToPbj(payload, com.hedera.hapi.node.state.clpr.ClprMessagePayload.class);
         return com.hedera.hapi.node.state.clpr.ClprMessagePayload.PROTOBUF
                 .toBytes(pbj)
@@ -1151,7 +1348,7 @@ public final class SyncCommitteeProofs {
         return out;
     }
 
-    private static byte[] sha256(final byte[]... inputs) {
+    static byte[] sha256(final byte[]... inputs) {
         try {
             final MessageDigest digest = MessageDigest.getInstance("SHA-256");
             for (final byte[] input : inputs) {

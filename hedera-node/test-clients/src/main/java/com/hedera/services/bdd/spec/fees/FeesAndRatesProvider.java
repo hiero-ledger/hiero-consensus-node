@@ -146,9 +146,7 @@ public class FeesAndRatesProvider {
 
     private long lookupDownloadFee(FileID fileId)
             throws IOException, GeneralSecurityException, ReflectiveOperationException {
-        return downloadWith(setup.feeScheduleFetchFee(), true, fileId)
-                .getHeader()
-                .getCost();
+        return downloadWith(0L, true, fileId).getHeader().getCost();
     }
 
     private FileGetContentsResponse downloadWith(long queryFee, boolean costOnly, FileID fid)
@@ -157,7 +155,8 @@ public class FeesAndRatesProvider {
         ResponseCodeEnum status;
         FileGetContentsResponse response;
         do {
-            var payment = defaultPayerSponsored(queryFee);
+            // A COST_ANSWER query is free, so it carries no payment
+            var payment = costOnly ? Transaction.getDefaultInstance() : defaultPayerSponsored(queryFee);
             var query = downloadQueryWith(payment, costOnly, fid);
             response = network.send(query, FileGetContents, setup.defaultNode()).getFileGetContents();
             status = response.getHeader().getNodeTransactionPrecheckCode();

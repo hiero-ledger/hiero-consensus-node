@@ -27,6 +27,8 @@ import org.hiero.consensus.gossip.impl.network.connectivity.SocketFactory;
 public class PeerConnectionServer implements InterruptableRunnable {
     /** number of milliseconds to sleep when a server socket binds fails until trying again */
     private static final int SLEEP_AFTER_BIND_FAILED_MS = 100;
+    /** maximum time to wait for incoming connection handlers to terminate when destroyed */
+    private static final long DESTROY_TIMEOUT_SECONDS = 10;
     /** use this for all logging, as controlled by the optional data/log4j2.xml file */
     private static final Logger logger = LogManager.getLogger(PeerConnectionServer.class);
     /** the port that this server listens on for establishing new connections */
@@ -94,6 +96,21 @@ public class PeerConnectionServer implements InterruptableRunnable {
             } catch (final RuntimeException | IOException e) {
                 logger.error(EXCEPTION.getMarker(), "SyncServer serverSocket.accept() error", e);
             }
+        }
+    }
+
+    /**
+     * Shut down the pool handling incoming connections. Must be called after the thread running {@link #run()} has
+     * been stopped. Handshakes in progress are interrupted; a handler that fails closes its socket.
+     */
+    public void destroy() {
+        incomingConnPool.shutdownNow();
+        try {
+            if (!incomingConnPool.awaitTermination(DESTROY_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                logger.error(EXCEPTION.getMarker(), "Incoming connection handlers did not terminate in time");
+            }
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 

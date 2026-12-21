@@ -11,12 +11,13 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.List;
 import java.util.Map;
 import org.assertj.core.api.Assertions;
-import org.hiero.consensus.test.fixtures.Randotron;
+import org.hiero.base.crypto.test.fixtures.CryptoRandotron;
+import org.hiero.consensus.main.model.ConsensusLayerRosterInputs;
 import org.junit.jupiter.api.Test;
 
 class RosterWrapperHistoryTest {
 
-    private static final Randotron RANDOTRON = Randotron.create(42L);
+    private static final CryptoRandotron RANDOTRON = CryptoRandotron.create(42L);
 
     private static final long ROUND_1 = 1097534987L;
     private static final long ROUND_2 = 2983745987L;

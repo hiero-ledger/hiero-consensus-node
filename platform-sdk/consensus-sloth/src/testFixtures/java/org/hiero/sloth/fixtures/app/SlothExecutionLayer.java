@@ -7,16 +7,17 @@ import com.hedera.hapi.platform.event.StateSignatureTransaction;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.base.time.Time;
 import com.swirlds.metrics.api.Metrics;
-import com.swirlds.platform.builder.ExecutionLayer;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.util.List;
 import java.util.Random;
+import org.hiero.consensus.adapter.ExecutionLayer;
+import org.hiero.consensus.adapter.common.transaction.TransactionPoolNexus;
+import org.hiero.consensus.main.model.TimestampedTransaction;
 import org.hiero.consensus.model.status.PlatformStatus;
-import org.hiero.consensus.model.transaction.TimestampedTransaction;
-import org.hiero.consensus.transaction.TransactionPoolNexus;
 import org.hiero.sloth.fixtures.SlothTransactionType;
 import org.hiero.sloth.fixtures.TransactionFactory;
+import org.hiero.sloth.fixtures.network.transactions.SlothTransaction;
 
 /**
  * An implementation of the {@link ExecutionLayer} for benchmarks.
@@ -81,9 +82,8 @@ public class SlothExecutionLayer implements ExecutionLayer {
     /** {@inheritDoc} */
     @Override
     public void submitStateSignature(@NonNull final StateSignatureTransaction transaction) {
-        transactionPool.submitPriorityTransaction(
-                Bytes.wrap(TransactionFactory.createStateSignatureTransaction(random.nextLong(), transaction)
-                        .toByteArray()));
+        transactionPool.submitPriorityTransaction(SlothTransaction.PROTOBUF.toBytes(
+                TransactionFactory.createStateSignatureTransaction(random.nextLong(), transaction)));
     }
 
     /**

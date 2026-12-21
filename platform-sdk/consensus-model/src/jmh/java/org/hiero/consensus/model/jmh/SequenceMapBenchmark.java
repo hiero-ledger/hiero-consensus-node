@@ -2,15 +2,16 @@
 package org.hiero.consensus.model.jmh;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import org.hiero.base.sequence.map.SequenceMap;
+import org.hiero.base.sequence.map.StandardSequenceMap;
+import org.hiero.consensus.benchmark.tools.histogram.LappingLatencyHistogramRecorder;
 import org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler;
-import org.hiero.consensus.benchmark.tools.histogram.LatencyRecorder;
-import org.hiero.consensus.model.event.EventDescriptorWrapper;
+import org.hiero.consensus.main.model.EventDescriptorWrapper;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.sequence.map.SequenceMap;
-import org.hiero.consensus.model.sequence.map.StandardSequenceMap;
 import org.hiero.otter.fixtures.falcon.recording.FalconRecorder;
 import org.hiero.otter.fixtures.falcon.recording.Recording;
 import org.hiero.otter.fixtures.falcon.recording.RecordingSpec;
@@ -66,27 +67,30 @@ import org.openjdk.jmh.annotations.Warmup;
  *   <li>{@link #shiftWindow()} times every call of {@link SequenceMap#shiftWindow(long)}, including those after a
  *   round that leaves the ancient threshold unchanged.</li>
  * </ul>
- * Each method runs the other calls of the replay paused ({@link LatencyRecorder#pause()}), so they count neither in
- * its latencies nor in its allocation.
+ * The replay runs in segments of consecutive calls of one kind. Each method times the segments of its kind, each as one
+ * stretch of laps ({@link LappingLatencyHistogramRecorder#startLaps()}), and runs the other segments outside the laps,
+ * so they count neither in its latencies nor in its allocation.
  *
- * <p>Each latency includes one clock read ({@link LatencyRecorder#lap()}). On an Apple M4 laptop, one more clock read
- * after each event added about 17 ns, 10% of the latency of {@link #addEvent()}. A call of {@link #shiftWindow()} takes
- * over a microsecond on average, so the clock read is about 1% of it or less. The read costs nearly the same for every
- * call, so it does not hide a regression, but it makes one look smaller: by about a tenth for {@link #addEvent()}.
+ * <p>Each latency includes one clock read ({@link LappingLatencyHistogramRecorder#lap()}). On an Apple M4 laptop, one
+ * more clock read after each event added about 17 ns, 10% of the latency of {@link #addEvent()}. A call of
+ * {@link #shiftWindow()} takes over a microsecond on average, so the clock read is about 1% of it or less. The read
+ * costs nearly the same for every call, so it does not hide a regression, but it makes one look smaller: by about a
+ * tenth for {@link #addEvent()}.
  *
  * <p>The recording runs the event creator and the consensus code, so a change to them can change the events. The
- * check after every pass then fails, and the expected values change in the same pull request.
+ * check after every invocation then fails, and the expected values change in the same pull request.
  *
  * <p>{@link LatencyProfiler} reports the mean, the percentiles, and the allocation per timed call. JMH's primary score
- * is the time of a whole pass, the paused calls included; the number of timed calls per pass differs between the
- * parameter sets. Each invocation's setup ends with {@code System.gc()}; a pass during which a garbage collection runs
- * is discarded and replaced by the next invocation. The heap is sized for the recording of 28 nodes: in a local heap
- * sweep, it needed 10 full collections at 2 GB and none at 3 GB.
+ * is the time of a whole invocation, the untimed calls included; the number of timed calls per invocation differs
+ * between the parameter sets. Each invocation's setup ends with {@code System.gc()}; an invocation during whose
+ * measured part a garbage collection runs is discarded and replaced by the next invocation. The heap of 2 GB is the
+ * default for the consensus-layer benchmarks: in a local heap sweep with the recording of 28 nodes, no invocation was
+ * discarded down to 1 GB. The calibration on the benchmark machine discarded no invocation.
  *
  * <p>Run with {@code -prof org.hiero.consensus.benchmark.tools.histogram.LatencyProfiler}.
  */
 @State(Scope.Thread)
-@Fork(jvmArgsAppend = {"-Xms3g", "-Xmx3g", "-XX:+AlwaysPreTouch"})
+@Fork(jvmArgsAppend = {"-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"})
 public class SequenceMapBenchmark {
 
     /** The seed of the recording. The same seed gives the same recording. */
@@ -127,7 +131,15 @@ public class SequenceMapBenchmark {
     private record Call(Kind kind, PlatformEvent event, long ancientThreshold) {}
 
     /**
-     * The state of the map after a pass.
+     * Consecutive calls of the replay of one kind.
+     *
+     * @param kind  the kind of all calls
+     * @param calls the calls, in order
+     */
+    private record Segment(Kind kind, Call[] calls) {}
+
+    /**
+     * The state of the map after an invocation.
      *
      * @param foundParents the number of parents that were found while adding events
      * @param size         the number of events in the map
@@ -141,6 +153,9 @@ public class SequenceMapBenchmark {
     /** The number of calls that each invocation's setup makes: those before the first window that removes events. */
     private int numEventsBeforeFirstShift;
 
+    /** The calls after those of the setup, in segments of consecutive calls of one kind. */
+    private Segment[] segments;
+
     /** The map, created once per trial and cleared by every invocation. */
     private SequenceMap<EventDescriptorWrapper, PlatformEvent> map;
 
@@ -148,7 +163,7 @@ public class SequenceMapBenchmark {
     private long foundParents;
 
     /** The latency recorder of the invocation. */
-    private LatencyRecorder recorder;
+    private LappingLatencyHistogramRecorder recorder;
 
     /**
      * Records the network, turns what the recorded node's orphan buffer released and the event windows into the calls
@@ -161,6 +176,7 @@ public class SequenceMapBenchmark {
                 RecordingSpec.builder(numNodes, SEED, EVENTS).build());
         calls = buildCalls(recording.nodes().getFirst().steps()).toArray(new Call[0]);
         numEventsBeforeFirstShift = firstMovingWindow();
+        segments = segmentsFrom(numEventsBeforeFirstShift);
 
         map = new StandardSequenceMap<>(0, MAP_CAPACITY, true, EventDescriptorWrapper::birthRound);
         for (final Call call : calls) {
@@ -209,7 +225,7 @@ public class SequenceMapBenchmark {
             execute(calls[i]);
         }
         foundParents = 0;
-        recorder = LatencyProfiler.recorder();
+        recorder = LatencyProfiler.lappingRecorder();
 
         // Collect the garbage of the setup and of the previous invocation now, so that it is not collected during the
         // measured calls.
@@ -222,20 +238,19 @@ public class SequenceMapBenchmark {
      */
     @TearDown(Level.Invocation)
     public void verifyInvocation() {
-        // Disabled until changes in network simulation are done
-        //        final Result actual = new Result(foundParents, map.getSize(), map.getFirstSequenceNumberInWindow());
-        //        final Result expected = expectedResult();
-        //        if (!actual.equals(expected)) {
-        //            throw new IllegalStateException("Expected %s, but got %s".formatted(expected, actual));
-        //        }
+        final Result actual = new Result(foundParents, map.getSize(), map.getFirstSequenceNumberInWindow());
+        final Result expected = expectedResult();
+        if (!actual.equals(expected)) {
+            throw new IllegalStateException("Expected %s, but got %s".formatted(expected, actual));
+        }
         recorder = null;
     }
 
-    /** The state of the map after a pass. It depends on the recording. */
+    /** The state of the map after an invocation. It depends on the recording. */
     private Result expectedResult() {
         return switch (numNodes) {
-            case 10 -> new Result(241_184, 1_420, 939);
-            case 28 -> new Result(217_893, 4_720, 270);
+            case 10 -> new Result(241_185, 1_507, 913);
+            case 28 -> new Result(218_599, 4_841, 263);
             default -> throw new IllegalArgumentException("No expected result for numNodes=" + numNodes);
         };
     }
@@ -245,15 +260,15 @@ public class SequenceMapBenchmark {
      *
      * <h2>Calibration</h2>
      * <ul>
-     *   <li>Date / commit: 2026-11-11, f2b8afb50d</li>
-     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms3g -Xmx3g -XX:+AlwaysPreTouch</li>
+     *   <li>Date / commit: 2026-12-14, 40c63211b4</li>
+     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms2g -Xmx2g -XX:+AlwaysPreTouch</li>
      *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
      *   <li>Steady state after: 0 s / 0 s</li>
-     *   <li>Noise (latency.mean, CV): 1.75% / 1.39% per 5 s iteration, 2.51% / 4.43% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
-     *   <li>Expected detectable regression: 2.45% / 3.97% (95 % CI half-width of one run)</li>
-     *   <li>Samples per iteration: 4.0 M / 3.6 M; expected stable: mean, p50, p90, p99, p99.9, p99.99 / p90, p99, p99.99</li>
-     *   <li>Runtime: 1.9 / 4.4 min per parameter set</li>
-     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/42835485081, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/43032507449</li>
+     *   <li>Noise (latency.mean, CV): 1.37% / 1.03% per 5 s iteration, 2.64% / 2.72% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+     *   <li>Expected detectable regression: 2.46% / 2.46% (95 % CI half-width of one run)</li>
+     *   <li>Samples per iteration: 4.3 M / 3.7 M; expected stable: mean, p50, p90, p99, p99.9, p99.99 / mean, p50, p90, p99, p99.9, p99.99</li>
+     *   <li>Runtime: 1.6 / 1.8 min per parameter set</li>
+     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/48971390420, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/49359352172</li>
      * </ul>
      */
     @Benchmark
@@ -271,15 +286,15 @@ public class SequenceMapBenchmark {
      *
      * <h2>Calibration</h2>
      * <ul>
-     *   <li>Date / commit: 2026-11-10, f2b8afb50d</li>
-     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms3g -Xmx3g -XX:+AlwaysPreTouch</li>
+     *   <li>Date / commit: 2026-12-14, 40c63211b4</li>
+     *   <li>Machine: hl-cn-benchmark-lin, AS-2115GT-HNTR, AMD EPYC 9254 24-Core Processor, JDK 25.0.2, -XX:ActiveProcessorCount=12 -Xms2g -Xmx2g -XX:+AlwaysPreTouch</li>
      *   <li>Parameter sets: numNodes=10 / numNodes=28</li>
-     *   <li>Steady state after: 5 s / 5 s</li>
-     *   <li>Noise (latency.mean, CV): 3.03% / 7.62% per 25 s iteration, 3.24% / 6.62% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
-     *   <li>Expected detectable regression: 4.42% / 9.78% (95 % CI half-width of one run)</li>
-     *   <li>Samples per iteration: 393 k / 112 k; expected stable: p90, p99 / -; unmeasured: p99.99 / p99.99</li>
-     *   <li>Runtime: 3.4 / 4.9 min per parameter set</li>
-     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/42855490466, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/42873676197</li>
+     *   <li>Steady state after: 10 s / 10 s</li>
+     *   <li>Noise (latency.mean, CV): 2.99% / 6.93% per 25 s iteration, 2.24% / 2.90% between forks, - / - between runs (1 of 1 / 1 of 1 runs quiet)</li>
+     *   <li>Expected detectable regression: 3.50% / 6.46% (95 % CI half-width of one run)</li>
+     *   <li>Samples per iteration: 416 k / 113 k; expected stable: mean, p90, p99 / -; unmeasured: p99.99 / p99.99</li>
+     *   <li>Runtime: 3.2 / 3.4 min per parameter set</li>
+     *   <li>Raw data: https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/49239109687, https://github.com/hiero-ledger/hiero-consensus-node/actions/runs/49359368032</li>
      * </ul>
      */
     @Benchmark
@@ -293,32 +308,27 @@ public class SequenceMapBenchmark {
     }
 
     /**
-     * Replays the calls after the fill, times the calls of the measured kind, and pauses the recorder for the others.
+     * Replays the calls after the fill, segment by segment, and times the calls of the measured kind.
      *
      * @param measured the kind of call to time
      */
     private void replay(final Kind measured) {
-        recorder.startMeasurement();
-        recorder.pause();
-        for (int i = numEventsBeforeFirstShift; i < calls.length; i++) {
-            final Call call = calls[i];
-            if (call.kind() == measured) {
-                if (recorder.isPaused()) {
-                    recorder.resume();
+        recorder.prepareToMeasure();
+        for (final Segment segment : segments) {
+            if (segment.kind() == measured) {
+                recorder.startLaps();
+                for (final Call call : segment.calls()) {
+                    execute(call);
+                    recorder.lap();
                 }
-                execute(call);
-                recorder.lap();
+                recorder.stopLaps();
             } else {
-                if (!recorder.isPaused()) {
-                    recorder.pause();
+                for (final Call call : segment.calls()) {
+                    execute(call);
                 }
-                execute(call);
             }
         }
-        if (recorder.isPaused()) {
-            recorder.resume();
-        }
-        recorder.stopMeasurement();
+        recorder.finalizeMeasurement();
     }
 
     /** Calls the map as the recorded call does. */
@@ -336,6 +346,22 @@ public class SequenceMapBenchmark {
         } else {
             map.shiftWindow(call.ancientThreshold());
         }
+    }
+
+    /** Splits the calls from the given index on into segments of consecutive calls of one kind. */
+    private Segment[] segmentsFrom(final int from) {
+        final List<Segment> result = new ArrayList<>();
+        int start = from;
+        while (start < calls.length) {
+            final Kind kind = calls[start].kind();
+            int end = start + 1;
+            while (end < calls.length && calls[end].kind() == kind) {
+                end++;
+            }
+            result.add(new Segment(kind, Arrays.copyOfRange(calls, start, end)));
+            start = end;
+        }
+        return result.toArray(new Segment[0]);
     }
 
     /** Returns the index of the first window that moves past the genesis window, and so removes events. */

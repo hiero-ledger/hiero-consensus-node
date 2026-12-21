@@ -5,7 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hiero.otter.fixtures.OtterAssertions.assertThat;
 
 import java.util.List;
-import org.hiero.consensus.test.fixtures.WeightGenerators;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerators;
 import org.hiero.otter.fixtures.Network;
 import org.hiero.otter.fixtures.Node;
 import org.hiero.otter.fixtures.turtle.TurtleTestEnvironment;

@@ -21,12 +21,12 @@ import java.util.SequencedMap;
 import org.hiero.base.crypto.SigningSchema;
 import org.hiero.base.utility.test.fixtures.RandomUtils;
 import org.hiero.consensus.fakes.crypto.KeysAndCertsGenerator;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerator;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerators;
 import org.hiero.consensus.model.roster.RosterEntryWrapper;
 import org.hiero.consensus.model.roster.RosterWrapper;
-import org.hiero.consensus.test.fixtures.WeightGenerator;
-import org.hiero.consensus.test.fixtures.WeightGenerators;
 import org.hiero.consensus.test.fixtures.crypto.PreGeneratedX509Certs;
 
 /**
@@ -168,6 +168,43 @@ public class RosterWrapperFactory {
                         .build())
                 .toList();
         return createRosterWrapper(rosterEntries);
+    }
+
+    /**
+     * Create a RosterWrapper with one entry per node, in the order given, where every node has the same weight.
+     * <p>
+     * Each entry is created by {@link #createRandomRosterEntry(Random, NodeId, long)}, so it has a pre-generated
+     * certificate and a random gossip endpoint.
+     *
+     * @param random the source of randomness
+     * @param weight the weight of every node
+     * @param nodeIds the ids of the nodes, in roster order
+     * @return a {@link RosterWrapper} instance
+     */
+    @NonNull
+    public static RosterWrapper createEqualWeightRosterWrapper(
+            @NonNull final Random random, final long weight, @NonNull final NodeId... nodeIds) {
+        return createEqualWeightRosterWrapper(random, weight, List.of(nodeIds));
+    }
+
+    /**
+     * Create a RosterWrapper with one entry per node, in the order given, where every node has the same weight.
+     * <p>
+     * Each entry is created by {@link #createRandomRosterEntry(Random, NodeId, long)}, so it has a pre-generated
+     * certificate and a random gossip endpoint.
+     *
+     * @param random the source of randomness
+     * @param weight the weight of every node
+     * @param nodeIds the ids of the nodes, in roster order
+     * @return a {@link RosterWrapper} instance
+     */
+    @NonNull
+    public static RosterWrapper createEqualWeightRosterWrapper(
+            @NonNull final Random random, final long weight, @NonNull final List<NodeId> nodeIds) {
+        requireNonNull(random);
+        return createRosterWrapper(nodeIds.stream()
+                .map(nodeId -> createRandomRosterEntry(random, nodeId, weight))
+                .toList());
     }
 
     /**

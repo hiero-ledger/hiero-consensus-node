@@ -89,6 +89,33 @@ class VirtualMapReadableStateTest extends MerkleTestBase {
     }
 
     @Test
+    @DisplayName("Peeking a queue that was never written to returns null")
+    void peekOnQueueWithoutQueueState() {
+        setupSteamQueue();
+        final var queueState =
+                new VirtualMapReadableQueueState<>(STEAM_STATE_ID, steamLabel, ProtoBytes.PROTOBUF, fruitVirtualMap);
+        assertThat(queueState.peek()).isNull();
+        assertThat(queueState.iterator().hasNext()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Peeking an empty queue returns null")
+    void peekOnEmptyQueue() {
+        setupSteamQueue();
+        final var writableQueueState =
+                new VirtualMapWritableQueueState<>(STEAM_STATE_ID, steamLabel, ProtoBytes.PROTOBUF, fruitVirtualMap);
+        writableQueueState.add(APPLE);
+        writableQueueState.commit();
+        final var readableQueueState =
+                new VirtualMapReadableQueueState<>(STEAM_STATE_ID, steamLabel, ProtoBytes.PROTOBUF, fruitVirtualMap);
+        assertThat(readableQueueState.peek()).isEqualTo(APPLE);
+        writableQueueState.poll();
+        writableQueueState.commit();
+        assertThat(readableQueueState.peek()).isNull();
+        assertThat(readableQueueState.iterator().hasNext()).isFalse();
+    }
+
+    @Test
     @DisplayName("The method warm() calls the appropriate method on the virtual map")
     void warm(@Mock VirtualMap virtualMapMock) {
         final var state = new VirtualMapReadableKVState<>(

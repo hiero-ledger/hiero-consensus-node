@@ -22,6 +22,8 @@ import static com.hedera.node.app.service.token.AliasUtils.isAlias;
 import static com.hedera.node.app.service.token.AliasUtils.isEntityNumAlias;
 import static com.hedera.node.app.service.token.AliasUtils.isOfEvmAddressSize;
 import static com.hedera.node.app.service.token.AliasUtils.isSerializedProtoKey;
+import static com.hedera.node.app.service.token.impl.handlers.CryptoTransferHandler.getHookInfo;
+import static com.hedera.node.app.service.token.impl.handlers.CryptoTransferHandler.reservableGasLimit;
 import static com.hedera.node.app.throttle.ThrottleAccumulator.ThrottleType.FRONTEND_THROTTLE;
 import static com.hedera.node.app.throttle.ThrottleAccumulator.ThrottleType.NOOP_THROTTLE;
 import static java.util.Collections.emptyList;
@@ -606,7 +608,7 @@ public class ThrottleAccumulator {
         final boolean throttleByGasFlag =
                 configuration.getConfigData(ContractsConfig.class).throttleThrottleByGas();
         final boolean shouldThrottleByGas = throttleByGasFlag || gasThrottleAlwaysEnabled;
-        if (shouldThrottleByGas && isGasExhausted(txnInfo, now, throttleUsages)) {
+        if (shouldThrottleByGas && isGasExhausted(txnInfo, now, configuration, throttleUsages)) {
             lastTxnWasGasThrottled = true;
             return true;
         }
@@ -660,9 +662,7 @@ public class ThrottleAccumulator {
         }
 
         return switch (function) {
-            case SCHEDULE_CREATE ->
-                shouldThrottleScheduleCreate(
-                        effectiveManager, txnInfo, now, state, throttleUsages, useHighVolumeBucket);
+            case SCHEDULE_CREATE -> shouldThrottleScheduleCreate(effectiveManager, txnInfo, now, state, throttleUsages);
             case TOKEN_MINT ->
                 shouldThrottleMint(effectiveManager, txBody.tokenMintOrThrow(), now, configuration, throttleUsages);
             case CRYPTO_TRANSFER -> {
@@ -725,8 +725,7 @@ public class ThrottleAccumulator {
             final TransactionInfo txnInfo,
             final Instant now,
             final State state,
-            List<ThrottleUsage> throttleUsages,
-            final boolean useHighVolumeBucket) {
+            List<ThrottleUsage> throttleUsages) {
         final var txnBody = txnInfo.txBody();
         final var op = txnBody.scheduleCreateOrThrow();
         if (!op.hasScheduledTransactionBody()) {
@@ -761,8 +760,7 @@ public class ThrottleAccumulator {
                             .build();
                     final int implicitCreationsCount = getImplicitCreationsCount(transferTxnBody, accountStore);
                     if (implicitCreationsCount > 0) {
-                        return shouldThrottleImplicitCreations(
-                                implicitCreationsCount, now, throttleUsages, useHighVolumeBucket);
+                        return shouldThrottleImplicitCreations(implicitCreationsCount, now, throttleUsages, false);
                     }
                 }
             }
@@ -878,6 +876,7 @@ public class ThrottleAccumulator {
     private boolean isGasExhausted(
             @NonNull final TransactionInfo txnInfo,
             @NonNull final Instant now,
+            @NonNull final Configuration configuration,
             @Nullable final List<ThrottleUsage> throttleUsages) {
         if (isGasThrottled(txnInfo.functionality())) {
             final long amount = getGasLimitForContractTx(txnInfo.txBody(), txnInfo.functionality());
@@ -886,10 +885,23 @@ public class ThrottleAccumulator {
                 throttleUsages.add(new BucketThrottleUsage(gasThrottle, amount));
             }
             return answer;
-        } else {
-            gasThrottle.leakUntil(now);
-            return false;
+        } else if (txnInfo.functionality() == CRYPTO_TRANSFER) {
+            final long maxGasLimit =
+                    configuration.getConfigData(ContractsConfig.class).effectiveMaxGasPerTransaction();
+            final long amount = getHookInfo(
+                            txnInfo.txBody().cryptoTransferOrElse(CryptoTransferTransactionBody.DEFAULT),
+                            gas -> reservableGasLimit(gas, maxGasLimit))
+                    .totalGasLimitOfHooks();
+            if (amount > 0) {
+                final boolean answer = !gasThrottle.allow(now, amount);
+                if (!answer && throttleUsages != null) {
+                    throttleUsages.add(new BucketThrottleUsage(gasThrottle, amount));
+                }
+                return answer;
+            }
         }
+        gasThrottle.leakUntil(now);
+        return false;
     }
 
     private boolean shouldThrottleMint(
@@ -922,6 +934,14 @@ public class ThrottleAccumulator {
         final boolean hasAutoAssociations = unlimitedAutoAssociations && autoAssociationsCount > 0;
         if (!hasImplicitCreations && !hasAutoAssociations) {
             return !manager.allReqsMetAt(now, throttleUsages);
+        }
+        // As HIP-1313 specifies, a high-volume transfer takes its implicit creations from the high-volume buckets
+        // and the transfer itself from the normal CryptoTransfer buckets
+        if (useHighVolumeBucket) {
+            final var transferManager = functionReqs.get(CRYPTO_TRANSFER);
+            if (transferManager == null || !transferManager.allReqsMetAt(now, throttleUsages)) {
+                return true;
+            }
         }
         // The two dimensions are additive, so a transfer doing both must lease from both buckets
         if (hasImplicitCreations
@@ -980,14 +1000,20 @@ public class ThrottleAccumulator {
             return 0;
         }
         for (var transfer : cryptoTransferBody.tokenTransfers()) {
+            // Unset ids are skipped; such a body is rejected by pureChecks, but it can be throttled before that
             final var tokenID = transfer.token();
+            if (tokenID == null) {
+                continue;
+            }
             autoAssociationsCount += (int) transfer.transfers().stream()
                     .filter(accountAmount -> accountAmount.amount() > 0)
                     .map(AccountAmount::accountID)
+                    .filter(Objects::nonNull)
                     .filter(accountID -> hasNoRelation(relationStore, accountID, tokenID))
                     .count();
             autoAssociationsCount += (int) transfer.nftTransfers().stream()
                     .map(NftTransfer::receiverAccountID)
+                    .filter(Objects::nonNull)
                     .filter(receiverID -> hasNoRelation(relationStore, receiverID, tokenID))
                     .count();
         }

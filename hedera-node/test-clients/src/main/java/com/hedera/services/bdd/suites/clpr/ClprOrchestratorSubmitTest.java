@@ -7,16 +7,16 @@ import static com.hedera.services.bdd.junit.ContextRequirement.PROPERTY_OVERRIDE
 import static com.hedera.services.bdd.junit.EmbeddedReason.NEEDS_STATE_ACCESS;
 import static com.hedera.services.bdd.junit.TestTags.CLPR;
 import static com.hedera.services.bdd.spec.HapiSpec.hapiTest;
-import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCompleteConnector;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCreateChannel;
-import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprRegisterConnector;
+import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprCreateConnector;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.clprUpdateLedgerConfiguration;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.contractCreate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.cryptoTransfer;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.uploadInitCode;
+import static com.hedera.services.bdd.spec.transactions.clpr.HapiClprUpdateLedgerConfiguration.defaultThrottles;
 import static com.hedera.services.bdd.spec.transactions.crypto.HapiCryptoTransfer.tinyBarsFromTo;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.blockingOrder;
-import static com.hedera.services.bdd.spec.utilops.UtilVerbs.overriding;
+import static com.hedera.services.bdd.spec.utilops.UtilVerbs.overridingTwo;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.withOpContext;
 import static com.hedera.services.bdd.suites.HapiSuite.GENESIS;
 import static com.hedera.services.bdd.suites.clpr.ClprTestProofs.toBundleProofBytes;
@@ -41,8 +41,6 @@ import com.hederahashgraph.api.proto.java.ClprChannelStatus;
 import com.hederahashgraph.api.proto.java.ClprLedgerConfiguration;
 import com.hederahashgraph.api.proto.java.ClprMessage;
 import com.hederahashgraph.api.proto.java.ClprMessagePayload;
-import com.hederahashgraph.api.proto.java.ClprSignatureScheme;
-import com.hederahashgraph.api.proto.java.ClprThrottles;
 import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
@@ -90,7 +88,14 @@ public class ClprOrchestratorSubmitTest {
                     final var bundleBytes = Bytes.wrap(
                             toBundleProofBytes(ClprChannelStatus.ACTIVE, 0L, 0L, new byte[32], List.of(probe)));
                     return blockingOrder(
-                            overriding("clpr.minLockedStake", String.valueOf(MIN_LOCKED_STAKE)),
+                            // The embedded address book lists four nodes, so the submission stagger could hold this
+                            // node's submission for up to clpr.bundleSubmissionStaggerMax of real time, longer than the
+                            // ticks below wait. This test covers the inbound path, so a zero step turns the wait off.
+                            overridingTwo(
+                                    "clpr.minLockedStake",
+                                    String.valueOf(MIN_LOCKED_STAKE),
+                                    "clpr.bundleSubmissionStaggerStep",
+                                    "0s"),
                             // Fund the self node's account (account 3 in embedded) so the inbound
                             // ClprSubmitBundle transaction — submitted by the node and paying with its
                             // own account — can cover gas for the verifier contract dispatch.
@@ -107,15 +112,9 @@ public class ClprOrchestratorSubmitTest {
                                     .verifierContract(VERIFIER_CONTRACT)
                                     .configProofBytes(proofBytes.toByteArray())
                                     .payingWith(GENESIS),
-                            clprRegisterConnector()
-                                    .channelId(crypto.channelId())
-                                    .commitment(crypto.connectorCommitment())
-                                    .payingWith(GENESIS),
-                            clprCompleteConnector()
+                            clprCreateConnector()
                                     .connectorId(crypto.connectorId())
-                                    .publicKey(crypto.publicKey())
-                                    .signature(crypto.connectorSignature())
-                                    .signatureScheme(ClprSignatureScheme.ED25519)
+                                    .ed25519Identity(crypto.seed())
                                     .salt(crypto.connectorSalt())
                                     .channelId(crypto.channelId())
                                     .connectorContract(CONNECTOR_CONTRACT)
@@ -139,7 +138,7 @@ public class ClprOrchestratorSubmitTest {
                                                 .build())
                                         .build();
 
-                                workflow.openStreamingSync()
+                                workflow.openStreamingSync("orchestrator-submit-test", ClprTestPermits.admit(hedera))
                                         .onMessage(ClprStreamingSyncPayload.PROTOBUF.toBytes(syncPayload));
 
                                 // Pump fake-platform time so the fire-and-forget ClprSubmitBundle
@@ -182,13 +181,7 @@ public class ClprOrchestratorSubmitTest {
         return ClprLedgerConfiguration.newBuilder()
                 .setChainId("hiero:embedded")
                 .setServiceAddress(ByteString.copyFrom(CLPR_SERVICE_ADDRESS_20))
-                .setThrottles(ClprThrottles.newBuilder()
-                        .setMaxMessagesPerBundle(100)
-                        .setMaxMessagePayloadBytes(65536)
-                        .setMaxGasPerMessage(1_000_000L)
-                        .setMaxQueueDepth(1000)
-                        .setMaxSyncBytes(1_048_576L)
-                        .build())
+                .setThrottles(defaultThrottles())
                 .build();
     }
 }

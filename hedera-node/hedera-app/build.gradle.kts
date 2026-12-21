@@ -43,6 +43,7 @@ testModuleInfo {
     requires("com.google.common.jimfs")
     requires("com.google.protobuf")
     requires("io.helidon.builder.api")
+    requires("io.netty.common")
     requires("org.assertj.core")
     requires("org.junit.jupiter.api")
     requires("org.junit.jupiter.params")
@@ -58,14 +59,17 @@ testModuleInfo {
 }
 
 tasks.test {
-    // HtsAutoCreationIngestThrottleTest reads the network throttle files
+    // HtsAutoCreationIngestThrottleTest and HighVolumeConfigTest read the network upgrade files
     inputs
         .files(
-            listOf("mainnet", "testnet", "previewnet").map {
-                "../configuration/$it/upgrade/throttles.json"
+            listOf("mainnet", "testnet", "previewnet").flatMap {
+                listOf(
+                    "../configuration/$it/upgrade/throttles.json",
+                    "../configuration/$it/upgrade/simpleFeesSchedules.json",
+                )
             },
         )
-        .withPropertyName("networkThrottles")
+        .withPropertyName("networkUpgradeFiles")
         .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
@@ -85,7 +89,6 @@ jmhModuleInfo {
     requires("com.swirlds.platform.core")
     requires("com.swirlds.state.api")
     requires("org.hiero.base.crypto")
-    requires("org.hiero.consensus.model")
     requires("org.hiero.consensus.platformstate")
     requires("io.helidon.common")
     requires("io.helidon.webserver")

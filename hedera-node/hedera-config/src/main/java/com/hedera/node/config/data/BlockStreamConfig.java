@@ -56,7 +56,7 @@ public record BlockStreamConfig(
         @ConfigProperty(defaultValue = "20971520") @Min(0) @NetworkProperty
         long maxBlockSizeBytes,
 
-        @ConfigProperty(defaultValue = "104857600") @Min(0) @NetworkProperty
+        @ConfigProperty(defaultValue = "41943040") @Min(0) @NetworkProperty
         long maxBlockExecutionSizeBytes,
 
         @ConfigProperty(defaultValue = "true") @NetworkProperty
@@ -64,9 +64,6 @@ public record BlockStreamConfig(
 
         @ConfigProperty(defaultValue = "8192") @Min(1) @NetworkProperty
         int receiptEntriesBatchSize,
-
-        @ConfigProperty(defaultValue = "10ms") @Min(1) @NodeProperty
-        Duration workerLoopSleepDuration,
 
         @ConfigProperty(defaultValue = "100") @Min(1) @NodeProperty
         int maxConsecutiveScheduleSecondsToProbe,
@@ -101,9 +98,9 @@ public record BlockStreamConfig(
         boolean enhancedObservabilityEnabled) {
 
     /**
-     * Whether the node should maintain an active stream to block nodes — true when the main
-     * stream writes via gRPC <b>or</b> the WRB path is enabled (the WRB writer also publishes
-     * through {@code BlockBufferService}).
+     * Whether the node should maintain an active stream to block nodes, which is true whenever
+     * {@code writerMode} is not {@code FILE}. This applies to wrapped record blocks (WRB) too:
+     * in {@code FILE} mode they do not reach block nodes, even when {@code streamWrappedRecordBlocks} is on.
      */
     public boolean streamToBlockNodes() {
         return writerMode != BlockStreamWriterMode.FILE;

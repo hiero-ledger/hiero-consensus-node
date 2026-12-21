@@ -98,7 +98,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import org.hiero.base.constructable.ConstructableRegistry;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.model.node.NodeId;
+import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.platformstate.PlatformStateUtils;
 import org.hiero.consensus.roster.RosterUtils;
@@ -109,6 +109,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -195,6 +196,21 @@ final class HederaTest {
 
         verify(clprRuntime).stop();
         verify(clprRuntime, never()).start();
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = PlatformStatus.class,
+            names = {"FREEZE_COMPLETE", "CATASTROPHIC_FAILURE"})
+    @DisplayName("newPlatformStatus shuts down block node connections whatever the configuration in effect says")
+    void newPlatformStatusShutsDownBlockNodeConnectionsWhateverTheConfigurationSays(final PlatformStatus status) {
+        // The configuration in effect does not stream to block nodes, but it can be one a transaction is still
+        // trying out, so it does not decide whether connections that were started get shut down
+        setHederaField("configProvider", new ConfigProviderImpl(false, null, Map.of("blockStream.writerMode", "FILE")));
+
+        hedera.newPlatformStatus(status);
+
+        verify(app.blockNodeConnectionManager()).shutdown();
     }
 
     @Test

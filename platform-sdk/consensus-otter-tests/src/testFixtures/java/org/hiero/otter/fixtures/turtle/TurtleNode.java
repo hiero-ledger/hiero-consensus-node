@@ -44,16 +44,16 @@ import java.util.function.Consumer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
+import org.hiero.consensus.AdapterBuildingBlocks;
 import org.hiero.consensus.PathsConfig;
 import org.hiero.consensus.event.stream.config.EventConfig;
 import org.hiero.consensus.io.RecycleBin;
 import org.hiero.consensus.io.RecycleBinImpl;
+import org.hiero.consensus.main.model.ConsensusLayerRosterInputs;
+import org.hiero.consensus.main.model.KeysAndCerts;
+import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.model.hashgraph.EventWindow;
-import org.hiero.consensus.model.node.KeysAndCerts;
-import org.hiero.consensus.model.node.NodeId;
-import org.hiero.consensus.model.quiescence.QuiescenceCommand;
-import org.hiero.consensus.model.roster.ConsensusLayerRosterInputs;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.roster.RosterStateId;
 import org.hiero.consensus.roster.WritableRosterStore;
@@ -125,7 +125,7 @@ public class TurtleNode extends AbstractNode implements Node, SimulatorTimeManag
     private OtterExecutionLayer executionLayer;
 
     @Nullable
-    private ConsensusLayerBuildingBlocks buildingBlocks;
+    private AdapterBuildingBlocks buildingBlocks;
 
     @Nullable
     private OtterApp otterApp;
@@ -296,7 +296,7 @@ public class TurtleNode extends AbstractNode implements Node, SimulatorTimeManag
 
             buildingBlocks = builder.buildingBlocks();
             final InputWire<PlatformStatusAction> platformStatusInputWire =
-                    buildingBlocks.statusMonitorModule().platformStatusActionInputWire();
+                    buildingBlocks.consensusLayer().getStatusMonitorModule().platformStatusActionInputWire();
 
             gossip.provideStatusActionSubmitter(platformStatusInputWire::put);
 
@@ -309,7 +309,8 @@ public class TurtleNode extends AbstractNode implements Node, SimulatorTimeManag
                             wrapConsumerWithNodeContext(resultsCollector::addConsensusRound));
 
             buildingBlocks
-                    .statusMonitorModule()
+                    .consensusLayer()
+                    .getStatusMonitorModule()
                     .platformStatusOutputWire()
                     .solderTo(
                             "nodePlatformStatusCollector",
@@ -402,7 +403,8 @@ public class TurtleNode extends AbstractNode implements Node, SimulatorTimeManag
                 return;
             }
 
-            transactions.forEach(tx -> executionLayer.submitApplicationTransaction(tx.toByteArray()));
+            transactions.forEach(tx -> executionLayer.submitApplicationTransaction(
+                    OtterTransaction.PROTOBUF.toBytes(tx).toByteArray()));
         }
     }
 

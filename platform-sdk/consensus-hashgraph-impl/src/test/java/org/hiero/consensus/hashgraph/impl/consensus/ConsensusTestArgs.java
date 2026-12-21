@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.hashgraph.impl.consensus;
 
-import static org.hiero.consensus.test.fixtures.WeightGenerators.BALANCED;
-import static org.hiero.consensus.test.fixtures.WeightGenerators.BALANCED_REAL_WEIGHT;
-import static org.hiero.consensus.test.fixtures.WeightGenerators.INCREMENTING;
-import static org.hiero.consensus.test.fixtures.WeightGenerators.ONE_THIRD_ZERO_WEIGHT;
-import static org.hiero.consensus.test.fixtures.WeightGenerators.RANDOM;
-import static org.hiero.consensus.test.fixtures.WeightGenerators.RANDOM_REAL_WEIGHT;
-import static org.hiero.consensus.test.fixtures.WeightGenerators.SINGLE_NODE_STRONG_MINORITY;
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.BALANCED;
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.BALANCED_REAL_WEIGHT;
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.INCREMENTING;
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.ONE_THIRD_ZERO_WEIGHT;
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.RANDOM;
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.RANDOM_REAL_WEIGHT;
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.SINGLE_NODE_STRONG_MINORITY;
 
 import java.util.stream.Stream;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.consensus.ConsensusTestParams;
