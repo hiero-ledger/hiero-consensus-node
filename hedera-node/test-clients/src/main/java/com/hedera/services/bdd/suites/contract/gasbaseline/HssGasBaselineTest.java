@@ -77,8 +77,11 @@ public class HssGasBaselineTest {
     static final String PAYER = "hssPayer";
     static final String SUPPLY_KEY = "hssSupplyKey";
 
-    /** Expiry shifts (seconds from now) are unique, so that no two schedules are identical. */
+    /** Expiry shifts (seconds from now), spaced so that no two schedules are identical. */
     private static final AtomicInteger EXPIRY_SHIFT = new AtomicInteger(300);
+    // A call takes its shift when built and is handled within 60 s, so 257 s steps put each expiry after
+    // the earlier ones; 0x101 keeps two non-zero bytes per shift, so baseline call data gas does not change
+    private static final int EXPIRY_SHIFT_STEP = 0x101;
 
     @BeforeAll
     static void beforeAll(@NonNull final TestLifecycle lifecycle) {
@@ -101,7 +104,7 @@ public class HssGasBaselineTest {
     }
 
     static BigInteger nextExpiryShift() {
-        return BigInteger.valueOf(EXPIRY_SHIFT.getAndIncrement());
+        return BigInteger.valueOf(EXPIRY_SHIFT.getAndAdd(EXPIRY_SHIFT_STEP));
     }
 
     static SpecOperation hasScheduleCapacity(final String txn, final long gas) {
@@ -112,21 +115,23 @@ public class HssGasBaselineTest {
     }
 
     static SpecOperation scheduleCall(final String txn, final long gas) {
-        return contractCall(HIP1215_CONTRACT, "scheduleCallExample", nextExpiryShift())
+        return contractCall(HIP1215_CONTRACT, "scheduleCallExample", spec -> new Object[] {nextExpiryShift()})
                 .via(txn)
                 .gas(gas)
                 .hasAnyKnownStatus();
     }
 
     static SpecOperation scheduleCallWithPayer(final String txn, final long gas, final Address payer) {
-        return contractCall(HIP1215_CONTRACT, "scheduleCallWithPayerExample", payer, nextExpiryShift())
+        return contractCall(HIP1215_CONTRACT, "scheduleCallWithPayerExample", spec ->
+                        new Object[] {payer, nextExpiryShift()})
                 .via(txn)
                 .gas(gas)
                 .hasAnyKnownStatus();
     }
 
     static SpecOperation executeCallOnPayerSignature(final String txn, final long gas, final Address payer) {
-        return contractCall(HIP1215_CONTRACT, "executeCallOnPayerSignatureExample", payer, nextExpiryShift())
+        return contractCall(HIP1215_CONTRACT, "executeCallOnPayerSignatureExample", spec ->
+                        new Object[] {payer, nextExpiryShift()})
                 .via(txn)
                 .gas(gas)
                 .hasAnyKnownStatus();
@@ -134,7 +139,7 @@ public class HssGasBaselineTest {
 
     /** Creates a schedule and exposes its address. */
     static SpecOperation createSchedule(final AtomicReference<Address> schedule) {
-        return contractCall(HIP1215_CONTRACT, "scheduleCallExample", nextExpiryShift())
+        return contractCall(HIP1215_CONTRACT, "scheduleCallExample", spec -> new Object[] {nextExpiryShift()})
                 .gas(ENOUGH_GAS)
                 .exposingResultTo(res -> schedule.set((Address) res[1]));
     }
@@ -186,7 +191,8 @@ public class HssGasBaselineTest {
 
     /** Creates a schedule that needs the signature of the payer, and exposes its address. */
     static SpecOperation createScheduleNeedingSignature(final AtomicReference<Address> schedule, final Address payer) {
-        return contractCall(HIP1215_CONTRACT, "scheduleCallWithPayerExample", payer, nextExpiryShift())
+        return contractCall(HIP1215_CONTRACT, "scheduleCallWithPayerExample", spec ->
+                        new Object[] {payer, nextExpiryShift()})
                 .gas(ENOUGH_GAS)
                 .exposingResultTo(res -> schedule.set((Address) res[1]));
     }

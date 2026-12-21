@@ -2,6 +2,7 @@
 package com.hedera.services.bdd.suites.contract.gasbaseline;
 
 import static com.hedera.services.bdd.spec.queries.QueryVerbs.getTxnRecord;
+import static com.hedera.services.bdd.spec.transactions.TxnUtils.nonStakingRecordsFrom;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -80,6 +81,9 @@ public final class GasBaseline {
          * baseline: the parent gas used is the intrinsic gas, the gas of the calling contract and the gas of the
          * system contract, and the last one is the gas used of the child record, which is kept. Functions without
          * entity numbers in the call data keep the parent gas used.
+         *
+         * <p>The same numbers move the gas left for the system contract (12 more for an entity number that is a
+         * multiple of 256), so the lower gas limit stays at least 12 gas per entity number below what it needs.
          */
         CALL_DATA_GAS,
         /**
@@ -108,7 +112,8 @@ public final class GasBaseline {
             if (records.isEmpty()) {
                 fail("No record for " + txnName);
             }
-            checkAgainstBaseline(baselineName, render(records, masked));
+            // The first transaction of a staking period can also get the end of period record as a child
+            checkAgainstBaseline(baselineName, render(nonStakingRecordsFrom(records), masked));
         });
     }
 
