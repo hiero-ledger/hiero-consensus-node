@@ -999,7 +999,7 @@ public class VirtualMapStateImpl implements VirtualMapState {
      */
     @Override
     public void removeSingleton(int stateId) {
-        virtualMap.remove(singletonKey(stateId));
+        virtualMap.delete(singletonKey(stateId));
     }
 
     /**
@@ -1010,7 +1010,7 @@ public class VirtualMapStateImpl implements VirtualMapState {
         requireNonNull(key, "key must not be null");
         final Bytes stateKey = kvKey(stateId, key);
         if (value == null) {
-            virtualMap.remove(stateKey);
+            virtualMap.delete(stateKey);
         } else {
             final Bytes wrapped = wrapValue(stateId, value);
             virtualMap.putBytes(stateKey, wrapped);
@@ -1023,7 +1023,7 @@ public class VirtualMapStateImpl implements VirtualMapState {
     @Override
     public void removeKv(final int stateId, @NonNull final Bytes key) {
         requireNonNull(key, "key must not be null");
-        virtualMap.remove(kvKey(stateId, key));
+        virtualMap.delete(kvKey(stateId, key));
     }
 
     /**
@@ -1078,7 +1078,7 @@ public class VirtualMapStateImpl implements VirtualMapState {
         final Bytes stored = virtualMap.getBytes(elementKey);
         final Bytes value = stored == null ? null : unwrap(stored);
         // remove element (even if stored was null, remove is safe)
-        virtualMap.remove(elementKey);
+        virtualMap.delete(elementKey);
 
         // increment head
         final QueueState updated = qState.elementRemoved();
@@ -1101,9 +1101,9 @@ public class VirtualMapStateImpl implements VirtualMapState {
         }
         long tail = qState.tail();
         while (qState.head() < tail) {
-            virtualMap.remove(queueKey(stateId, (int) qState.head()));
+            virtualMap.delete(queueKey(stateId, (int) qState.head()));
             qState = qState.elementRemoved();
         }
-        virtualMap.remove(qStateKey);
+        virtualMap.delete(qStateKey);
     }
 }
