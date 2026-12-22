@@ -1724,7 +1724,8 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
     void testConnectionWorker_sendRequests_tooManyTimeouts() throws Exception {
         /*
         This test verifies that after 3 timeouts sending a request, the connection is closed. This test forces the
-        timeout on "large" requests. Smaller requests are allowed to succeed, but large ones will time out.
+        timeout on "large" requests. Smaller requests are allowed to succeed, but large ones will time out. The stuck
+        large write keeps the call, so the resends queued behind it time out as well.
          */
         final TestConfigBuilder cfgBuilder = createDefaultConfigProvider()
                 .withValue("blockNode.operationTimeout.baseMillis", "1000")
@@ -1815,18 +1816,17 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
 
         verify(metrics).recordConnectionClosed(ConnectionType.BLOCK_STREAMING, CloseReason.TIMEOUT);
         verify(metrics, times(3)).recordOperationTimeout(ConnectionType.BLOCK_STREAMING);
-        verify(metrics, times(3)).recordRequestSendFailure(ConnectionType.BLOCK_STREAMING);
+        // the 3 timeouts, plus the EndStream that timed out behind the stuck write while closing
+        verify(metrics, times(4)).recordRequestSendFailure(ConnectionType.BLOCK_STREAMING);
         verify(metrics, times(3)).recordStreamingBlockNumber(10L);
-        verify(metrics, times(6))
+        // the stuck write keeps the call, so the resends and the EndStream time out without being written
+        verify(metrics, times(2))
                 .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
-        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_STREAM);
-        verify(metrics, times(6)).recordBlockItemsSent(anyInt());
-        verify(metrics, times(6)).recordRequestBlockItemCount(anyInt());
-        verify(metrics, times(7)).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
-        verify(metrics, times(4)).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
-        verify(metrics).recordPublisherRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.ERROR);
-        verify(requestCall, times(7)).sendRequest(any(PublishStreamRequestBytes.class), anyBoolean());
-        verify(requestCall).completeRequests();
+        verify(metrics, times(2)).recordBlockItemsSent(anyInt());
+        verify(metrics, times(2)).recordRequestBlockItemCount(anyInt());
+        verify(metrics, times(2)).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(requestCall, times(2)).sendRequest(any(PublishStreamRequestBytes.class), anyBoolean());
         verifyNoMoreInteractions(requestCall);
         verifyNoMoreInteractions(metrics);
     }
@@ -1878,9 +1878,9 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         doAnswer(inv -> {
                     final PublishStreamRequestBytes req = inv.getArgument(0);
                     if (req.endOfBlock() != null && isFirstBlockEnd.compareAndSet(true, false)) {
-                        // timeout the first EndOfBlock send
+                        // the first EndOfBlock write outlives its 1 s timeout; the resend waits for it to end
                         try {
-                            Thread.sleep(10_000);
+                            Thread.sleep(1_500);
                         } catch (final InterruptedException _) {
                             // ignore
                         }

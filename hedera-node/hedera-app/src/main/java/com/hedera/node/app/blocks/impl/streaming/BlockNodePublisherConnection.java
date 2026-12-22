@@ -27,6 +27,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.block.api.PublishStreamRequest.EndStream;
@@ -93,6 +94,24 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
      * Flag that indicates if this stream is currently shutting down, as initiated by this consensus node.
      */
     private final AtomicBoolean streamShutdownInProgress = new AtomicBoolean(false);
+    /**
+     * Serializes the writes on the call: requests, EndStream and completeRequests. Helidon locks only per HTTP/2 frame,
+     * so overlapping writes interleave their frames, and an END_STREAM can land inside a message.
+     */
+    private final ReentrantLock callWriteLock = new ReentrantLock();
+    /**
+     * Guards {@link #callWriter}, so that the interrupt sent on close reaches a thread only while it holds the call.
+     */
+    private final Object callWriterGuard = new Object();
+    /**
+     * The thread holding the call, or null; guarded by {@link #callWriterGuard}.
+     */
+    private Thread callWriter;
+    /**
+     * Set when a write fails part-way. The block node would read anything written after it as the rest of the cut
+     * message, so the call takes no more writes.
+     */
+    private volatile boolean callBroken;
     /**
      * Manager that maintains the system-wide state as it pertains to block streaming. Access here is used to retrieve
      * blocks for streaming and indicating which blocks have been acknowledged by the block node.
@@ -368,19 +387,23 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
         logger.info("{} Closing connection (reason: {})", this, closeReason);
         setCloseReason(closeReason);
 
+        // nothing more goes on a call holding a cut message: the block node would read it as the rest of that message
+        boolean callUsable = !callBroken;
         // an initialized connection has an open stream, which gets an EndStream even if it never became ACTIVE
-        if (endStreamCode != null && isRequestClientActive()) {
+        if (callUsable && endStreamCode != null && isRequestClientActive()) {
             try {
-                sendEndStream(endStreamCode);
+                // if the EndStream could not be written, completeRequests would wait behind the same busy call
+                callUsable = sendEndStream(endStreamCode);
             } catch (final Exception _) {
                 // we are closing the connection, ignore failures
+                callUsable = false;
             }
         }
 
         final Transport transport = detachTransport();
         if (transport != null) {
             try {
-                closeRequestClient(transport.call(), callOnComplete);
+                closeRequestClient(transport.call(), callOnComplete && callUsable);
             } catch (final Exception e) {
                 final FailureType failureType = FailureType.findFailureType(e);
                 if (failureType.isCommonFailure()) {
@@ -391,6 +414,7 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
                 }
             }
 
+            reclaimCall();
             shutdownClient(transport.client());
         }
         shutdownExecutor();
@@ -465,12 +489,14 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
 
         try {
             if (currentState() == ConnectionState.CLOSING && callOnComplete) {
-                final Future<?> future = blockingIoExecutor.submit(call::completeRequests);
+                final AtomicReference<WriteState> writeState = new AtomicReference<>(WriteState.PENDING);
+                final Future<?> future =
+                        blockingIoExecutor.submit(() -> writeOnCall(writeState, true, call::completeRequests));
                 try {
                     future.get(timeoutMillis, TimeUnit.MILLISECONDS);
                     logger.debug("{} Request client successfully closed", this);
                 } catch (final TimeoutException _) {
-                    future.cancel(true); // Cancel the task if it times out
+                    abandonIfPending(writeState, future);
                     logger.warn(
                             "{} Timed out while attempting to shutdown request client (timeout: {}ms) - ignoring",
                             this,
@@ -478,6 +504,7 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
                     metrics.recordOperationTimeout(connectionType());
                     // Connection is already closing, just log the timeout
                 } catch (final InterruptedException _) {
+                    abandonIfPending(writeState, future);
                     Thread.currentThread().interrupt(); // Restore interrupt status
                     logger.debug("{} Interrupted while waiting for request client to close", this);
                 } catch (final ExecutionException e) {
@@ -508,7 +535,13 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
         // no-op
     }
 
-    private void sendEndStream(@NonNull final EndStream.Code endStreamCode) {
+    /**
+     * Sends an EndStream with the specified code.
+     *
+     * @param endStreamCode the code to send
+     * @return true if the EndStream was written, else false
+     */
+    private boolean sendEndStream(@NonNull final EndStream.Code endStreamCode) {
         requireNonNull(endStreamCode);
 
         final long earliestBlockNumber = bufferService.getEarliestAvailableBlockNumber();
@@ -534,7 +567,9 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
             final SendRequestResult result = sendRequest(new PublisherEndStreamRequest(endStream, timeoutMillis));
             if (SendRequestStatus.SUCCESS != result.status) {
                 logger.warn("{} Sending of end stream request failed (reason: {})", this, result.status);
+                return false;
             }
+            return true;
         } catch (final RuntimeException e) {
             final FailureType failureType = FailureType.findFailureType(e);
             if (failureType.isCommonFailure()) {
@@ -542,6 +577,7 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
             } else {
                 logger.warn("{} Error sending EndStream request", this, e);
             }
+            return false;
         }
     }
 
@@ -598,27 +634,29 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
          */
 
         final GrpcCall<PublishStreamRequestBytes, PublishStreamResponse> call = transport.call();
+        final AtomicReference<WriteState> writeState = new AtomicReference<>(WriteState.PENDING);
         final SendRequestContext ctx;
 
         try {
             connStats.recordRequestSendAttempt();
-            future = blockingIoExecutor.submit(() -> {
-                startNanos.set(System.nanoTime());
-                updateMetricsPreSend(request);
-                call.sendRequest(request.streamRequest(), false);
-                endNanos.set(System.nanoTime());
-                sentTimestamp.set(Instant.now());
-            });
+            future = blockingIoExecutor.submit(() ->
+                    writeOnCall(writeState, request instanceof PublisherEndStreamRequest, () -> {
+                        startNanos.set(System.nanoTime());
+                        updateMetricsPreSend(request);
+                        call.sendRequest(request.streamRequest(), false);
+                        endNanos.set(System.nanoTime());
+                        sentTimestamp.set(Instant.now());
+                    }));
             future.get(request.timeoutMillis(), TimeUnit.MILLISECONDS);
-            connStats.recordRequestSendSuccess();
         } catch (final TimeoutException _) {
             endNanos.compareAndSet(-1, System.nanoTime());
             ctx = new SendRequestContext(correlationId, crn, startNanos.get(), endNanos.get(), sentTimestamp.get());
-            future.cancel(true);
+            abandonIfPending(writeState, future);
             return handleSendTimeout(request, System.currentTimeMillis(), ctx);
         } catch (final InterruptedException e) {
             endNanos.compareAndSet(-1, System.nanoTime());
             ctx = new SendRequestContext(correlationId, crn, startNanos.get(), endNanos.get(), sentTimestamp.get());
+            abandonIfPending(writeState, future);
             Thread.currentThread().interrupt();
             return handleSendInterrupt(e, ctx);
         } catch (final Exception e) {
@@ -628,6 +666,17 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
         }
 
         ctx = new SendRequestContext(correlationId, crn, startNanos.get(), endNanos.get(), sentTimestamp.get());
+        if (writeState.get() == WriteState.SKIPPED) {
+            // the connection was closed while the request waited for the call
+            if (logger.isDebugEnabled()) {
+                logger.debug(
+                        "{} Connection closed before the request could be sent; ignoring request",
+                        connectionContext(correlationId));
+            }
+            return new SendRequestResult(SendRequestStatus.CONNECTION_CLOSED, ctx);
+        }
+        connStats.recordRequestSendSuccess();
+
         final long durationMicros = ctx.durationMicros();
         final long durationMillis = TimeUnit.MICROSECONDS.toMillis(durationMicros);
         final long slowThresholdMillis = bncConfig().slowRequestThresholdMillis();
@@ -657,6 +706,88 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
         }
 
         return result;
+    }
+
+    /**
+     * Runs one write on the call, holding the call until the write ends.
+     *
+     * @param writeState decides once whether the write runs: it is dropped if its caller gave up before it started
+     * @param closerWrite true for the closer's EndStream and completeRequests, the only writes permitted while CLOSING
+     * @param write the write
+     */
+    private void writeOnCall(
+            @NonNull final AtomicReference<WriteState> writeState,
+            final boolean closerWrite,
+            @NonNull final Runnable write) {
+        try {
+            callWriteLock.lockInterruptibly();
+        } catch (final InterruptedException _) {
+            // abandoned by its caller, or the connection is being torn down
+            writeState.compareAndSet(WriteState.PENDING, WriteState.SKIPPED);
+            Thread.currentThread().interrupt();
+            return;
+        }
+        try {
+            synchronized (callWriterGuard) {
+                callWriter = Thread.currentThread();
+            }
+            if (callBroken) {
+                throw new IllegalStateException("An earlier write on the call failed part-way");
+            }
+            final ConnectionState state = currentState();
+            final boolean permitted = closerWrite ? state == ConnectionState.CLOSING : state == ConnectionState.ACTIVE;
+            if (!permitted) {
+                writeState.compareAndSet(WriteState.PENDING, WriteState.SKIPPED);
+                return;
+            }
+            if (!writeState.compareAndSet(WriteState.PENDING, WriteState.WRITING)) {
+                return; // abandoned by its caller before it started
+            }
+            try {
+                write.run();
+            } catch (final RuntimeException | Error e) {
+                callBroken = true;
+                throw e;
+            }
+        } finally {
+            synchronized (callWriterGuard) {
+                callWriter = null;
+            }
+            callWriteLock.unlock();
+        }
+    }
+
+    /**
+     * Gives up on a write that has not started. A write that has started keeps the call until it ends: an interrupt
+     * would cut its message short, and the block node would read the next write as the rest of that message.
+     *
+     * @param writeState the state of the write
+     * @param future the future of the write
+     */
+    private static void abandonIfPending(
+            @NonNull final AtomicReference<WriteState> writeState, @NonNull final Future<?> future) {
+        if (writeState.compareAndSet(WriteState.PENDING, WriteState.ABANDONED)) {
+            future.cancel(true); // wakes it if it is waiting for the call
+        }
+    }
+
+    /**
+     * Interrupts a write still holding the call, then waits for it to let go. Closing the client sends GOAWAY through
+     * the same frame lock, so it would otherwise wait behind a write blocked by a block node that stopped reading.
+     */
+    private void reclaimCall() {
+        synchronized (callWriterGuard) {
+            if (callWriter != null) {
+                callWriter.interrupt();
+            }
+        }
+        try {
+            if (callWriteLock.tryLock(connectionManagementTimeoutMillis(), TimeUnit.MILLISECONDS)) {
+                callWriteLock.unlock();
+            }
+        } catch (final InterruptedException _) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
@@ -841,6 +972,17 @@ public abstract class BlockNodePublisherConnection extends AbstractBlockNodeConn
      */
     void postSuccessfulRequestSend(@NonNull final PublisherRequest request, @NonNull final SendRequestResult result) {
         // no-op
+    }
+
+    /**
+     * The state of one write on the call. Only a PENDING write changes state: its writer moves it to WRITING or
+     * SKIPPED, and its caller to ABANDONED once it stops waiting for it.
+     */
+    private enum WriteState {
+        PENDING,
+        WRITING,
+        SKIPPED,
+        ABANDONED
     }
 
     /**
