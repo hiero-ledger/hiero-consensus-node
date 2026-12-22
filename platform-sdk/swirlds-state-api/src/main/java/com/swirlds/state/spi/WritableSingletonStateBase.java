@@ -3,6 +3,7 @@ package com.swirlds.state.spi;
 
 import static java.util.Objects.requireNonNull;
 
+import com.swirlds.state.StateChangeListener;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.ArrayList;
 import java.util.List;
@@ -24,7 +25,7 @@ public abstract class WritableSingletonStateBase<T> extends ReadableSingletonSta
     private Object value;
 
     /** A list of listeners to be notified of changes to the state */
-    private final List<SingletonChangeListener<T>> listeners = new ArrayList<>();
+    private final List<StateChangeListener> listeners = new ArrayList<>();
 
     /**
      * Creates a new instance.
@@ -44,7 +45,7 @@ public abstract class WritableSingletonStateBase<T> extends ReadableSingletonSta
      *
      * @param listener the listener to register
      */
-    public void registerListener(@NonNull final SingletonChangeListener<T> listener) {
+    public void registerListener(@NonNull final StateChangeListener listener) {
         requireNonNull(listener);
         listeners.add(listener);
     }
@@ -78,9 +79,12 @@ public abstract class WritableSingletonStateBase<T> extends ReadableSingletonSta
     public void commit() {
         if (isModified()) {
             if (currentValue() != null) {
-                putIntoDataSource(currentValue());
-                //noinspection DataFlowIssue
-                listeners.forEach(l -> l.singletonUpdateChange(currentValue()));
+                final var committed = currentValue();
+                putIntoDataSource(committed);
+                // Indexed loop avoids allocating a capturing lambda per commit
+                for (int i = 0; i < listeners.size(); i++) {
+                    listeners.get(i).singletonUpdateChange(stateId, committed);
+                }
             } else {
                 removeFromDataSource();
             }

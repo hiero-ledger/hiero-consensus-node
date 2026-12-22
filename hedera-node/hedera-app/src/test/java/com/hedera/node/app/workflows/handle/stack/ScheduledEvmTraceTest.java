@@ -45,7 +45,6 @@ import com.hedera.node.app.workflows.handle.record.TraceDataSizeLimiter;
 import com.hedera.node.config.types.StreamMode;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.state.State;
-import com.swirlds.state.spi.KVChangeListener;
 import com.swirlds.state.spi.WritableKVState;
 import com.swirlds.state.test.fixtures.MapWritableKVState;
 import com.swirlds.state.test.fixtures.MapWritableStates;
@@ -107,8 +106,9 @@ class ScheduledEvmTraceTest {
     }
 
     private static Stream<Arguments> overlappingWriteModes() {
-        return Stream.of(StreamMode.BLOCKS, StreamMode.BOTH).flatMap(mode -> Stream.of(0L, 2L)
-                .flatMap(nested -> Stream.of(0L, 3L, 7L).map(value -> Arguments.of(mode, nested, value))));
+        return Stream.of(StreamMode.BLOCKS, StreamMode.BOTH)
+                .flatMap(mode -> Stream.of(0L, 2L)
+                        .flatMap(nested -> Stream.of(0L, 3L, 7L).map(value -> Arguments.of(mode, nested, value))));
     }
 
     @Test
@@ -609,8 +609,9 @@ class ScheduledEvmTraceTest {
     }
 
     private static Stream<Arguments> schedulingModes() {
-        return Stream.of(StreamMode.BLOCKS, StreamMode.BOTH).flatMap(mode -> Stream.of(SCHEDULE_CREATE, SCHEDULE_SIGN)
-                .map(function -> Arguments.of(mode, function)));
+        return Stream.of(StreamMode.BLOCKS, StreamMode.BOTH)
+                .flatMap(mode ->
+                        Stream.of(SCHEDULE_CREATE, SCHEDULE_SIGN).map(function -> Arguments.of(mode, function)));
     }
 
     private static Stream<Arguments> explicitWriteModes() {
@@ -633,17 +634,7 @@ class ScheduledEvmTraceTest {
                 STORAGE_ID,
                 "STORAGE",
                 new HashMap<>(Map.of(POINTER_ONLY, new SlotValue(word(7), Bytes.EMPTY, Bytes.EMPTY))));
-        kv.registerListener(new KVChangeListener<SlotKey, SlotValue>() {
-            @Override
-            public void mapUpdateChange(final SlotKey key, final SlotValue value) {
-                listener.mapUpdateChange(STORAGE_ID, key, value);
-            }
-
-            @Override
-            public void mapDeleteChange(final SlotKey key) {
-                listener.mapDeleteChange(STORAGE_ID, key);
-            }
-        });
+        kv.registerListener(listener);
         final var states = MapWritableStates.builder().state(kv).build();
         when(state.getWritableStates(SERVICE)).thenReturn(states);
         when(state.getReadableStates(SERVICE)).thenReturn(states);

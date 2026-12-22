@@ -15,12 +15,8 @@ import com.swirlds.state.lifecycle.StateMetadata;
 import com.swirlds.state.merkle.VirtualMapState;
 import com.swirlds.state.spi.EmptyReadableStates;
 import com.swirlds.state.spi.EmptyWritableStates;
-import com.swirlds.state.spi.KVChangeListener;
-import com.swirlds.state.spi.QueueChangeListener;
 import com.swirlds.state.spi.ReadableKVState;
 import com.swirlds.state.spi.ReadableStates;
-import com.swirlds.state.spi.WritableKVStateBase;
-import com.swirlds.state.spi.WritableQueueStateBase;
 import com.swirlds.state.spi.WritableSingletonStateBase;
 import com.swirlds.state.spi.WritableStates;
 import com.swirlds.state.test.fixtures.FunctionReadableSingletonState;
@@ -195,7 +191,7 @@ public class FakeState implements VirtualMapState {
                 new FunctionWritableSingletonState<>(stateId, serviceName + "." + stateId, ref::get, ref::set);
         listeners.forEach(listener -> {
             if (listener.stateTypes().contains(SINGLETON)) {
-                registerSingletonListener(state, listener);
+                state.registerListener(listener);
             }
         });
         return state;
@@ -205,7 +201,7 @@ public class FakeState implements VirtualMapState {
             @NonNull final String serviceName, @NonNull final MapWritableKVState<K, V> state) {
         listeners.forEach(listener -> {
             if (listener.stateTypes().contains(MAP)) {
-                registerKVListener(state, listener);
+                state.registerListener(listener);
             }
         });
         return state;
@@ -215,47 +211,10 @@ public class FakeState implements VirtualMapState {
             @NonNull final String serviceName, @NonNull final ListWritableQueueState<T> state) {
         listeners.forEach(listener -> {
             if (listener.stateTypes().contains(QUEUE)) {
-                registerQueueListener(state, listener);
+                state.registerListener(listener);
             }
         });
         return state;
-    }
-
-    private <V> void registerSingletonListener(
-            @NonNull final WritableSingletonStateBase<V> singletonState, @NonNull final StateChangeListener listener) {
-        final var stateId = singletonState.getStateId();
-        singletonState.registerListener(value -> listener.singletonUpdateChange(stateId, value));
-    }
-
-    private <V> void registerQueueListener(
-            @NonNull final WritableQueueStateBase<V> queueState, @NonNull final StateChangeListener listener) {
-        final var stateId = queueState.getStateId();
-        queueState.registerListener(new QueueChangeListener<>() {
-            @Override
-            public void queuePushChange(@NonNull final V value) {
-                listener.queuePushChange(stateId, value);
-            }
-
-            @Override
-            public void queuePopChange() {
-                listener.queuePopChange(stateId);
-            }
-        });
-    }
-
-    private <K, V> void registerKVListener(WritableKVStateBase<K, V> state, StateChangeListener listener) {
-        final var stateId = state.getStateId();
-        state.registerListener(new KVChangeListener<>() {
-            @Override
-            public void mapUpdateChange(@NonNull final K key, @NonNull final V value) {
-                listener.mapUpdateChange(stateId, key, value);
-            }
-
-            @Override
-            public void mapDeleteChange(@NonNull final K key) {
-                listener.mapDeleteChange(stateId, key);
-            }
-        });
     }
 
     private void purgeStatesCaches(@NonNull final String serviceName) {

@@ -59,8 +59,8 @@ class ClprStateStreamingTest {
         final var config = new AtomicReference<>(original);
         final var configState = new FunctionWritableSingletonState<>(
                 LEDGER_CONFIGURATION_STATE_ID, "LEDGER_CONFIGURATION", config::get, config::set);
-        configState.registerListener(change -> immediate.singletonUpdateChange(LEDGER_CONFIGURATION_STATE_ID, change));
-        configState.registerListener(change -> boundary.singletonUpdateChange(LEDGER_CONFIGURATION_STATE_ID, change));
+        configState.registerListener(immediate);
+        configState.registerListener(boundary);
         final var states = MapWritableStates.builder().state(configState).build();
         final var state = mock(State.class);
         given(state.getWritableStates(ClprService.NAME)).willReturn(states);
@@ -140,8 +140,8 @@ class ClprStateStreamingTest {
                 new BoundaryStateChangeListener(mock(StoreMetricsService.class), HederaTestConfigBuilder::createConfig);
         final var value = new AtomicReference<>(original);
         final var singleton = new FunctionWritableSingletonState<>(id, "CLPR", value::get, value::set);
-        singleton.registerListener(change -> immediate.singletonUpdateChange(id, change));
-        singleton.registerListener(change -> boundary.singletonUpdateChange(id, change));
+        singleton.registerListener(immediate);
+        singleton.registerListener(boundary);
         final var states = MapWritableStates.builder().state(singleton).build();
         final var state = mock(State.class);
         given(state.getWritableStates(ClprService.NAME)).willReturn(states);

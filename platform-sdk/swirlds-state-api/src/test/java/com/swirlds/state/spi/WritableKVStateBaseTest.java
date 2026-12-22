@@ -7,6 +7,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 
 import com.hedera.hapi.node.state.primitives.ProtoBytes;
+import com.swirlds.state.StateChangeListener;
 import com.swirlds.state.test.fixtures.MapWritableKVState;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.ArrayList;
@@ -105,10 +106,10 @@ public class WritableKVStateBaseTest extends ReadableKVStateBaseTest {
     @ExtendWith(MockitoExtension.class)
     final class WithRegisteredListeners {
         @Mock
-        private KVChangeListener<ProtoBytes, ProtoBytes> firstListener;
+        private StateChangeListener firstListener;
 
         @Mock
-        private KVChangeListener<ProtoBytes, ProtoBytes> secondListener;
+        private StateChangeListener secondListener;
 
         @BeforeEach
         void setUp() {
@@ -128,10 +129,10 @@ public class WritableKVStateBaseTest extends ReadableKVStateBaseTest {
             state.put(iKey, iValue);
             state.commit();
 
-            inOrder.verify(firstListener).mapUpdateChange(hKey, hValue);
-            inOrder.verify(secondListener).mapUpdateChange(hKey, hValue);
-            inOrder.verify(firstListener).mapUpdateChange(iKey, iValue);
-            inOrder.verify(secondListener).mapUpdateChange(iKey, iValue);
+            inOrder.verify(firstListener).mapUpdateChange(FRUIT_STATE_ID, hKey, hValue);
+            inOrder.verify(secondListener).mapUpdateChange(FRUIT_STATE_ID, hKey, hValue);
+            inOrder.verify(firstListener).mapUpdateChange(FRUIT_STATE_ID, iKey, iValue);
+            inOrder.verify(secondListener).mapUpdateChange(FRUIT_STATE_ID, iKey, iValue);
         }
 
         @Test
@@ -145,10 +146,10 @@ public class WritableKVStateBaseTest extends ReadableKVStateBaseTest {
             state.put(C_KEY, cValue);
             state.commit();
 
-            inOrder.verify(firstListener).mapUpdateChange(B_KEY, bValue);
-            inOrder.verify(secondListener).mapUpdateChange(B_KEY, bValue);
-            inOrder.verify(firstListener).mapUpdateChange(C_KEY, cValue);
-            inOrder.verify(secondListener).mapUpdateChange(C_KEY, cValue);
+            inOrder.verify(firstListener).mapUpdateChange(FRUIT_STATE_ID, B_KEY, bValue);
+            inOrder.verify(secondListener).mapUpdateChange(FRUIT_STATE_ID, B_KEY, bValue);
+            inOrder.verify(firstListener).mapUpdateChange(FRUIT_STATE_ID, C_KEY, cValue);
+            inOrder.verify(secondListener).mapUpdateChange(FRUIT_STATE_ID, C_KEY, cValue);
         }
 
         @Test
@@ -159,10 +160,10 @@ public class WritableKVStateBaseTest extends ReadableKVStateBaseTest {
             state.remove(G_KEY);
             state.commit();
 
-            inOrder.verify(firstListener).mapDeleteChange(A_KEY);
-            inOrder.verify(secondListener).mapDeleteChange(A_KEY);
-            inOrder.verify(firstListener).mapDeleteChange(G_KEY);
-            inOrder.verify(secondListener).mapDeleteChange(G_KEY);
+            inOrder.verify(firstListener).mapDeleteChange(FRUIT_STATE_ID, A_KEY);
+            inOrder.verify(secondListener).mapDeleteChange(FRUIT_STATE_ID, A_KEY);
+            inOrder.verify(firstListener).mapDeleteChange(FRUIT_STATE_ID, G_KEY);
+            inOrder.verify(secondListener).mapDeleteChange(FRUIT_STATE_ID, G_KEY);
         }
     }
 

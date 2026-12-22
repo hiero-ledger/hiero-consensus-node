@@ -44,8 +44,6 @@ import com.swirlds.state.merkle.vm.VirtualMapWritableQueueState;
 import com.swirlds.state.merkle.vm.VirtualMapWritableSingletonState;
 import com.swirlds.state.spi.CommittableWritableStates;
 import com.swirlds.state.spi.EmptyReadableStates;
-import com.swirlds.state.spi.KVChangeListener;
-import com.swirlds.state.spi.QueueChangeListener;
 import com.swirlds.state.spi.ReadableKVState;
 import com.swirlds.state.spi.ReadableQueueState;
 import com.swirlds.state.spi.ReadableSingletonState;
@@ -558,7 +556,7 @@ public class VirtualMapStateImpl implements VirtualMapState {
                     virtualMap);
             listeners.forEach(listener -> {
                 if (listener.stateTypes().contains(MAP)) {
-                    registerKVListener(state, listener);
+                    state.registerListener(listener);
                 }
             });
             return state;
@@ -574,7 +572,7 @@ public class VirtualMapStateImpl implements VirtualMapState {
                     virtualMap);
             listeners.forEach(listener -> {
                 if (listener.stateTypes().contains(SINGLETON)) {
-                    registerSingletonListener(state, listener);
+                    state.registerListener(listener);
                 }
             });
             return state;
@@ -590,7 +588,7 @@ public class VirtualMapStateImpl implements VirtualMapState {
                     virtualMap);
             listeners.forEach(listener -> {
                 if (listener.stateTypes().contains(QUEUE)) {
-                    registerQueueListener(state, listener);
+                    state.registerListener(listener);
                 }
             });
             return state;
@@ -634,56 +632,16 @@ public class VirtualMapStateImpl implements VirtualMapState {
         private void registerListener(@NonNull final StateChangeListener listener) {
             final var stateTypes = listener.stateTypes();
             if (stateTypes.contains(MAP)) {
-                kvInstances.values().forEach(state -> registerKVListener((WritableKVStateBase) state, listener));
+                kvInstances.values().forEach(state -> ((WritableKVStateBase) state).registerListener(listener));
             }
             if (stateTypes.contains(SINGLETON)) {
                 singletonInstances
                         .values()
-                        .forEach(state -> registerSingletonListener((WritableSingletonStateBase) state, listener));
+                        .forEach(state -> ((WritableSingletonStateBase) state).registerListener(listener));
             }
             if (stateTypes.contains(QUEUE)) {
-                queueInstances
-                        .values()
-                        .forEach(state -> registerQueueListener((WritableQueueStateBase) state, listener));
+                queueInstances.values().forEach(state -> ((WritableQueueStateBase) state).registerListener(listener));
             }
-        }
-
-        private <V> void registerSingletonListener(
-                @NonNull final WritableSingletonStateBase<V> singletonState,
-                @NonNull final StateChangeListener listener) {
-            final var stateId = singletonState.getStateId();
-            singletonState.registerListener(value -> listener.singletonUpdateChange(stateId, value));
-        }
-
-        private <V> void registerQueueListener(
-                @NonNull final WritableQueueStateBase<V> queueState, @NonNull final StateChangeListener listener) {
-            final var stateId = queueState.getStateId();
-            queueState.registerListener(new QueueChangeListener<>() {
-                @Override
-                public void queuePushChange(@NonNull final V value) {
-                    listener.queuePushChange(stateId, value);
-                }
-
-                @Override
-                public void queuePopChange() {
-                    listener.queuePopChange(stateId);
-                }
-            });
-        }
-
-        private <K, V> void registerKVListener(WritableKVStateBase<K, V> state, StateChangeListener listener) {
-            final var stateId = state.getStateId();
-            state.registerListener(new KVChangeListener<>() {
-                @Override
-                public void mapUpdateChange(@NonNull final K key, @NonNull final V value) {
-                    listener.mapUpdateChange(stateId, key, value);
-                }
-
-                @Override
-                public void mapDeleteChange(@NonNull final K key) {
-                    listener.mapDeleteChange(stateId, key);
-                }
-            });
         }
     }
 

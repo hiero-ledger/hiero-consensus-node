@@ -1647,7 +1647,7 @@ class HandleWorkflowTest {
     private <T> FunctionWritableSingletonState<T> clprSingleton(final int stateId, final String name, final T initial) {
         final var value = new AtomicReference<>(initial);
         final var singleton = new FunctionWritableSingletonState<>(stateId, name, value::get, value::set);
-        singleton.registerListener(updated -> boundaryStateChangeListener.singletonUpdateChange(stateId, updated));
+        singleton.registerListener(boundaryStateChangeListener);
         return singleton;
     }
 
