@@ -7,14 +7,24 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  * Defines which nodes the learner requests from the teacher, and in which order.
  *
  * <p>The learner sends requests for ranges of nodes, see {@link #getNextInternalRangeToSend()} and
- * {@link #getNextLeafRangeToSend()}. A traversal order that requests single nodes returns ranges of one node, see
- * {@link NodeRange#ofPath(long)}.
+ * {@link #getNextLeafRangeToSend()}. A traversal order that requests single nodes returns ranges of one node.
+ *
+ * <p>Both methods return null when they have nothing more to request, and an empty range,
+ * {@link #NOT_AVAILABLE_YET}, when they have nothing to request at the moment, but may have later.
  */
 public interface NodeTraversalOrder {
 
     /**
-     * The path of {@link NodeRange#NOT_AVAILABLE_YET}. A traversal order that requests single nodes may use it to
-     * indicate that no path to send is available at the moment, see {@link NodeRange#ofPath(long)}.
+     * An empty range. May be returned by {@link #getNextInternalRangeToSend()} or
+     * {@link #getNextLeafRangeToSend()} to indicate that no range to send is available at the moment. The
+     * learning will not be terminated, and the traversal order will be asked for a range again shortly. Callers
+     * check {@link NodeRange#isEmpty()}.
+     */
+    NodeRange NOT_AVAILABLE_YET = new NodeRange(0, 0);
+
+    /**
+     * A path that a traversal order that works with single paths may use internally to indicate that no path to
+     * send is available at the moment. It's returned as {@link #NOT_AVAILABLE_YET}.
      */
     long PATH_NOT_AVAILABLE_YET = -2L;
 
@@ -34,11 +44,11 @@ public interface NodeTraversalOrder {
      * Returns the next range of internal nodes to send to the teacher. This method may be called in parallel on
      * multiple threads.
      *
-     * <p>This method may return null, to indicate that there is no internal node to send at the moment. The
-     * learner may decide to proceed with sending leaves and / or call this method again later.
+     * <p>If this method returns {@link #NOT_AVAILABLE_YET} or null, the learner proceeds with sending leaves. After
+     * {@link #NOT_AVAILABLE_YET}, it calls this method again later.
      *
-     * @return the next range of internal nodes, {@link NodeRange#NOT_AVAILABLE_YET}, or null if no internal node to
-     *     send is known at the moment
+     * @return the next range of internal nodes, {@link #NOT_AVAILABLE_YET} if no internal node to send is known
+     *     at the moment, or null if there will be no more internal nodes to send
      */
     @Nullable
     NodeRange getNextInternalRangeToSend();
@@ -50,8 +60,8 @@ public interface NodeTraversalOrder {
      * <p>Once this method returns null, it indicates no more requests will be sent to the teacher. All requests
      * currently in flight will be processed by the receiving threads, and reconnects will complete.
      *
-     * @return the next range of leaves, {@link NodeRange#NOT_AVAILABLE_YET}, or null to indicate there are no more
-     *     nodes to synchronize from the teacher
+     * @return the next range of leaves, {@link #NOT_AVAILABLE_YET} if no leaf to send is known at the moment, or
+     *     null to indicate there are no more nodes to synchronize from the teacher
      */
     @Nullable
     NodeRange getNextLeafRangeToSend();

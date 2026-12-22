@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.swirlds.virtualmap.internal.reconnect;
 
-import com.swirlds.virtualmap.MerklePathUtils;
-import edu.umd.cs.findbugs.annotations.Nullable;
-
 /**
  * Nodes that are requested from the teacher in one request: {@code count} consecutive paths starting at
  * {@code firstPath}.
@@ -12,8 +9,11 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  * a dirty internal node, or consecutive dirty leaves, so a range doesn't request anything the traversal wouldn't
  * request anyway. A range holds either internal nodes only or leaves only.
  *
+ * <p>An empty range, with no nodes, is never requested. Traversal orders return it when no node is available to
+ * request at the moment, see {@link NodeTraversalOrder#NOT_AVAILABLE_YET}.
+ *
  * @param firstPath the first path in the range
- * @param count the number of nodes in the range, from 1 to {@link #MAX_SIZE}
+ * @param count the number of nodes in the range, from 0 to {@link #MAX_SIZE}
  */
 public record NodeRange(long firstPath, int count) {
 
@@ -21,19 +21,12 @@ public record NodeRange(long firstPath, int count) {
     public static final int MAX_SIZE = Byte.SIZE;
 
     /**
-     * May be returned by {@link NodeTraversalOrder#getNextInternalRangeToSend()} or
-     * {@link NodeTraversalOrder#getNextLeafRangeToSend()} to indicate that no range is available at the moment. The
-     * learning will not be terminated, and the traversal order will be asked for a range again shortly.
-     */
-    public static final NodeRange NOT_AVAILABLE_YET = new NodeRange(NodeTraversalOrder.PATH_NOT_AVAILABLE_YET, 1);
-
-    /**
      * Creates a range.
      *
-     * @throws IllegalArgumentException if the count is less than 1 or greater than {@link #MAX_SIZE}
+     * @throws IllegalArgumentException if the count is negative or greater than {@link #MAX_SIZE}
      */
     public NodeRange {
-        if ((count < 1) || (count > MAX_SIZE)) {
+        if ((count < 0) || (count > MAX_SIZE)) {
             throw new IllegalArgumentException("Wrong range node count: " + count);
         }
     }
@@ -42,25 +35,18 @@ public record NodeRange(long firstPath, int count) {
      * Creates a range of a single node.
      *
      * @param path the node path
-     * @return the range with the node
      */
-    public static NodeRange single(final long path) {
-        return new NodeRange(path, 1);
+    public NodeRange(final long path) {
+        this(path, 1);
     }
 
     /**
-     * Converts a path returned by a traversal order that requests single nodes to a range.
+     * Checks whether this range has no nodes.
      *
-     * @param path a node path, {@link MerklePathUtils#INVALID_PATH} if there is nothing to request, or
-     *     {@link NodeTraversalOrder#PATH_NOT_AVAILABLE_YET} if nothing is available at the moment
-     * @return the range of the single node, {@link #NOT_AVAILABLE_YET}, or null for {@link MerklePathUtils#INVALID_PATH}
+     * @return true if the count is 0
      */
-    @Nullable
-    public static NodeRange ofPath(final long path) {
-        if (path == MerklePathUtils.INVALID_PATH) {
-            return null;
-        }
-        return (path == NodeTraversalOrder.PATH_NOT_AVAILABLE_YET) ? NOT_AVAILABLE_YET : single(path);
+    public boolean isEmpty() {
+        return count == 0;
     }
 
     /**

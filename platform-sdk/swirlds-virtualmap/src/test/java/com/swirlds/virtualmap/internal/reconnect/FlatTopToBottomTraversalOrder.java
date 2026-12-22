@@ -17,11 +17,15 @@ class FlatTopToBottomTraversalOrder extends TopToBottomTraversalOrder {
     private final Queue<Long> internals = new ArrayDeque<>();
     private final Queue<Long> leaves = new ArrayDeque<>();
 
+    /**
+     * Returns the next internal path, or {@link MerklePathUtils#INVALID_PATH} if no internal node is available
+     * at the moment or any more, like the learner, which proceeds to leaves in both cases.
+     */
     public long getNextInternalPathToSend() {
         if (internals.isEmpty()) {
             final long result = takeRange(getNextInternalRangeToSend(), internals);
             if (result < 0) {
-                return result;
+                return MerklePathUtils.INVALID_PATH;
             }
         }
         return internals.remove();
@@ -41,7 +45,7 @@ class FlatTopToBottomTraversalOrder extends TopToBottomTraversalOrder {
         if (range == null) {
             return MerklePathUtils.INVALID_PATH;
         }
-        if (range == NodeRange.NOT_AVAILABLE_YET) {
+        if (range.isEmpty()) {
             return PATH_NOT_AVAILABLE_YET;
         }
         for (int i = 0; i < range.count(); i++) {

@@ -181,7 +181,7 @@ public class TeachingSynchronizer {
         }
         final PullVirtualTreeRequest rootRequest =
                 PullVirtualTreeRequest.parseFrom(BufferedData.wrap(rootRequestBytes));
-        if (!rootRequest.range().equals(NodeRange.single(MerklePathUtils.ROOT_PATH))) {
+        if (!rootRequest.range().equals(new NodeRange(MerklePathUtils.ROOT_PATH))) {
             throw new MerkleSynchronizationException("Expected root request (path 0), got " + rootRequest.range());
         }
 

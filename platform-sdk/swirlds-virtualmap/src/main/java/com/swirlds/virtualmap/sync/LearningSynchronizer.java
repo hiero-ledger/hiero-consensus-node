@@ -364,7 +364,7 @@ public class LearningSynchronizer {
             LearnerTreeExchanger exchanger, final AsyncInputStream in, final AsyncOutputStream out) {
         logger.info(RECONNECT.getMarker(), "Learner sending root node request to teacher");
         final PullVirtualTreeRequest rootRequest = new PullVirtualTreeRequest(
-                NodeRange.single(MerklePathUtils.ROOT_PATH),
+                new NodeRange(MerklePathUtils.ROOT_PATH),
                 List.of(new Hash(Cryptography.DEFAULT_DIGEST_TYPE)),
                 hashPrefixLength);
         final byte[] rootRequestBytes = new byte[rootRequest.getSizeInBytes()];

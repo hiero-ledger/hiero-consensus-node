@@ -81,7 +81,7 @@ public record PullVirtualTreeResponse(
     static final FieldDefinition FIELD_PULLRESPONSE_LEAVES = new FieldDefinition("leaves", FieldType.MESSAGE, true, 6);
 
     /** The range of the root node alone. */
-    private static final NodeRange ROOT = NodeRange.single(MerklePathUtils.ROOT_PATH);
+    private static final NodeRange ROOT = new NodeRange(MerklePathUtils.ROOT_PATH);
 
     static final FieldDefinition FIELD_LEAF_KEY_BYTES = new FieldDefinition("keyBytes", FieldType.BYTES, false, 1);
     static final FieldDefinition FIELD_LEAF_VALUE_BYTES = new FieldDefinition("valueBytes", FieldType.BYTES, false, 2);
@@ -104,12 +104,15 @@ public record PullVirtualTreeResponse(
     /**
      * Creates a response.
      *
-     * @throws IllegalArgumentException if a dirty node isn't in the range, or the leaves aren't empty and don't
-     *     match the dirty nodes
+     * @throws IllegalArgumentException if the range is empty, a dirty node isn't in the range, or the leaves
+     *     aren't empty and don't match the dirty nodes
      */
     public PullVirtualTreeResponse {
         Objects.requireNonNull(range, "range");
         Objects.requireNonNull(leaves, "leaves");
+        if (range.isEmpty()) {
+            throw new IllegalArgumentException("Empty range: " + range);
+        }
         checkDirtyMask(range, dirtyMask);
         if (!leaves.isEmpty()) {
             if (leaves.size() != Integer.bitCount(dirtyMask)) {
@@ -156,7 +159,7 @@ public record PullVirtualTreeResponse(
             final long lastLeafPath,
             @Nullable final VirtualLeafBytes<?> leafData) {
         return new PullVirtualTreeResponse(
-                NodeRange.single(path),
+                new NodeRange(path),
                 isClean ? 0 : 1,
                 firstLeafPath,
                 lastLeafPath,

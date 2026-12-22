@@ -41,7 +41,7 @@ class PullVirtualTreeRequestTest {
     }
 
     private static PullVirtualTreeRequest single(final long path, final Hash hash, final int prefixLength) {
-        return new PullVirtualTreeRequest(NodeRange.single(path), List.of(hash), prefixLength);
+        return new PullVirtualTreeRequest(new NodeRange(path), List.of(hash), prefixLength);
     }
 
     private static byte[] write(final PullVirtualTreeRequest request) {
@@ -67,7 +67,7 @@ class PullVirtualTreeRequestTest {
         final PullVirtualTreeRequest deserialized = roundTrip(original);
 
         assertEquals(original, deserialized);
-        assertEquals(NodeRange.single(42), deserialized.range());
+        assertEquals(new NodeRange(42), deserialized.range());
         assertEquals(PREFIX_LENGTH, deserialized.hashPrefixLength());
         assertTrue(deserialized.matches(0, hash));
     }
@@ -96,7 +96,7 @@ class PullVirtualTreeRequestTest {
         final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
         final PullVirtualTreeRequest deserialized = roundTrip(single(MerklePathUtils.ROOT_PATH, hash, PREFIX_LENGTH));
 
-        assertEquals(NodeRange.single(MerklePathUtils.ROOT_PATH), deserialized.range());
+        assertEquals(new NodeRange(MerklePathUtils.ROOT_PATH), deserialized.range());
         assertTrue(deserialized.matches(0, hash));
     }
 
@@ -268,17 +268,26 @@ class PullVirtualTreeRequestTest {
     }
 
     @Test
-    @DisplayName("A prefix length outside 1 to a full hash, or prefixes that don't fit the range, are rejected")
+    @DisplayName("An empty range, or prefixes that can't be split between the nodes from 1 byte to a full hash, are "
+            + "rejected")
     void wrongPrefixes() {
-        final NodeRange single = NodeRange.single(1);
-        assertThrows(IllegalArgumentException.class, () -> new PullVirtualTreeRequest(single, Bytes.EMPTY, 0));
+        final NodeRange single = new NodeRange(1);
+        assertThrows(IllegalArgumentException.class, () -> new PullVirtualTreeRequest(single, Bytes.EMPTY));
         assertThrows(
                 IllegalArgumentException.class,
-                () -> new PullVirtualTreeRequest(
-                        single, Bytes.wrap(new byte[FULL_HASH_LENGTH + 1]), FULL_HASH_LENGTH + 1));
+                () -> new PullVirtualTreeRequest(single, Bytes.wrap(new byte[FULL_HASH_LENGTH + 1])));
+        // 5 nodes, 16 bytes
         assertThrows(
                 IllegalArgumentException.class,
-                () -> new PullVirtualTreeRequest(RANGE, Bytes.wrap(new byte[PREFIX_LENGTH]), PREFIX_LENGTH));
+                () -> new PullVirtualTreeRequest(RANGE, Bytes.wrap(new byte[PREFIX_LENGTH])));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new PullVirtualTreeRequest(new NodeRange(1, 0), Bytes.wrap(new byte[PREFIX_LENGTH])));
+        // The prefix length is the prefixes length divided by the number of nodes
+        assertEquals(
+                PREFIX_LENGTH,
+                new PullVirtualTreeRequest(RANGE, Bytes.wrap(new byte[RANGE.count() * PREFIX_LENGTH]))
+                        .hashPrefixLength());
     }
 
     @Test

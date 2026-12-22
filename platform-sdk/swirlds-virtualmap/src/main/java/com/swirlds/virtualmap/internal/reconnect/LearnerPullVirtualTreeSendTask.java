@@ -64,7 +64,7 @@ public class LearnerPullVirtualTreeSendTask implements Runnable {
                 if (range == null) {
                     break;
                 }
-                if (range == NodeRange.NOT_AVAILABLE_YET) {
+                if (range.isEmpty()) {
                     // No range available to send yet. Slow down
                     Thread.sleep(0, 1);
                     continue;

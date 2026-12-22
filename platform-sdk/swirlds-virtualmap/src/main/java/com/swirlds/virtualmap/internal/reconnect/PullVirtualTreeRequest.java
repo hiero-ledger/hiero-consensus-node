@@ -42,22 +42,25 @@ import org.hiero.base.crypto.Hash;
  * <pre>
  * message PullVirtualTreeRequest {
  *     uint64 path = 1;         // see NodeRange.firstPath()
- *     uint32 count = 2;        // see NodeRange.count(). Not sent for a single node, where it's 1
+ *     uint32 count = 2;        // see NodeRange.count(), from 1 to NodeRange.MAX_SIZE. A missing count is 1
  *     bytes hashPrefixes = 3;  // a hash prefix for every node in the range, in path order
  * }
  * </pre>
  *
- * <p>All prefixes in a request have the same length, and the number of nodes is known from the count, so the
- * prefixes are sent as one field: the prefix length is the field length divided by the number of nodes.
+ * <p>A single node request has no count field: the count is written as 0, the protobuf default, which isn't put
+ * on the wire, and a missing count is read as 1, see {@link ReconnectProto#countField(NodeRange)}.
  *
- * @param range the requested nodes
- * @param hashPrefixes the hash prefixes of the range's nodes on the learner, in path order, {@code hashPrefixLength}
- *     bytes each. If a node doesn't exist on the learner (path is outside of range), {@link Cryptography#NULL_HASH}
- *     is used
- * @param hashPrefixLength the length of every hash prefix
+ * <p>All prefixes in a request have the same length, and the number of nodes is known from the count, so the
+ * prefixes are sent as one field. Its length must be divisible by the count: the prefix length is the field
+ * length divided by the count.
+ *
+ * @param range the requested nodes, not empty
+ * @param hashPrefixes the hash prefixes of the range's nodes on the learner, in path order, all of the same
+ *     length, from 1 byte to a full hash. If a node doesn't exist on the learner (path is outside of range),
+ *     {@link Cryptography#NULL_HASH} is used
  */
 public record PullVirtualTreeRequest(
-        @NonNull NodeRange range, @NonNull Bytes hashPrefixes, int hashPrefixLength) {
+        @NonNull NodeRange range, @NonNull Bytes hashPrefixes) {
 
     static final FieldDefinition FIELD_PULLREQUEST_PATH = new FieldDefinition("path", FieldType.UINT64, false, 1);
     static final FieldDefinition FIELD_PULLREQUEST_COUNT = new FieldDefinition("count", FieldType.UINT32, false, 2);
@@ -71,20 +74,24 @@ public record PullVirtualTreeRequest(
      * Creates a request.
      *
      * @param range the requested nodes
-     * @param hashPrefixes the hash prefixes of the range's nodes, {@code hashPrefixLength} bytes each
-     * @param hashPrefixLength the length of every hash prefix
-     * @throws IllegalArgumentException if the prefix length is out of range, or the prefixes don't match the number
-     *     of nodes in the range
+     * @param hashPrefixes the hash prefixes of the range's nodes, all of the same length
+     * @throws IllegalArgumentException if the range is empty, or the prefixes can't be split between the range's
+     *     nodes in prefixes from 1 byte to a full hash. The learner never sends an empty prefix, which would match
+     *     every hash, or one longer than a hash
      */
     public PullVirtualTreeRequest {
         Objects.requireNonNull(range, "range");
         Objects.requireNonNull(hashPrefixes, "hashPrefixes");
-        if ((hashPrefixLength <= 0) || (hashPrefixLength > MAX_HASH_PREFIX_LENGTH)) {
-            throw new IllegalArgumentException("Wrong hash prefix length: " + hashPrefixLength);
+        if (range.isEmpty()) {
+            throw new IllegalArgumentException("Empty range: " + range);
         }
-        if (hashPrefixes.length() != (long) range.count() * hashPrefixLength) {
-            throw new IllegalArgumentException("Wrong hash prefixes length: " + hashPrefixes.length() + ", nodes="
-                    + range.count() + ", prefix length=" + hashPrefixLength);
+        final long prefixesLength = hashPrefixes.length();
+        final int nodes = range.count();
+        if ((prefixesLength == 0)
+                || ((prefixesLength % nodes) != 0)
+                || ((prefixesLength / nodes) > MAX_HASH_PREFIX_LENGTH)) {
+            throw new IllegalArgumentException(
+                    "Wrong hash prefixes length: " + prefixesLength + ", nodes=" + nodes + ", range=" + range);
         }
     }
 
@@ -98,7 +105,16 @@ public record PullVirtualTreeRequest(
      */
     public PullVirtualTreeRequest(
             @NonNull final NodeRange range, @NonNull final List<Hash> hashes, final int hashPrefixLength) {
-        this(range, prefixes(range, hashes, hashPrefixLength), prefixLength(hashes, hashPrefixLength));
+        this(range, prefixes(range, hashes, hashPrefixLength));
+    }
+
+    /**
+     * Returns the length of every hash prefix in this request.
+     *
+     * @return the prefixes length divided by the number of nodes
+     */
+    public int hashPrefixLength() {
+        return (int) (hashPrefixes.length() / range.count());
     }
 
     private static int prefixLength(final List<Hash> hashes, final int hashPrefixLength) {
@@ -130,6 +146,7 @@ public record PullVirtualTreeRequest(
      *     A prefix longer than the hash never matches
      */
     public boolean matches(final int index, @NonNull final Hash hash) {
+        final int hashPrefixLength = hashPrefixLength();
         final Bytes other = hash.getBytes();
         if (other.length() < hashPrefixLength) {
             return false;
@@ -202,16 +219,7 @@ public record PullVirtualTreeRequest(
             }
         }
 
-        final NodeRange range = ReconnectProto.range(path, count);
-        final long prefixesLength = (hashPrefixes == null) ? 0 : hashPrefixes.length();
-        final int nodes = range.count();
-        // Our learner never sends an empty prefix, which would match every hash, or one longer than a hash
-        if ((prefixesLength == 0)
-                || ((prefixesLength % nodes) != 0)
-                || ((prefixesLength / nodes) > MAX_HASH_PREFIX_LENGTH)) {
-            throw new IllegalArgumentException(
-                    "Wrong hash prefixes length: " + prefixesLength + ", nodes=" + nodes + ", path=" + path);
-        }
-        return new PullVirtualTreeRequest(range, hashPrefixes, (int) (prefixesLength / nodes));
+        return new PullVirtualTreeRequest(
+                ReconnectProto.range(path, count), (hashPrefixes == null) ? Bytes.EMPTY : hashPrefixes);
     }
 }

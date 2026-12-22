@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.swirlds.virtualmap.sync;
 
-import static com.swirlds.virtualmap.internal.reconnect.NodeRange.NOT_AVAILABLE_YET;
+import static com.swirlds.virtualmap.internal.reconnect.NodeTraversalOrder.NOT_AVAILABLE_YET;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -61,7 +61,7 @@ class LearnerTreeExchangerTest {
         final AtomicLong nextLeafPath = new AtomicLong(FIRST_LEAF_PATH);
         when(traversalOrder.getNextLeafRangeToSend()).thenAnswer(_ -> {
             final long path = nextLeafPath.getAndIncrement();
-            return (path <= LAST_LEAF_PATH) ? NodeRange.single(path) : null;
+            return (path <= LAST_LEAF_PATH) ? new NodeRange(path) : null;
         });
     }
 
@@ -77,7 +77,7 @@ class LearnerTreeExchangerTest {
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < deadline) {
             final NodeRange range = exchanger.getNextRangeToSend();
-            if (range != NOT_AVAILABLE_YET) {
+            if (!range.isEmpty()) {
                 return range;
             }
             Thread.onSpinWait();
@@ -97,8 +97,8 @@ class LearnerTreeExchangerTest {
     @DisplayName("Leaves stop being requested while the requested ones aren't applied, and resume once they are")
     void leavesNotAppliedCountTowardsBacklog() throws InterruptedException {
         final LearnerTreeExchanger exchanger = createExchanger(2);
-        assertEquals(NodeRange.single(7), exchanger.getNextRangeToSend());
-        assertEquals(NodeRange.single(8), exchanger.getNextRangeToSend());
+        assertEquals(new NodeRange(7), exchanger.getNextRangeToSend());
+        assertEquals(new NodeRange(8), exchanger.getNextRangeToSend());
         assertEquals(NOT_AVAILABLE_YET, exchanger.getNextRangeToSend());
         // The traversal order isn't asked for a leaf while the backlog is at the threshold, so no leaf is skipped
         verify(traversalOrder, times(2)).getNextLeafRangeToSend();
@@ -107,7 +107,7 @@ class LearnerTreeExchangerTest {
         applier.start();
         try {
             exchanger.responseReceived(PullVirtualTreeResponse.single(7, true, -1, -1, null));
-            assertEquals(NodeRange.single(9), awaitNextRange(exchanger));
+            assertEquals(new NodeRange(9), awaitNextRange(exchanger));
             assertEquals(NOT_AVAILABLE_YET, exchanger.getNextRangeToSend());
         } finally {
             applier.interrupt();
@@ -119,8 +119,8 @@ class LearnerTreeExchangerTest {
     @DisplayName("Dirty leaves count towards the backlog after they are applied, till they are stored")
     void dirtyLeavesCountTowardsBacklogTillStored() throws InterruptedException {
         final LearnerTreeExchanger exchanger = createExchanger(2);
-        assertEquals(NodeRange.single(7), exchanger.getNextRangeToSend());
-        assertEquals(NodeRange.single(8), exchanger.getNextRangeToSend());
+        assertEquals(new NodeRange(7), exchanger.getNextRangeToSend());
+        assertEquals(new NodeRange(8), exchanger.getNextRangeToSend());
 
         final Thread applier = new Thread(() -> exchanger.applierLoop(new CountDownLatch(0)));
         applier.start();
@@ -132,7 +132,7 @@ class LearnerTreeExchangerTest {
             assertEquals(NOT_AVAILABLE_YET, exchanger.getNextRangeToSend());
 
             onLeavesStored.get().accept(1);
-            assertEquals(NodeRange.single(9), exchanger.getNextRangeToSend());
+            assertEquals(new NodeRange(9), exchanger.getNextRangeToSend());
             assertEquals(NOT_AVAILABLE_YET, exchanger.getNextRangeToSend());
             verify(traversalOrder, times(3)).getNextLeafRangeToSend();
         } finally {

@@ -163,8 +163,8 @@ public final class LearnerTreeExchanger {
      *
      * <p>This method is called concurrently from multiple threads.
      *
-     * @return the next range to request, {@link NodeRange#NOT_AVAILABLE_YET} if a range may be available later,
-     *     or null if there is nothing left to request
+     * @return the next range to request, {@link NodeTraversalOrder#NOT_AVAILABLE_YET} if a range may be
+     *     available later, or null if there is nothing left to request
      */
     @Nullable
     public NodeRange getNextRangeToSend() {
@@ -173,15 +173,16 @@ public final class LearnerTreeExchanger {
             return null;
         }
         final NodeRange internals = traversalOrder.getNextInternalRangeToSend();
-        if (internals != null) {
-            assert (internals == NodeRange.NOT_AVAILABLE_YET) || !isLeafRange(internals);
+        if ((internals != null) && !internals.isEmpty()) {
+            assert !isLeafRange(internals);
             return internals;
         }
+        // No internal nodes to send at the moment, proceed to leaves
         synchronized (this) {
             // Backpressure: don't request more leaves until some of the requested ones are stored. Checked
             // under the lock, so concurrent senders overshoot the threshold by less than one range
             if (leafBacklog.sum() >= leafBacklogThrottleThreshold) {
-                return NodeRange.NOT_AVAILABLE_YET;
+                return NodeTraversalOrder.NOT_AVAILABLE_YET;
             }
             // If the last leaf range is sent, all subsequent calls to getNextRangeToSend()
             // are expected to return null, so there is no need to check
@@ -189,7 +190,7 @@ public final class LearnerTreeExchanger {
             final NodeRange leaves = traversalOrder.getNextLeafRangeToSend();
             if (leaves == null) {
                 lastLeafSent.set(true);
-            } else if (leaves != NodeRange.NOT_AVAILABLE_YET) {
+            } else if (!leaves.isEmpty()) {
                 assert isLeafRange(leaves);
                 anticipatedLeafRanges.add(leaves);
                 leafBacklog.add(leaves.count());

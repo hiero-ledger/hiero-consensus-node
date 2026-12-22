@@ -555,15 +555,16 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
     @Nullable
     public NodeRange getNextInternalRangeToSend() {
         if (simpleMode) {
+            // All nodes are requested as leaves
             return null;
         }
         long leafPath = currentLeafPath.get();
         if (leafPath < oldFirstLeafPath) {
             // Proceed to leaves
-            return null;
+            return NOT_AVAILABLE_YET;
         }
         if (leafPath > oldLastLeafPath) {
-            // Proceed to leaves
+            // The leaf path only grows, and there are no internal nodes to check after the old leaf range
             return null;
         }
         // The current chunk's own internals are always sent first, regardless of currentChunkStalled.
@@ -587,7 +588,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         // just one. Current-chunk leaves regain priority only after that backlog drains. Harmless:
         // internal send order is unconstrained and leaf FIFO order is unaffected.
         if (!currentChunkStalled) {
-            return null;
+            return NOT_AVAILABLE_YET;
         }
         for (final ChunkState chunk : activeChunks) {
             final NodeRange internals = chunk.internals.poll();
@@ -596,7 +597,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             }
         }
         // Proceed to leaves
-        return null;
+        return NOT_AVAILABLE_YET;
     }
 
     /**
@@ -660,7 +661,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             }
             currentLeafPath.set(leafPath);
             // Proceed to internal nodes of the new chunk
-            return NodeRange.NOT_AVAILABLE_YET;
+            return NOT_AVAILABLE_YET;
         }
         // leafPath is not clean: either dirty (a parent is in someDirtyPaths) or unknown.
         if (!hasDirtyParentWithinRankStep(chunk, leafPath)) {
@@ -669,7 +670,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             currentChunkStalled = true;
             seedNextPrefetchChunk();
             currentLeafPath.set(leafPath);
-            return NodeRange.NOT_AVAILABLE_YET;
+            return NOT_AVAILABLE_YET;
         }
         // Leaf has a dirty parent — send it. End any active stall.
         currentChunkStalled = false;
@@ -700,6 +701,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             next++;
         }
         currentLeafPath.set(next);
+        assert next > firstLeaf : "Empty leaf range at " + firstLeaf;
         return new NodeRange(firstLeaf, (int) (next - firstLeaf));
     }
 

@@ -158,13 +158,18 @@ public class TwoPhasePessimisticTraversalOrder implements NodeTraversalOrder {
     @Override
     @Nullable
     public NodeRange getNextInternalRangeToSend() {
-        return NodeRange.ofPath(getNextInternalPath());
+        final long path = getNextInternalPath();
+        return (path == MerklePathUtils.INVALID_PATH) ? NOT_AVAILABLE_YET : new NodeRange(path);
     }
 
     @Override
     @Nullable
     public NodeRange getNextLeafRangeToSend() {
-        return NodeRange.ofPath(getNextLeafPath());
+        final long path = getNextLeafPath();
+        if (path == MerklePathUtils.INVALID_PATH) {
+            return null;
+        }
+        return (path == PATH_NOT_AVAILABLE_YET) ? NOT_AVAILABLE_YET : new NodeRange(path);
     }
 
     private long getNextInternalPath() {

@@ -2,7 +2,9 @@
 package com.swirlds.virtualmap.internal.reconnect;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -12,9 +14,16 @@ class NodeRangeTest {
 
     @Test
     void singleNode() {
-        final NodeRange range = NodeRange.single(42);
+        final NodeRange range = new NodeRange(42);
         assertEquals(1, range.count());
         assertEquals(42, range.lastPath());
+        assertFalse(range.isEmpty());
+    }
+
+    @Test
+    void empty() {
+        assertTrue(new NodeRange(10, 0).isEmpty());
+        assertTrue(NodeTraversalOrder.NOT_AVAILABLE_YET.isEmpty());
     }
 
     @Test
@@ -23,7 +32,7 @@ class NodeRangeTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {-1, 0, NodeRange.MAX_SIZE + 1})
+    @ValueSource(ints = {-1, NodeRange.MAX_SIZE + 1})
     void wrongCount(final int count) {
         assertThrows(IllegalArgumentException.class, () -> new NodeRange(10, count));
     }
