@@ -48,4 +48,29 @@ class WrappedWritableKVStateTest extends StateTestBase {
         assertThat(delegate.get(B_KEY)).isEqualTo(BLACKBERRY); // Has the new value
         assertThat(delegate.get(E_KEY)).isEqualTo(ELDERBERRY); // Has the new value
     }
+
+    @Test
+    @DisplayName("A wrapped state records no reads itself; its read keys are the delegate's")
+    void readsAreRecordedOnlyByTheDelegate() {
+        assertThat(state.get(A_KEY)).isEqualTo(APPLE);
+        assertThat(state.get(UNKNOWN_KEY)).isNull();
+
+        assertThat(delegate.readKeys()).containsExactlyInAnyOrder(A_KEY, UNKNOWN_KEY);
+        assertThat(state.readKeys()).containsExactlyInAnyOrder(A_KEY, UNKNOWN_KEY);
+    }
+
+    @Test
+    @DisplayName("Reads through a wrapped state see its own modifications and the delegate's values")
+    void readsSeeModificationsAndDelegateValues() {
+        state.put(A_KEY, BLACKBERRY);
+        state.remove(B_KEY);
+
+        assertThat(state.get(A_KEY)).isEqualTo(BLACKBERRY);
+        assertThat(state.get(B_KEY)).isNull();
+        assertThat(state.getOriginalValue(A_KEY)).isEqualTo(APPLE);
+
+        state.reset();
+        assertThat(state.get(A_KEY)).isEqualTo(APPLE);
+        assertThat(state.get(B_KEY)).isEqualTo(BANANA);
+    }
 }

@@ -27,7 +27,7 @@ public abstract class ReadableKVStateBase<K, V> implements ReadableKVState<K, V>
 
     private final Set<K> unmodifiableReadKeys;
 
-    private static final Object marker = new Object();
+    private static final Object NOT_FOUND_SENTINEL = new Object();
 
     /** The state ID */
     protected final int stateId;
@@ -57,6 +57,25 @@ public abstract class ReadableKVStateBase<K, V> implements ReadableKVState<K, V>
         this.unmodifiableReadKeys = Collections.unmodifiableSet(readCache.keySet());
     }
 
+    /**
+     * Create a new StateBase that does <b>not</b> record the values it reads, so {@link #readKeys()} is always
+     * empty and every {@link #get(Object)} goes to {@link #readFromDataSource(Object)}. Only for a state whose data
+     * source already records reads, and which nothing asks for its read keys: it saves a map insertion (and the hash
+     * of the key) on every first read, and a map clear on every reset.
+     *
+     * @param stateId The state ID
+     * @param label The state label
+     * @param skipReadCache must be {@code true}; this constructor exists only to opt out of tracking
+     */
+    protected ReadableKVStateBase(final int stateId, final String label, final boolean skipReadCache) {
+        if (!skipReadCache) {
+            throw new IllegalArgumentException("Use another constructor to use read cache");
+        }
+        this.stateId = stateId;
+        this.readCache = null;
+        this.unmodifiableReadKeys = Collections.emptySet();
+    }
+
     /** {@inheritDoc} */
     @Override
     public final int getStateId() {
@@ -69,13 +88,20 @@ public abstract class ReadableKVStateBase<K, V> implements ReadableKVState<K, V>
     public V get(@NonNull K key) {
         // We need to cache the item because somebody may perform business logic basic on this
         // contains call, even if they never need the value itself!
+
         Objects.requireNonNull(key);
-        if (!hasBeenRead(key)) {
-            final var value = readFromDataSource(key);
-            markRead(key, value);
+
+        // Only skip the cache when explicitly asked for in the constructor
+        if (readCache == null) {
+            return readFromDataSource(key);
         }
-        final var value = readCache.get(key);
-        return (value == marker) ? null : value;
+        final var cached = readCache.get(key);
+        if (cached != null) {
+            return (cached == NOT_FOUND_SENTINEL) ? null : cached;
+        }
+        final var value = readFromDataSource(key);
+        markRead(key, value);
+        return value;
     }
 
     /**
@@ -84,14 +110,17 @@ public abstract class ReadableKVStateBase<K, V> implements ReadableKVState<K, V>
      * @return The possibly empty set of keys.
      */
     @NonNull
-    public final Set<K> readKeys() {
+    public Set<K> readKeys() {
         return unmodifiableReadKeys;
     }
 
     /** Clears all cached data, including the set of all read keys. */
     /*@OverrideMustCallSuper*/
     public void reset() {
-        readCache.clear();
+        // ConcurrentHashMap.clear() walks the entire table when empty
+        if (readCache != null && !readCache.isEmpty()) {
+            readCache.clear();
+        }
     }
 
     /**
@@ -110,8 +139,11 @@ public abstract class ReadableKVStateBase<K, V> implements ReadableKVState<K, V>
      * @param value The value
      */
     protected final void markRead(@NonNull K key, @Nullable V value) {
+        if (readCache == null) {
+            return;
+        }
         if (value == null) {
-            readCache.put(key, (V) marker);
+            readCache.put(key, (V) NOT_FOUND_SENTINEL);
         } else {
             readCache.put(key, value);
         }
@@ -124,6 +156,6 @@ public abstract class ReadableKVStateBase<K, V> implements ReadableKVState<K, V>
      * @return Whether it has been read
      */
     protected final boolean hasBeenRead(@NonNull K key) {
-        return readCache.containsKey(key);
+        return readCache != null && readCache.containsKey(key);
     }
 }
