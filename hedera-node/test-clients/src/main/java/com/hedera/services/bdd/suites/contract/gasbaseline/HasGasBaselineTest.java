@@ -157,7 +157,7 @@ public class HasGasBaselineTest {
                                 .payingWith(ACCOUNT)),
                 GasBaseline.sweep(
                         "has/hbar-allowance",
-                        new long[] {27_000, ENOUGH_GAS},
+                        new long[] {26_500, ENOUGH_GAS},
                         masking(Mask.CALL_DATA_GAS),
                         (txn, gas) -> doingContextual(spec -> allRunFor(
                                 spec,
