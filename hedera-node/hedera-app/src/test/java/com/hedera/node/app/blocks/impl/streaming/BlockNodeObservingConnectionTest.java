@@ -21,7 +21,6 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.hedera.hapi.block.internal.AcknowledgeOnlyBytes;
-import com.hedera.hapi.block.internal.EndStreamBytes;
 import com.hedera.hapi.block.internal.PublishStreamRequestBytes;
 import com.hedera.hapi.block.internal.PublishStreamRequestBytes.RequestOneOfType;
 import com.hedera.node.app.blocks.impl.streaming.BlockNodePublisherConnection.PublisherRequest;
@@ -463,7 +462,6 @@ public class BlockNodeObservingConnectionTest extends BlockNodeCommunicationTest
         final Object worker = createWorker();
         final AtomicReference<PublishStreamRequestBytes> eosRequestRef = new AtomicReference<>();
 
-        when(bufferService.getEarliestAvailableBlockNumber()).thenReturn(0L);
         when(bufferService.getLastBlockNumberProduced()).thenReturn(11L);
         when(bufferService.getHighestAckedBlockNumber()).thenReturn(10L);
         doAnswer(inv -> {
@@ -483,26 +481,17 @@ public class BlockNodeObservingConnectionTest extends BlockNodeCommunicationTest
 
         invoke_doWork(worker);
 
-        assertThat(eosRequestRef).doesNotHaveNullValue();
-        final PublishStreamRequestBytes eosRequest = eosRequestRef.get();
-        assertThat(eosRequest.hasEndStream()).isTrue();
-        final EndStreamBytes endStream = eosRequest.endStream();
-        assertThat(endStream.earliestBlockNumber()).isEqualTo(0L);
-        assertThat(endStream.latestBlockNumber()).isEqualTo(10L);
-        assertThat(endStream.endCode()).isEqualTo(EndStream.Code.ERROR);
+        // the failed write may have left part of its message on the call, so the close writes no EndStream after it
+        assertThat(eosRequestRef).hasNullValue();
 
-        verify(bufferService).getEarliestAvailableBlockNumber();
         verify(bufferService).getLastBlockNumberProduced();
-        verify(bufferService, times(3)).getHighestAckedBlockNumber();
+        verify(bufferService, times(2)).getHighestAckedBlockNumber();
         verify(bufferService).getLastBlockClosed();
         verify(metrics).recordRequestSendFailure(ConnectionType.ACK_OBSERVING);
-        verify(metrics).recordPublisherRequestEndStreamSent(ConnectionType.ACK_OBSERVING, EndStream.Code.ERROR);
         verify(metrics).recordPublisherRequestSent(ConnectionType.ACK_OBSERVING, RequestOneOfType.ACKNOWLEDGE_ONLY);
-        verify(metrics).recordPublisherRequestSent(ConnectionType.ACK_OBSERVING, RequestOneOfType.END_STREAM);
         verify(metrics).recordConnectionClosed(ConnectionType.ACK_OBSERVING, CloseReason.CONNECTION_ERROR);
-        verify(metrics).recordRequestLatency(eq(ConnectionType.ACK_OBSERVING), anyLong());
-        verify(metrics, times(2)).recordRequestBytes(eq(ConnectionType.ACK_OBSERVING), anyLong());
-        verify(requestCall, times(2)).sendRequest(any(PublishStreamRequestBytes.class), anyBoolean());
+        verify(metrics).recordRequestBytes(eq(ConnectionType.ACK_OBSERVING), anyLong());
+        verify(requestCall).sendRequest(any(PublishStreamRequestBytes.class), anyBoolean());
         verify(publishBytesClient).close();
         verify(blockingIoExecutor).shutdown();
         verify(connectionManager).notifyConnectionClosed(connection);

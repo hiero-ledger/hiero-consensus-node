@@ -127,6 +127,12 @@ If the number of timeouts does not exceed the max allowed, then the block may be
 been successfully made in sending parts of the block, if a retry is attempted, the requests will start with the block
 header and re-send the full block.
 
+Writes on the connection's gRPC call run one at a time: block requests, EndStream and the closing `completeRequests`.
+A request that times out is abandoned only if its write has not started. A write that has started is never interrupted,
+since that would cut its message short and the block node would read the next write as the rest of it; the resend waits
+for it instead. If a write fails part-way, nothing more is written on the call, so the connection closes without an
+EndStream. When the connection closes, a write still holding the call is interrupted before the client is closed.
+
 ### Request Sizing
 
 There are two configurations that govern the size of a `PublishStreamRequest` that gets sent to a block node.
@@ -386,13 +392,13 @@ Pipeline operations (`onNext()`, `onComplete()`, and pipeline creation) are pote
   - A `RuntimeException` is thrown with the underlying `TimeoutException`
   - The connection remains in UNINITIALIZED state
 - **onNext() timeout**: When sending block items via `sendRequest()`, the operation is submitted to the connection's dedicated executor and the calling thread blocks waiting for completion with a timeout. If the operation does not complete within the configured timeout period:
-  - The Future is cancelled to interrupt the blocked operation
+  - A write that has not started is abandoned and its Future cancelled; a write that has started is not interrupted (see [Request Timeouts](#request-timeouts))
   - The timeout metric is incremented
   - `handleStreamFailure()` is triggered (only if connection is still ACTIVE)
   - The connection manager will select a different block node for the next attempt if one is available
   - `TimeoutException` is caught and handled internally
 - **onComplete() timeout**: When closing the stream via `closePipeline()`, the operation is submitted to the same dedicated executor with the same timeout mechanism. If the operation does not complete within the configured timeout period:
-  - The Future is cancelled to interrupt the blocked operation
+  - A write that has not started is abandoned and its Future cancelled; a write that has started is interrupted later, before the client is closed
   - The timeout metric is incremented
   - Since the connection is already in CLOSING state, only the timeout is logged
   - The connection completes the close operation normally

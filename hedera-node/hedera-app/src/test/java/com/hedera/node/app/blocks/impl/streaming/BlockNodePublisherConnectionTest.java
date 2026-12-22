@@ -63,6 +63,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.logging.log4j.LogManager;
 import org.hiero.block.api.PublishStreamRequest.EndStream;
@@ -1100,7 +1101,8 @@ public class BlockNodePublisherConnectionTest extends BlockNodeCommunicationTest
         doThrow(new RuntimeException("kaboom!")).when(requestCall).sendRequest(any(), anyBoolean());
 
         final DummyPublisherConnection spiedConnection = spy(connection);
-        doReturn(ConnectionState.ACTIVE, ConnectionState.CLOSING)
+        // ACTIVE for the check before the send and the check once it holds the call, then CLOSING for the error
+        doReturn(ConnectionState.ACTIVE, ConnectionState.ACTIVE, ConnectionState.CLOSING)
                 .when(spiedConnection)
                 .currentState();
         final PublishStreamRequestBytes request = createRequest(newBlockHeaderItem());
@@ -1110,7 +1112,7 @@ public class BlockNodePublisherConnectionTest extends BlockNodeCommunicationTest
         assertThat(connection.postSuccessfulRequestSendArgs).hasNullValue();
 
         verify(requestCall).sendRequest(any(), anyBoolean());
-        verify(spiedConnection, atLeast(2)).currentState();
+        verify(spiedConnection, atLeast(3)).currentState();
         verify(metrics).recordRequestSendFailure(ConnectionType.BLOCK_STREAMING);
         verify(metrics).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
@@ -1518,6 +1520,314 @@ public class BlockNodePublisherConnectionTest extends BlockNodeCommunicationTest
         connection.updateConnectionState(ConnectionState.CLOSING);
 
         assertThat(connection.currentState()).isEqualTo(ConnectionState.CLOSING);
+    }
+
+    // ==== Writes on the call
+
+    @Test
+    void closeWaitsForInFlightWrite() throws Exception {
+        activateConnection();
+        final CallRecorder recorder = new CallRecorder();
+        final CountDownLatch blockWriteStarted = new CountDownLatch(1);
+        final CountDownLatch releaseBlockWrite = new CountDownLatch(1);
+        lenient()
+                .doAnswer(inv -> recorder.record(kindOf(inv.getArgument(0)), () -> {
+                    if (isBlockRequest(inv.getArgument(0))) {
+                        blockWriteStarted.countDown();
+                        awaitQuietly(releaseBlockWrite, 5);
+                    }
+                }))
+                .when(requestCall)
+                .sendRequest(any(), anyBoolean());
+        lenient()
+                .doAnswer(inv -> recorder.record("completeRequests", () -> {}))
+                .when(requestCall)
+                .completeRequests();
+
+        final ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            final Future<SendRequestResult> block = worker.submit(() -> sendRequest(blockItemsRequest(10_000)));
+            assertThat(blockWriteStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            final Thread closer = Thread.ofPlatform()
+                    .start(() -> connection.close(CloseReason.CONFIG_UPDATE, true, EndStream.Code.RESET));
+            Thread.sleep(300);
+            releaseBlockWrite.countDown();
+            closer.join(15_000);
+            block.get(15, TimeUnit.SECONDS);
+        } finally {
+            worker.shutdownNow();
+        }
+
+        assertThat(recorder.maxConcurrent.get())
+                .as("concurrent calls into the gRPC call")
+                .isEqualTo(1);
+        assertThat(recorder.events)
+                .containsExactly(
+                        "block:start",
+                        "block:end",
+                        "EndStream:start",
+                        "EndStream:end",
+                        "completeRequests:start",
+                        "completeRequests:end");
+    }
+
+    @Test
+    void requestQueuedBeforeCloseIsNotWritten() throws Exception {
+        activateConnection();
+        final CallRecorder recorder = new CallRecorder();
+        final CountDownLatch endStreamWritten = new CountDownLatch(1);
+        lenient()
+                .doAnswer(inv -> recorder.record(kindOf(inv.getArgument(0)), () -> {
+                    if (!isBlockRequest(inv.getArgument(0))) {
+                        endStreamWritten.countDown();
+                    }
+                }))
+                .when(requestCall)
+                .sendRequest(any(), anyBoolean());
+        lenient()
+                .doAnswer(inv -> recorder.record("completeRequests", () -> {}))
+                .when(requestCall)
+                .completeRequests();
+
+        // the block write task is queued but does not start until the closer has written its EndStream
+        final CountDownLatch blockTaskQueued = new CountDownLatch(1);
+        final CountDownLatch releaseBlockTask = new CountDownLatch(1);
+        final AtomicBoolean holdNext = new AtomicBoolean(true);
+        doAnswer(inv -> {
+                    final Runnable task = inv.getArgument(0);
+                    if (holdNext.getAndSet(false)) {
+                        blockTaskQueued.countDown();
+                        return realExecSvc.submit(() -> {
+                            awaitQuietly(releaseBlockTask, 10);
+                            task.run();
+                        });
+                    }
+                    return realExecSvc.submit(task);
+                })
+                .when(blockingIoExecutor)
+                .submit(any(Runnable.class));
+
+        final ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            final Future<SendRequestResult> block = worker.submit(() -> sendRequest(blockItemsRequest(10_000)));
+            assertThat(blockTaskQueued.await(5, TimeUnit.SECONDS)).isTrue();
+            final Thread closer = Thread.ofPlatform()
+                    .start(() -> connection.close(CloseReason.CONFIG_UPDATE, true, EndStream.Code.RESET));
+            assertThat(endStreamWritten.await(5, TimeUnit.SECONDS)).isTrue();
+            releaseBlockTask.countDown();
+            closer.join(15_000);
+            block.get(15, TimeUnit.SECONDS);
+        } finally {
+            worker.shutdownNow();
+        }
+
+        assertThat(recorder.events).doesNotContain("block:start");
+    }
+
+    @Test
+    void timedOutWriteIsNotInterruptedAndResendWaitsForIt() throws Exception {
+        activateConnection();
+        final AtomicBoolean firstWriteInterrupted = new AtomicBoolean();
+        final AtomicInteger writes = new AtomicInteger();
+        final List<String> events = new CopyOnWriteArrayList<>();
+        final CountDownLatch releaseFirstWrite = new CountDownLatch(1);
+        lenient()
+                .doAnswer(inv -> {
+                    final int n = writes.incrementAndGet();
+                    events.add("write" + n + ":start");
+                    try {
+                        if (n == 1) {
+                            try {
+                                // a write that outlives its timeout
+                                releaseFirstWrite.await(3, TimeUnit.SECONDS);
+                            } catch (final InterruptedException e) {
+                                firstWriteInterrupted.set(true);
+                                // what Helidon throws at the next frame of an interrupted write
+                                throw new IllegalStateException("Interrupted", e);
+                            }
+                        }
+                    } finally {
+                        events.add("write" + n + ":end");
+                    }
+                    return null;
+                })
+                .when(requestCall)
+                .sendRequest(any(), anyBoolean());
+
+        final SendRequestResult first = sendRequest(blockItemsRequest(200));
+        assertThat(first.status()).isEqualTo(SendRequestStatus.TIMEOUT);
+
+        // the worker resends the block at once on a TIMEOUT result
+        final ExecutorService worker = Executors.newSingleThreadExecutor();
+        final SendRequestResult resend;
+        try {
+            final Future<SendRequestResult> resendFuture = worker.submit(() -> sendRequest(blockItemsRequest(5_000)));
+            Thread.sleep(300);
+            releaseFirstWrite.countDown();
+            resend = resendFuture.get(10, TimeUnit.SECONDS);
+        } finally {
+            worker.shutdownNow();
+        }
+
+        assertThat(firstWriteInterrupted).as("timed-out write interrupted").isFalse();
+        assertThat(events).containsExactly("write1:start", "write1:end", "write2:start", "write2:end");
+        assertThat(resend.status()).isEqualTo(SendRequestStatus.SUCCESS);
+    }
+
+    @Test
+    void writeAbandonedBeforeItStartsIsNeverWritten() throws Exception {
+        activateConnection();
+        final ExecutorService single = Executors.newSingleThreadExecutor();
+        final CountDownLatch releaseBusyThread = new CountDownLatch(1);
+        try {
+            // occupy the only thread, so the write task stays queued until after its timeout
+            single.submit(() -> awaitQuietly(releaseBusyThread, 10));
+            doAnswer(inv -> single.submit((Runnable) inv.getArgument(0)))
+                    .when(blockingIoExecutor)
+                    .submit(any(Runnable.class));
+
+            final SendRequestResult result = sendRequest(blockItemsRequest(200));
+            releaseBusyThread.countDown();
+            Thread.sleep(300);
+
+            assertThat(result.status()).isEqualTo(SendRequestStatus.TIMEOUT);
+            // timed from submission, since the write never started
+            assertThat(result.context().durationMicros()).isBetween(200_000L, 5_000_000L);
+            verify(requestCall, never()).sendRequest(any(), anyBoolean());
+        } finally {
+            single.shutdownNow();
+        }
+    }
+
+    @Test
+    void writeThatFailsPartWayBreaksTheCall() {
+        activateConnection();
+        final List<String> events = new CopyOnWriteArrayList<>();
+        final AtomicInteger writes = new AtomicInteger();
+        lenient()
+                .doAnswer(inv -> {
+                    events.add(kindOf(inv.getArgument(0)));
+                    if (writes.incrementAndGet() == 1) {
+                        // e.g. Helidon's flow-control wait timing out after part of the message was written
+                        throw new IllegalStateException("Flow control update wait time-out.");
+                    }
+                    return null;
+                })
+                .when(requestCall)
+                .sendRequest(any(), anyBoolean());
+        lenient()
+                .doAnswer(inv -> {
+                    events.add("completeRequests");
+                    return null;
+                })
+                .when(requestCall)
+                .completeRequests();
+
+        final RuntimeException firstFailure = catchRuntimeException(() -> sendRequest(blockItemsRequest(5_000)));
+        final RuntimeException secondFailure = catchRuntimeException(() -> sendRequest(blockItemsRequest(5_000)));
+        // what the streaming worker does after a send error (ConnectionWorkerLoopTask.trySendPendingRequest)
+        connection.close(CloseReason.CONNECTION_ERROR, true, EndStream.Code.ERROR);
+
+        assertThat(firstFailure).isNotNull();
+        assertThat(secondFailure)
+                .as("send on a call whose last write failed part-way")
+                .isNotNull();
+        assertThat(events).containsExactly("block");
+    }
+
+    @Test
+    void closeInterruptsBusyWriterBeforeClosingClient() throws Exception {
+        activateConnection();
+        final AtomicLong writerInterruptedAt = new AtomicLong(-1);
+        final AtomicLong clientClosedAt = new AtomicLong(-1);
+        final CountDownLatch blockWriteStarted = new CountDownLatch(1);
+        lenient()
+                .doAnswer(inv -> {
+                    if (isBlockRequest(inv.getArgument(0))) {
+                        blockWriteStarted.countDown();
+                        try {
+                            // a write stuck behind a block node that stopped reading
+                            Thread.sleep(8_000);
+                        } catch (final InterruptedException e) {
+                            writerInterruptedAt.set(System.nanoTime());
+                            throw new IllegalStateException("Interrupted", e);
+                        }
+                    }
+                    return null;
+                })
+                .when(requestCall)
+                .sendRequest(any(), anyBoolean());
+        doAnswer(inv -> {
+                    clientClosedAt.set(System.nanoTime());
+                    return null;
+                })
+                .when(publishBytesClient)
+                .close();
+        // as the real executor does: shutdownExecutor() interrupts what is still running after its 5 s wait
+        lenient()
+                .doAnswer(inv -> realExecSvc.shutdownNow())
+                .when(blockingIoExecutor)
+                .shutdownNow();
+
+        final ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            worker.submit(() -> sendRequest(blockItemsRequest(15_000)));
+            assertThat(blockWriteStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            connection.close(CloseReason.TIMEOUT, true, EndStream.Code.ERROR);
+        } finally {
+            worker.shutdownNow();
+        }
+
+        assertThat(clientClosedAt.get()).isPositive();
+        assertThat(writerInterruptedAt.get()).as("busy writer interrupted").isPositive();
+        assertThat(writerInterruptedAt.get())
+                .as("interrupted before client.close()")
+                .isLessThan(clientClosedAt.get());
+    }
+
+    private static PublisherBlockItemsRequest blockItemsRequest(final long timeoutMillis) {
+        return new PublisherBlockItemsRequest(
+                createRequest(newBlockHeaderItem()), 1L, 1, 1, false, true, timeoutMillis, 1);
+    }
+
+    private static boolean isBlockRequest(final PublishStreamRequestBytes request) {
+        return request.endStream() == null;
+    }
+
+    private static String kindOf(final PublishStreamRequestBytes request) {
+        return isBlockRequest(request) ? "block" : "EndStream";
+    }
+
+    private static void awaitQuietly(final CountDownLatch latch, final long seconds) {
+        try {
+            latch.await(seconds, TimeUnit.SECONDS);
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Records each call into the gRPC call and the most calls in progress at once. */
+    private static final class CallRecorder {
+        private final AtomicInteger inCall = new AtomicInteger();
+        private final AtomicInteger maxConcurrent = new AtomicInteger();
+        private final List<String> events = new CopyOnWriteArrayList<>();
+
+        Object record(final String kind, final CallBody body) throws Exception {
+            maxConcurrent.accumulateAndGet(inCall.incrementAndGet(), Math::max);
+            events.add(kind + ":start");
+            try {
+                body.run();
+            } finally {
+                events.add(kind + ":end");
+                inCall.decrementAndGet();
+            }
+            return null;
+        }
+    }
+
+    @FunctionalInterface
+    private interface CallBody {
+        void run() throws Exception;
     }
 
     // ==== Utilities
