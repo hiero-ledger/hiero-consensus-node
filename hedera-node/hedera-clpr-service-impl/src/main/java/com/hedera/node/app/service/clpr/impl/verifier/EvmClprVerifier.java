@@ -590,8 +590,9 @@ public class EvmClprVerifier implements ClprVerifier {
                         .build());
             }
             final var manifest = decodeManifestTuple(newManifestTuple);
-            // version 0 = absent: leave newEndpointManifest unset so the handler applies no update.
-            if (manifest.version() > 0L) {
+            // version 0 = absent: leave newEndpointManifest unset so the handler applies no update. The version is
+            // unsigned, so a negative long is a present manifest.
+            if (manifest.version() != 0L) {
                 builder.newEndpointManifest(manifest);
             }
             return builder.build();

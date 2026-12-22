@@ -122,8 +122,7 @@ public class CantonVerifyConfigCall extends AbstractCall {
             final long gasRequirement) {
         final ByteBuffer output = encodeVerifyConfigReturn(channelId32, config, manifest);
         if (output == null) {
-            log.debug(
-                    "[CantonVerifier] verifyConfig: proven config cannot be encoded: timestamp={}", config.timestamp());
+            log.debug("[CantonVerifier] verifyConfig: proven config cannot be encoded");
             return fail(gasRequirement);
         }
         log.info(

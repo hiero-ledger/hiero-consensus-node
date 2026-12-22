@@ -41,6 +41,11 @@ import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.FeeData;
 import com.hedera.hapi.node.base.Key;
 import com.hedera.hapi.node.base.Timestamp;
+import com.hedera.hapi.node.state.clpr.ClprEndpoint;
+import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
+import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
+import com.hedera.hapi.node.state.clpr.ClprServiceEndpoint;
+import com.hedera.hapi.node.state.clpr.ClprThrottles;
 import com.hedera.hapi.node.transaction.ExchangeRate;
 import com.hedera.node.app.hapi.utils.blocks.HashUtils;
 import com.hedera.node.app.service.clpr.impl.ClprGasAccounting;
@@ -117,6 +122,57 @@ class EvmClprVerifierTest {
         assertThat(verified.config().serviceAddress()).isEqualTo(Bytes.wrap(SERVICE_ADDR));
         assertThat(verified.manifest().version()).isEqualTo(3L);
         assertThat(verified.manifest().serviceAddress()).isEqualTo(Bytes.wrap(SERVICE_ADDR));
+    }
+
+    @Test
+    @DisplayName("reads back exactly what encodeVerifyConfigReturn encodes, at the unsigned and timestamp limits")
+    void verifyConfigReadsBackTheEncodedReturn() {
+        // PBJ holds the maximum unsigned value as -1.
+        final var config = ClprLedgerConfiguration.newBuilder()
+                .chainId("295")
+                .serviceAddress(Bytes.wrap(SERVICE_ADDR))
+                .timestamp(Timestamp.newBuilder()
+                        .seconds(Long.MAX_VALUE / 1_000_000_000L)
+                        .nanos((int) (Long.MAX_VALUE % 1_000_000_000L)))
+                .throttles(ClprThrottles.newBuilder()
+                        .maxMessagesPerBundle(-1)
+                        .maxMessagePayloadBytes(-1)
+                        .maxGasPerMessage(-1L)
+                        .maxQueueDepth(-1)
+                        .maxSyncBytes(-1L)
+                        .maxLocalEndpoints(-1)
+                        .maxPeerEndpoints(-1))
+                .initialTrustAnchor(Bytes.wrap(new byte[] {1}))
+                .initialTrustAnchorId(Bytes.wrap(new byte[] {2}))
+                .build();
+        final var manifest = ClprEndpointManifest.newBuilder()
+                .version(-1L)
+                .serviceAddress(Bytes.wrap(SERVICE_ADDR))
+                .endpoints(ClprEndpoint.newBuilder()
+                        .serviceEndpoint(
+                                ClprServiceEndpoint.newBuilder().ipAddress("h").port(-1))
+                        .build())
+                .build();
+        final var encoded = ClprVerifierAbi.encodeVerifyConfigReturn(new byte[32], config, manifest);
+        assertThat(encoded).isNotNull();
+        givenConfig();
+        givenDispatchReturns(Bytes.wrap(encoded.array()));
+
+        final var verified = subject.verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context);
+
+        assertThat(verified.config()).isEqualTo(config);
+        assertThat(verified.manifest()).isEqualTo(manifest);
+    }
+
+    @Test
+    @DisplayName("a bundle manifest version at or above 2^63 is present, not absent")
+    void verifyBundleKeepsAManifestVersionAtTheSignBit() {
+        givenConfig();
+        givenDispatchReturns(bundleWithManifestReturn(1L, Long.MIN_VALUE, SERVICE_ADDR));
+
+        final var content = subject.verifyBundle(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context);
+
+        assertThat(content.newEndpointManifestOrThrow().version()).isEqualTo(Long.MIN_VALUE);
     }
 
     @Test
@@ -729,7 +785,8 @@ class EvmClprVerifierTest {
                 new byte[32],
                 0,
                 BigInteger.valueOf(endpointManifestVersion));
-        final Tuple manifest = Tuple.of(BigInteger.valueOf(manifestVersion), serviceAddr, new Tuple[0]);
+        final Tuple manifest =
+                Tuple.of(new BigInteger(Long.toUnsignedString(manifestVersion)), serviceAddr, new Tuple[0]);
         final byte[] encoded = BUNDLE_RETURN
                 .encode(Tuple.of(meta, new byte[0][], new byte[0], new byte[0], manifest))
                 .array();

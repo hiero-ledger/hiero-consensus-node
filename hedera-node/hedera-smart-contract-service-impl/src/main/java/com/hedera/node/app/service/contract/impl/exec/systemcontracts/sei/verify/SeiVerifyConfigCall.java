@@ -124,7 +124,7 @@ public class SeiVerifyConfigCall extends AbstractCall {
             @NonNull final ClprLedgerConfiguration parsed, @NonNull final ClprEndpointManifest manifest) {
         final ByteBuffer output = encodeVerifyConfigReturn(channelId32, parsed, manifest);
         if (output == null) {
-            log.debug("verifyConfig (Sei): proven config cannot be encoded: timestamp={}", parsed.timestamp());
+            log.debug("verifyConfig (Sei): proven config cannot be encoded");
             return fail();
         }
         log.info(

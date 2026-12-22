@@ -124,9 +124,7 @@ public class EthereumVerifyConfigCall extends AbstractCall {
             @NonNull final ClprLedgerConfiguration parsed, @NonNull final ClprEndpointManifest manifest) {
         final ByteBuffer output = encodeVerifyConfigReturn(channelId32, parsed, manifest);
         if (output == null) {
-            log.debug(
-                    "[EthereumVerifier] verifyConfig: proven config cannot be encoded: timestamp={}",
-                    parsed.timestamp());
+            log.debug("[EthereumVerifier] verifyConfig: proven config cannot be encoded");
             return fail();
         }
         log.debug(

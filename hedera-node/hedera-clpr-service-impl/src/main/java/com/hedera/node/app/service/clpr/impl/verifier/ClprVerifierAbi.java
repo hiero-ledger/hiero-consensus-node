@@ -13,6 +13,8 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /**
  * Shared ABI definitions for the CLPR verifier system contracts, used by every EVM verifier (Hiero TSS,
@@ -26,6 +28,9 @@ import java.nio.ByteBuffer;
 public final class ClprVerifierAbi {
     private ClprVerifierAbi() {}
 
+    private static final Logger log = LogManager.getLogger(ClprVerifierAbi.class);
+
+    private static final int CHANNEL_ID_LENGTH = 32;
     private static final long NANOS_PER_SECOND = 1_000_000_000L;
 
     /**
@@ -69,6 +74,10 @@ public final class ClprVerifierAbi {
      * uint8 status, uint64 endpointManifestVersion)}. Returns {@code null} when the metadata cannot be ABI-encoded:
      * PBJ reads a proto {@code uint64 >= 2^63} as a negative {@code long}, and a running hash must be exactly 32
      * bytes. The encoder would throw on either, so producers fail the call instead of letting it escape.
+     *
+     * <p>Unlike {@link #encodeVerifyConfigReturn}, this deliberately rejects {@code uint64} values at or above the sign
+     * bit instead of widening them: the bundle handling orders and subtracts message ids and manifest versions as
+     * signed {@code long}s, so a widened value would be misread there. Real values are counters far below that.
      *
      * <p>{@code endpointManifestVersion} is the sender's cached version of the receiver's endpoint manifest. Every
      * producer sources it from PROVEN state — the Hiero TSS producer from a proven {@code ClprChannel} leaf, and the
@@ -119,9 +128,9 @@ public final class ClprVerifierAbi {
     /**
      * Encodes a {@code verifyConfig} return ({@link #VERIFY_CONFIG_RETURN}): the channel context
      * {@code channelId || serviceAddress}, the proven configuration and the endpoint manifest. Returns {@code null}
-     * when the configuration cannot be returned: its timestamp is negative, its nanos are out of range, or it is too
-     * far in the future for {@link EvmClprVerifier} to read back as a {@code long} of nanoseconds. The encoder would
-     * otherwise throw, and the producers fail the call instead of letting the exception escape.
+     * when the configuration cannot be returned: the channel id is not 32 bytes, or the timestamp is one that
+     * {@link #timestampNanos} rejects. The reason is logged here, and the producers fail the call instead of letting
+     * an exception escape.
      *
      * <p>The values come from a peer's configuration, which in some verifiers the caller declares itself, so every
      * value must be encodable or rejected: PBJ holds a protobuf {@code uint32} in an {@code int} and a
@@ -137,8 +146,13 @@ public final class ClprVerifierAbi {
             @NonNull final byte[] channelId32,
             @NonNull final ClprLedgerConfiguration config,
             @NonNull final ClprEndpointManifest manifest) {
+        if (channelId32.length != CHANNEL_ID_LENGTH) {
+            log.debug("Cannot encode verifyConfig return: channel id has {} bytes", channelId32.length);
+            return null;
+        }
         final BigInteger timestampNanos = timestampNanos(config.timestamp());
         if (timestampNanos == null) {
+            log.debug("Cannot encode verifyConfig return: unsupported timestamp {}", config.timestamp());
             return null;
         }
         final byte[] serviceAddress = config.serviceAddress().toByteArray();
@@ -156,6 +170,7 @@ public final class ClprVerifierAbi {
                     config.initialTrustAnchorId().toByteArray(),
                     manifestStructTuple(manifest)));
         } catch (final IllegalArgumentException e) {
+            log.debug("Cannot encode verifyConfig return", e);
             return null;
         }
     }
@@ -178,8 +193,10 @@ public final class ClprVerifierAbi {
 
     /**
      * The configuration timestamp as nanoseconds since the epoch, or zero when it is absent. Returns {@code null}
-     * for a negative timestamp, nanos outside {@code [0, 10^9)}, or a value that does not fit a {@code long}, which
-     * {@link EvmClprVerifier} could not read back.
+     * for a negative timestamp, nanos outside {@code [0, 10^9)}, or a value that does not fit a {@code long}.
+     *
+     * <p>The last limit, about the year 2262, is intentionally narrower than the ABI's {@code uint96}: this ledger
+     * holds nanoseconds in a {@code long}, and {@link EvmClprVerifier} rejects a larger value when it reads the return.
      */
     @Nullable
     static BigInteger timestampNanos(@Nullable final Timestamp timestamp) {

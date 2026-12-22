@@ -126,7 +126,7 @@ public class BesuQBFTVerifyConfigCall extends AbstractCall {
             @NonNull final ClprLedgerConfiguration parsed, @NonNull final ClprEndpointManifest manifest) {
         final ByteBuffer output = encodeVerifyConfigReturn(channelId32, parsed, manifest);
         if (output == null) {
-            log.debug("verifyConfig (QBFT): proven config cannot be encoded: timestamp={}", parsed.timestamp());
+            log.debug("verifyConfig (QBFT): proven config cannot be encoded");
             return fail();
         }
         log.info("verifyConfigWithManifest (QBFT) EXIT: SUCCESS chainId={}", parsed.chainId());

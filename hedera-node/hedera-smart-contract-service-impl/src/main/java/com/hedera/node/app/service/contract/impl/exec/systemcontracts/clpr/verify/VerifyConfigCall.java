@@ -225,7 +225,7 @@ public class VerifyConfigCall extends AbstractCall {
         }
         final ByteBuffer output = encodeVerifyConfigReturn(requireNonNull(channelId32), parsed, manifest);
         if (output == null) {
-            return fail("proven config cannot be encoded: timestamp=" + parsed.timestamp());
+            return fail("proven config cannot be encoded");
         }
         log.debug(
                 "verifyConfigWithManifest EXIT: SUCCESS chainId={} manifestVersion={} manifestEndpoints={}",

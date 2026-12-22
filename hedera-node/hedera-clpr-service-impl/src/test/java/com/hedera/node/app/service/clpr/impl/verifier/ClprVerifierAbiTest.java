@@ -177,6 +177,19 @@ class ClprVerifierAbiTest {
     }
 
     @Test
+    @DisplayName("encodeVerifyConfigReturn rejects a channel id that is not 32 bytes")
+    void encodeVerifyConfigReturnRejectsWrongLengthChannelId() {
+        final var config = ClprLedgerConfiguration.newBuilder()
+                .serviceAddress(Bytes.wrap(new byte[20]))
+                .build();
+
+        assertThat(ClprVerifierAbi.encodeVerifyConfigReturn(new byte[31], config, ClprEndpointManifest.DEFAULT))
+                .isNull();
+        assertThat(ClprVerifierAbi.encodeVerifyConfigReturn(new byte[33], config, ClprEndpointManifest.DEFAULT))
+                .isNull();
+    }
+
+    @Test
     @DisplayName("manifestStructTuple encodes the version and ports as unsigned")
     void manifestStructTupleIsUnsigned() {
         final var manifest = ClprEndpointManifest.newBuilder()
