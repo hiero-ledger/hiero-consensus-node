@@ -473,10 +473,11 @@ public class EvmClprVerifier implements ClprVerifier {
             final byte[] initialTrustAnchorIdBytes = decoded.get(6);
             final Tuple manifestTuple = decoded.get(7);
 
-            final long nanos = peerConfigNanos96.longValueExact();
+            // A uint96 can hold more seconds than an int64 timestamp; longValueExact() rejects those.
+            final BigInteger[] secondsAndNanos = peerConfigNanos96.divideAndRemainder(ClprVerifierAbi.NANOS_PER_SECOND);
             final var timestamp = Timestamp.newBuilder()
-                    .seconds(nanos / 1_000_000_000L)
-                    .nanos((int) (nanos % 1_000_000_000L))
+                    .seconds(secondsAndNanos[0].longValueExact())
+                    .nanos(secondsAndNanos[1].intValue())
                     .build();
 
             // Throttles tuple (uint32,uint64,uint64,uint32,uint64,uint32,uint32); headlong maps

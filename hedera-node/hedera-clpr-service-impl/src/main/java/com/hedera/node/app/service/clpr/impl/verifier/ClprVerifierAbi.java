@@ -31,7 +31,7 @@ public final class ClprVerifierAbi {
     private static final Logger log = LogManager.getLogger(ClprVerifierAbi.class);
 
     private static final int CHANNEL_ID_LENGTH = 32;
-    private static final long NANOS_PER_SECOND = 1_000_000_000L;
+    static final BigInteger NANOS_PER_SECOND = BigInteger.valueOf(1_000_000_000L);
 
     /**
      * Manifest-aware {@code verifyConfig(bytes,bytes32,bytes)} return: the config fields (7-field throttles)
@@ -193,25 +193,20 @@ public final class ClprVerifierAbi {
 
     /**
      * The configuration timestamp as nanoseconds since the epoch, or zero when it is absent. Returns {@code null}
-     * for a negative timestamp, nanos outside {@code [0, 10^9)}, or a value that does not fit a {@code long}.
-     *
-     * <p>The last limit, about the year 2262, is intentionally narrower than the ABI's {@code uint96}: this ledger
-     * holds nanoseconds in a {@code long}, and {@link EvmClprVerifier} rejects a larger value when it reads the return.
+     * for a negative timestamp or nanos outside {@code [0, 10^9)}. Every other timestamp fits the ABI's
+     * {@code uint96}.
      */
     @Nullable
     static BigInteger timestampNanos(@Nullable final Timestamp timestamp) {
         if (timestamp == null) {
             return BigInteger.ZERO;
         }
-        if (timestamp.seconds() < 0 || timestamp.nanos() < 0 || timestamp.nanos() >= NANOS_PER_SECOND) {
+        if (timestamp.seconds() < 0 || timestamp.nanos() < 0 || timestamp.nanos() >= NANOS_PER_SECOND.intValue()) {
             return null;
         }
-        try {
-            return BigInteger.valueOf(
-                    Math.addExact(Math.multiplyExact(timestamp.seconds(), NANOS_PER_SECOND), timestamp.nanos()));
-        } catch (final ArithmeticException e) {
-            return null;
-        }
+        return BigInteger.valueOf(timestamp.seconds())
+                .multiply(NANOS_PER_SECOND)
+                .add(BigInteger.valueOf(timestamp.nanos()));
     }
 
     /**

@@ -205,14 +205,21 @@ class BesuQBFTVerifyConfigCallTest extends CallTestBase {
     }
 
     @Test
-    void revertsOnATimestampTooLateToEncode() {
+    void encodesATimestampBeyondALongOfNanoseconds() {
         final var config = minimalConfig()
                 .copyBuilder()
                 .timestamp(Timestamp.newBuilder().seconds(Long.MAX_VALUE))
                 .build();
 
         try (final var ignored = mockVerifier(config)) {
-            assertFailed(subject().execute(frame));
+            final var result = subject().execute(frame);
+
+            assertThat(result.responseCode()).isEqualTo(SUCCESS);
+            final Tuple out = BesuQBFTVerifyConfigTranslator.VERIFY_CONFIG
+                    .getOutputs()
+                    .decode(result.fullResult().output().toArray());
+            assertThat((BigInteger) out.get(3))
+                    .isEqualTo(BigInteger.valueOf(Long.MAX_VALUE).multiply(BigInteger.valueOf(1_000_000_000L)));
         }
     }
 

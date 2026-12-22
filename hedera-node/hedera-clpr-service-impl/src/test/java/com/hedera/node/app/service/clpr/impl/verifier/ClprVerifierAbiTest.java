@@ -137,7 +137,7 @@ class ClprVerifierAbiTest {
     }
 
     @Test
-    @DisplayName("timestamps that cannot be read back as a long of nanoseconds are rejected")
+    @DisplayName("negative timestamps and nanos outside one second are rejected")
     void unencodableTimestampsAreRejected() {
         assertThat(ClprVerifierAbi.timestampNanos(
                         Timestamp.newBuilder().seconds(-1L).build()))
@@ -148,20 +148,18 @@ class ClprVerifierAbiTest {
         assertThat(ClprVerifierAbi.timestampNanos(
                         Timestamp.newBuilder().nanos(1_000_000_000).build()))
                 .isNull();
-        assertThat(ClprVerifierAbi.timestampNanos(Timestamp.newBuilder()
-                        .seconds(Long.MAX_VALUE / 1_000_000_000L + 1)
-                        .build()))
-                .isNull();
-        assertThat(ClprVerifierAbi.timestampNanos(Timestamp.newBuilder()
-                        .seconds(Long.MAX_VALUE / 1_000_000_000L)
-                        .nanos((int) (Long.MAX_VALUE % 1_000_000_000L) + 1)
-                        .build()))
-                .isNull();
-        assertThat(ClprVerifierAbi.timestampNanos(Timestamp.newBuilder()
-                        .seconds(Long.MAX_VALUE / 1_000_000_000L)
-                        .nanos((int) (Long.MAX_VALUE % 1_000_000_000L))
-                        .build()))
-                .isEqualTo(BigInteger.valueOf(Long.MAX_VALUE));
+    }
+
+    @Test
+    @DisplayName("the latest timestamp encodes without overflow and fits a uint96")
+    void latestTimestampFitsUint96() {
+        final var nanos = ClprVerifierAbi.timestampNanos(Timestamp.newBuilder()
+                .seconds(Long.MAX_VALUE)
+                .nanos(999_999_999)
+                .build());
+
+        assertThat(nanos).isEqualTo(new BigInteger("9223372036854775807999999999"));
+        assertThat(nanos.bitLength()).isLessThanOrEqualTo(96);
     }
 
     @Test

@@ -131,9 +131,7 @@ class EvmClprVerifierTest {
         final var config = ClprLedgerConfiguration.newBuilder()
                 .chainId("295")
                 .serviceAddress(Bytes.wrap(SERVICE_ADDR))
-                .timestamp(Timestamp.newBuilder()
-                        .seconds(Long.MAX_VALUE / 1_000_000_000L)
-                        .nanos((int) (Long.MAX_VALUE % 1_000_000_000L)))
+                .timestamp(Timestamp.newBuilder().seconds(Long.MAX_VALUE).nanos(999_999_999))
                 .throttles(ClprThrottles.newBuilder()
                         .maxMessagesPerBundle(-1)
                         .maxMessagePayloadBytes(-1)
@@ -162,6 +160,18 @@ class EvmClprVerifierTest {
 
         assertThat(verified.config()).isEqualTo(config);
         assertThat(verified.manifest()).isEqualTo(manifest);
+    }
+
+    @Test
+    @DisplayName("a config timestamp whose seconds do not fit an int64 reverts")
+    void verifyConfigRejectsATimestampBeyondInt64Seconds() {
+        final var tooLate = BigInteger.ONE.shiftLeft(63).multiply(BigInteger.valueOf(1_000_000_000L));
+        givenConfig();
+        givenDispatchReturns(configWithManifestReturn("295", SERVICE_ADDR, 3L, tooLate));
+
+        assertThatThrownBy(() -> subject.verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_VERIFIER_CONFIG_FAILED));
     }
 
     @Test
@@ -740,6 +750,14 @@ class EvmClprVerifierTest {
     /** Encodes the manifest-aware return: config fields (7-field throttles, no endpoints) + manifest struct. */
     private static Bytes configWithManifestReturn(
             final String chainId, final byte[] serviceAddr, final long manifestVersion) {
+        return configWithManifestReturn(chainId, serviceAddr, manifestVersion, BigInteger.ZERO);
+    }
+
+    private static Bytes configWithManifestReturn(
+            final String chainId,
+            final byte[] serviceAddr,
+            final long manifestVersion,
+            final BigInteger timestampNanos) {
         final Tuple throttles = Tuple.from(
                 Long.valueOf(0L),
                 BigInteger.ZERO,
@@ -754,7 +772,7 @@ class EvmClprVerifierTest {
                         new byte[0],
                         chainId,
                         serviceAddr,
-                        BigInteger.ZERO,
+                        timestampNanos,
                         throttles,
                         new byte[0],
                         new byte[0],
