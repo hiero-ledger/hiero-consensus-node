@@ -32,13 +32,14 @@ public final class ClprSlashingUtils {
 
     /**
      * Computes the geometric penalty: {@code basePenalty * multiplier^slashCount},
-     * capped at the connector's remaining {@code lockedStake}.
+     * clamped to {@code [0, lockedStake]}. The result is floored at zero so a
+     * penalty is never negative.
      *
      * @param basePenalty the base penalty in tinybars
      * @param multiplier the geometric multiplier
      * @param slashCount the connector's current slash count
      * @param lockedStake the connector's remaining locked stake
-     * @return the penalty amount, never exceeding lockedStake
+     * @return the penalty amount, never negative and never exceeding lockedStake
      */
     public static long computePenalty(
             final long basePenalty, final int multiplier, final int slashCount, final long lockedStake) {
@@ -52,7 +53,8 @@ public final class ClprSlashingUtils {
                 return lockedStake;
             }
         }
-        return Math.min(penalty, lockedStake);
+        // Clamp to [0, lockedStake] so a penalty can never be negative.
+        return Math.clamp(penalty, 0L, lockedStake);
     }
 
     /**

@@ -39,6 +39,53 @@ class ClprConfigTest {
                 .isEqualTo(ceiling);
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1, -2, Integer.MIN_VALUE})
+    void slashMultiplierMustBeAtLeastOne(final int multiplier) {
+        // A multiplier below one makes the geometric penalty shrink or, when negative, change sign.
+        final var builder = HederaTestConfigBuilder.create().withValue("clpr.slashMultiplier", multiplier);
+        assertThatThrownBy(builder::getOrCreateConfig).isInstanceOf(ConfigViolationException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, Integer.MAX_VALUE})
+    void slashMultipliersOfAtLeastOneAreAccepted(final int multiplier) {
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("clpr.slashMultiplier", multiplier)
+                .getOrCreateConfig()
+                .getConfigData(ClprConfig.class);
+
+        assertThat(config.slashMultiplier()).isEqualTo(multiplier);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1, Integer.MIN_VALUE})
+    void slashBanThresholdMustBePositive(final int threshold) {
+        // applySlash bans at slashCount + 1 >= threshold, so a threshold below one bans on the first slash
+        // and forfeits the whole stake.
+        final var builder = HederaTestConfigBuilder.create().withValue("clpr.slashBanThreshold", threshold);
+        assertThatThrownBy(builder::getOrCreateConfig).isInstanceOf(ConfigViolationException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {-1L, Long.MIN_VALUE})
+    void slashBasePenaltyMustNotBeNegative(final long basePenalty) {
+        final var builder = HederaTestConfigBuilder.create().withValue("clpr.slashBasePenalty", basePenalty);
+        assertThatThrownBy(builder::getOrCreateConfig).isInstanceOf(ConfigViolationException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0L, 10_000_000L, Long.MAX_VALUE})
+    void nonNegativeSlashBasePenaltiesAreAccepted(final long basePenalty) {
+        // Zero is meaningful: computePenalty returns 0 for it, which turns slashing penalties off.
+        final var config = HederaTestConfigBuilder.create()
+                .withValue("clpr.slashBasePenalty", basePenalty)
+                .getOrCreateConfig()
+                .getConfigData(ClprConfig.class);
+
+        assertThat(config.slashBasePenalty()).isEqualTo(basePenalty);
+    }
+
     @Test
     void enabledByDefault() {
         final var config = HederaTestConfigBuilder.createConfig().getConfigData(ClprConfig.class);
