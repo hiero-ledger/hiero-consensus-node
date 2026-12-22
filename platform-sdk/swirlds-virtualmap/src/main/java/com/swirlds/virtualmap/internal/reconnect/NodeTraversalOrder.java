@@ -1,15 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.swirlds.virtualmap.internal.reconnect;
 
-import com.swirlds.virtualmap.MerklePathUtils;
+import edu.umd.cs.findbugs.annotations.Nullable;
 
+/**
+ * Defines which nodes the learner requests from the teacher, and in which order.
+ *
+ * <p>The learner sends requests for ranges of nodes, see {@link #getNextInternalRangeToSend()} and
+ * {@link #getNextLeafRangeToSend()}. A traversal order that requests single nodes returns ranges of one node.
+ *
+ * <p>{@link #getNextInternalRangeToSend()} returns null when it has no internal nodes to request at the moment, and
+ * the learner proceeds with leaves. {@link #getNextLeafRangeToSend()} returns null when it has nothing more to
+ * request, and an empty range, {@link #NOT_AVAILABLE_YET}, when it has no leaves to request at the moment, but may
+ * have later.
+ */
 public interface NodeTraversalOrder {
 
     /**
-     * This path may be returned by {@link #getNextInternalPathToSend()} or {@link
-     * #getNextLeafPathToSend()} to indicate that no path to send is available at the
-     * moment. The learning will not be terminated, and the traversal order will be
-     * asked for a path to send again shortly.
+     * An empty range. May be returned by {@link #getNextLeafRangeToSend()} to indicate that no leaf range to send
+     * is available at the moment. The learning will not be terminated, and the traversal order will be asked for a
+     * range again shortly. Callers check {@link NodeRange#isEmpty()}.
+     */
+    NodeRange NOT_AVAILABLE_YET = new NodeRange(0, 0);
+
+    /**
+     * A path that a traversal order that works with single paths may use internally to indicate that no path to
+     * send is available at the moment. It's returned as {@link #NOT_AVAILABLE_YET}.
      */
     long PATH_NOT_AVAILABLE_YET = -2L;
 
@@ -26,30 +42,30 @@ public interface NodeTraversalOrder {
             final long oldFirstLeafPath, final long oldLastLeafPath, final long firstLeafPath, final long lastLeafPath);
 
     /**
-     * Returns the next internal path to send to the teacher. This method may be called in
-     * parallel on multiple threads.
+     * Returns the next range of internal nodes to send to the teacher. This method may be called in parallel on
+     * multiple threads.
      *
-     * <p>This method may return {@link MerklePathUtils#INVALID_PATH}, to indicate that there is no
-     * internal node to send at the moment. The learner may decide to proceed with sending
-     * leaves and / or call this method again later.
+     * <p>If this method returns null, the learner proceeds with sending leaves, and calls this method again for the
+     * next request.
      *
-     * @return The next internal path to send to the teacher, or {@link MerklePathUtils#INVALID_PATH} if
-     *          no internal path to send is known at the moment
+     * @return the next range of internal nodes, not empty, or null if no internal node to send is known at the
+     *     moment
      */
-    long getNextInternalPathToSend();
+    @Nullable
+    NodeRange getNextInternalRangeToSend();
 
     /**
-     * Returns the next leaf path to send to the teacher. This method may be called on
-     * multiple threads, but not simultaneously.
+     * Returns the next range of leaves to send to the teacher. Leaves are sent in path order. This method may be
+     * called on multiple threads, but not simultaneously.
      *
-     * <p>Once this method returns {@link MerklePathUtils#INVALID_PATH}, it indicates no more requests
-     * will be sent to the teacher. All requests currently in flught will be processed by the
-     * receiving threads, and reconnects will complete.
+     * <p>Once this method returns null, it indicates no more requests will be sent to the teacher. All requests
+     * currently in flight will be processed by the receiving threads, and reconnects will complete.
      *
-     * @return The next leaf path to send to the teacher, or {@link MerklePathUtils#INVALID_PATH} to indicate
-     *          there are no more nodes to synchronize from the teacher
+     * @return the next range of leaves, {@link #NOT_AVAILABLE_YET} if no leaf to send is known at the moment, or
+     *     null to indicate there are no more nodes to synchronize from the teacher
      */
-    long getNextLeafPathToSend();
+    @Nullable
+    NodeRange getNextLeafRangeToSend();
 
     /**
      * Notifies this object that a node response is received from the teacher. This method may be called
