@@ -971,6 +971,7 @@ public final class Hedera implements SwirldMain, AppContext.Gossip, StaleEventCo
                 shutdown();
                 System.exit(1);
             }
+            contractServiceImpl.initializeEvms();
         }
 
         final var platformSelfId = platform.getSelfId();

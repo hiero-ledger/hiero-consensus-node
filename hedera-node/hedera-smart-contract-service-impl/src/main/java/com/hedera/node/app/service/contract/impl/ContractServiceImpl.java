@@ -133,6 +133,11 @@ public class ContractServiceImpl implements ContractService {
         contractMetrics.createContractSecondaryMetrics();
     }
 
+    /** Builds all EVM versions at node startup. */
+    public void initializeEvms() {
+        component.transactionProcessors();
+    }
+
     /**
      * @return all contract transaction handlers
      */
