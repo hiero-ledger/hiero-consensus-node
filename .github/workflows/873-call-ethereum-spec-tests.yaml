@@ -414,6 +414,11 @@ jobs:
       # sat idle. An idle worker never asks for its funded sender, so the other workers waited for funding until
       # they timed out. `--worker-funding-timeout` is raised because all forks fund their workers at the same time.
       # Exit code 5 means pytest collected no tests and is not counted as a failure.
+      # Under load a transaction now and then is not included in a block within `--tx-wait-timeout`, which fails its
+      # test before the test checks anything. When every failure of a fork is that timeout
+      # (support/scripts/spec-tests-timeout-only-failures.py), just those tests run once more, after all forks have
+      # finished, against the same network, writing to <fork>/retry/; the fork's result is the retry's. Any other
+      # failure fails the fork at once. A whole fork is not rerun: forks take up to an hour, past the step's limit.
       - name: Run the tests
         id: run-tests
         timeout-minutes: 95
@@ -439,9 +444,12 @@ jobs:
             esac
           }
 
-          run_fork() {
-            local fork="${1}" workers="${2}"
-            local out="${RESULTS_DIR}/${fork}"
+          # run_tests <fork> <results dir> <workers> <test path or node ID>...
+          # Runs the given tests with the fork's seed key, writing report.html, junit.xml, output.log and exit-code
+          # to the results directory.
+          run_tests() {
+            local fork="${1}" out="${2}" workers="${3}"
+            shift 3
             local extra_args=() xdist_args=()
             mkdir -p "${out}"
             if [[ -n "${EXTRA_PYTEST_ARGS}" ]]; then
@@ -451,7 +459,6 @@ jobs:
             if [[ "${workers}" -gt 1 ]]; then
               xdist_args=(-n "${workers}" --dist load --worker-funding-timeout=600)
             fi
-            echo "[$(date -u +%H:%M:%S)] START tests/${fork}/ (${workers} worker(s))"
             local rc=0
             uv run --no-sync execute remote -rA -vv -p no:cacheprovider "${xdist_args[@]}" \
               --fork=Prague \
@@ -465,9 +472,15 @@ jobs:
               --html="${out}/report.html" \
               --junitxml="${out}/junit.xml" \
               "${extra_args[@]}" \
-              "tests/${fork}/" > "${out}/output.log" 2>&1 || rc=$?
+              "${@}" > "${out}/output.log" 2>&1 || rc=$?
             echo "${rc}" > "${out}/exit-code"
-            echo "[$(date -u +%H:%M:%S)] END   tests/${fork}/ (exit code ${rc})"
+          }
+
+          run_fork() {
+            local fork="${1}" workers="${2}"
+            echo "[$(date -u +%H:%M:%S)] START tests/${fork}/ (${workers} worker(s))"
+            run_tests "${fork}" "${RESULTS_DIR}/${fork}" "${workers}" "tests/${fork}/"
+            echo "[$(date -u +%H:%M:%S)] END   tests/${fork}/ (exit code $(cat "${RESULTS_DIR}/${fork}/exit-code"))"
           }
           # Start every fork in the background and wait for all of them; each fork's own exit code is recorded and
           # evaluated below.
@@ -482,7 +495,26 @@ jobs:
             echo "::group::tests/${fork}/ output (exit code ${rc})"
             cat "${RESULTS_DIR}/${fork}/output.log" || true
             echo "::endgroup::"
-            [[ "${rc}" == "0" || "${rc}" == "5" ]] || failed+=("${fork}")
+            [[ "${rc}" == "0" || "${rc}" == "5" ]] && continue
+
+            # Retry the fork's failed tests once if every one of them is a transaction inclusion timeout.
+            if ! timed_out="$(python3 -I "${GITHUB_WORKSPACE}/.github/workflows/support/scripts/spec-tests-timeout-only-failures.py" \
+                "${RESULTS_DIR}/${fork}/junit.xml")"; then
+              failed+=("${fork}")
+              continue
+            fi
+            mapfile -t retry_ids <<< "${timed_out}"
+            # Workflow command data must escape % and newlines.
+            listed="${timed_out//'%'/%25}"
+            echo "::warning title=Ethereum spec tests retried (${fork})::Every failure in tests/${fork}/ was a transaction not included in a block within --tx-wait-timeout. Retrying ${#retry_ids[@]} test(s) once: ${listed//$'\n'/; }"
+            echo "[$(date -u +%H:%M:%S)] RETRY tests/${fork}/ (${#retry_ids[@]} test(s))"
+            run_tests "${fork}" "${RESULTS_DIR}/${fork}/retry" 1 "${retry_ids[@]}"
+            retry_rc="$(cat "${RESULTS_DIR}/${fork}/retry/exit-code")"
+            echo "::group::tests/${fork}/ retry output (exit code ${retry_rc})"
+            cat "${RESULTS_DIR}/${fork}/retry/output.log" || true
+            echo "::endgroup::"
+            # Only 0 passes: exit code 5 here would mean the retried tests were not found.
+            [[ "${retry_rc}" == "0" ]] || failed+=("${fork}")
           done
           if [[ "${#failed[@]}" -gt 0 ]]; then
             echo "::error::Ethereum spec tests failed for: ${failed[*]}"
@@ -527,6 +559,7 @@ jobs:
           print("| Fork | Total | Passed | Failed | Errors | Skipped |")
           print("|---|---:|---:|---:|---:|---:|")
           failing = []
+          retries = []
           for fork in forks:
               path = os.path.join(results_dir, fork, "junit.xml")
               if not os.path.isfile(path):
@@ -540,12 +573,29 @@ jobs:
               if t["tests"] == 0:
                   print(f"| `{fork}` | no tests (all deselected) | | | | |")
                   continue
+
+              # Tests rerun after a transaction inclusion timeout (see "Run the tests") count by the retry's result.
+              passed_on_retry = set()
+              retry_path = os.path.join(results_dir, fork, "retry", "junit.xml")
+              if os.path.isfile(retry_path):
+                  retried = list(ET.parse(retry_path).getroot().iter("testcase"))
+                  for case in retried:
+                      if not any(child.tag in ("failure", "error", "skipped") for child in case):
+                          passed_on_retry.add((case.get("classname"), case.get("name")))
+                  for case in root.iter("testcase"):
+                      if (case.get("classname"), case.get("name")) in passed_on_retry:
+                          t["failures"] -= case.find("failure") is not None
+                          t["errors"] -= case.find("error") is not None
+                  retries.append((fork, len(retried), len(passed_on_retry)))
+
               passed = t["tests"] - t["failures"] - t["errors"] - t["skipped"]
               print(f"| `{fork}` | {t['tests']} | {passed} | {t['failures']} | {t['errors']} | {t['skipped']} |")
 
               # Group failing cases by (kind, test function); parametrized cases share one row.
               groups = collections.OrderedDict()
               for case in root.iter("testcase"):
+                  if (case.get("classname"), case.get("name")) in passed_on_retry:
+                      continue
                   for kind in ("failure", "error"):
                       element = case.find(kind)
                       if element is None:
@@ -558,6 +608,12 @@ jobs:
                       group["reasons"][reason_of(element)] += 1
               if groups:
                   failing.append((fork, t, groups))
+
+          if retries:
+              print()
+              print("Retried once because every failure was a transaction not included in a block within "
+                    "`--tx-wait-timeout` (counted above by the retry's result): "
+                    + ", ".join(f"`{fork}` {ok} of {total} passed" for fork, total, ok in retries) + ".")
 
           if failing:
               print()
@@ -585,7 +641,7 @@ jobs:
                   print("</details>")
               print()
               print("Full per-test results: `Ethereum Spec Tests Results` artifact "
-                    "(`<fork>/report.html`, `<fork>/junit.xml`, `<fork>/output.log`).")
+                    "(`<fork>/report.html`, `<fork>/junit.xml`, `<fork>/output.log`; a retry's under `<fork>/retry/`).")
           EOF
 
       - name: Upload test results
