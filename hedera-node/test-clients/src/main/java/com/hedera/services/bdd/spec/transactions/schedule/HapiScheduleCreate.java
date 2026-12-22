@@ -27,6 +27,7 @@ import com.hederahashgraph.api.proto.java.ScheduleCreateTransactionBody;
 import com.hederahashgraph.api.proto.java.ScheduleID;
 import com.hederahashgraph.api.proto.java.Timestamp;
 import com.hederahashgraph.api.proto.java.TransactionBody;
+import com.swirlds.base.utility.Pair;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -37,7 +38,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -235,8 +235,8 @@ public class HapiScheduleCreate<T extends HapiTxnOp<T>> extends HapiTxnOp<HapiSc
                             } else if (expirationTimeRelativeTo.isPresent()) {
                                 var expiry = getRelativeExpiry(
                                         spec,
-                                        expirationTimeRelativeTo.get().getKey(),
-                                        expirationTimeRelativeTo.get().getValue());
+                                        expirationTimeRelativeTo.get().key(),
+                                        expirationTimeRelativeTo.get().value());
 
                                 b.setExpirationTime(expiry);
                             }

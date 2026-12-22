@@ -33,9 +33,9 @@ public class RandomTokenDeletion implements OpProvider {
         }
 
         var tokenAccountRel = explicit(rel.get());
-        var op = tokenDelete(tokenAccountRel.getRight())
-                .payingWith(tokenAccountRel.getLeft())
-                .signedBy(tokenAccountRel.getLeft())
+        var op = tokenDelete(tokenAccountRel.right())
+                .payingWith(tokenAccountRel.left())
+                .signedBy(tokenAccountRel.left())
                 .purging()
                 .hasPrecheckFrom(plus(STANDARD_PERMISSIBLE_PRECHECKS, customOutcomes))
                 .hasKnownStatusFrom(plus(permissibleOutcomes, customOutcomes));

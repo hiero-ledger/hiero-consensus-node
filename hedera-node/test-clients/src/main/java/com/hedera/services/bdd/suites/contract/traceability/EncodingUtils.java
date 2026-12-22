@@ -14,7 +14,6 @@ import com.google.protobuf.ByteString;
 import com.hedera.node.app.hapi.utils.ByteStringUtils;
 import com.hedera.services.bdd.suites.contract.Utils;
 import java.math.BigInteger;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.units.bigints.UInt256;
 
@@ -42,7 +41,7 @@ public final class EncodingUtils {
         if (constructorArgs.length == 0) {
             params = new byte[] {};
         } else {
-            final var abi = getABIFor(Utils.FunctionType.CONSTRUCTOR, StringUtils.EMPTY, binFileName);
+            final var abi = getABIFor(Utils.FunctionType.CONSTRUCTOR, "", binFileName);
             params = Function.fromJson(abi)
                     .encodeCall(Tuple.from(constructorArgs))
                     .array();

@@ -65,7 +65,6 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.DynamicTest;
@@ -476,7 +475,7 @@ public class JumboTransactionsEnabledTest implements LifecycleTest {
                     cryptoCreate(PAYER).balance(ONE_MILLION_HBARS),
                     cryptoCreate(RECEIVER),
                     cryptoTransfer(tinyBarsFromTo(PAYER, RECEIVER, ONE_HUNDRED_HBARS))
-                            .memo(StringUtils.repeat("a", 6145))
+                            .memo("a".repeat(6145))
                             .payingWith(PAYER)
                             .hasPrecheck(TRANSACTION_OVERSIZE)
                             .orUnavailableStatus());

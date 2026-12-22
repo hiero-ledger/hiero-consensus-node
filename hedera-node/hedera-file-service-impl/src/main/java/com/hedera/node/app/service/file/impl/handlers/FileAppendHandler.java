@@ -30,7 +30,7 @@ import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import javax.inject.Inject;
 import javax.inject.Singleton;
-import org.apache.commons.lang3.ArrayUtils;
+import org.hiero.base.utility.ArrayUtils;
 
 /**
  * This class contains all workflow-related functionality regarding {@link HederaFunctionality#FILE_APPEND}.
@@ -127,7 +127,7 @@ public class FileAppendHandler implements TransactionHandler {
 
         var contents = CommonPbjConverters.asBytes(file.contents());
 
-        var newContents = ArrayUtils.addAll(contents, CommonPbjConverters.asBytes(data));
+        final var newContents = ArrayUtils.concat(contents, CommonPbjConverters.asBytes(data));
         validateContent(newContents, fileServiceConfig);
         /* Copy all the fields from existing file and change deleted flag */
         final var fileBuilder = new File.Builder()

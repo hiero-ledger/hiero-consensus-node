@@ -9,6 +9,7 @@ import static java.util.concurrent.CompletableFuture.runAsync;
 import static java.util.stream.Collectors.groupingBy;
 import static java.util.stream.Collectors.joining;
 import static java.util.stream.Collectors.toMap;
+import static org.hiero.base.utility.StringUtils.isNotEmpty;
 
 import com.hedera.services.bdd.spec.HapiSpec;
 import com.hedera.services.bdd.spec.HapiSpecSetup;
@@ -42,7 +43,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -180,7 +180,7 @@ public class SuiteRunner {
                 Optional.ofNullable(System.getenv("DSL_SUITE_RUNNER_ARGS")).orElse("");
         log.info("Args from CircleCI environment: |{}|", ciArgs);
 
-        return StringUtils.isNotEmpty(ciArgs)
+        return isNotEmpty(ciArgs)
                 ? Stream.of(args, new String[] {"-CI"}, getEffectiveDSLSuiteRunnerArgs(ciArgs))
                         .flatMap(Stream::of)
                         .toArray(String[]::new)

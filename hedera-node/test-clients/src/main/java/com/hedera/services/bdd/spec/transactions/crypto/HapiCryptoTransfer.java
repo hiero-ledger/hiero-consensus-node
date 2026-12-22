@@ -34,6 +34,7 @@ import com.hederahashgraph.api.proto.java.NftTransfer;
 import com.hederahashgraph.api.proto.java.TokenTransferList;
 import com.hederahashgraph.api.proto.java.TransactionBody;
 import com.hederahashgraph.api.proto.java.TransferList;
+import com.swirlds.base.utility.Pair;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -51,7 +52,6 @@ import java.util.function.Function;
 import java.util.function.ToLongFunction;
 import java.util.stream.Collector;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -637,11 +637,11 @@ public class HapiCryptoTransfer extends HapiBaseTransfer<HapiCryptoTransfer> {
         }
         if (appendedFromTo.isPresent()) {
             final var extra = appendedFromTo.get();
-            final var involved = extra.getLeft();
+            final var involved = extra.left();
             final var token = TxnUtils.asTokenId(involved[0], spec);
             final var sender = TxnUtils.asId(involved[1], spec);
             final var receiver = TxnUtils.asId(involved[2], spec);
-            final var amount = extra.getRight();
+            final var amount = extra.right();
             final var appendList = TokenTransferList.newBuilder()
                     .setToken(token)
                     .addTransfers(

@@ -17,6 +17,7 @@ import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.hts.HtsCallAttempt;
 import com.hedera.node.app.service.contract.impl.utils.ConversionUtils;
 import com.hedera.node.config.data.TokensConfig;
+import com.swirlds.base.function.TriFunction;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Arrays;
@@ -24,7 +25,6 @@ import java.util.List;
 import java.util.stream.Stream;
 import javax.inject.Inject;
 import javax.inject.Singleton;
-import org.apache.commons.lang3.function.TriFunction;
 
 @Singleton
 public class UpdateTokenCustomFeesDecoder {
@@ -136,43 +136,47 @@ public class UpdateTokenCustomFeesDecoder {
 
     private Stream<CustomFee> decodeFixedFees(
             @NonNull final Tuple[] fixedFee, @NonNull final HtsCallAttempt attempt, @NonNull final TokenID tokenId) {
-        return Arrays.stream(fixedFee).map(fee -> CustomFee.newBuilder()
-                .fixedFee(FixedFee.newBuilder()
-                        .amount(fee.get(FIXED_FEE_AMOUNT))
-                        .denominatingTokenId(determineDenominatingToken(attempt, fee, tokenId))
-                        .build())
-                .feeCollectorAccountId(attempt.addressIdConverter().convert(fee.get(FIXED_FEE_FEE_COLLECTOR)))
-                .build());
+        return Arrays.stream(fixedFee)
+                .map(fee -> CustomFee.newBuilder()
+                        .fixedFee(FixedFee.newBuilder()
+                                .amount(fee.get(FIXED_FEE_AMOUNT))
+                                .denominatingTokenId(determineDenominatingToken(attempt, fee, tokenId))
+                                .build())
+                        .feeCollectorAccountId(attempt.addressIdConverter().convert(fee.get(FIXED_FEE_FEE_COLLECTOR)))
+                        .build());
     }
 
     private Stream<CustomFee> decodeFractionalFees(
             @NonNull final Tuple[] fractionalFees, @NonNull final HtsCallAttempt attempt) {
-        return Arrays.stream(fractionalFees).map(fee -> CustomFee.newBuilder()
-                .fractionalFee(FractionalFee.newBuilder()
-                        .fractionalAmount(Fraction.newBuilder()
-                                .numerator(fee.get(FRACTIONAL_FEE_NUMERATOR))
-                                .denominator(fee.get(FRACTIONAL_FEE_DENOMINATOR))
+        return Arrays.stream(fractionalFees)
+                .map(fee -> CustomFee.newBuilder()
+                        .fractionalFee(FractionalFee.newBuilder()
+                                .fractionalAmount(Fraction.newBuilder()
+                                        .numerator(fee.get(FRACTIONAL_FEE_NUMERATOR))
+                                        .denominator(fee.get(FRACTIONAL_FEE_DENOMINATOR))
+                                        .build())
+                                .minimumAmount(fee.get(FRACTIONAL_FEE_MIN_AMOUNT))
+                                .maximumAmount(fee.get(FRACTIONAL_FEE_MAX_AMOUNT))
+                                .netOfTransfers(fee.get(FRACTIONAL_FEE_NET_OF_TRANSFERS))
                                 .build())
-                        .minimumAmount(fee.get(FRACTIONAL_FEE_MIN_AMOUNT))
-                        .maximumAmount(fee.get(FRACTIONAL_FEE_MAX_AMOUNT))
-                        .netOfTransfers(fee.get(FRACTIONAL_FEE_NET_OF_TRANSFERS))
-                        .build())
-                .feeCollectorAccountId(attempt.addressIdConverter().convert(fee.get(FRACTIONAL_FEE_FEE_COLLECTOR)))
-                .build());
+                        .feeCollectorAccountId(
+                                attempt.addressIdConverter().convert(fee.get(FRACTIONAL_FEE_FEE_COLLECTOR)))
+                        .build());
     }
 
     private Stream<CustomFee> decodeRoyaltyFees(
             @NonNull final Tuple[] royaltyFees, @NonNull final HtsCallAttempt attempt) {
-        return Arrays.stream(royaltyFees).map(fee -> CustomFee.newBuilder()
-                .royaltyFee(RoyaltyFee.newBuilder()
-                        .exchangeValueFraction(Fraction.newBuilder()
-                                .numerator(fee.get(ROYALTY_FEE_NUMERATOR))
-                                .denominator(fee.get(ROYALTY_FEE_DENOMINATOR))
+        return Arrays.stream(royaltyFees)
+                .map(fee -> CustomFee.newBuilder()
+                        .royaltyFee(RoyaltyFee.newBuilder()
+                                .exchangeValueFraction(Fraction.newBuilder()
+                                        .numerator(fee.get(ROYALTY_FEE_NUMERATOR))
+                                        .denominator(fee.get(ROYALTY_FEE_DENOMINATOR))
+                                        .build())
+                                .fallbackFee(getFallbackFee(attempt, fee))
                                 .build())
-                        .fallbackFee(getFallbackFee(attempt, fee))
-                        .build())
-                .feeCollectorAccountId(attempt.addressIdConverter().convert(fee.get(ROYALTY_FEE_FEE_COLLECTOR)))
-                .build());
+                        .feeCollectorAccountId(attempt.addressIdConverter().convert(fee.get(ROYALTY_FEE_FEE_COLLECTOR)))
+                        .build());
     }
 
     // In the solidity structure for Fixed Fees we have the property `bool useCurrentTokenForPayment` that is not

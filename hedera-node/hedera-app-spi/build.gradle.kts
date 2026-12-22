@@ -8,7 +8,6 @@ description = "Hedera Application - SPI"
 
 testModuleInfo {
     requires("com.hedera.node.app.spi")
-    requires("org.apache.commons.lang3")
     requires("org.assertj.core")
     requires("org.junit.jupiter.api")
     requires("org.junit.jupiter.params")

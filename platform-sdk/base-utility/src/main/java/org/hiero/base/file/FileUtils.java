@@ -14,8 +14,11 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystems;
+import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,9 +26,13 @@ import java.nio.file.Paths;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Stream;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -106,6 +113,8 @@ public final class FileUtils {
      * If the path points to a directory, recursively deletes the directory and all its contents.
      * If the path points to a regular file, deletes the file.
      * If the path does not exist, no action is taken.
+     * Directories are deleted with {@link #deleteDirectory(Path)}, see there for how symbolic links and failures are
+     * handled.
      *
      * @param pathToDelete the path to the file or directory to be deleted
      * @throws IOException if an I/O error occurs during deletion
@@ -122,6 +131,12 @@ public final class FileUtils {
      * Delete a directory and all files contained in this directory. If there is a problem deleting a file
      * or subdirectory, no more files or directories are attempted to be deleted.
      *
+     * <p><strong>Symbolic links are followed:</strong> for a symbolic link to a directory, found anywhere in the tree
+     * or passed as {@code directoryToBeDeleted}, the contents of the link's target are deleted, even if the target is
+     * outside the tree, and then the link itself is deleted. Symbolic links to files are deleted without touching
+     * their targets. To delete only what is inside a directory without following links, and to attempt every entry
+     * even if some fail, use {@link #cleanDirectory(Path)}.
+     *
      * @param directoryToBeDeleted the directory to be deleted
      */
     public static void deleteDirectory(@NonNull final Path directoryToBeDeleted) throws IOException {
@@ -135,6 +150,129 @@ public final class FileUtils {
             Files.delete(directoryToBeDeleted);
         } else {
             Files.deleteIfExists(directoryToBeDeleted);
+        }
+    }
+
+    /**
+     * Deletes all contents of a directory, but not the directory itself.
+     *
+     * <p>If {@code directory} is a symbolic link to a directory, the contents of the link's target are deleted and
+     * the link itself is kept. Symbolic links found inside {@code directory} are deleted themselves and never
+     * followed, so nothing outside {@code directory} is touched. Every entry is attempted even if deleting another
+     * entry fails; all failures are reported together once every entry has been attempted.
+     *
+     * <p>Like Commons IO's {@code FileUtils.cleanDirectory}, on POSIX file systems this method adds the owner write
+     * and execute permissions to {@code directory} and to each subdirectory that lacks them, so that their contents
+     * can be deleted. Subdirectories that cannot be read are not changed, and are reported as failures.
+     *
+     * @param directory the directory to clean
+     * @throws IOException if {@code directory} is not a directory, or if any entry in it cannot be deleted, in which
+     *     case each individual failure is attached as a suppressed exception
+     */
+    public static void cleanDirectory(@NonNull final Path directory) throws IOException {
+        requireNonNull(directory);
+        if (!Files.isDirectory(directory)) {
+            throw new IOException(directory + " is not a directory");
+        }
+        final List<IOException> failures = new ArrayList<>();
+        allowDeletingChildren(directory);
+        // newDirectoryStream follows a symlinked root, so the link's target is cleaned and the link kept
+        try (final DirectoryStream<Path> children = Files.newDirectoryStream(directory)) {
+            for (final Path child : children) {
+                deleteTreeWithoutFollowingLinks(child, failures);
+            }
+        } catch (final DirectoryIteratorException e) {
+            failures.add(e.getCause());
+        } catch (final IOException e) {
+            // Opening the directory failed, or closing it failed after some entries were attempted
+            if (failures.isEmpty()) {
+                throw e;
+            }
+            failures.add(e);
+        }
+        if (!failures.isEmpty()) {
+            final IOException exception =
+                    new IOException("Unable to delete " + failures.size() + " entries in " + directory);
+            failures.forEach(exception::addSuppressed);
+            throw exception;
+        }
+    }
+
+    /**
+     * Deletes a file, a symbolic link, or a directory tree without following symbolic links. Failures are collected
+     * instead of thrown, and deletion continues with the remaining entries.
+     *
+     * @param path the path to delete
+     * @param failures the list collecting every failure
+     */
+    private static void deleteTreeWithoutFollowingLinks(
+            @NonNull final Path path, @NonNull final List<IOException> failures) {
+        try {
+            Files.walkFileTree(path, new SimpleFileVisitor<>() {
+                @NonNull
+                @Override
+                public FileVisitResult preVisitDirectory(
+                        @NonNull final Path dir, @NonNull final BasicFileAttributes attrs) {
+                    allowDeletingChildren(dir);
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @NonNull
+                @Override
+                public FileVisitResult visitFile(@NonNull final Path file, @NonNull final BasicFileAttributes attrs) {
+                    deleteAndCollect(file, failures);
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @NonNull
+                @Override
+                public FileVisitResult visitFileFailed(@NonNull final Path file, @NonNull final IOException e) {
+                    failures.add(e);
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @NonNull
+                @Override
+                public FileVisitResult postVisitDirectory(@NonNull final Path dir, @Nullable final IOException e) {
+                    if (e != null) {
+                        failures.add(e);
+                    }
+                    deleteAndCollect(dir, failures);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (final IOException e) {
+            failures.add(e);
+        }
+    }
+
+    /**
+     * On POSIX file systems, adds the owner write and execute permissions to a directory that lacks them, which are
+     * needed to delete the directory's entries. Does nothing on other file systems. If the permissions cannot be
+     * changed, the failure is ignored here and shows up when deleting the entries fails.
+     *
+     * @param dir the directory whose entries will be deleted
+     */
+    private static void allowDeletingChildren(@NonNull final Path dir) {
+        try {
+            final Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(dir);
+            if (!permissions.contains(PosixFilePermission.OWNER_WRITE)
+                    || !permissions.contains(PosixFilePermission.OWNER_EXECUTE)) {
+                final Set<PosixFilePermission> updated = EnumSet.copyOf(permissions);
+                updated.add(PosixFilePermission.OWNER_WRITE);
+                updated.add(PosixFilePermission.OWNER_EXECUTE);
+                Files.setPosixFilePermissions(dir, updated);
+            }
+        } catch (final UnsupportedOperationException | IOException | SecurityException e) {
+            // Not a POSIX file system, or not allowed to change the permissions; deleting the entries will report it
+        }
+    }
+
+    private static void deleteAndCollect(@NonNull final Path path, @NonNull final List<IOException> failures) {
+        try {
+            Files.delete(path);
+        } catch (final IOException e) {
+            failures.add(e);
         }
     }
 
@@ -372,17 +510,38 @@ public final class FileUtils {
     }
 
     /**
-     * copies a source directory, along with its contents, to a target location.
+     * Copies a source directory, along with its contents, to a target location.
      * If the target directory does not exist, it will be created.
      * The method preserves the directory structure during the copy operation.
      * <br>
      * <strong>Note:</strong> if a file already exists at the target with the same relative path, it will be overwritten.
+     * <br>
+     * <strong>Note:</strong> symbolic links to directories are not followed: such a link is copied as an empty
+     * directory, without the contents of its target. Symbolic links to files are copied as regular files with the
+     * contents of their targets. To copy the contents of linked directories, use
+     * {@link #copyDirectory(Path, Path, FileVisitOption...)} with {@link FileVisitOption#FOLLOW_LINKS}.
      *
-     * @param source the path of the directory to be moved, must not be null
-     * @param target the path where the directory should be moved, must not be null
+     * @param source the path of the directory to be copied, must not be null
+     * @param target the path where the directory should be copied, must not be null
      * @throws IOException if the source does not exist or an I/O error occurs during the operation
      */
     public static void copyDirectory(@NonNull final Path source, @NonNull final Path target) throws IOException {
+        copyDirectory(source, target, new FileVisitOption[0]);
+    }
+
+    /**
+     * Same as {@link #copyDirectory(Path, Path)}, but walks {@code source} with the given options. Pass
+     * {@link FileVisitOption#FOLLOW_LINKS} to copy the contents of symbolic links to directories; without it, such a
+     * link is copied as an empty directory.
+     *
+     * @param source the path of the directory to be copied, must not be null
+     * @param target the path where the directory should be copied, must not be null
+     * @param options the options used to walk {@code source}
+     * @throws IOException if the source does not exist or an I/O error occurs during the operation
+     */
+    public static void copyDirectory(
+            @NonNull final Path source, @NonNull final Path target, @NonNull final FileVisitOption... options)
+            throws IOException {
         Objects.requireNonNull(source, "Source path cannot be null");
         Objects.requireNonNull(target, "Target path cannot be null");
 
@@ -393,7 +552,7 @@ public final class FileUtils {
             Files.createDirectories(target);
         }
 
-        Files.walkFileTree(source, new SimpleFileVisitor<>() {
+        Files.walkFileTree(source, Set.copyOf(List.of(options)), Integer.MAX_VALUE, new SimpleFileVisitor<>() {
             @NonNull
             @Override
             public FileVisitResult preVisitDirectory(@NonNull final Path dir, @NonNull final BasicFileAttributes attrs)

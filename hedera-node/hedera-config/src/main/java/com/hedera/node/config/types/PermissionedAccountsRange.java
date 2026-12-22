@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.apache.commons.lang3.StringUtils;
+import org.hiero.base.utility.StringUtils;
 
 public class PermissionedAccountsRange {
     private static final Pattern DEGENERATE = Pattern.compile("\\d+");

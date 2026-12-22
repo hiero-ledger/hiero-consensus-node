@@ -5,7 +5,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.math.BigInteger;
-import org.apache.commons.lang3.StringUtils;
+import java.util.Locale;
 import org.hyperledger.besu.evm.EvmSpecVersion;
 import org.hyperledger.besu.evm.MainnetEVMs;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
@@ -48,8 +48,9 @@ public interface HederaOperationsRegistry {
      * @throws IllegalStateException if no registration method exists for the specified version
      */
     static HederaOperationsRegistry forVersion(@NonNull final EvmSpecVersion version) {
+        final var lowerName = version.name().toLowerCase(Locale.ROOT);
         final var methodName =
-                "register" + StringUtils.capitalize(version.name().toLowerCase()) + "Operations";
+                "register" + Character.toUpperCase(lowerName.charAt(0)) + lowerName.substring(1) + "Operations";
         final var method = getMethod(version, methodName);
         return (registry, gasCalculator, chainId, evmConfiguration) -> {
             try {

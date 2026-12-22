@@ -9,7 +9,6 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.Test;
 
 class StackTracePrinterTest {
@@ -24,7 +23,7 @@ class StackTracePrinterTest {
         // When
         StackTracePrinter.print(writer, null);
 
-        assertEquals(StringUtils.EMPTY, writer.toString());
+        assertEquals("", writer.toString());
     }
 
     @Test

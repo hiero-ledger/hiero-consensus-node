@@ -36,9 +36,9 @@ public class RandomTokenUnfreeze implements OpProvider {
 
         var implicitRel = relToUnfreeze.get();
         var rel = explicit(implicitRel);
-        var op = tokenUnfreeze(rel.getRight(), rel.getLeft())
-                .payingWith(rel.getLeft())
-                .signedBy(rel.getLeft())
+        var op = tokenUnfreeze(rel.right(), rel.left())
+                .payingWith(rel.left())
+                .signedBy(rel.left())
                 .hasPrecheckFrom(plus(STANDARD_PERMISSIBLE_PRECHECKS, customOutcomes))
                 .hasKnownStatusFrom(plus(permissibleOutcomes, customOutcomes));
         return Optional.of(op);

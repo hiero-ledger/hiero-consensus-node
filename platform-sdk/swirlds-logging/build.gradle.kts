@@ -19,7 +19,6 @@ testModuleInfo {
     requires("com.swirlds.logging.test.fixtures")
     requires("org.hiero.base.utility.test.fixtures")
     requires("jakarta.inject")
-    requires("org.apache.commons.lang3")
     requires("org.assertj.core")
     requires("org.junit.jupiter.api")
     requires("org.junit.jupiter.params")

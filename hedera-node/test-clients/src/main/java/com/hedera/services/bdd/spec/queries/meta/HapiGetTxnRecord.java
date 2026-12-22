@@ -54,6 +54,8 @@ import com.hederahashgraph.api.proto.java.TransactionGetRecordQuery;
 import com.hederahashgraph.api.proto.java.TransactionID;
 import com.hederahashgraph.api.proto.java.TransactionRecord;
 import com.hederahashgraph.api.proto.java.TransferList;
+import com.swirlds.base.utility.Pair;
+import com.swirlds.base.utility.Triple;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.io.ByteArrayOutputStream;
@@ -70,8 +72,6 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import java.util.stream.Collectors;
-import org.apache.commons.lang3.tuple.Pair;
-import org.apache.commons.lang3.tuple.Triple;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.crypto.DigestType;
@@ -640,11 +640,13 @@ public class HapiGetTxnRecord extends HapiQueryOp<HapiGetTxnRecord> {
         assertChildRecords(spec, childRecords);
 
         if (assertEffectivePayersAreKnown) {
-            actualRecord.getAssessedCustomFeesList().forEach(acf -> acf.getEffectivePayerAccountIdList()
-                    .forEach(effPayer -> assertNotEquals(
-                            0L,
-                            effPayer.getAccountNum(),
-                            "Assessed fee " + acf + " has unknown" + " effective payer")));
+            actualRecord
+                    .getAssessedCustomFeesList()
+                    .forEach(acf -> acf.getEffectivePayerAccountIdList()
+                            .forEach(effPayer -> assertNotEquals(
+                                    0L,
+                                    effPayer.getAccountNum(),
+                                    "Assessed fee " + acf + " has unknown" + " effective payer")));
         }
     }
 
@@ -675,15 +677,15 @@ public class HapiGetTxnRecord extends HapiQueryOp<HapiGetTxnRecord> {
         }
         if (!accountAmountsToValidate.isEmpty()) {
             final var accountAmounts = actualRecord.getTransferList().getAccountAmountsList();
-            accountAmountsToValidate.forEach(pair ->
-                    validateAccountAmount(asIdForKeyLookUp(pair.getLeft(), spec), pair.getRight(), accountAmounts));
+            accountAmountsToValidate.forEach(
+                    pair -> validateAccountAmount(asIdForKeyLookUp(pair.left(), spec), pair.right(), accountAmounts));
         }
         final var tokenTransferLists = actualRecord.getTokenTransferListsList();
         if (!tokenAmountsToValidate.isEmpty()) {
             tokenAmountsToValidate.forEach(triple -> validateTokenAmount(
-                    asTokenId(triple.getLeft(), spec),
-                    asIdForKeyLookUp(triple.getMiddle(), spec),
-                    triple.getRight(),
+                    asTokenId(triple.left(), spec),
+                    asIdForKeyLookUp(triple.middle(), spec),
+                    triple.right(),
                     tokenTransferLists));
         }
         if (!assessedNftTransfersToValidate.isEmpty()) {
@@ -703,17 +705,15 @@ public class HapiGetTxnRecord extends HapiQueryOp<HapiGetTxnRecord> {
         }
         if (!assessedCustomFeesToValidate.isEmpty()) {
             assessedCustomFeesToValidate.forEach(triple -> validateAssessedCustomFees(
-                    triple.getLeft().equals(HBAR_TOKEN_SENTINEL) ? null : asTokenId(triple.getLeft(), spec),
-                    asId(triple.getMiddle(), spec),
-                    triple.getRight(),
+                    triple.left().equals(HBAR_TOKEN_SENTINEL) ? null : asTokenId(triple.left(), spec),
+                    asId(triple.middle(), spec),
+                    triple.right(),
                     actualAssessedCustomFees));
         }
         final var actualNewTokenAssociations = actualRecord.getAutomaticTokenAssociationsList();
         if (!newTokenAssociations.isEmpty()) {
             newTokenAssociations.forEach(pair -> validateNewTokenAssociations(
-                    asTokenId(pair.getLeft(), spec),
-                    asIdForKeyLookUp(pair.getRight(), spec),
-                    actualNewTokenAssociations));
+                    asTokenId(pair.left(), spec), asIdForKeyLookUp(pair.right(), spec), actualNewTokenAssociations));
         }
         if (!childExpectations.isEmpty()) {
             for (final var index : childExpectations.entrySet()) {
@@ -736,8 +736,8 @@ public class HapiGetTxnRecord extends HapiQueryOp<HapiGetTxnRecord> {
                 final var expectedRewards = paidStakingRewards.get(i);
                 final var actualPaidRewards = actualRecord.getPaidStakingRewards(i);
                 validateAccountAmount(
-                        asId(String.valueOf(expectedRewards.getLeft()), spec),
-                        expectedRewards.getRight().longValue(),
+                        asId(String.valueOf(expectedRewards.left()), spec),
+                        expectedRewards.right().longValue(),
                         List.of(actualPaidRewards));
             }
         }

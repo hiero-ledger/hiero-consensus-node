@@ -24,15 +24,14 @@ module com.hedera.node.app.service.token.impl {
     requires transitive com.hedera.node.config;
     requires transitive com.hedera.node.hapi;
     requires transitive com.hedera.pbj.runtime;
+    requires transitive com.swirlds.base;
     requires transitive com.swirlds.config.api;
     requires transitive com.swirlds.metrics.api;
     requires transitive com.swirlds.state.api;
     requires transitive com.esaulpaugh.headlong;
     requires transitive dagger;
     requires transitive javax.inject;
-    requires transitive org.apache.commons.lang3;
     requires com.hedera.node.app.hapi.utils;
-    requires com.swirlds.base;
     requires org.hiero.base.utility;
     requires org.hiero.consensus.metrics;
     requires com.github.spotbugs.annotations;
