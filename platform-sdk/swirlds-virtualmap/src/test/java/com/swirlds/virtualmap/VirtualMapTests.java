@@ -493,6 +493,25 @@ class VirtualMapTests extends VirtualTestBase {
     }
 
     @Test
+    @DisplayName("Delete removes entries like remove, and is a no-op for missing keys")
+    void deleteRemovesEntries() {
+        final VirtualMap fcm = createMap();
+        fcm.put(A_KEY, APPLE, TestValueCodec.INSTANCE);
+        fcm.put(B_KEY, BANANA, TestValueCodec.INSTANCE);
+        fcm.put(C_KEY, CHERRY, TestValueCodec.INSTANCE);
+
+        fcm.delete(B_KEY);
+        fcm.delete(D_KEY); // missing key, no effect
+
+        assertEquals(2, fcm.size(), "Wrong size");
+        assertNull(fcm.get(B_KEY, TestValueCodec.INSTANCE), "Deleted value is still present");
+        assertEquals(APPLE, fcm.get(A_KEY, TestValueCodec.INSTANCE), "Wrong value");
+        assertEquals(CHERRY, fcm.get(C_KEY, TestValueCodec.INSTANCE), "Wrong value");
+
+        fcm.release();
+    }
+
+    @Test
     @DisplayName("Add a value that had just been removed")
     void addValueJustRemoved() {
         VirtualMap fcm = createMap();

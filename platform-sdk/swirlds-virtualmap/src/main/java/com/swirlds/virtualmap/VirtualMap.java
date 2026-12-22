@@ -735,6 +735,26 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
      * @return The removed value represented as {@link Bytes}. May return null if there was no value to remove or if the value was null.
      */
     public Bytes remove(@NonNull final Bytes key) {
+        final VirtualLeafBytes<?> removed = removeLeaf(key);
+        return removed == null ? null : removed.valueBytes();
+    }
+
+    /**
+     * Removes the key/value pair denoted by the given key from the map, without returning the removed
+     * value. Has no effect if the key didn't exist. Prefer this over {@link #remove(Bytes)} when the removed
+     * value is not needed: it avoids serializing a value that is only held as an object in the cache.
+     *
+     * @param key The key to remove, must not be null
+     */
+    public void delete(@NonNull final Bytes key) {
+        removeLeaf(key);
+    }
+
+    /**
+     * Removes the leaf for the given key and returns the removed leaf record, or null if the key did not exist.
+     */
+    @Nullable
+    private VirtualLeafBytes<?> removeLeaf(@NonNull final Bytes key) {
         throwIfImmutable();
         requireNonNull(key);
         assert currentModifyingThreadRef.compareAndSet(null, Thread.currentThread());
@@ -795,8 +815,7 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
             }
             statistics.setSize(metadata.getSize());
 
-            // Get the value and return it, if requested
-            return leafToDelete.valueBytes();
+            return leafToDelete;
         } finally {
             assert currentModifyingThreadRef.compareAndSet(Thread.currentThread(), null);
         }
