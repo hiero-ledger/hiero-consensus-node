@@ -101,13 +101,13 @@ class PullVirtualTreeRequestTest {
     }
 
     @Test
-    @DisplayName("A single node request carries the path and one prefix, but no count")
+    @DisplayName("A single node request carries the path, the count and one prefix")
     void singleSize() {
         final PullVirtualTreeRequest request =
                 single(1, randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE), PREFIX_LENGTH);
 
-        // path: tag and 1-byte varint; prefixes: tag, length and the prefix bytes
-        assertEquals(2 + 2 + PREFIX_LENGTH, request.getSizeInBytes());
+        // path and count: tag and 1-byte varint each; prefixes: tag, length and the prefix bytes
+        assertEquals(2 + 2 + 2 + PREFIX_LENGTH, request.getSizeInBytes());
         assertEquals(request.getSizeInBytes(), write(request).length);
     }
 
@@ -219,8 +219,10 @@ class PullVirtualTreeRequestTest {
     @ParameterizedTest
     @ValueSource(
             strings = {
+                // no count
+                "0803" + "1A01FF",
                 // no hash prefixes
-                "0803",
+                "0803" + "1001",
                 // a fixed64 path
                 "090300000000000000" + "1A01FF",
                 // a hash prefixes length beyond the end
@@ -312,8 +314,8 @@ class PullVirtualTreeRequestTest {
     void pathIsVarint(final long path, final int pathSize) {
         final Hash hash = randomHash(new Random(), Cryptography.DEFAULT_DIGEST_TYPE);
         final byte[] bytes = write(single(path, hash, PREFIX_LENGTH));
-        // path: tag and varint; prefixes: tag, length and the prefix bytes
-        assertEquals(1 + pathSize + 2 + PREFIX_LENGTH, bytes.length);
+        // path: tag and varint; count: tag and 1-byte varint; prefixes: tag, length and the prefix bytes
+        assertEquals(1 + pathSize + 2 + 2 + PREFIX_LENGTH, bytes.length);
 
         final PullVirtualTreeRequest deserialized = PullVirtualTreeRequest.parseFrom(BufferedData.wrap(bytes));
         assertEquals(path, deserialized.range().firstPath());
@@ -333,12 +335,13 @@ class PullVirtualTreeRequestTest {
         assertArrayEquals(
                 concat("08AC02" + "1002" + "1A20", prefixes),
                 write(new PullVirtualTreeRequest(new NodeRange(300, 2), hashes, PREFIX_LENGTH)));
-        // count 1 isn't written
+        // count 1 is written too
         final byte[] prefix = hashes.get(0).getBytes().slice(0, PREFIX_LENGTH).toByteArray();
-        assertArrayEquals(concat("08AC02" + "1A10", prefix), write(single(300, hashes.get(0), PREFIX_LENGTH)));
-        // the root path isn't written either
+        assertArrayEquals(concat("08AC02" + "1001" + "1A10", prefix), write(single(300, hashes.get(0), PREFIX_LENGTH)));
+        // the root path is the protobuf default 0, which isn't written
         assertArrayEquals(
-                concat("1A10", prefix), write(single(MerklePathUtils.ROOT_PATH, hashes.get(0), PREFIX_LENGTH)));
+                concat("1001" + "1A10", prefix),
+                write(single(MerklePathUtils.ROOT_PATH, hashes.get(0), PREFIX_LENGTH)));
     }
 
     private static byte[] concat(final String hex, final byte[] bytes) {

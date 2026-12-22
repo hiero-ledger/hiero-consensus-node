@@ -173,8 +173,8 @@ public final class LearnerTreeExchanger {
             return null;
         }
         final NodeRange internals = traversalOrder.getNextInternalRangeToSend();
-        if ((internals != null) && !internals.isEmpty()) {
-            assert !isLeafRange(internals);
+        if (internals != null) {
+            assert !internals.isEmpty() && !isLeafRange(internals) : "Wrong internal range: " + internals;
             return internals;
         }
         // No internal nodes to send at the moment, proceed to leaves

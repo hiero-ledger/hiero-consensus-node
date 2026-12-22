@@ -559,12 +559,8 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             return null;
         }
         long leafPath = currentLeafPath.get();
-        if (leafPath < oldFirstLeafPath) {
-            // Proceed to leaves
-            return NOT_AVAILABLE_YET;
-        }
-        if (leafPath > oldLastLeafPath) {
-            // The leaf path only grows, and there are no internal nodes to check after the old leaf range
+        if ((leafPath < oldFirstLeafPath) || (leafPath > oldLastLeafPath)) {
+            // Leaves outside the old leaf range are requested without checking internal nodes
             return null;
         }
         // The current chunk's own internals are always sent first, regardless of currentChunkStalled.
@@ -588,7 +584,8 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         // just one. Current-chunk leaves regain priority only after that backlog drains. Harmless:
         // internal send order is unconstrained and leaf FIFO order is unaffected.
         if (!currentChunkStalled) {
-            return NOT_AVAILABLE_YET;
+            // Proceed to leaves
+            return null;
         }
         for (final ChunkState chunk : activeChunks) {
             final NodeRange internals = chunk.internals.poll();
@@ -597,7 +594,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             }
         }
         // Proceed to leaves
-        return NOT_AVAILABLE_YET;
+        return null;
     }
 
     /**

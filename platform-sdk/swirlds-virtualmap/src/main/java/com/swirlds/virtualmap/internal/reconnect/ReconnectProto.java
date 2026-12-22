@@ -12,34 +12,27 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 /**
  * Protobuf helpers shared by {@link PullVirtualTreeRequest} and {@link PullVirtualTreeResponse}.
  *
- * <p>Both messages carry a {@link NodeRange} as two fields: the first path and the node count. A single node
- * isn't sent with a count: a missing count means 1.
+ * <p>Both messages carry a {@link NodeRange} as two fields: the first path and the node count. The count is always
+ * sent, from 1 to {@link NodeRange#MAX_SIZE}.
  */
 final class ReconnectProto {
 
     private ReconnectProto() {}
 
     /**
-     * Returns the value of the count field for a range: 0, which isn't sent, for a single node, or the node count.
-     *
-     * @param range the range
-     * @return the count field value
-     */
-    static int countField(@NonNull final NodeRange range) {
-        return (range.count() == 1) ? 0 : range.count();
-    }
-
-    /**
-     * Creates a range from parsed fields. A missing count is 1, see {@link #countField(NodeRange)}.
+     * Creates a range from parsed fields.
      *
      * @param firstPath the first path field, a uint64
-     * @param count the count field
+     * @param count the count field, 0 if it's missing
      * @return the range
      * @throws IllegalArgumentException if the fields aren't a valid range, or a path in the range is negative
      */
     @NonNull
     static NodeRange range(final long firstPath, final int count) {
-        final NodeRange range = new NodeRange(firstPath, (count == 0) ? 1 : count);
+        if (count == 0) {
+            throw new IllegalArgumentException("Missing range count, path=" + Long.toUnsignedString(firstPath));
+        }
+        final NodeRange range = new NodeRange(firstPath, count);
         // A uint64 above Long.MAX_VALUE is parsed as a negative path
         if ((range.firstPath() < 0) || (range.lastPath() < 0)) {
             throw new IllegalArgumentException("Wrong range path: " + Long.toUnsignedString(firstPath));

@@ -140,13 +140,13 @@ class PullVirtualTreeResponseTest {
     @Test
     @DisplayName("Only the root response carries the leaf paths")
     void onlyRootHasLeafPaths() {
-        // root path isn't written; first leaf path 1; last leaf path 100
+        // root path isn't written; count 1; first leaf path 1; last leaf path 100
         assertArrayEquals(
-                HexFormat.of().parseHex("2001" + "2864"),
+                HexFormat.of().parseHex("1001" + "2001" + "2864"),
                 write(PullVirtualTreeResponse.single(MerklePathUtils.ROOT_PATH, true, 1, 100, null)));
-        // path 5, and no leaf paths
+        // path 5, count 1, and no leaf paths
         assertArrayEquals(
-                HexFormat.of().parseHex("0805"), write(PullVirtualTreeResponse.single(5, true, 1, 100, null)));
+                HexFormat.of().parseHex("0805" + "1001"), write(PullVirtualTreeResponse.single(5, true, 1, 100, null)));
     }
 
     @Test
@@ -185,8 +185,8 @@ class PullVirtualTreeResponseTest {
     @DisplayName("Path is a varint, as long as the path needs")
     void pathIsVarint(final long path, final int pathSize) {
         final byte[] bytes = write(PullVirtualTreeResponse.single(path, true, -1, -1, null));
-        // path: tag and varint. A clean node has no other fields
-        assertEquals(1 + pathSize, bytes.length);
+        // path: tag and varint; count: tag and 1-byte varint. A clean node has no other fields
+        assertEquals(1 + pathSize + 2, bytes.length);
 
         final PullVirtualTreeResponse deserialized = PullVirtualTreeResponse.parseFrom(BufferedData.wrap(bytes));
         assertEquals(List.of(new Node(path, true, null)), nodes(deserialized));
@@ -230,9 +230,10 @@ class PullVirtualTreeResponseTest {
     @Test
     @DisplayName("A response is the range, the mask of dirty nodes, the leaf paths for the root, then the leaves")
     void layout() {
-        // path 300: tag and 2-byte varint. A clean single node has nothing else
+        // path 300: tag and 2-byte varint; count 1. A clean single node has nothing else
         assertArrayEquals(
-                HexFormat.of().parseHex("08AC02"), write(PullVirtualTreeResponse.single(300, true, -1, -1, null)));
+                HexFormat.of().parseHex("08AC02" + "1001"),
+                write(PullVirtualTreeResponse.single(300, true, -1, -1, null)));
         // path 5; count: paths 5 and 6; dirty mask: path 6; a 6-byte leaf with key "k" and value "v"
         assertArrayEquals(
                 HexFormat.of().parseHex("0805" + "1002" + "1802" + "3206" + "0A016B" + "120176"),
@@ -243,44 +244,47 @@ class PullVirtualTreeResponseTest {
                 write(new PullVirtualTreeResponse(new NodeRange(5, 2), 0, -1, -1, List.of())));
         // a dirty leaf without a value has no value field
         assertArrayEquals(
-                HexFormat.of().parseHex("0807" + "1801" + "3203" + "0A016B"),
+                HexFormat.of().parseHex("0807" + "1001" + "1801" + "3203" + "0A016B"),
                 write(PullVirtualTreeResponse.single(7, false, -1, -1, leaf(7, "k", null))));
-        // root path isn't written; dirty mask; leaf paths -1 as the largest uint64, 10-byte varints
+        // root path isn't written; count 1; dirty mask; leaf paths -1 as the largest uint64, 10-byte varints
         assertArrayEquals(
-                HexFormat.of().parseHex("1801" + "20" + "FFFFFFFFFFFFFFFFFF01" + "28" + "FFFFFFFFFFFFFFFFFF01"),
+                HexFormat.of()
+                        .parseHex("1001" + "1801" + "20" + "FFFFFFFFFFFFFFFFFF01" + "28" + "FFFFFFFFFFFFFFFFFF01"),
                 write(PullVirtualTreeResponse.single(MerklePathUtils.ROOT_PATH, false, -1, -1, null)));
     }
 
     @ParameterizedTest
     @ValueSource(
             strings = {
+                // no count
+                "0805",
                 // more than 8 nodes
                 "0805" + "1009",
                 // a uint32 count above the largest int, parsed as negative
                 "0805" + "10FFFFFFFF0F",
                 // the largest uint64 path, parsed as -1
-                "08" + "FFFFFFFFFFFFFFFFFF01",
+                "08" + "FFFFFFFFFFFFFFFFFF01" + "1001",
                 // the second path is beyond the largest long
                 "08" + "FFFFFFFFFFFFFFFF7F" + "1002",
                 // dirty mask beyond the nodes
-                "0805" + "1802",
+                "0805" + "1001" + "1802",
                 "0805" + "1002" + "1804",
                 // leaf data, but no dirty node
-                "0805" + "3203" + "0A016B",
+                "0805" + "1001" + "3203" + "0A016B",
                 // two dirty nodes, but one leaf
                 "0805" + "1002" + "1803" + "3203" + "0A016B",
                 // a leaf without a key
-                "0805" + "1801" + "3203" + "120176",
+                "0805" + "1001" + "1801" + "3203" + "120176",
                 // a key longer than the leaf
-                "0805" + "1801" + "3203" + "0A056B",
+                "0805" + "1001" + "1801" + "3203" + "0A056B",
                 // a leaf longer than the response
-                "0805" + "1801" + "3209" + "0A016B",
+                "0805" + "1001" + "1801" + "3209" + "0A016B",
                 // an unknown leaf field
-                "0805" + "1801" + "3205" + "0A016B" + "1801",
+                "0805" + "1001" + "1801" + "3205" + "0A016B" + "1801",
                 // an unknown field
-                "0805" + "4801",
+                "0805" + "1001" + "4801",
                 // a fixed64 path
-                "09" + "0500000000000000"
+                "09" + "0500000000000000" + "1001"
             })
     @DisplayName("Parsing rejects malformed responses")
     void malformedResponseRejected(final String hex) {

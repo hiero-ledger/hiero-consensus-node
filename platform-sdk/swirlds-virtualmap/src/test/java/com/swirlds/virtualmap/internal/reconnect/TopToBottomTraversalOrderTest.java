@@ -6,6 +6,7 @@ import static com.swirlds.virtualmap.internal.reconnect.NodeTraversalOrder.PATH_
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -1009,7 +1010,7 @@ class TopToBottomTraversalOrderTest {
                         // Ranges, since the flattening order isn't thread safe. The learner sends a whole
                         // range in one request
                         NodeRange range;
-                        while (!(range = order.getNextInternalRangeToSend()).isEmpty()) {
+                        while ((range = order.getNextInternalRangeToSend()) != null) {
                             for (int i = 0; i < range.count(); i++) {
                                 final long p = range.firstPath() + i;
                                 if (!collected.add(p)) {
@@ -1989,7 +1990,7 @@ class TopToBottomTraversalOrderTest {
             int stalls = 0;
             while (true) {
                 final NodeRange internals = order.getNextInternalRangeToSend();
-                if ((internals != null) && !internals.isEmpty()) {
+                if (internals != null) {
                     forEachPath(internals, path -> order.nodeReceived(path, false));
                     continue;
                 }
@@ -2070,7 +2071,7 @@ class TopToBottomTraversalOrderTest {
 
             final List<NodeRange> seeds = new ArrayList<>();
             NodeRange range;
-            while (!(range = order.getNextInternalRangeToSend()).isEmpty()) {
+            while ((range = order.getNextInternalRangeToSend()) != null) {
                 seeds.add(range);
             }
             // The chunk seeds, paths 31 to 46 at rank 5, are requested in 2 ranges of 8
@@ -2080,7 +2081,7 @@ class TopToBottomTraversalOrderTest {
             // A dirty node: its 8 grand children 3 ranks below, 255 to 262, are requested in one range
             order.nodeReceived(31, false);
             assertEquals(new NodeRange(255, 8), order.getNextInternalRangeToSend());
-            assertEquals(NodeTraversalOrder.NOT_AVAILABLE_YET, order.getNextInternalRangeToSend());
+            assertNull(order.getNextInternalRangeToSend());
         }
     }
 }

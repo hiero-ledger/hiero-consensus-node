@@ -204,7 +204,7 @@ public class ParallelSyncTraversalOrder implements NodeTraversalOrder {
     @Nullable
     public NodeRange getNextInternalRangeToSend() {
         final long path = getNextInternalPath();
-        return (path == MerklePathUtils.INVALID_PATH) ? NOT_AVAILABLE_YET : new NodeRange(path);
+        return (path == MerklePathUtils.INVALID_PATH) ? null : new NodeRange(path);
     }
 
     @Override

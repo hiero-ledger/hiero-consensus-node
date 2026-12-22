@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.swirlds.virtualmap.MerklePathUtils;
@@ -819,13 +820,13 @@ class TopToBottomTraversalOrderPrefetchTest {
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             // Drain chunk 1 internals, stall to seed chunk 2
-            while (!order.getNextInternalRangeToSend().isEmpty()) {
+            while (order.getNextInternalRangeToSend() != null) {
                 // drain
             }
             assertEquals(NodeTraversalOrder.NOT_AVAILABLE_YET, order.getNextLeafRangeToSend());
 
             // Take one pre-fetch internal range to confirm they're available
-            assertFalse(order.getNextInternalRangeToSend().isEmpty());
+            assertNotNull(order.getNextInternalRangeToSend());
 
             // Resolve the stall: path 127 (rank 7) → someDirtyPaths, covers leaves 1023–1030.
             // The leaf is now sendable, but currentChunkStalled is still true — it's only
@@ -836,8 +837,8 @@ class TopToBottomTraversalOrderPrefetchTest {
             // true at this point, so pre-fetch internals are still returned. This is the
             // expected transient window — one extra pre-fetch range may be sent between
             // "stall resolved" and "flag cleared".
-            assertFalse(
-                    order.getNextInternalRangeToSend().isEmpty(),
+            assertNotNull(
+                    order.getNextInternalRangeToSend(),
                     "Pre-fetch internals must still be returned in the transient window "
                             + "before getNextLeafRangeToSend clears the flag");
 
@@ -849,8 +850,7 @@ class TopToBottomTraversalOrderPrefetchTest {
             // seed 47), but getNextInternalRangeToSend must return nothing (skip pre-fetch).
             order.nodeReceived(47L, false);
             assertFalse(getActiveChunks(order).peekLast().internals.isEmpty());
-            assertEquals(
-                    NodeTraversalOrder.NOT_AVAILABLE_YET,
+            assertNull(
                     order.getNextInternalRangeToSend(),
                     "Pre-fetch internals must be blocked after getNextLeafRangeToSend clears the flag");
         }

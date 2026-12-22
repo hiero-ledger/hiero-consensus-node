@@ -19,7 +19,7 @@ class FlatTopToBottomTraversalOrder extends TopToBottomTraversalOrder {
 
     /**
      * Returns the next internal path, or {@link MerklePathUtils#INVALID_PATH} if no internal node is available
-     * at the moment or any more, like the learner, which proceeds to leaves in both cases.
+     * at the moment, and the learner proceeds to leaves.
      */
     public long getNextInternalPathToSend() {
         if (internals.isEmpty()) {

@@ -9,16 +9,17 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  * <p>The learner sends requests for ranges of nodes, see {@link #getNextInternalRangeToSend()} and
  * {@link #getNextLeafRangeToSend()}. A traversal order that requests single nodes returns ranges of one node.
  *
- * <p>Both methods return null when they have nothing more to request, and an empty range,
- * {@link #NOT_AVAILABLE_YET}, when they have nothing to request at the moment, but may have later.
+ * <p>{@link #getNextInternalRangeToSend()} returns null when it has no internal nodes to request at the moment, and
+ * the learner proceeds with leaves. {@link #getNextLeafRangeToSend()} returns null when it has nothing more to
+ * request, and an empty range, {@link #NOT_AVAILABLE_YET}, when it has no leaves to request at the moment, but may
+ * have later.
  */
 public interface NodeTraversalOrder {
 
     /**
-     * An empty range. May be returned by {@link #getNextInternalRangeToSend()} or
-     * {@link #getNextLeafRangeToSend()} to indicate that no range to send is available at the moment. The
-     * learning will not be terminated, and the traversal order will be asked for a range again shortly. Callers
-     * check {@link NodeRange#isEmpty()}.
+     * An empty range. May be returned by {@link #getNextLeafRangeToSend()} to indicate that no leaf range to send
+     * is available at the moment. The learning will not be terminated, and the traversal order will be asked for a
+     * range again shortly. Callers check {@link NodeRange#isEmpty()}.
      */
     NodeRange NOT_AVAILABLE_YET = new NodeRange(0, 0);
 
@@ -44,11 +45,11 @@ public interface NodeTraversalOrder {
      * Returns the next range of internal nodes to send to the teacher. This method may be called in parallel on
      * multiple threads.
      *
-     * <p>If this method returns {@link #NOT_AVAILABLE_YET} or null, the learner proceeds with sending leaves. After
-     * {@link #NOT_AVAILABLE_YET}, it calls this method again later.
+     * <p>If this method returns null, the learner proceeds with sending leaves, and calls this method again for the
+     * next request.
      *
-     * @return the next range of internal nodes, {@link #NOT_AVAILABLE_YET} if no internal node to send is known
-     *     at the moment, or null if there will be no more internal nodes to send
+     * @return the next range of internal nodes, not empty, or null if no internal node to send is known at the
+     *     moment
      */
     @Nullable
     NodeRange getNextInternalRangeToSend();

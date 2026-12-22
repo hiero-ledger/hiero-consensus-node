@@ -42,13 +42,10 @@ import org.hiero.base.crypto.Hash;
  * <pre>
  * message PullVirtualTreeRequest {
  *     uint64 path = 1;         // see NodeRange.firstPath()
- *     uint32 count = 2;        // see NodeRange.count(), from 1 to NodeRange.MAX_SIZE. A missing count is 1
+ *     uint32 count = 2;        // see NodeRange.count(), from 1 to NodeRange.MAX_SIZE
  *     bytes hashPrefixes = 3;  // a hash prefix for every node in the range, in path order
  * }
  * </pre>
- *
- * <p>A single node request has no count field: the count is written as 0, the protobuf default, which isn't put
- * on the wire, and a missing count is read as 1, see {@link ReconnectProto#countField(NodeRange)}.
  *
  * <p>All prefixes in a request have the same length, and the number of nodes is known from the count, so the
  * prefixes are sent as one field. Its length must be divisible by the count: the prefix length is the field
@@ -174,7 +171,7 @@ public record PullVirtualTreeRequest(
      */
     public int getSizeInBytes() {
         return sizeOfLong(FIELD_PULLREQUEST_PATH, range.firstPath())
-                + sizeOfInteger(FIELD_PULLREQUEST_COUNT, ReconnectProto.countField(range))
+                + sizeOfInteger(FIELD_PULLREQUEST_COUNT, range.count())
                 + sizeOfDelimited(FIELD_PULLREQUEST_HASH_PREFIXES, Math.toIntExact(hashPrefixes.length()));
     }
 
@@ -185,7 +182,7 @@ public record PullVirtualTreeRequest(
      */
     public void writeTo(@NonNull final WritableSequentialData out) {
         writeLong(out, FIELD_PULLREQUEST_PATH, range.firstPath());
-        writeInteger(out, FIELD_PULLREQUEST_COUNT, ReconnectProto.countField(range));
+        writeInteger(out, FIELD_PULLREQUEST_COUNT, range.count());
         ReconnectProto.writeDelimited(out, FIELD_PULLREQUEST_HASH_PREFIXES, hashPrefixes);
     }
 

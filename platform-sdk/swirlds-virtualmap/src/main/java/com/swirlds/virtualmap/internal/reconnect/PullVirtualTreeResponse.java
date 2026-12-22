@@ -44,7 +44,7 @@ import java.util.Objects;
  * <pre>
  * message PullVirtualTreeResponse {
  *     uint64 path = 1;                    // see NodeRange.firstPath()
- *     uint32 count = 2;                   // see NodeRange.count(). Not sent for a single node, where it's 1
+ *     uint32 count = 2;                   // see NodeRange.count(), from 1 to NodeRange.MAX_SIZE
  *     uint32 dirtyMask = 3;               // bit i is set if the node at path + i is dirty
  *     optional uint64 firstLeafPath = 4;  // only for the root
  *     optional uint64 lastLeafPath = 5;   // only for the root
@@ -209,7 +209,7 @@ public record PullVirtualTreeResponse(
      */
     public int getSizeInBytes() {
         int size = sizeOfLong(FIELD_PULLRESPONSE_PATH, range.firstPath())
-                + sizeOfInteger(FIELD_PULLRESPONSE_COUNT, ReconnectProto.countField(range))
+                + sizeOfInteger(FIELD_PULLRESPONSE_COUNT, range.count())
                 + sizeOfInteger(FIELD_PULLRESPONSE_DIRTY_MASK, dirtyMask);
         if (isRoot()) {
             size += sizeOfLong(FIELD_PULLRESPONSE_FIRST_LEAF_PATH, firstLeafPath);
@@ -228,7 +228,7 @@ public record PullVirtualTreeResponse(
      */
     public void writeTo(@NonNull final WritableSequentialData out) {
         writeLong(out, FIELD_PULLRESPONSE_PATH, range.firstPath());
-        writeInteger(out, FIELD_PULLRESPONSE_COUNT, ReconnectProto.countField(range));
+        writeInteger(out, FIELD_PULLRESPONSE_COUNT, range.count());
         writeInteger(out, FIELD_PULLRESPONSE_DIRTY_MASK, dirtyMask);
         if (isRoot()) {
             writeLong(out, FIELD_PULLRESPONSE_FIRST_LEAF_PATH, firstLeafPath);
