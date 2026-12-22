@@ -368,6 +368,45 @@ class VirtualMapReconnectTest extends VirtualMapReconnectTestBase {
         copy.release();
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 16})
+    @Tags({@Tag("VirtualMerkle"), @Tag("Reconnect")})
+    @DisplayName("Reconnect with and without threads that read old leaves")
+    void reconnectWithOldLeafReadThreads(final int oldLeafReadThreads) throws Exception {
+        final Configuration oldLeafReadConfig = ConfigurationBuilder.create()
+                .autoDiscoverExtensions()
+                .withValue(VirtualMapLearnerSyncConfig_.NUM_OLD_LEAF_READ_THREADS, Integer.toString(oldLeafReadThreads))
+                .build();
+        // The learner has some of the teacher's leaves, some of them with other values, and some leaves the
+        // teacher doesn't have. Most keys are at other paths, so the old keys at the paths of dirty leaves are
+        // deleted, and must not be found after reconnect
+        for (int i = 0; i < 3_000; i++) {
+            teacherMap.put(TestKey.longToKey(i), new TestValue(i), TestValueCodec.INSTANCE);
+        }
+        for (int i = 1_000; i < 4_000; i++) {
+            learnerMap.put(TestKey.longToKey(i), new TestValue((i % 2 == 0) ? i : -i), TestValueCodec.INSTANCE);
+        }
+
+        final VirtualMap copy = teacherMap.copy();
+        teacherMap.reserve();
+        learnerMap.reserve();
+
+        final VirtualMap afterMap = ReconnectTestUtils.testSynchronization(learnerMap, teacherMap, oldLeafReadConfig);
+        try {
+            for (int i = 0; i < 3_000; i++) {
+                assertEquals(new TestValue(i), afterMap.get(TestKey.longToKey(i), TestValueCodec.INSTANCE), "key=" + i);
+            }
+            for (int i = 3_000; i < 4_000; i++) {
+                assertNull(afterMap.get(TestKey.longToKey(i), TestValueCodec.INSTANCE), "key=" + i);
+            }
+        } finally {
+            afterMap.release();
+            teacherMap.release();
+            learnerMap.release();
+            copy.release();
+        }
+    }
+
     @Test
     void metricsAfterReconnect() throws Exception {
         final MetricsConfig metricsConfig = DEFAULT_CONFIGURATION.getConfigData(MetricsConfig.class);

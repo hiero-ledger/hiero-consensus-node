@@ -17,6 +17,7 @@ import com.swirlds.virtualmap.internal.HashLeafFlusher;
 import com.swirlds.virtualmap.internal.VirtualMapStatistics;
 import com.swirlds.virtualmap.internal.hash.VirtualHasher;
 import com.swirlds.virtualmap.internal.reconnect.ConcurrentBlockingIterator;
+import com.swirlds.virtualmap.internal.reconnect.OldLeafReader;
 import com.swirlds.virtualmap.internal.reconnect.ReconnectHashListener;
 import com.swirlds.virtualmap.sync.LearnerTreeExchanger;
 import com.swirlds.virtualmap.sync.MerkleSynchronizationException;
@@ -43,7 +44,7 @@ import org.hiero.base.crypto.Hash;
  *
  * <p>Lifecycle:
  * <ul>
- *     <li>Constructor {@link #VirtualMapLearner(VirtualMap, int)}</li>
+ *     <li>Constructor {@link #VirtualMapLearner(VirtualMap, VirtualMapLearnerSyncConfig)}</li>
  *     <li>When synchronization starts, the teacher first sends its current leaf path range and triggers {@link #init(long, long, LongConsumer)}.</li>
  *     <li>On successful reconnect completion, the reconnect framework calls {@link #finish()} to finalize synchronization and return new {@link VirtualMap}.</li>
  *     <li>If reconnect fails before successful completion, the caller/reconnect orchestration code is responsible for aborting the reconnect attempt and cleaning up resources associated with the failed attempt via {@link #abortOnException()}.</li>
@@ -85,6 +86,7 @@ public final class VirtualMapLearner {
     private final VirtualMapConfig virtualMapConfig;
     private final VirtualMap.Metadata originalMetadata;
     private final RecordAccessor originalRecords;
+    private final VirtualMapLearnerSyncConfig syncConfig;
 
     // ---- Reconnect-specific state ----
 
@@ -104,6 +106,11 @@ public final class VirtualMapLearner {
 
     private volatile CompletableFuture<Hash> reconnectHashingFuture;
     private volatile FutureTask<Void> leafDeletionTask;
+
+    /// Reads old leaves of the original state for received dirty leaves, see [#storeDirtyLeaf]. Null if the
+    /// receiving threads read them, or before [#init]
+    @Nullable
+    private volatile OldLeafReader oldLeafReader;
 
     // Tracks current stage of the reconnect process
     private final AtomicReference<Stage> stage = new AtomicReference<>(Stage.NEW);
@@ -137,11 +144,14 @@ public final class VirtualMapLearner {
      * must be called to close the copy.
      *
      * @param originalMap the learner's current virtual map; must not be {@code null}
-     * @param flushInterval the number of hashed items to collect before they are flushed to disk, see
-     *                      {@link VirtualMapLearnerSyncConfig#flushInterval()}
+     * @param syncConfig the learner sync configuration, for the flush interval (see
+     *                   {@link VirtualMapLearnerSyncConfig#flushInterval()}) and the threads that read old
+     *                   leaves (see {@link VirtualMapLearnerSyncConfig#numOldLeafReadThreads()})
      */
-    public VirtualMapLearner(@NonNull final VirtualMap originalMap, final int flushInterval) {
+    public VirtualMapLearner(
+            @NonNull final VirtualMap originalMap, @NonNull final VirtualMapLearnerSyncConfig syncConfig) {
         requireNonNull(originalMap, "originalMap must not be null");
+        this.syncConfig = requireNonNull(syncConfig, "syncConfig must not be null");
 
         // Ensure the original map is hashed. Once hashed, all internal nodes are also hashed,
         // which is required for the reconnect process — the teacher uses these hashes to decide
@@ -164,7 +174,12 @@ public final class VirtualMapLearner {
         this.dataSource.copyStatisticsFrom(originalMap.getDataSource());
 
         reconnectFlusher = new HashLeafFlusher(
-                dataSource, flushInterval, statistics, RECONNECT.getMarker(), true, this::hashChunksFlushed);
+                dataSource,
+                syncConfig.flushInterval(),
+                statistics,
+                RECONNECT.getMarker(),
+                true,
+                this::hashChunksFlushed);
     }
 
     /**
@@ -238,6 +253,7 @@ public final class VirtualMapLearner {
 
         reconnectFlusher.init(firstLeafPath, lastLeafPath);
 
+        startOldLeafReader();
         startLeafDeletionThread(firstLeafPath, lastLeafPath);
         startReconnectHashingThread(firstLeafPath, lastLeafPath);
 
@@ -251,11 +267,25 @@ public final class VirtualMapLearner {
      * receiver thread the moment a leaf arrives, in parallel. The companion ordered half is
      * {@link #dirtyLeafReceived(VirtualLeafBytes)}.
      *
+     * <p>Finding a stale key needs the old leaf at the same path, which is usually read from disk. Unless
+     * {@link VirtualMapLearnerSyncConfig#numOldLeafReadThreads()} is 0, it's read on a separate thread, and this
+     * method only waits, if too many reads are queued. The old key is deleted only if it's still at the old path
+     * when the deletion is flushed (see {@link HashLeafFlusher#deleteLeaf(VirtualLeafBytes)}), so the deletion
+     * may be flushed before or after the new leaf, and {@link #finish()} waits for all reads.
+     *
      * @param leaf the leaf record received from the teacher; must not be null
+     * @throws MerkleSynchronizationException if an earlier old leaf read failed, or if the current thread is
+     *     interrupted while waiting
      */
     public void storeDirtyLeaf(@NonNull final VirtualLeafBytes<?> leaf) {
         assert stage.get() == Stage.INITIALIZED : "reconnect is not initialized yet";
-        checkOldLeafToBeDeleted(leaf);
+        final OldLeafReader reader = oldLeafReader;
+        if (reader == null) {
+            checkOldLeafToBeDeleted(leaf);
+        } else if (originalMetadata.isLeaf(leaf.path())) {
+            // Skips queueing a read for a path that has no old leaf
+            reader.submit(leaf);
+        }
         reconnectFlusher.updateLeaf(leaf);
     }
 
@@ -328,6 +358,16 @@ public final class VirtualMapLearner {
     }
 
     /**
+     * @return a short human-readable summary of the threads that read old leaves, see
+     *     {@link #storeDirtyLeaf(VirtualLeafBytes)}, for reconnect status logs
+     */
+    @NonNull
+    public String getOldLeafReaderStatus() {
+        final OldLeafReader reader = oldLeafReader;
+        return (reader != null) ? reader.getStatus() : "off";
+    }
+
+    /**
      * Deletes an old leaf, if the new leaf node is in the same path position and leaf keys are different.
      *
      * @param newLeaf new leaf to be checked if
@@ -355,6 +395,7 @@ public final class VirtualMapLearner {
 
         reconnectIterator.close();
         waitForLeafDeletionToComplete();
+        waitForOldLeafReadsToComplete();
         waitForHashingToComplete();
         reconnectFlusher.finish();
 
@@ -444,6 +485,31 @@ public final class VirtualMapLearner {
                     oldLastLeafPath);
         } else {
             logger.info(RECONNECT.getMarker(), "No nodes to delete after newLastLeafPath={}", newLastLeafPath);
+        }
+    }
+
+    /**
+     * Starts the threads that read old leaves for {@link #storeDirtyLeaf(VirtualLeafBytes)}, unless
+     * {@link VirtualMapLearnerSyncConfig#numOldLeafReadThreads()} is 0.
+     */
+    private void startOldLeafReader() {
+        final int oldLeafThreads = syncConfig.numOldLeafReadThreads();
+        if (oldLeafThreads > 0) {
+            oldLeafReader = new OldLeafReader(oldLeafThreads, this::checkOldLeafToBeDeleted);
+        }
+        logger.info(RECONNECT.getMarker(), "Old leaf read threads: {}", oldLeafThreads);
+    }
+
+    /**
+     * Waits for all old leaf reads started by {@link #storeDirtyLeaf(VirtualLeafBytes)}, so that the leaves to
+     * delete are passed to the flusher before {@link HashLeafFlusher#finish()}, and stops the readers. Called by
+     * {@link #finish()}, after all leaves are received.
+     */
+    private void waitForOldLeafReadsToComplete() {
+        final OldLeafReader reader = oldLeafReader;
+        if (reader != null) {
+            reader.awaitAll();
+            logger.info(RECONNECT.getMarker(), "Old leaf reads completed: {}", reader.getStatus());
         }
     }
 
@@ -565,6 +631,11 @@ public final class VirtualMapLearner {
         // interrupted by cancelling its future, so without this it would wait till the running flush completes
         reconnectFlusher.cancel();
         reconnectIterator.close();
+        final OldLeafReader reader = oldLeafReader;
+        if (reader != null) {
+            // Queued reads are skipped. Running reads complete, or fail on the cancelled flusher
+            reader.close();
+        }
         if (leafDeletionTask != null) {
             leafDeletionTask.cancel(true);
         }
