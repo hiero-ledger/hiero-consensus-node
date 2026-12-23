@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// Standalone project for source-only formatting. Never load a fork's build or compile its input.
+buildscript {
+    repositories { mavenCentral() }
+    dependencies { classpath 'com.diffplug.spotless:spotless-plugin-gradle:8.10.4' }
+}
+apply plugin: 'com.diffplug.spotless'
+repositories { mavenCentral() }
+spotless {
+    java {
+        target 'src/**/*.java'
+        palantirJavaFormat('2.102.0')
+    }
+}

@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: Apache-2.0
+name: "009: [USER] Claude PR Factory"
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Open, trusted, same-repository PR number"
+        required: true
+        type: string
+      head:
+        description: "Full lowercase SHA of the PR revision you inspected"
+        required: true
+        type: string
+      repair:
+        description: "Run Claude repair and independent review after preview (uses API credits)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  checks: read
+  pull-requests: read
+  actions: read
+  statuses: read
+
+concurrency:
+  group: claude-pr-factory-${{ inputs.pr }}
+  cancel-in-progress: false
+
+env:
+  PR_NUMBER: ${{ inputs.pr }}
+  EXPECTED_HEAD: ${{ inputs.head }}
+
+jobs:
+  preview:
+    if: github.repository == 'hiero-ledger/hiero-consensus-node' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      eligible: ${{ steps.preview.outputs.eligible }}
+    steps:
+      - name: Validate the requested revision
+        shell: bash
+        run: |
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,8}$ ]]
+          [[ "$EXPECTED_HEAD" =~ ^[a-f0-9]{40}$ ]]
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test the trusted factory offline
+        run: python3 -m unittest discover -s tools/factory/tests
+      - name: Preview eligibility without calling Claude
+        id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./factory run "$PR_NUMBER" --head "$EXPECTED_HEAD" --ai --dry-run --json > preview.json
+          jq -r '.results[].status' preview.json
+          if jq -e '.results[0].status == "candidate"' preview.json > /dev/null; then
+            echo "eligible=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  repair:
+    needs: preview
+    if: inputs.repair && needs.preview.outputs.eligible == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    environment: factory-claude
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Repair, verify and independently review one pinned PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          FACTORY_CLAUDE_MODEL: ${{ vars.FACTORY_CLAUDE_MODEL }}
+          FACTORY_OWNER: actions-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          test -n "$ANTHROPIC_API_KEY" || { echo "Configure the factory-claude environment secret"; exit 1; }
+          ./factory run "$PR_NUMBER" --head "$EXPECTED_HEAD" --ai --max-retries 1 --json > "$RUNNER_TEMP/factory-result.json"
+          jq -r '.results[].status' "$RUNNER_TEMP/factory-result.json"
+      - name: Retain the proposed patches and evidence for human review
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: claude-pr-${{ inputs.pr }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            build/factory/batches/*/report.json
+            build/factory/runs/*/attempt-*/repair.patch
+            build/factory/runs/*/attempt-*/proposal-*.json
+            build/factory/runs/*/attempt-*/preflight-*.json
+            build/factory/runs/*/attempt-*/verification.json
+            build/factory/runs/*/attempt-*/review*.json

@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// The generated HAPI sources can exhaust a default 512 MiB compiler worker, even for spotlessCheck.
+gradle.lifecycle.beforeProject { project ->
+    if (project.path == ':hapi') {
+        project.tasks.withType(JavaCompile).configureEach { task ->
+            if (task.options.forkOptions.memoryMaximumSize == null) {
+                task.options.forkOptions.memoryMaximumSize = '2g'
+            }
+        }
+    }
+}
