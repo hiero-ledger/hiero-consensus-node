@@ -20,12 +20,14 @@ import com.hedera.node.app.service.entityid.WritableEntityCounters;
 import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.service.token.api.TokenServiceApi;
 import com.hedera.node.config.data.ClprConfig;
+import com.hedera.node.config.testfixtures.ClprConfigBuilder;
 import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.state.spi.WritableStates;
 import com.swirlds.state.test.fixtures.MapWritableKVState;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -265,5 +267,108 @@ class ClprSlashingUtilsTest {
                         .accountId(STAKING_ACCOUNT_ID)
                         .tinybarBalance(tinybars)
                         .build());
+    }
+
+    /**
+     * Coverage for a negative {@code clpr.slashMultiplier}: penalties must never be negative.
+     */
+    @Nested
+    @DisplayName("With a negative clpr.slashMultiplier")
+    class NegativeSlashMultiplierTest {
+
+        private static final int NEGATIVE_MULTIPLIER = -2;
+
+        private ClprConfig negativeMultiplierConfig;
+
+        @BeforeEach
+        void setUpNegativeMultiplierConfig() {
+            // ClprConfig's @Min(1) on clpr.slashMultiplier rejects a negative value when it is set, so this config
+            // cannot come from HederaTestConfigBuilder. The slashing code must stay safe anyway if such a value
+            // ever reaches it, so the record is built directly.
+            negativeMultiplierConfig = ClprConfigBuilder.newBuilder()
+                    .slashBasePenalty(BASE_PENALTY)
+                    .slashMultiplier(NEGATIVE_MULTIPLIER)
+                    .slashBanThreshold(5)
+                    .stakingAccount(STAKING_ACCOUNT_NUM)
+                    .build();
+        }
+
+        @Test
+        @DisplayName("computePenalty never returns a negative penalty when the multiplier is negative")
+        void computePenaltyIsNeverNegativeWithNegativeMultiplier() {
+            // With multiplier = -2 the geometric escalation changes sign: 10M, -20M, 40M, -80M, ...
+            // A negative penalty is invalid and must be clamped to zero.
+            assertThat(ClprSlashingUtils.computePenalty(BASE_PENALTY, NEGATIVE_MULTIPLIER, 1, 1_000_000_000L))
+                    .isNotNegative();
+            assertThat(ClprSlashingUtils.computePenalty(BASE_PENALTY, NEGATIVE_MULTIPLIER, 3, 1_000_000_000L))
+                    .isNotNegative();
+        }
+
+        @Test
+        @DisplayName("computePenalty always stays within [0, lockedStake] for any multiplier")
+        void computePenaltyAlwaysWithinStakeBounds() {
+            final long lockedStake = 100_000_000L;
+            for (final int multiplier : new int[] {-2, -1, 0, 1, 2, Integer.MIN_VALUE}) {
+                for (int slashCount = 0; slashCount <= 6; slashCount++) {
+                    assertThat(ClprSlashingUtils.computePenalty(BASE_PENALTY, multiplier, slashCount, lockedStake))
+                            .as("penalty for multiplier=%d slashCount=%d", multiplier, slashCount)
+                            .isBetween(0L, lockedStake);
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("applySlash never increases a connector's locked stake when the multiplier is negative")
+        void applySlashNeverIncreasesLockedStakeWithNegativeMultiplier() {
+            final var connector = ClprConnector.newBuilder()
+                    .channelId(CHANNEL_ID)
+                    .connectorId(CONNECTOR_ID)
+                    .lockedStake(90_000_000L)
+                    .slashCount(1) // BASE_PENALTY * (-2)^1 = -20M, clamped to zero
+                    .build();
+            connectorStore.put(connector);
+
+            final var result = ClprSlashingUtils.applySlash(connector, negativeMultiplierConfig, connectorStore);
+
+            assertThat(result.banned()).isFalse();
+            assertThat(result.penaltyAmount()).isNotNegative();
+            assertThat(result.updatedConnector()).isNotNull();
+            assertThat(result.updatedConnector().lockedStake()).isLessThanOrEqualTo(90_000_000L);
+        }
+
+        @Test
+        @DisplayName("repeated slashing with a negative multiplier never lets locked stake exceed the deposit")
+        void repeatedSlashingWithNegativeMultiplierKeepsStakeNonIncreasing() {
+            // Repeated slashes must never increase the stake.
+            final long deposit = 100_000_000L;
+            var connector = ClprConnector.newBuilder()
+                    .channelId(CHANNEL_ID)
+                    .connectorId(CONNECTOR_ID)
+                    .lockedStake(deposit)
+                    .slashCount(0)
+                    .build();
+            connectorStore.put(connector);
+
+            long previousStake = deposit;
+            long totalPenalties = 0L;
+            for (int i = 0; i < 4; i++) {
+                final var result = ClprSlashingUtils.applySlash(connector, negativeMultiplierConfig, connectorStore);
+                assertThat(result.banned())
+                        .as("slash %d should stay below the ban threshold", i + 1)
+                        .isFalse();
+                assertThat(result.penaltyAmount())
+                        .as("penalty of slash %d", i + 1)
+                        .isNotNegative();
+                connector = result.updatedConnector();
+                assertThat(connector).isNotNull();
+                assertThat(connector.lockedStake())
+                        .as("locked stake after slash %d must not rise", i + 1)
+                        .isBetween(0L, previousStake);
+                previousStake = connector.lockedStake();
+                totalPenalties += result.penaltyAmount();
+            }
+            // Stake accounting stays closed: what is left plus what was slashed equals what was deposited.
+            assertThat(connector.lockedStake() + totalPenalties).isEqualTo(deposit);
+        }
     }
 }

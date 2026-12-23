@@ -204,30 +204,23 @@ public class ClprHieroToHieroStaggerSuite extends HieroToHieroBase {
                                     .map(HederaNode::getNodeId)
                                     .sorted()
                                     .toList();
-                            final long stoppedPayer = classicFeeCollectorIdFor(STOPPED_NODE_ID);
                             Optional<Submission> takeover = Optional.empty();
                             for (int i = 0; i < MAX_TAKEOVER_ROUNDS && takeover.isEmpty(); i++) {
                                 sendAndAwaitReply(spec, network, crypto, sent);
-                                final var submissions = nodePaidSubmissions(network, crypto);
-                                // The boundary block lags consensus, so bundles the stopped node submitted can
-                                // appear after it. Skip every bundle the stopped node paid for; only a bundle it
-                                // never submitted shows a takeover
-                                final var stoppedNodeBundles = submissions.stream()
-                                        .filter(submission -> submission.payer() == stoppedPayer)
-                                        .map(Submission::payloadHash)
-                                        .collect(Collectors.toSet());
-                                takeover = submissions.stream()
+                                takeover = nodePaidSubmissions(network, crypto).stream()
                                         .filter(submission -> submission.blockNumber() > stoppedAfterBlock)
-                                        .filter(submission -> !stoppedNodeBundles.contains(submission.payloadHash()))
                                         .filter(submission ->
                                                 firstToSubmit(nodeIds, submission.digest()) == STOPPED_NODE_ID)
                                         .findFirst();
                             }
                             assertTrue(
                                     takeover.isPresent(),
-                                    "No other node submitted a bundle node " + STOPPED_NODE_ID
-                                            + " would have submitted first in " + MAX_TAKEOVER_ROUNDS + " messages");
+                                    "No bundle node " + STOPPED_NODE_ID + " would have submitted first went out in "
+                                            + MAX_TAKEOVER_ROUNDS + " messages");
                             final long payer = takeover.get().payer();
+                            assertTrue(
+                                    payer != classicFeeCollectorIdFor(STOPPED_NODE_ID),
+                                    "The stopped node cannot have submitted it");
                             opLog.info(
                                     "Node {} (account {}) submitted a bundle that node {} would have submitted first,"
                                             + " in block {}",

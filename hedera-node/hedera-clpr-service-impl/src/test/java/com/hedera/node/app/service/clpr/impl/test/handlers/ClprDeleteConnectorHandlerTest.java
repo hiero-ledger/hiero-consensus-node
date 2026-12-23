@@ -4,6 +4,7 @@ package com.hedera.node.app.service.clpr.impl.test.handlers;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CONNECTOR_HAS_IN_FLIGHT_MESSAGES;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CONNECTOR_NOT_FOUND;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CONNECTOR_UNAUTHORIZED;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INTERNAL_STATE_CORRUPTION;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_NOT_ENABLED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BODY;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CONNECTORS_STATE_ID;
@@ -14,6 +15,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.BDDMockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.hedera.hapi.node.base.AccountID;
@@ -261,6 +263,36 @@ class ClprDeleteConnectorHandlerTest {
                 .isNull();
     }
 
+    @Test
+    @DisplayName("should reject with a defined status when the staking account cannot cover the stake")
+    void rejectsWhenStakingAccountCannotCoverStake() {
+        // The pool holds less than this connector records. Paying out anyway would fail with
+        // FAIL_INVALID instead of a defined CLPR status.
+        putConnector();
+        setupHandleContext(validTxn(), true);
+        givenStakingAccountBalance(VALID_STAKE - 1);
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_INTERNAL_STATE_CORRUPTION));
+
+        verifyNoInteractions(tokenServiceApi);
+    }
+
+    @Test
+    @DisplayName("should reject with a defined status when the staking account does not exist")
+    void rejectsWhenStakingAccountMissing() {
+        putConnector();
+        setupHandleContext(validTxn(), true);
+        lenient().when(readableAccountStore.getAccountById(STAKING_ACCOUNT_ID)).thenReturn(null);
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_INTERNAL_STATE_CORRUPTION));
+
+        verifyNoInteractions(tokenServiceApi);
+    }
+
     // ── preHandle ─────────────────────────────────────────────────────────────
 
     @Test
@@ -348,6 +380,18 @@ class ClprDeleteConnectorHandlerTest {
         lenient().when(handleContext.storeFactory()).thenReturn(storeFactory);
         lenient().when(storeFactory.writableStore(WritableConnectorStore.class)).thenReturn(connectorStore);
         lenient().when(storeFactory.serviceApi(TokenServiceApi.class)).thenReturn(tokenServiceApi);
+        lenient().when(storeFactory.readableStore(ReadableAccountStore.class)).thenReturn(readableAccountStore);
+        // By default the pool backs every tinybar of stake it records.
+        givenStakingAccountBalance(VALID_STAKE);
+    }
+
+    private void givenStakingAccountBalance(final long tinybars) {
+        lenient()
+                .when(readableAccountStore.getAccountById(STAKING_ACCOUNT_ID))
+                .thenReturn(Account.newBuilder()
+                        .accountId(STAKING_ACCOUNT_ID)
+                        .tinybarBalance(tinybars)
+                        .build());
     }
 
     private TransactionBody validTxn() {

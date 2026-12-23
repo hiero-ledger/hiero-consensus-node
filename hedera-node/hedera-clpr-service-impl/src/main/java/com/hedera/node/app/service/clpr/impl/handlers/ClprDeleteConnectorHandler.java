@@ -4,6 +4,7 @@ package com.hedera.node.app.service.clpr.impl.handlers;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CONNECTOR_HAS_IN_FLIGHT_MESSAGES;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CONNECTOR_NOT_FOUND;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CONNECTOR_UNAUTHORIZED;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INTERNAL_STATE_CORRUPTION;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BODY;
 import static com.hedera.node.app.spi.workflows.HandleException.validateTrue;
 import static com.hedera.node.app.spi.workflows.PreCheckException.validateTruePreCheck;
@@ -14,6 +15,7 @@ import com.hedera.hapi.node.state.clpr.ClprConnectorKey;
 import com.hedera.node.app.service.clpr.ReadableConnectorStore;
 import com.hedera.node.app.service.clpr.impl.WritableConnectorStore;
 import com.hedera.node.app.service.entityid.EntityIdFactory;
+import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.service.token.api.TokenServiceApi;
 import com.hedera.node.app.spi.workflows.HandleContext;
 import com.hedera.node.app.spi.workflows.HandleException;
@@ -77,6 +79,12 @@ public class ClprDeleteConnectorHandler extends AbstractClprHandler {
         final var lockedStake = connector.lockedStake();
         if (lockedStake > 0) {
             final var stakingAccountId = entityIdFactory.newAccountId(clprConfig.stakingAccount());
+            // Verify the staking account exists and holds the stake before paying it out, so a failure
+            // surfaces as a defined CLPR status.
+            final var stakingAccount =
+                    storeFactory.readableStore(ReadableAccountStore.class).getAccountById(stakingAccountId);
+            validateTrue(stakingAccount != null, CLPR_INTERNAL_STATE_CORRUPTION);
+            validateTrue(stakingAccount.tinybarBalance() >= lockedStake, CLPR_INTERNAL_STATE_CORRUPTION);
             storeFactory
                     .serviceApi(TokenServiceApi.class)
                     .transferFromTo(stakingAccountId, op.stakeRecipientOrThrow(), lockedStake);

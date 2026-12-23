@@ -46,11 +46,17 @@ public record ClprConfig(
         @ConfigProperty(defaultValue = "803") @NetworkProperty
         long stakingAccount,
 
-        @ConfigProperty(defaultValue = "10000000") @NetworkProperty
+        // Slashing penalties escalate geometrically as slashBasePenalty * slashMultiplier^slashCount, capped at
+        // the connector's remaining locked stake. A negative base penalty or a multiplier below one would make
+        // that product shrink or change sign. A ban threshold below one bans on the first slash.
+        @ConfigProperty(defaultValue = "10000000") @Min(0) @NetworkProperty
         long slashBasePenalty,
 
-        @ConfigProperty(defaultValue = "2") @NetworkProperty int slashMultiplier,
-        @ConfigProperty(defaultValue = "5") @NetworkProperty int slashBanThreshold,
+        @ConfigProperty(defaultValue = "2") @Min(1) @NetworkProperty
+        int slashMultiplier,
+
+        @ConfigProperty(defaultValue = "5") @Min(1) @NetworkProperty
+        int slashBanThreshold,
 
         @ConfigProperty(defaultValue = "5000000") @NetworkProperty
         long endpointPayoutCapTinybars,
