@@ -53,6 +53,8 @@ javaModules {
     directory("hiero-observability") { group = "com.hedera.hashgraph" }
 
     module("hedera-state-validator") { group = "com.hedera.hashgraph" }
+
+    module("hints-proof-generator") { group = "com.hedera.hashgraph" }
 }
 
 @Suppress("UnstableApiUsage")
