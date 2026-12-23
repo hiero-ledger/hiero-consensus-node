@@ -3,12 +3,18 @@ package com.hedera.node.app.service.clpr.impl.verifier;
 
 import com.esaulpaugh.headlong.abi.Tuple;
 import com.esaulpaugh.headlong.abi.TupleType;
+import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
+import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
 import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
 import com.hedera.hapi.node.state.clpr.ClprServiceEndpoint;
+import com.hedera.hapi.node.state.clpr.ClprThrottles;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /**
  * Shared ABI definitions for the CLPR verifier system contracts, used by every EVM verifier (Hiero TSS,
@@ -21,6 +27,11 @@ import java.math.BigInteger;
  */
 public final class ClprVerifierAbi {
     private ClprVerifierAbi() {}
+
+    private static final Logger log = LogManager.getLogger(ClprVerifierAbi.class);
+
+    private static final int CHANNEL_ID_LENGTH = 32;
+    static final BigInteger NANOS_PER_SECOND = BigInteger.valueOf(1_000_000_000L);
 
     /**
      * Manifest-aware {@code verifyConfig(bytes,bytes32,bytes)} return: the config fields (7-field throttles)
@@ -63,6 +74,10 @@ public final class ClprVerifierAbi {
      * uint8 status, uint64 endpointManifestVersion)}. Returns {@code null} when the metadata cannot be ABI-encoded:
      * PBJ reads a proto {@code uint64 >= 2^63} as a negative {@code long}, and a running hash must be exactly 32
      * bytes. The encoder would throw on either, so producers fail the call instead of letting it escape.
+     *
+     * <p>Unlike {@link #encodeVerifyConfigReturn}, this deliberately rejects {@code uint64} values at or above the sign
+     * bit instead of widening them: the bundle handling orders and subtracts message ids and manifest versions as
+     * signed {@code long}s, so a widened value would be misread there. Real values are counters far below that.
      *
      * <p>{@code endpointManifestVersion} is the sender's cached version of the receiver's endpoint manifest. Every
      * producer sources it from PROVEN state — the Hiero TSS producer from a proven {@code ClprChannel} leaf, and the
@@ -111,9 +126,93 @@ public final class ClprVerifierAbi {
     }
 
     /**
+     * Encodes a {@code verifyConfig} return ({@link #VERIFY_CONFIG_RETURN}): the channel context
+     * {@code channelId || serviceAddress}, the proven configuration and the endpoint manifest. Returns {@code null}
+     * when the configuration cannot be returned: the channel id is not 32 bytes, or the timestamp is one that
+     * {@link #timestampNanos} rejects. The reason is logged here, and the producers fail the call instead of letting
+     * an exception escape.
+     *
+     * <p>The values come from a peer's configuration, which in some verifiers the caller declares itself, so every
+     * value must be encodable or rejected: PBJ holds a protobuf {@code uint32} in an {@code int} and a
+     * {@code uint64} in a {@code long}, so values at or above the sign bit are widened as unsigned.
+     *
+     * @param channelId32 the channel id the caller bound the configuration to
+     * @param config the proven ledger configuration
+     * @param manifest the proven, or uninitialized, endpoint manifest
+     * @return the ABI-encoded return, or {@code null} if the configuration cannot be encoded
+     */
+    @Nullable
+    public static ByteBuffer encodeVerifyConfigReturn(
+            @NonNull final byte[] channelId32,
+            @NonNull final ClprLedgerConfiguration config,
+            @NonNull final ClprEndpointManifest manifest) {
+        if (channelId32.length != CHANNEL_ID_LENGTH) {
+            log.debug("Cannot encode verifyConfig return: channel id has {} bytes", channelId32.length);
+            return null;
+        }
+        final BigInteger timestampNanos = timestampNanos(config.timestamp());
+        if (timestampNanos == null) {
+            log.debug("Cannot encode verifyConfig return: unsupported timestamp {}", config.timestamp());
+            return null;
+        }
+        final byte[] serviceAddress = config.serviceAddress().toByteArray();
+        final byte[] channelContext = new byte[channelId32.length + serviceAddress.length];
+        System.arraycopy(channelId32, 0, channelContext, 0, channelId32.length);
+        System.arraycopy(serviceAddress, 0, channelContext, channelId32.length, serviceAddress.length);
+        try {
+            return VERIFY_CONFIG_RETURN.encode(Tuple.from(
+                    channelContext,
+                    config.chainId(),
+                    serviceAddress,
+                    timestampNanos,
+                    throttlesTuple(config.throttlesOrElse(ClprThrottles.DEFAULT)),
+                    config.initialTrustAnchor().toByteArray(),
+                    config.initialTrustAnchorId().toByteArray(),
+                    manifestStructTuple(manifest)));
+        } catch (final IllegalArgumentException e) {
+            log.debug("Cannot encode verifyConfig return", e);
+            return null;
+        }
+    }
+
+    /**
+     * Encodes {@link ClprThrottles} as the ABI struct {@code (uint32,uint64,uint64,uint32,uint64,uint32,uint32)}:
+     * a {@code Long} for each {@code uint32} and a {@code BigInteger} for each {@code uint64}, all unsigned.
+     */
+    @NonNull
+    public static Tuple throttlesTuple(@NonNull final ClprThrottles throttles) {
+        return Tuple.from(
+                Integer.toUnsignedLong(throttles.maxMessagesPerBundle()),
+                unsigned(Integer.toUnsignedLong(throttles.maxMessagePayloadBytes())),
+                unsigned(throttles.maxGasPerMessage()),
+                Integer.toUnsignedLong(throttles.maxQueueDepth()),
+                unsigned(throttles.maxSyncBytes()),
+                Integer.toUnsignedLong(throttles.maxLocalEndpoints()),
+                Integer.toUnsignedLong(throttles.maxPeerEndpoints()));
+    }
+
+    /**
+     * The configuration timestamp as nanoseconds since the epoch, or zero when it is absent. Returns {@code null}
+     * for a negative timestamp or nanos outside {@code [0, 10^9)}. Every other timestamp fits the ABI's
+     * {@code uint96}.
+     */
+    @Nullable
+    static BigInteger timestampNanos(@Nullable final Timestamp timestamp) {
+        if (timestamp == null) {
+            return BigInteger.ZERO;
+        }
+        if (timestamp.seconds() < 0 || timestamp.nanos() < 0 || timestamp.nanos() >= NANOS_PER_SECOND.intValue()) {
+            return null;
+        }
+        return BigInteger.valueOf(timestamp.seconds())
+                .multiply(NANOS_PER_SECOND)
+                .add(BigInteger.valueOf(timestamp.nanos()));
+    }
+
+    /**
      * Encodes a {@link ClprEndpointManifest} as the ABI struct
      * {@code (uint64 version, bytes serviceAddress, (string,uint32,bytes,bytes)[] endpoints)} — the manifest
-     * member of the manifest-aware config and bundle returns.
+     * member of the manifest-aware config and bundle returns. The version and ports are unsigned.
      */
     @NonNull
     public static Tuple manifestStructTuple(@NonNull final ClprEndpointManifest manifest) {
@@ -122,14 +221,17 @@ public final class ClprVerifierAbi {
                     final ClprServiceEndpoint se = ep.serviceEndpointOrElse(ClprServiceEndpoint.DEFAULT);
                     return Tuple.of(
                             se.ipAddress(),
-                            (long) se.port(),
+                            Integer.toUnsignedLong(se.port()),
                             ep.tlsCertificate().toByteArray(),
                             ep.accountId().toByteArray());
                 })
                 .toArray(Tuple[]::new);
-        return Tuple.of(
-                BigInteger.valueOf(manifest.version()),
-                manifest.serviceAddress().toByteArray(),
-                endpointTuples);
+        return Tuple.of(unsigned(manifest.version()), manifest.serviceAddress().toByteArray(), endpointTuples);
+    }
+
+    /** The unsigned value of {@code value}, which PBJ reads from a protobuf {@code uint64} as a signed long. */
+    @NonNull
+    private static BigInteger unsigned(final long value) {
+        return new BigInteger(Long.toUnsignedString(value));
     }
 }

@@ -4,8 +4,14 @@ package com.hedera.node.app.service.clpr.impl.verifier;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.esaulpaugh.headlong.abi.Tuple;
+import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
+import com.hedera.hapi.node.state.clpr.ClprEndpoint;
+import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
+import com.hedera.hapi.node.state.clpr.ClprLedgerConfiguration;
 import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
+import com.hedera.hapi.node.state.clpr.ClprServiceEndpoint;
+import com.hedera.hapi.node.state.clpr.ClprThrottles;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.math.BigInteger;
 import org.junit.jupiter.api.DisplayName;
@@ -88,5 +94,119 @@ class ClprVerifierAbiTest {
         assertThat(ClprVerifierAbi.metadataTuple(
                         valid.copyBuilder().sentRunningHash(Bytes.EMPTY).build()))
                 .isNull();
+    }
+
+    @Test
+    @DisplayName("encodeVerifyConfigReturn binds the channel and round-trips every config field")
+    void encodeVerifyConfigReturnRoundTrips() {
+        final byte[] channelId = new byte[32];
+        channelId[0] = 1;
+        final byte[] serviceAddress = new byte[20];
+        serviceAddress[0] = 2;
+        final var config = ClprLedgerConfiguration.newBuilder()
+                .chainId("peer")
+                .serviceAddress(Bytes.wrap(serviceAddress))
+                .timestamp(Timestamp.newBuilder().seconds(3L).nanos(4))
+                .throttles(ClprThrottles.newBuilder().maxMessagesPerBundle(5).maxSyncBytes(6L))
+                .initialTrustAnchor(Bytes.wrap(new byte[] {7}))
+                .initialTrustAnchorId(Bytes.wrap(new byte[] {8}))
+                .build();
+
+        final var encoded = ClprVerifierAbi.encodeVerifyConfigReturn(channelId, config, ClprEndpointManifest.DEFAULT);
+
+        assertThat(encoded).isNotNull();
+        final Tuple out = ClprVerifierAbi.VERIFY_CONFIG_RETURN.decode(encoded.array());
+        final byte[] channelContext = out.get(0);
+        assertThat(channelContext)
+                .startsWith(channelId)
+                .endsWith(serviceAddress)
+                .hasSize(52);
+        assertThat((String) out.get(1)).isEqualTo("peer");
+        assertThat((BigInteger) out.get(3)).isEqualTo(BigInteger.valueOf(3_000_000_004L));
+        final Tuple throttles = out.get(4);
+        assertThat((Long) throttles.get(0)).isEqualTo(5L);
+        assertThat((BigInteger) throttles.get(4)).isEqualTo(BigInteger.valueOf(6L));
+        assertThat((byte[]) out.get(5)).containsExactly(7);
+        assertThat((byte[]) out.get(6)).containsExactly(8);
+    }
+
+    @Test
+    @DisplayName("an absent timestamp encodes as zero")
+    void absentTimestampIsZero() {
+        assertThat(ClprVerifierAbi.timestampNanos(null)).isEqualTo(BigInteger.ZERO);
+    }
+
+    @Test
+    @DisplayName("negative timestamps and nanos outside one second are rejected")
+    void unencodableTimestampsAreRejected() {
+        assertThat(ClprVerifierAbi.timestampNanos(
+                        Timestamp.newBuilder().seconds(-1L).build()))
+                .isNull();
+        assertThat(ClprVerifierAbi.timestampNanos(
+                        Timestamp.newBuilder().nanos(-1).build()))
+                .isNull();
+        assertThat(ClprVerifierAbi.timestampNanos(
+                        Timestamp.newBuilder().nanos(1_000_000_000).build()))
+                .isNull();
+    }
+
+    @Test
+    @DisplayName("the latest timestamp encodes without overflow and fits a uint96")
+    void latestTimestampFitsUint96() {
+        final var nanos = ClprVerifierAbi.timestampNanos(Timestamp.newBuilder()
+                .seconds(Long.MAX_VALUE)
+                .nanos(999_999_999)
+                .build());
+
+        assertThat(nanos).isEqualTo(new BigInteger("9223372036854775807999999999"));
+        assertThat(nanos.bitLength()).isLessThanOrEqualTo(96);
+    }
+
+    @Test
+    @DisplayName("encodeVerifyConfigReturn rejects a config whose timestamp cannot be encoded")
+    void encodeVerifyConfigReturnRejectsUnencodableTimestamp() {
+        final var config = ClprLedgerConfiguration.newBuilder()
+                .serviceAddress(Bytes.wrap(new byte[20]))
+                .timestamp(Timestamp.newBuilder().seconds(-1L))
+                .build();
+
+        assertThat(ClprVerifierAbi.encodeVerifyConfigReturn(new byte[32], config, ClprEndpointManifest.DEFAULT))
+                .isNull();
+    }
+
+    @Test
+    @DisplayName("encodeVerifyConfigReturn rejects a channel id that is not 32 bytes")
+    void encodeVerifyConfigReturnRejectsWrongLengthChannelId() {
+        final var config = ClprLedgerConfiguration.newBuilder()
+                .serviceAddress(Bytes.wrap(new byte[20]))
+                .build();
+
+        assertThat(ClprVerifierAbi.encodeVerifyConfigReturn(new byte[31], config, ClprEndpointManifest.DEFAULT))
+                .isNull();
+        assertThat(ClprVerifierAbi.encodeVerifyConfigReturn(new byte[33], config, ClprEndpointManifest.DEFAULT))
+                .isNull();
+    }
+
+    @Test
+    @DisplayName("manifestStructTuple encodes the version and ports as unsigned")
+    void manifestStructTupleIsUnsigned() {
+        final var manifest = ClprEndpointManifest.newBuilder()
+                .version(-1L)
+                .serviceAddress(Bytes.wrap(new byte[20]))
+                .endpoints(ClprEndpoint.newBuilder()
+                        .serviceEndpoint(
+                                ClprServiceEndpoint.newBuilder().ipAddress("h").port(-1))
+                        .build())
+                .build();
+
+        final Tuple tuple = ClprVerifierAbi.manifestStructTuple(manifest);
+
+        assertThat((BigInteger) tuple.get(0))
+                .isEqualTo(BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE));
+        final Tuple[] endpoints = tuple.get(2);
+        assertThat((Long) endpoints[0].get(1)).isEqualTo(0xFFFF_FFFFL);
+        assertThat(ClprVerifierAbi.VERIFY_BUNDLE_RETURN.encode(Tuple.of(
+                        ClprVerifierAbi.absentMetadataTuple(), new byte[0][], new byte[0], new byte[0], tuple)))
+                .isNotNull();
     }
 }
