@@ -124,7 +124,7 @@ public class LearningSynchronizer {
                 "Building learner exchanger for map with path range [{}, {}]",
                 originalMap.getMetadata().getFirstLeafPath(),
                 originalMap.getMetadata().getLastLeafPath());
-        return new VirtualMapLearner(originalMap, syncConfig.flushInterval());
+        return new VirtualMapLearner(originalMap, syncConfig);
     }
 
     @NonNull

@@ -385,7 +385,7 @@ public final class LearnerTreeExchanger {
                     "Learner leaf pipeline: appliedRanges={}, {}, leafBacklog={} (throttle threshold {}), "
                             + "responsesWaiting={}, "
                             + "applyMillis={}, parkedMillis={}, waitingForRange={}, waitingMillis={}, "
-                            + "hashingBuffer={}, chunk status: {}, flusher: {}",
+                            + "hashingBuffer={}, chunk status: {}, flusher: {}, old leaf reads: {}",
                     appliedRanges,
                     getLeafRangeTakeStatus(),
                     leafBacklog.sum(),
@@ -397,7 +397,8 @@ public final class LearnerTreeExchanger {
                     (head == null) ? 0 : TimeUnit.NANOSECONDS.toMillis(now - headWaitStart),
                     vmapLearner.getHashingBufferSize(),
                     traversalOrder.getStatus(),
-                    vmapLearner.getFlusherStatus());
+                    vmapLearner.getFlusherStatus(),
+                    vmapLearner.getOldLeafReaderStatus());
         }
     }
 

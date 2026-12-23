@@ -68,6 +68,10 @@ import java.time.Duration;
  *                                               one lock, and then requests one by one. Leaf ranges are short, so with
  *                                               one range at a time, send threads spend more time waiting for the lock
  *                                               than requesting leaves. 1 takes one range at a time.
+ * @param numOldLeafReadThreads                  The number of threads that read the learner's old leaves replaced by
+ *                                               dirty leaves received from the teacher, to find old keys to delete.
+ *                                               With 0, the threads that receive leaves read them, and wait for every
+ *                                               read before they read the next response.
  */
 // spotless:off
 @ConfigData("reconnect.learner")
@@ -81,7 +85,8 @@ public record VirtualMapLearnerSyncConfig(
         @ConfigProperty(defaultValue = "2000000") @Positive int flushInterval,
         @ConfigProperty(defaultValue = "4000000") @Positive @ConstraintMethod("validateLeafBacklogThrottleThreshold") int leafBacklogThrottleThreshold,
         @ConfigProperty(defaultValue = "16") @Min(MIN_HASH_PREFIX_LENGTH) int hashPrefixLength,
-        @ConfigProperty(defaultValue = "16") @Positive int leafRangeBatchSize) {
+        @ConfigProperty(defaultValue = "16") @Positive int leafRangeBatchSize,
+        @ConfigProperty(defaultValue = "16") @Min(0) int numOldLeafReadThreads) {
 // spotless:on
 
     /// The shortest hash prefix a learner sends. Shorter prefixes match by chance too often in a large state.

@@ -263,7 +263,12 @@ public class InMemoryDataSource implements VirtualDataSource {
             }
             if (!isReconnectContext || path == oldPath) {
                 this.keyToPathMap.remove(key);
-                this.leafRecords.remove(path);
+                // In the reconnect context, a leaf with another key may already be stored at the path by an
+                // earlier flush. Like MerkleDbDataSource, keep it
+                final VirtualLeafBytes stored = this.leafRecords.get(path);
+                if (!isReconnectContext || ((stored != null) && key.equals(stored.keyBytes()))) {
+                    this.leafRecords.remove(path);
+                }
             }
         }
     }
