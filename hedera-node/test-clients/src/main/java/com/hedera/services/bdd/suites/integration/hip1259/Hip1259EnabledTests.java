@@ -184,10 +184,11 @@ public class Hip1259EnabledTests {
                 cryptoCreate(CIVILIAN_PAYER),
                 waitUntilStartOfNextStakingPeriod(1),
                 cryptoTransfer(TokenMovement.movingHbar(ONE_MILLION_HBARS).between(GENESIS, NODE_REWARD)),
-                mutateSingleton(TokenService.NAME, NODE_PAYMENTS_STATE_ID, (NodePayments nodePayments) -> nodePayments
-                        .copyBuilder()
-                        .payments(List.of())
-                        .build()),
+                mutateSingleton(
+                        TokenService.NAME,
+                        NODE_PAYMENTS_STATE_ID,
+                        (NodePayments nodePayments) ->
+                                nodePayments.copyBuilder().payments(List.of()).build()),
 
                 /*-------------------------------TRIGGER NEXT STAKING PERIOD ---------------------------------*/
                 cryptoTransfer(TokenMovement.movingHbar(ONE_MILLION_HBARS).between(GENESIS, NODE_REWARD))
@@ -261,22 +262,25 @@ public class Hip1259EnabledTests {
                 sleepForBlockPeriod(),
                 cryptoTransfer(TokenMovement.movingHbar(ONE_HBAR).between(GENESIS, NODE_REWARD)),
                 // Set nodes to have perfect activity - no missed rounds
-                mutateSingleton(TokenService.NAME, NODE_REWARDS_STATE_ID, (NodeRewards nodeRewards) -> nodeRewards
-                        .copyBuilder()
-                        .nodeActivities(
-                                NodeActivity.newBuilder()
-                                        .nodeId(1)
-                                        .numMissedJudgeRounds(0)
-                                        .build(), // 100% active
-                                NodeActivity.newBuilder()
-                                        .nodeId(2)
-                                        .numMissedJudgeRounds(0)
-                                        .build(), // 100% active
-                                NodeActivity.newBuilder()
-                                        .nodeId(3)
-                                        .numMissedJudgeRounds(0)
-                                        .build()) // 100% active
-                        .build()),
+                mutateSingleton(
+                        TokenService.NAME,
+                        NODE_REWARDS_STATE_ID,
+                        (NodeRewards nodeRewards) -> nodeRewards
+                                .copyBuilder()
+                                .nodeActivities(
+                                        NodeActivity.newBuilder()
+                                                .nodeId(1)
+                                                .numMissedJudgeRounds(0)
+                                                .build(), // 100% active
+                                        NodeActivity.newBuilder()
+                                                .nodeId(2)
+                                                .numMissedJudgeRounds(0)
+                                                .build(), // 100% active
+                                        NodeActivity.newBuilder()
+                                                .nodeId(3)
+                                                .numMissedJudgeRounds(0)
+                                                .build()) // 100% active
+                                .build()),
                 getAccountBalance(NODE_ACCOUNT).logged(),
                 /* --------------------- NEW STAKING PERIOD --------------------- */
                 waitUntilStartOfNextStakingPeriod(1),

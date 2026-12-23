@@ -1047,10 +1047,13 @@ class AtomicEvm46ValidationSuite {
                 uploadInitCode(MAKE_CALLS_CONTRACT),
                 contractCreate(MAKE_CALLS_CONTRACT).gas(400_000L),
                 balanceSnapshot("initialBalance", MAKE_CALLS_CONTRACT),
-                atomicBatch(contractCall(MAKE_CALLS_CONTRACT, withAmount, (spec) -> List.of(
-                                                idAsHeadlongAddress(asAccount(spec, 357)),
-                                                new byte[] {"system account".getBytes()[0]})
-                                        .toArray())
+                atomicBatch(contractCall(
+                                        MAKE_CALLS_CONTRACT,
+                                        withAmount,
+                                        (spec) -> List.of(
+                                                        idAsHeadlongAddress(asAccount(spec, 357)),
+                                                        new byte[] {"system account".getBytes()[0]})
+                                                .toArray())
                                 .gas(GAS_LIMIT_FOR_CALL * 4)
                                 .sending(2L)
                                 .via(INNER_TXN)

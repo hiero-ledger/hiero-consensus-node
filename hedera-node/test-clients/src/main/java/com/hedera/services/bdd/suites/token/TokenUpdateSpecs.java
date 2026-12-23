@@ -128,8 +128,10 @@ public class TokenUpdateSpecs {
                                 .pauseKey("pauseKey")
                                 .payingWith(civilian))
                 .when()
-                .then(doWithStartupConfigNow("entities.maxLifetime", (value, now) -> tokenUpdate("primary")
-                        .expiry(parseLong(value) + now.getEpochSecond() - 12345)));
+                .then(doWithStartupConfigNow(
+                        "entities.maxLifetime",
+                        (value, now) ->
+                                tokenUpdate("primary").expiry(parseLong(value) + now.getEpochSecond() - 12345)));
     }
 
     @HapiTest

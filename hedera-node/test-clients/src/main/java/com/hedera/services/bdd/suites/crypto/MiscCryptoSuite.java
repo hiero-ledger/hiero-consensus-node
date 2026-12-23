@@ -98,9 +98,9 @@ public class MiscCryptoSuite {
 
     @HapiTest
     final Stream<DynamicTest> getDetailsIdVariantsTreatedAsExpected() {
-        return hapiTest(
-                sendModifiedWithFixedPayer(withSuccessivelyVariedQueryIds(), () -> getAccountDetails(DEFAULT_PAYER)
-                        .payingWith(GENESIS)));
+        return hapiTest(sendModifiedWithFixedPayer(
+                withSuccessivelyVariedQueryIds(),
+                () -> getAccountDetails(DEFAULT_PAYER).payingWith(GENESIS)));
     }
 
     @HapiTest

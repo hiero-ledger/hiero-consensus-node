@@ -889,10 +889,11 @@ public class ContractCreateSuite {
         return hapiTest(
                 uploadInitCode(contract),
                 cryptoCreate(autoRenewAccount).balance(ONE_HUNDRED_HBARS),
-                submitModified(withSuccessivelyVariedBodyIds(), () -> contractCreate(
-                                "contract" + creationNumber.getAndIncrement())
-                        .bytecode(contract)
-                        .autoRenewAccountId(autoRenewAccount)));
+                submitModified(
+                        withSuccessivelyVariedBodyIds(),
+                        () -> contractCreate("contract" + creationNumber.getAndIncrement())
+                                .bytecode(contract)
+                                .autoRenewAccountId(autoRenewAccount)));
     }
 
     @HapiTest

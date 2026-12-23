@@ -31,9 +31,10 @@ class HashChunkCollectorTest extends VirtualTestBase {
         // Chunk heights from 1 to the default MerkleDb height (6). Leaf counts cover single leaf
         // and two leaves trees, full trees, and first leaf ranks aligned and not aligned with
         // chunk ranks
-        return IntStream.rangeClosed(1, 6).boxed().flatMap(height -> IntStream.of(
-                        1, 2, 3, 4, 5, 7, 8, 9, 31, 32, 33, 64, 100, 1000, 5000)
-                .mapToObj(leaves -> Arguments.of(height, leaves)));
+        return IntStream.rangeClosed(1, 6)
+                .boxed()
+                .flatMap(height -> IntStream.of(1, 2, 3, 4, 5, 7, 8, 9, 31, 32, 33, 64, 100, 1000, 5000)
+                        .mapToObj(leaves -> Arguments.of(height, leaves)));
     }
 
     @ParameterizedTest(name = "chunkHeight={0}, leaves={1}")

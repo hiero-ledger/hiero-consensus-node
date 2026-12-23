@@ -495,53 +495,50 @@ public class KeyFactory {
         }
 
         private Key generate(final SigControl sc, final KeyLabels label, final boolean saving) {
-            final Key generated =
-                    switch (sc.getNature()) {
-                        case PREDEFINED -> registry.getKey(sc.predefined());
-                        case CONTRACT_ID -> {
-                            final var cid = asContractId(sc.contract(), spec);
-                            yield Key.newBuilder().setContractID(cid).build();
-                        }
-                        case DELEGATABLE_CONTRACT_ID -> {
-                            final var dcid = asContractId(sc.delegatableContract(), spec);
-                            yield Key.newBuilder()
-                                    .setDelegatableContractId(dcid)
-                                    .build();
-                        }
-                        case LIST ->
-                            Key.newBuilder()
-                                    .setKeyList(composing(label.getConstituents(), sc.getChildControls()))
-                                    .build();
-                        case THRESHOLD -> {
-                            final var tKey = ThresholdKey.newBuilder()
-                                    .setThreshold(sc.getThreshold())
-                                    .setKeys(composing(label.getConstituents(), sc.getChildControls()))
-                                    .build();
-                            yield Key.newBuilder().setThresholdKey(tKey).build();
-                        }
-                        case SIG_ON, SIG_OFF -> {
-                            if (byLabel.containsKey(label.literally())) {
-                                yield byLabel.get(label.literally());
+            final Key generated = switch (sc.getNature()) {
+                case PREDEFINED -> registry.getKey(sc.predefined());
+                case CONTRACT_ID -> {
+                    final var cid = asContractId(sc.contract(), spec);
+                    yield Key.newBuilder().setContractID(cid).build();
+                }
+                case DELEGATABLE_CONTRACT_ID -> {
+                    final var dcid = asContractId(sc.delegatableContract(), spec);
+                    yield Key.newBuilder().setDelegatableContractId(dcid).build();
+                }
+                case LIST ->
+                    Key.newBuilder()
+                            .setKeyList(composing(label.getConstituents(), sc.getChildControls()))
+                            .build();
+                case THRESHOLD -> {
+                    final var tKey = ThresholdKey.newBuilder()
+                            .setThreshold(sc.getThreshold())
+                            .setKeys(composing(label.getConstituents(), sc.getChildControls()))
+                            .build();
+                    yield Key.newBuilder().setThresholdKey(tKey).build();
+                }
+                case SIG_ON, SIG_OFF -> {
+                    if (byLabel.containsKey(label.literally())) {
+                        yield byLabel.get(label.literally());
+                    } else {
+                        final SigControl.KeyAlgo choice;
+                        if (sc.keyAlgo() == SigControl.KeyAlgo.UNSPECIFIED) {
+                            final var defaultAlgo = spec.setup().defaultKeyAlgo();
+                            if (defaultAlgo != SigControl.KeyAlgo.UNSPECIFIED) {
+                                choice = defaultAlgo;
                             } else {
-                                final SigControl.KeyAlgo choice;
-                                if (sc.keyAlgo() == SigControl.KeyAlgo.UNSPECIFIED) {
-                                    final var defaultAlgo = spec.setup().defaultKeyAlgo();
-                                    if (defaultAlgo != SigControl.KeyAlgo.UNSPECIFIED) {
-                                        choice = defaultAlgo;
-                                    } else {
-                                        /* A spec run with unspecified default algorithm alternates between Ed25519 and ECDSA */
-                                        choice = algoChoices[nextUnspecifiedAlgo];
-                                        nextUnspecifiedAlgo = (nextUnspecifiedAlgo + 1) % algoChoices.length;
-                                    }
-                                } else {
-                                    choice = sc.keyAlgo();
-                                }
-                                final var generation = generateByAlgo(choice);
-                                byLabel.put(label.literally(), generation);
-                                yield generation;
+                                /* A spec run with unspecified default algorithm alternates between Ed25519 and ECDSA */
+                                choice = algoChoices[nextUnspecifiedAlgo];
+                                nextUnspecifiedAlgo = (nextUnspecifiedAlgo + 1) % algoChoices.length;
                             }
+                        } else {
+                            choice = sc.keyAlgo();
                         }
-                    };
+                        final var generation = generateByAlgo(choice);
+                        byLabel.put(label.literally(), generation);
+                        yield generation;
+                    }
+                }
+            };
             if (saving) {
                 controlMap.put(generated, sc);
             }

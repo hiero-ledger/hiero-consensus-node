@@ -1100,12 +1100,16 @@ class ConfigApiRecordsTests {
          */
         @Test
         void testTheSameFailureWhenAPropertyHasNoValue() {
-            assertThrows(IllegalStateException.class, () -> ConfigurationBuilder.create()
-                    .withConfigDataType(FlatRoot.class)
-                    .build());
-            assertThrows(IllegalStateException.class, () -> ConfigurationBuilder.create()
-                    .withConfigDataType(NestedRoot.class)
-                    .build());
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> ConfigurationBuilder.create()
+                            .withConfigDataType(FlatRoot.class)
+                            .build());
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> ConfigurationBuilder.create()
+                            .withConfigDataType(NestedRoot.class)
+                            .build());
         }
 
         /**

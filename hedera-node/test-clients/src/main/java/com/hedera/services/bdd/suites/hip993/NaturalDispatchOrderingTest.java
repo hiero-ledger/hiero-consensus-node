@@ -270,8 +270,9 @@ public class NaturalDispatchOrderingTest {
         return hapiTest(
                 streamMustIncludeNoFailuresFrom(
                         visibleNonSyntheticItems(removableChildValidator(), "nestedCreations", "revertedCreations")),
-                outerCreatorContract.call("startChain", emptyMessage).with(txn -> txn.gas(5_000_000)
-                        .via("nestedCreations")),
+                outerCreatorContract
+                        .call("startChain", emptyMessage)
+                        .with(txn -> txn.gas(5_000_000).via("nestedCreations")),
                 withOpContext((spec, opLog) -> {
                     final var calldata = startChainFn.encodeCallWithArgs(emptyMessage);
                     allRunFor(

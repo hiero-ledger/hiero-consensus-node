@@ -1508,7 +1508,8 @@ public class EthereumSuite {
         return hapiTest(
                 cryptoCreate(RELAYER).balance(ONE_MILLION_HBARS),
                 explicitEthereumTransaction(
-                                "rawEthTransaction", (_, b) -> b.setEthereumData(ByteString.copyFrom(rawBytes))
+                                "rawEthTransaction",
+                                (_, b) -> b.setEthereumData(ByteString.copyFrom(rawBytes))
                                         .setMaxGasAllowance(ONE_HUNDRED_HBARS))
                         .payingWith(RELAYER)
                         .markAsJumboTxn()

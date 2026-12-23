@@ -539,8 +539,9 @@ class NodeRewardManagerTest {
         lenient()
                 .when(readableStates.getSingleton(ENTITY_ID_STATE_ID))
                 .thenReturn(new FunctionReadableSingletonState<>(
-                        ENTITY_ID_STATE_ID, ENTITY_ID_STATE_LABEL, () -> EntityNumber.newBuilder()
-                                .build()));
+                        ENTITY_ID_STATE_ID,
+                        ENTITY_ID_STATE_LABEL,
+                        () -> EntityNumber.newBuilder().build()));
         lenient()
                 .when(readableStates.getSingleton(ENTITY_COUNTS_STATE_ID))
                 .thenReturn(new FunctionReadableSingletonState<>(

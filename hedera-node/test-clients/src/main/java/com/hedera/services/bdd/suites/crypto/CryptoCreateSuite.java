@@ -173,19 +173,27 @@ public class CryptoCreateSuite {
                         .withMatchingEvmAddress()
                         .via("createWithAlias"),
                 // Since this is not the canonical (long-zero) address for the receiver, tries and fails lazy creation
-                withAddressOfKey("oneKey", address -> makeCalls
-                        .call("makeCallWithAmount", address, new byte[0])
-                        .andAssert(txn -> txn.gas(25_000L).sending(1L).hasKnownStatus(INSUFFICIENT_GAS))),
-                withLongZeroAddress("firstUser", address -> makeCalls
-                        .call("makeCallWithAmount", address, new byte[0])
-                        .andAssert(txn -> txn.sending(1L))),
+                withAddressOfKey(
+                        "oneKey",
+                        address -> makeCalls
+                                .call("makeCallWithAmount", address, new byte[0])
+                                .andAssert(txn -> txn.gas(25_000L).sending(1L).hasKnownStatus(INSUFFICIENT_GAS))),
+                withLongZeroAddress(
+                        "firstUser",
+                        address -> makeCalls
+                                .call("makeCallWithAmount", address, new byte[0])
+                                .andAssert(txn -> txn.sending(1L))),
                 // Since this is not the canonical (EIP-1014) address for the receiver, tries and fails lazy creation
-                withLongZeroAddress("secondUser", address -> makeCalls
-                        .call("makeCallWithAmount", address, new byte[0])
-                        .andAssert(txn -> txn.gas(25_000L).sending(1L).hasKnownStatus(INSUFFICIENT_GAS))),
-                withAddressOfKey("twoKey", address -> makeCalls
-                        .call("makeCallWithAmount", address, new byte[0])
-                        .andAssert(txn -> txn.sending(1L))),
+                withLongZeroAddress(
+                        "secondUser",
+                        address -> makeCalls
+                                .call("makeCallWithAmount", address, new byte[0])
+                                .andAssert(txn -> txn.gas(25_000L).sending(1L).hasKnownStatus(INSUFFICIENT_GAS))),
+                withAddressOfKey(
+                        "twoKey",
+                        address -> makeCalls
+                                .call("makeCallWithAmount", address, new byte[0])
+                                .andAssert(txn -> txn.sending(1L))),
                 getAccountBalance("secondUser").hasTinyBars(1L));
     }
 

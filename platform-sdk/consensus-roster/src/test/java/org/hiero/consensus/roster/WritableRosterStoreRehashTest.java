@@ -91,8 +91,8 @@ class WritableRosterStoreRehashTest {
     void keepsAnEmptyCandidateHashAndAHashWithNoStoredRoster() {
         final var danglingHash = hashOf(CANDIDATE, DigestType.SHA_384);
         storedRosters.put(keyOf(CURRENT, DigestType.SHA_384), CURRENT);
-        storedRosterState.set(
-                rosterState(danglingHash, List.of(new RoundRosterPair(20L, hashOf(CURRENT, DigestType.SHA_384)))));
+        storedRosterState.set(rosterState(
+                danglingHash, List.of(new RoundRosterPair(20L, hashOf(CURRENT, DigestType.SHA_384)))));
 
         rehash(DigestType.SHA_256);
 

@@ -111,11 +111,13 @@ class MerkleDbDataSourceTest extends AbstractMerkelDbTest {
     @Test
     void throwsOnNonPositiveInitialCapacity() {
         // 0 initial capacity
-        assertThrows(IllegalArgumentException.class, () -> createDataSource(0, false, false)
-                .close());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> createDataSource(0, false, false).close());
         // negative initial capacity
-        assertThrows(IllegalArgumentException.class, () -> createDataSource(-1, false, false)
-                .close());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> createDataSource(-1, false, false).close());
     }
 
     @Test

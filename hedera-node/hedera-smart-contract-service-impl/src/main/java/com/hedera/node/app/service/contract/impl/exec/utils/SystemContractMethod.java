@@ -369,11 +369,10 @@ public record SystemContractMethod(
      */
     public @NonNull String qualifiedMethodName() {
         final var systemContractName = systemContract.map(Enum::name).orElse("???");
-        final var methodName =
-                switch (via) {
-                    case DIRECT -> systemContractName + "." + variatedMethodName();
-                    case PROXY -> systemContractName + "(PROXY)." + variatedMethodName();
-                };
+        final var methodName = switch (via) {
+            case DIRECT -> systemContractName + "." + variatedMethodName();
+            case PROXY -> systemContractName + "(PROXY)." + variatedMethodName();
+        };
         return methodName;
     }
 

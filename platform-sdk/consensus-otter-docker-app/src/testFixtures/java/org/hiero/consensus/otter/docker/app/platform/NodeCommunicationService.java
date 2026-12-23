@@ -252,12 +252,11 @@ public class NodeCommunicationService extends NodeCommunicationServiceImplBase {
         }
 
         wrapWithErrorHandling(responseObserver, () -> {
-            final QuiescenceCommand command =
-                    switch (request.getCommand()) {
-                        case QUIESCE -> QuiescenceCommand.QUIESCE;
-                        case BREAK_QUIESCENCE -> QuiescenceCommand.BREAK_QUIESCENCE;
-                        default -> QuiescenceCommand.DONT_QUIESCE;
-                    };
+            final QuiescenceCommand command = switch (request.getCommand()) {
+                case QUIESCE -> QuiescenceCommand.QUIESCE;
+                case BREAK_QUIESCENCE -> QuiescenceCommand.BREAK_QUIESCENCE;
+                default -> QuiescenceCommand.DONT_QUIESCE;
+            };
 
             consensusNodeManager.sendQuiescenceCommand(command);
             responseObserver.onNext(Empty.getDefaultInstance());

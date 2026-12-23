@@ -78,9 +78,11 @@ public class FileCreateSuite {
 
     @HapiTest
     final Stream<DynamicTest> createFailsWithExcessiveLifetime() {
-        return hapiTest(doWithStartupConfig("entities.maxLifetime", value -> fileCreate("test")
-                .lifetime(Long.parseLong(value) + 12_345L)
-                .hasKnownStatus(AUTORENEW_DURATION_NOT_IN_RANGE)));
+        return hapiTest(doWithStartupConfig(
+                "entities.maxLifetime",
+                value -> fileCreate("test")
+                        .lifetime(Long.parseLong(value) + 12_345L)
+                        .hasKnownStatus(AUTORENEW_DURATION_NOT_IN_RANGE)));
     }
 
     @HapiTest

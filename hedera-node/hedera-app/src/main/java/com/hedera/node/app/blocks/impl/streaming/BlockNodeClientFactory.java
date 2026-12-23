@@ -77,16 +77,14 @@ public class BlockNodeClientFactory {
         requireNonNull(clientType, "client type is required");
         requireNonNull(compressionType, "compression type is required");
 
-        final int port =
-                switch (clientType) {
-                    case STREAMING -> config.streamingPort();
-                    case SERVICE -> config.servicePort();
-                };
-        final BlockNodeTlsConfiguration tlsConfig =
-                switch (clientType) {
-                    case STREAMING -> config.streamingTls();
-                    case SERVICE -> config.serviceTls();
-                };
+        final int port = switch (clientType) {
+            case STREAMING -> config.streamingPort();
+            case SERVICE -> config.servicePort();
+        };
+        final BlockNodeTlsConfiguration tlsConfig = switch (clientType) {
+            case STREAMING -> config.streamingTls();
+            case SERVICE -> config.serviceTls();
+        };
 
         final Tls tls = tlsConfig.toTls();
         final String scheme = tls.enabled() ? "https" : "http";
