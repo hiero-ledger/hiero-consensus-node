@@ -3740,7 +3740,13 @@ class ClprSubmitBundleHandlerTest {
     }
 
     @Test
-    void reducedPeerSyncLimitRejectsTheWholeBundleBeforeCallbacksOrQueueChanges() {
+    void reducedPeerSyncLimitIsAcceptedAndBecomesThePeerThrottles() {
+        putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
+        channelStore.put(channelStore
+                .getChannel(CHANNEL_ID)
+                .copyBuilder()
+                .peerThrottles(defaultTestThrottles())
+                .build());
         final var reduced =
                 defaultTestThrottles().copyBuilder().maxSyncBytes(512 * 1024).build();
         final var control = ClprMessagePayload.newBuilder()
@@ -3749,7 +3755,14 @@ class ClprSubmitBundleHandlerTest {
                                 .configuration(
                                         createLedgerConfig().copyBuilder().throttles(reduced))))
                 .build();
-        assertLaterInvalidControlRejectsBeforeDispatchOrStateChanges(control);
+        // Every later bundle from the peer carries this update, so rejecting it would stop the channel.
+        setupHandleContext(buildBundle(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH, List.of(control)), true);
+
+        subject.handle(handleContext);
+
+        final var channel = channelStore.getChannel(CHANNEL_ID);
+        assertThat(channel.peerThrottles()).isEqualTo(reduced);
+        assertThat(channel.receivedMessageId()).isEqualTo(1);
     }
 
     @Test

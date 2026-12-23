@@ -136,8 +136,8 @@ public class ClprBundleValidator {
      *       {@link ClprChannel#nextMessageId()}, the next id this ledger would assign.</li>
      *   <li><b>Control messages</b> (spec §1.1, §1.3): each new control message must be a known variant, and each
      *       enclosed configuration must match this ledger's protocol version and carry a valid timestamp later than
-     *       the previous one. Its delivery limits must preserve the latest advertisement. A bad configuration
-     *       rejects the bundle before any application message is dispatched.</li>
+     *       the previous one. Lower delivery limits are accepted. A bad configuration rejects the bundle before any
+     *       application message is dispatched.</li>
      * </ol>
      *
      * @param channel the channel before this bundle is applied; it must be the snapshot the proof was verified against
@@ -191,7 +191,7 @@ public class ClprBundleValidator {
                 peerReceivedMessageId < channel.nextMessageId() || peerReceivedMessageId == oldAckedMessageId,
                 CLPR_BUNDLE_VERIFICATION_FAILED);
 
-        validateControlMessages(newMessages, ledgerConfig, channel.peerConfigTimestamp(), channel.peerThrottles());
+        validateControlMessages(newMessages, ledgerConfig, channel.peerConfigTimestamp());
         return new ValidatedBundle(content, newMessages, computedHash, hasStateProgress, shouldUpdateManifest);
     }
 
@@ -254,12 +254,8 @@ public class ClprBundleValidator {
             validateRunningHash(channel, metadata, newMessages);
         }
         validateTruePreCheck(metadata.receivedMessageId() >= channel.ackedMessageId(), CLPR_BUNDLE_VERIFICATION_FAILED);
-        // Timestamps depend on the exact prefix. Delivery limits only grow beyond any stored advertisement.
-        validateControlMessages(
-                newMessages,
-                ledgerConfig,
-                continuesChannel ? channel.peerConfigTimestamp() : null,
-                channel.peerThrottles());
+        // Timestamps depend on the exact prefix.
+        validateControlMessages(newMessages, ledgerConfig, continuesChannel ? channel.peerConfigTimestamp() : null);
         // A later DATA-only frame in the same stream can be ahead because its predecessor was deferred.
         // With no new receipt or independent progress it cannot free a reply slot on this view either.
         if (!continuesChannel
@@ -701,23 +697,23 @@ public class ClprBundleValidator {
      *       in one bundle must also be strictly ordered.</li>
      * </ul>
      *
+     * <p>Its throttles are not compared with the peer's earlier advertisement. A peer may lower its limits, and
+     * rejecting the update would stop the channel, because every later bundle from the peer carries it again.
+     *
      * <p>A {@code ConfigUpdate} without an enclosed configuration is accepted, and handling ignores it.
      *
      * @param messages the bundle's new (non-replayed) messages
      * @param ledgerConfig this ledger's configuration
      * @param initialPeerConfigTimestamp the channel's stored {@code peer_config_timestamp}, or {@code null} if none is
      *     stored or the messages are checked against each other only
-     * @param initialPeerThrottles the most recent advertisement, if any, including grandfathered values
      * @throws PreCheckException with {@code CLPR_BUNDLE_VERIFICATION_FAILED} if a control message is invalid
      */
     private static void validateControlMessages(
             @NonNull final List<ClprMessagePayload> messages,
             @NonNull final ClprLedgerConfiguration ledgerConfig,
-            @Nullable final Timestamp initialPeerConfigTimestamp,
-            @Nullable final ClprThrottles initialPeerThrottles)
+            @Nullable final Timestamp initialPeerConfigTimestamp)
             throws PreCheckException {
         var peerConfigTimestamp = initialPeerConfigTimestamp;
-        var peerThrottles = initialPeerThrottles;
         for (final var payload : messages) {
             if (!payload.hasControl()) {
                 continue;
@@ -738,15 +734,6 @@ public class ClprBundleValidator {
             // Advance a local timestamp so multiple updates in one bundle must also be ordered.
             validateTruePreCheck(isTimestampBefore(peerConfigTimestamp, peerTs), CLPR_BUNDLE_VERIFICATION_FAILED);
             peerConfigTimestamp = peerTs;
-            final var advertised = peerConfig.throttles();
-            if (advertised != null) {
-                validateTruePreCheck(
-                        peerThrottles == null
-                                || ClprThrottlesValidator.preserveAdvertisedLimits(advertised, peerThrottles)
-                                        .equals(advertised),
-                        CLPR_BUNDLE_VERIFICATION_FAILED);
-                peerThrottles = advertised;
-            }
         }
     }
 
