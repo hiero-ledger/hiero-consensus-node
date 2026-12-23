@@ -53,7 +53,7 @@ on:
         required: false
         default: false
       enable-ethereum-spec-tests:
-        description: "Ethereum Spec Tests Enabled (one solo deployment, about 2 hours; PR checks enable them only for smart-contract changes)"
+        description: "Ethereum Spec Tests Enabled (8 shards with one solo deployment each; PR checks enable them only for smart-contract changes)"
         type: boolean
         required: false
         default: false

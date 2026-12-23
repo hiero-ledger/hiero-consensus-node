@@ -174,16 +174,27 @@ Runs the Ethereum Execution Spec Tests from the Hedera fork of the suite
 ([hiero-ledger/hiero-ethereum-execution-spec-tests](https://github.com/hiero-ledger/hiero-ethereum-execution-spec-tests))
 through [873: [CALL] Ethereum Spec Tests](/.github/workflows/873-call-ethereum-spec-tests.yaml): in MATS for PRs with
 smart-contract changes, so a regression against Ethereum behaviour blocks the merge, and as a panel of every XTS run, so
-a regression that does get merged blocks promotion. The network (1 consensus node built from the
-candidate, mirror node, JSON-RPC relay on kind) is started with `./test.sh solo start --profile spec` of
-[hashgraph/hedera-evm-testing](https://github.com/hashgraph/hedera-evm-testing); every fork directory of the suite
-(`tests/<fork>/`) then runs in parallel against it in `execute remote` mode through the relay. Known-unsupported tests
-are skipped by the spec tests repository itself (`docs/hedera/hedera_skips.toml`).
+a regression that does get merged blocks promotion. The suite is split over 8 shards, each a matrix job with its own
+runner and its own network (1 consensus node built from the ref under test, mirror node, JSON-RPC relay on kind),
+started with `./test.sh solo start --profile spec` of
+[hashgraph/hedera-evm-testing](https://github.com/hashgraph/hedera-evm-testing). On every shard each fork directory of
+the suite (`tests/<fork>/`) runs in parallel against that shard's network in `execute remote` mode through the relay,
+keeping only the shard's share of the tests: the pytest plugin
+[spec_tests_shard.py](/.github/workflows/support/scripts/spec_tests_shard.py) sorts the collected tests by ID and deals
+them out round-robin, so every shard gets about 1/8 of every fork and of every parametrised test. A final summary job
+merges the shards into one result table
+([summarize-spec-tests.py](/.github/workflows/support/scripts/summarize-spec-tests.py)), one `Ethereum Spec Tests
+Results` artifact and one failure mode. Known-unsupported tests are skipped by the spec tests repository itself
+(`docs/hedera/hedera_skips.toml`).
 
 #### Environment
 
-- Runs on one `hl-cn-rpc-relay-lin-lg` runner (shared with the JSON-RPC relay panel, the EVM functional tests and the
-  adhoc solo tests) and takes about 70 minutes, with a 120-minute job limit.
+- Runs on 8 `hl-cn-rpc-relay-lin-lg` runners at once (shared with the JSON-RPC relay panel, the EVM functional tests
+  and the adhoc solo tests) and targets about 25 minutes: ~8 minutes of network setup, ~10 minutes of tests and a
+  fast teardown (the kind cluster is deleted directly), with a 40-minute limit per shard. A single network ran all
+  tests in about 56 minutes; each shard keeps that run's per-fork worker counts for 1/8 of the tests. A PR that runs
+  both the EVM functional tests and the spec tests takes 13 runners from the shared pool, so queueing for the pool
+  adds to the wall-clock time.
 - **Part of MATS, so it gates `CI Complete`.**
   [800: [CALL] Exec MATS Tests](/.github/workflows/800-call-mats-tests.yaml) runs it next to the other MATS jobs once
   the build compiles (`MATS / Ethereum Spec Tests / Standard`); a failed fork fails MATS and therefore `CI Complete`.

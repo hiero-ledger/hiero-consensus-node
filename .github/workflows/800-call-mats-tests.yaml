@@ -59,7 +59,7 @@ on:
         required: false
         default: "false"
       enable-ethereum-spec-tests:
-        description: "Ethereum Spec Tests Enabled (one solo deployment, about 2 hours)"
+        description: "Ethereum Spec Tests Enabled (8 shards with one solo deployment each, about 25 minutes)"
         type: string
         required: false
         default: "false"

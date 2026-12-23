@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 name: "008: [USER] Ethereum Spec Tests"
 
-# Runs the Ethereum Execution Spec Tests (Hedera fork) against a single solo network built from the selected ref.
+# Runs the Ethereum Execution Spec Tests (Hedera fork) against solo networks built from the selected ref (8 shards,
+# one network each).
 # The tests themselves live in 873-call-ethereum-spec-tests.yaml, which MATS (800) and XTS (815) also call; this
 # workflow only adds the manual trigger.
 #

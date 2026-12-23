@@ -2,13 +2,16 @@
 name: "873: [CALL] Ethereum Spec Tests"
 
 # Runs the Ethereum Execution Spec Tests from the Hedera fork of the suite
-# (hiero-ledger/hiero-ethereum-execution-spec-tests, branch forks/amsterdam-hedera) against a single solo network
-# (1 consensus node built from the selected ref, mirror node, JSON-RPC relay, explorer on kind). The network is
-# started with `./test.sh solo start --profile spec` of hashgraph/hedera-evm-testing (evm-functional-testing), the
-# setup the spec tests are developed against, and torn down with `./test.sh solo stop`. The suite is executed in
-# `execute remote` mode through the relay; all selected fork test directories run at the same time as parallel
-# `execute remote` processes against that one network, each with its own funded seed account and its own number of
-# pytest-xdist workers, sized so the whole run stays under ~2 hours.
+# (hiero-ledger/hiero-ethereum-execution-spec-tests, branch forks/amsterdam-hedera) on 8 solo networks at once, one
+# per shard (matrix job, own runner). Each network (1 consensus node built from the selected ref, mirror node,
+# JSON-RPC relay, explorer on kind) is started with `./test.sh solo start --profile spec` of
+# hashgraph/hedera-evm-testing (evm-functional-testing), the setup the spec tests are developed against. The suite is
+# executed in `execute remote` mode through the relay; on every shard all selected fork test directories run at the
+# same time as parallel `execute remote` processes, each with its own funded seed account and its own number of
+# pytest-xdist workers. Every process keeps only its shard's share of the fork's tests (round-robin over the sorted
+# test IDs, see support/scripts/spec_tests_shard.py), so each network carries the load of the former single-network
+# run for 1/8 of the tests and the whole run targets ~25 minutes. The summarize job merges the shards' results into
+# one summary and one failure mode.
 # The command line mirrors the manual runs documented in docs/hedera/*.md of the spec tests repository.
 #
 # Called by 008 (manual runs), by 800 (MATS, for pull requests with smart-contract changes or the "Run Ethereum Spec
@@ -82,7 +85,7 @@ on:
     outputs:
       failure-mode:
         description: "Indicates the failure mode of the job, if any."
-        value: ${{ jobs.spec-tests.outputs.failure-mode }}
+        value: ${{ jobs.summarize.outputs.failure-mode }}
 
 defaults:
   run:
@@ -112,36 +115,18 @@ env:
   SPEC_TESTS_RESULTS_DIR: "spec-tests-results"
   SPEC_TESTS_LOGS_DIR: "spec-tests-logs"
   SPEC_TESTS_CONFIG_DIR: "spec-tests-config"
+  SPEC_TESTS_SHARD_RESULTS_DIR: "spec-tests-shard-results"
+  SPEC_TESTS_SUPPORT_DIR: "spec-tests-support"
 
 jobs:
-  spec-tests:
-    name: ${{ inputs.custom-job-name || 'Ethereum Spec Tests' }}
-    runs-on: hl-cn-rpc-relay-lin-lg
-    # Target under 2 hours: ~9 min network setup (including the consensus node build in test.sh), at most 95 min
-    # of tests (the Run the tests step limit) and ~3 min teardown.
-    timeout-minutes: 120
+  # Validates the fork and worker scale inputs once for every shard and for the summary.
+  prepare:
+    name: Prepare
+    runs-on: hl-cn-default-lin-sm
     outputs:
-      failure-mode: ${{ steps.set-failure-mode.outputs.failure-mode }}
-    env:
-      GRADLE_CACHE_USERNAME: ${{ secrets.gradle-cache-username }}
-      GRADLE_CACHE_PASSWORD: ${{ secrets.gradle-cache-password }}
+      forks: ${{ steps.inputs.outputs.forks }}
+      workers-scale: ${{ steps.inputs.outputs.workers-scale }}
     steps:
-      - name: Prepare Runner
-        id: prepare-runner
-        uses: pandaswhocode/initialize-github-job@5dbfbc4329ceab48a57d983325dadbd3ec8123e9 # v1.2.2
-        with:
-          checkout: "true"
-          checkout-ref: "${{ inputs.ref || '' }}"
-          checkout-token: "${{ secrets.access-token }}"
-          checkout-fetch-depth: "1"
-          setup-java: "true"
-          java-distribution: "${{ inputs.java-distribution }}"
-          java-version: "${{ inputs.java-version }}"
-          setup-gradle: "true"
-          gradle-cache-read-only: "false"
-          setup-node: "true"
-          node-version: "${{ inputs.node-version }}"
-
       - name: Parse inputs
         id: inputs
         env:
@@ -175,6 +160,52 @@ jobs:
             echo "forks=${forks[*]}"
             echo "workers-scale=${INPUT_WORKERS_SCALE}"
           } | tee -a "${GITHUB_OUTPUT}"
+
+  spec-tests:
+    name: ${{ inputs.custom-job-name || 'Ethereum Spec Tests' }} (shard ${{ matrix.shard }})
+    needs:
+      - prepare
+    runs-on: hl-cn-rpc-relay-lin-lg
+    # Target ~25 minutes: ~8 min network setup (including the consensus node build in test.sh), ~10 min of tests and
+    # under a minute of teardown. The limit leaves room for a slow shard; a hung one must not hold the shared runner.
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      # The shard count is the length of this list; the steps read it from strategy.job-total. The runner pool is
+      # shared with 818, 871 and 103.
+      max-parallel: 8
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      GRADLE_CACHE_USERNAME: ${{ secrets.gradle-cache-username }}
+      GRADLE_CACHE_PASSWORD: ${{ secrets.gradle-cache-password }}
+    steps:
+      - name: Prepare Runner
+        id: prepare-runner
+        uses: pandaswhocode/initialize-github-job@5dbfbc4329ceab48a57d983325dadbd3ec8123e9 # v1.2.2
+        with:
+          checkout: "true"
+          checkout-ref: "${{ inputs.ref || '' }}"
+          checkout-token: "${{ secrets.access-token }}"
+          checkout-fetch-depth: "1"
+          setup-java: "true"
+          java-distribution: "${{ inputs.java-distribution }}"
+          java-version: "${{ inputs.java-version }}"
+          setup-gradle: "true"
+          gradle-cache-read-only: "false"
+          setup-node: "true"
+          node-version: "${{ inputs.node-version }}"
+
+      # The shard plugin comes from the commit this workflow runs from, not from the ref under test, which (in manual
+      # 008 runs) may be older than the plugin.
+      - name: Checkout support scripts
+        id: checkout-support-scripts
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: ${{ env.SPEC_TESTS_SUPPORT_DIR }}
+          sparse-checkout: .github/workflows/support/scripts
+          fetch-depth: 1
 
       - name: Checkout hiero-ethereum-execution-spec-tests
         id: checkout-spec-tests
@@ -274,7 +305,7 @@ jobs:
       # three test accounts.
       - name: Start solo network (spec profile)
         id: start-solo
-        timeout-minutes: 45
+        timeout-minutes: 20
         working-directory: ${{ env.EVM_TESTING_DIR }}
         env:
           # A fresh kind cluster pulls every container image; widen solo's pod-Running gate (same as 819 and 871).
@@ -293,7 +324,7 @@ jobs:
       - name: Create seed accounts
         id: seed-accounts
         env:
-          FORKS: ${{ steps.inputs.outputs.forks }}
+          FORKS: ${{ needs.prepare.outputs.forks }}
           # Each spec tests run sweeps 1,000,000 ether (= 1,000,000 hbar at 1 tinybar = 1e10 wei) from its seed
           # sender into the per-test accounts, so fund each seed account well above that.
           SEED_ACCOUNT_HBAR_AMOUNT: "100000000"
@@ -406,9 +437,14 @@ jobs:
       # All fork directories run at the same time as separate processes, each with its own seed account, report
       # files and log; `--no-sync` keeps the processes from re-syncing the shared virtualenv and
       # `-p no:cacheprovider` from writing the shared .pytest_cache concurrently.
+      # `-p spec_tests_shard` (support/scripts/spec_tests_shard.py) keeps only this shard's share of each fork's tests:
+      # the collected tests sorted by ID and dealt out round-robin over the shards (strategy.job-total), so every
+      # shard gets about the same share of every fork and of every parametrised test.
       # Inside a process, pytest-xdist (`-n`) spreads the tests over several workers; the seed account funds one
       # sender per worker. The run time is dominated by waiting for receipts, so workers cut it almost linearly.
-      # Worker counts aim at ~50-60 min per fork. Sequential time (docs/hedera/hedera_<fork>.md) → workers:
+      # Worker counts were sized for a single network running all tests in ~55 min (frontier 56 min, berlin 45 min,
+      # prague/byzantium/istanbul ~36 min in XTS); with 8 shards each network runs the same load for ~1/8 of the
+      # tests, so ~7-10 min. Sequential time of a whole fork (docs/hedera/hedera_<fork>.md) → workers:
       #   frontier 4h45 → 6, prague ~3h30 → 5, istanbul 2h30 → 4, tangerine_whistle 1h50 → 3,
       #   cancun 1h35 / byzantium 1h20 → 2 (measured in CI with 2 workers: 48m / 40m),
       #   everything else (berlin 52m and below) → 1.
@@ -419,13 +455,16 @@ jobs:
       # Exit code 5 means pytest collected no tests and is not counted as a failure.
       - name: Run the tests
         id: run-tests
-        timeout-minutes: 95
+        timeout-minutes: 25
         working-directory: ${{ env.SPEC_TESTS_DIR }}
         env:
-          FORKS: ${{ steps.inputs.outputs.forks }}
-          WORKERS_SCALE: ${{ steps.inputs.outputs.workers-scale }}
+          FORKS: ${{ needs.prepare.outputs.forks }}
+          WORKERS_SCALE: ${{ needs.prepare.outputs.workers-scale }}
           EXTRA_PYTEST_ARGS: ${{ inputs.extra-pytest-args }}
-          RESULTS_DIR: ${{ github.workspace }}/${{ env.SPEC_TESTS_RESULTS_DIR }}
+          RESULTS_DIR: ${{ github.workspace }}/${{ env.SPEC_TESTS_RESULTS_DIR }}/shard-${{ matrix.shard }}
+          SPEC_TESTS_SHARD_INDEX: ${{ strategy.job-index }}
+          SPEC_TESTS_SHARD_TOTAL: ${{ strategy.job-total }}
+          PYTHONPATH: ${{ github.workspace }}/${{ env.SPEC_TESTS_SUPPORT_DIR }}/.github/workflows/support/scripts
           SEED_KEYS_DIR: ${{ github.workspace }}/${{ env.SPEC_TESTS_CONFIG_DIR }}/seed-keys
         run: |
           set -eo pipefail
@@ -456,7 +495,7 @@ jobs:
             fi
             echo "[$(date -u +%H:%M:%S)] START tests/${fork}/ (${workers} worker(s))"
             local rc=0
-            uv run --no-sync execute remote -rA -vv -p no:cacheprovider "${xdist_args[@]}" \
+            uv run --no-sync execute remote -rA -vv -p no:cacheprovider -p spec_tests_shard "${xdist_args[@]}" \
               --fork=Prague \
               --rpc-endpoint=http://127.0.0.1:37546/ \
               --rpc-seed-key="$(cat "${SEED_KEYS_DIR}/${fork}")" \
@@ -488,117 +527,18 @@ jobs:
             [[ "${rc}" == "0" || "${rc}" == "5" ]] || failed+=("${fork}")
           done
           if [[ "${#failed[@]}" -gt 0 ]]; then
-            echo "::error::Ethereum spec tests failed for: ${failed[*]}"
+            echo "::error::Ethereum spec tests failed for: ${failed[*]} (shard ${{ matrix.shard }})"
             exit 1
           fi
-
-      # Writes the per-fork count table and, for every fork with failures, the failing tests grouped by test
-      # function with their reason. The output goes to the run's Summary page and, through tee, to this step's log.
-      - name: Summarize results
-        if: ${{ always() && steps.run-tests.outcome != 'skipped' }}
-        env:
-          FORKS: ${{ steps.inputs.outputs.forks }}
-        run: |
-          python3 -I - "${SPEC_TESTS_RESULTS_DIR}" ${FORKS} <<'EOF' | tee -a "${GITHUB_STEP_SUMMARY}"
-          import collections
-          import os
-          import re
-          import sys
-          import xml.etree.ElementTree as ET
-
-          MAX_ROWS_PER_FORK = 50
-          MAX_CASES_SHOWN = 10
-          MAX_REASON_LEN = 160
-
-          results_dir, forks = sys.argv[1], sys.argv[2:]
-
-          def reason_of(element):
-              text = (element.get("message") or element.text or "").strip()
-              line = text.splitlines()[0] if text else "(no message)"
-              # Drop the module path of the exception class, e.g. execution_testing.base_types....Storage.Error.
-              line = re.sub(r"^(?:[a-z_][a-z0-9_]*\.)+(?=[A-Z])", "", line)
-              # Per-test addresses and 32-byte storage keys hide that cases fail the same way (and push the
-              # want/got part past the length limit): replace addresses with <address>, keys with their number.
-              line = re.sub(r"\b0x[0-9a-fA-F]{40}\b", "<address>", line)
-              line = re.sub(r"\b0x[0-9a-fA-F]{64}\b", lambda m: str(int(m.group(0), 16)), line)
-              if len(line) > MAX_REASON_LEN:
-                  line = line[: MAX_REASON_LEN - 1] + "…"
-              return line.replace("|", "\\|")
-
-          print("### Ethereum Spec Tests")
-          print()
-          print("| Fork | Total | Passed | Failed | Errors | Skipped |")
-          print("|---|---:|---:|---:|---:|---:|")
-          failing = []
-          for fork in forks:
-              path = os.path.join(results_dir, fork, "junit.xml")
-              if not os.path.isfile(path):
-                  # No exit code file means the fork was still running when the step limit stopped it.
-                  finished = os.path.isfile(os.path.join(results_dir, fork, "exit-code"))
-                  print(f"| `{fork}` | {'no report' if finished else 'did not finish'} | | | | |")
-                  continue
-              root = ET.parse(path).getroot()
-              suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
-              t = {k: sum(int(s.get(k, 0)) for s in suites) for k in ("tests", "failures", "errors", "skipped")}
-              if t["tests"] == 0:
-                  print(f"| `{fork}` | no tests (all deselected) | | | | |")
-                  continue
-              passed = t["tests"] - t["failures"] - t["errors"] - t["skipped"]
-              print(f"| `{fork}` | {t['tests']} | {passed} | {t['failures']} | {t['errors']} | {t['skipped']} |")
-
-              # Group failing cases by (kind, test function); parametrized cases share one row.
-              groups = collections.OrderedDict()
-              for case in root.iter("testcase"):
-                  for kind in ("failure", "error"):
-                      element = case.find(kind)
-                      if element is None:
-                          continue
-                      name = case.get("name", "")
-                      params = re.search(r"\[(.*)\]$", name)
-                      test = f"{case.get('classname', '').replace('.', '/')}.py::{name.split('[', 1)[0]}"
-                      group = groups.setdefault((kind, test), {"cases": [], "reasons": collections.Counter()})
-                      group["cases"].append(params.group(1).replace("fork_Prague-", "") if params else "")
-                      group["reasons"][reason_of(element)] += 1
-              if groups:
-                  failing.append((fork, t, groups))
-
-          if failing:
-              print()
-              print("#### Failures")
-              for fork, t, groups in failing:
-                  print()
-                  print(f"<details><summary><code>{fork}</code>: {t['failures']} failed, {t['errors']} errors</summary>")
-                  print()
-                  print("| Kind | Test | Cases | Reason |")
-                  print("|---|---|---:|---|")
-                  ordered = sorted(groups.items(), key=lambda item: -len(item[1]["cases"]))
-                  for (kind, test), group in ordered[:MAX_ROWS_PER_FORK]:
-                      cases = [c for c in group["cases"] if c]
-                      shown = ", ".join(f"`{c}`" for c in cases[:MAX_CASES_SHOWN])
-                      if len(cases) > MAX_CASES_SHOWN:
-                          shown += f" … +{len(cases) - MAX_CASES_SHOWN} more"
-                      (reason, _), = group["reasons"].most_common(1)
-                      if len(group["reasons"]) > 1:
-                          reason += f" (+{len(group['reasons']) - 1} other reasons)"
-                      count = len(group["cases"])
-                      print(f"| {'error' if kind == 'error' else 'failed'} | `{test}`<br>{shown} | {count} | {reason} |")
-                  if len(ordered) > MAX_ROWS_PER_FORK:
-                      print(f"| | … {len(ordered) - MAX_ROWS_PER_FORK} more tests, see the artifact | | |")
-                  print()
-                  print("</details>")
-              print()
-              print("Full per-test results: `Ethereum Spec Tests Results` artifact "
-                    "(`<fork>/report.html`, `<fork>/junit.xml`, `<fork>/output.log`).")
-          EOF
 
       - name: Upload test results
         if: ${{ always() && steps.run-tests.outcome != 'skipped' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: Ethereum Spec Tests Results
+          name: spec-tests-results-shard-${{ matrix.shard }}
           path: ${{ env.SPEC_TESTS_RESULTS_DIR }}
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 1
 
       # Diagnostics for a failed run: pod state and events, container logs, the consensus node's application logs
       # and solo's own CLI logs. The per-fork pytest output is part of the test results artifact.
@@ -629,19 +569,20 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: Ethereum Spec Tests Diagnostics
+          name: Ethereum Spec Tests Diagnostics (shard ${{ matrix.shard }})
           path: ${{ env.SPEC_TESTS_LOGS_DIR }}
           if-no-files-found: ignore
           retention-days: 7
 
-      # Runs after the diagnostics: `test.sh solo stop` also removes ~/.solo (solo's CLI logs).
+      # Runs after the diagnostics, which copy solo's CLI logs from ~/.solo. Deleting the kind cluster takes seconds,
+      # where `test.sh solo stop` (which uninstalls every component first) took ~2.5 minutes; the start step cleans up
+      # whatever a previous job on a non-ephemeral runner left behind anyway.
       - name: Stop solo network
         if: ${{ always() }}
         continue-on-error: true
-        working-directory: ${{ env.EVM_TESTING_DIR }}
         run: |
-          ./test.sh solo stop || true
           kind delete cluster -n "${SOLO_CLUSTER_NAME}" >/dev/null 2>&1 || true
+          rm -rf ~/.solo
 
       - name: Set Failure Mode Output
         id: set-failure-mode
@@ -651,7 +592,7 @@ jobs:
           INPUT_TEST_OUTCOMES: ${{ steps.run-tests.outcome }}
           INPUT_WORKFLOW_OUTCOMES: >-
             ${{ steps.prepare-runner.outcome }}
-            ${{ steps.inputs.outcome }}
+            ${{ steps.checkout-support-scripts.outcome }}
             ${{ steps.checkout-spec-tests.outcome }}
             ${{ steps.checkout-evm-testing.outcome }}
             ${{ steps.patch-cn-path.outcome }}
@@ -664,3 +605,125 @@ jobs:
             ${{ steps.port-forwards.outcome }}
             ${{ steps.wait-for-network.outcome }}
         run: bash .github/workflows/support/scripts/set-failure-mode.sh
+
+      # Matrix legs overwrite each other's job outputs (the last leg to finish wins), so every leg records its own
+      # result in a small artifact that the summarize job aggregates (as in 871).
+      - name: Record Shard Result
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+          FAILURE_MODE: ${{ steps.set-failure-mode.outputs.failure-mode }}
+        run: |
+          mkdir -p "${SPEC_TESTS_SHARD_RESULTS_DIR}"
+          mode="${FAILURE_MODE:-none}"
+          # A failed step outside the tracked outcomes still counts as a workflow failure.
+          if [[ "${JOB_STATUS}" == "failure" && "${mode}" == "none" ]]; then
+            mode="workflow"
+          fi
+          name="shard-${{ matrix.shard }}"
+          printf '%s %s %s\n' "${name}" "${JOB_STATUS}" "${mode}" | tee "${SPEC_TESTS_SHARD_RESULTS_DIR}/${name}.txt"
+
+      - name: Upload Shard Result
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: spec-tests-shard-result-${{ matrix.shard }}
+          path: ${{ env.SPEC_TESTS_SHARD_RESULTS_DIR }}
+          retention-days: 1
+
+  # Merges the shards: one summary table and failure list on the run's Summary page, one results artifact and one
+  # failure mode for the caller.
+  summarize:
+    name: ${{ inputs.custom-job-name || 'Ethereum Spec Tests' }} (summary)
+    runs-on: hl-cn-default-lin-sm
+    needs:
+      - prepare
+      - spec-tests
+    if: ${{ always() }}
+    outputs:
+      failure-mode: ${{ steps.set-failure-mode.outputs.failure-mode }}
+    steps:
+      - name: Initialize GitHub Job
+        uses: pandaswhocode/initialize-github-job@5dbfbc4329ceab48a57d983325dadbd3ec8123e9 # v1.2.2
+        with:
+          checkout: "true"
+          checkout-token: "${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Download Shard Test Results
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: spec-tests-results-shard-*
+          path: ${{ env.SPEC_TESTS_RESULTS_DIR }}
+          merge-multiple: true
+
+      - name: Download Shard Results
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: spec-tests-shard-result-*
+          path: ${{ env.SPEC_TESTS_SHARD_RESULTS_DIR }}
+          merge-multiple: true
+
+      # Writes the per-fork count table, added up over all shards, and, for every fork with failures, the failing tests
+      # grouped by test function with their reason. The output goes to the run's Summary page and, through tee, to
+      # this step's log.
+      - name: Summarize results
+        if: ${{ needs.prepare.result == 'success' }}
+        env:
+          FORKS: ${{ needs.prepare.outputs.forks }}
+        run: |
+          python3 -I .github/workflows/support/scripts/summarize-spec-tests.py "${SPEC_TESTS_RESULTS_DIR}" ${FORKS} \
+            | tee -a "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload test results
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Ethereum Spec Tests Results
+          path: ${{ env.SPEC_TESTS_RESULTS_DIR }}
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Set Failure Mode
+        id: set-failure-mode
+        env:
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          MATRIX_RESULT: ${{ needs.spec-tests.result }}
+        run: |
+          set -eo pipefail
+          shopt -s nullglob
+          statuses=()
+          modes=()
+          names=()
+          for result_file in "${SPEC_TESTS_SHARD_RESULTS_DIR}"/*.txt; do
+            read -r name status mode < "${result_file}" || true
+            if [[ -z "${name}" || -z "${status}" ]]; then
+              echo "::warning::Ignoring malformed shard result ${result_file}"
+              continue
+            fi
+            names+=("${name}")
+            statuses+=("${status}")
+            modes+=("${mode:-none}")
+          done
+          echo "Aggregating ${#names[@]} shard result(s); prepare: ${PREPARE_RESULT}, matrix: ${MATRIX_RESULT}"
+          # Invalid inputs fail the prepare job and skip every shard.
+          if [[ "${PREPARE_RESULT}" == "failure" ]]; then
+            names+=("prepare")
+            statuses+=("failure")
+            modes+=("workflow")
+          fi
+          # A leg that failed without recording a result (for example killed by the job timeout) is still a failure.
+          if [[ "${MATRIX_RESULT}" == "failure" ]] && ! printf '%s\n' "${statuses[@]}" | grep -qx "failure"; then
+            names+=("spec-tests")
+            statuses+=("failure")
+            modes+=("workflow")
+          fi
+          export INPUT_JOB_NAMES="${names[*]}"
+          export INPUT_JOB_STATUSES="${statuses[*]}"
+          export INPUT_JOB_FAILURE_MODES="${modes[*]}"
+          echo "Shards:   ${INPUT_JOB_NAMES}"
+          echo "Statuses: ${INPUT_JOB_STATUSES}"
+          echo "Modes:    ${INPUT_JOB_FAILURE_MODES}"
+          bash .github/workflows/support/scripts/set-failure-mode.sh
