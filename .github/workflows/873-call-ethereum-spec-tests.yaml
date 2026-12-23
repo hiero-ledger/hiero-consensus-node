@@ -399,6 +399,8 @@ jobs:
       #   --fork=Prague              all fork directories are executed against the Prague rules
       #   --max-tx-per-batch=1       the relay races on nonces for same-sender transactions in one batch
       #   --default-max-fee-per-blob-gas / gas prices are tinybar-aligned (710 Gwei) for Hedera
+      # except --tx-wait-timeout, which is 60 (the spec tests' own default) rather than the documented 15: while every
+      # fork funds its workers at once, a transaction now and then takes longer than 15 s to reach a block.
       # Known-unsupported tests are skipped by the spec tests repository itself (docs/hedera/hedera_skips.toml).
       # All fork directories run at the same time as separate processes, each with its own seed account, report
       # files and log; `--no-sync` keeps the processes from re-syncing the shared virtualenv and
@@ -460,7 +462,7 @@ jobs:
               --rpc-chain-id=298 \
               --seed-account-sweep-amount='1_000_000 ether' \
               --default-max-fee-per-blob-gas=710_000_000_000 \
-              --tx-wait-timeout=15 \
+              --tx-wait-timeout=60 \
               --max-tx-per-batch=1 \
               --html="${out}/report.html" \
               --junitxml="${out}/junit.xml" \
