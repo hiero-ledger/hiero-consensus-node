@@ -3,6 +3,7 @@ package com.swirlds.state.spi;
 
 import static java.util.Objects.requireNonNull;
 
+import com.swirlds.state.StateChangeListener;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.ArrayList;
@@ -24,7 +25,7 @@ public abstract class WritableQueueStateBase<E> implements WritableQueueState<E>
     private final List<E> addedElements = new ArrayList<>();
 
     /** Listeners to be notified when the queue changes. */
-    private final List<QueueChangeListener<E>> listeners = new ArrayList<>();
+    private final List<StateChangeListener> listeners = new ArrayList<>();
 
     /**
      * The current index into {@link #addedElements} that we have read from.
@@ -69,7 +70,7 @@ public abstract class WritableQueueStateBase<E> implements WritableQueueState<E>
      * a round; and there is no case where an application would only want to be notified of a subset of those changes.
      * @param listener the listener to register
      */
-    public void registerListener(@NonNull final QueueChangeListener<E> listener) {
+    public void registerListener(@NonNull final StateChangeListener listener) {
         requireNonNull(listener);
         listeners.add(listener);
     }
@@ -88,14 +89,20 @@ public abstract class WritableQueueStateBase<E> implements WritableQueueState<E>
                 currentAddedElementIndex > 0 ? currentAddedElementIndex - (peekedElement == null ? 0 : 1) : 0;
         for (int i = 0, n = readElements.size() - numReadFromAdded; i < n; i++) {
             removeFromDataSource();
-            listeners.forEach(QueueChangeListener::queuePopChange);
+            // Indexed loop avoids allocating a capturing lambda per popped element
+            for (int j = 0; j < listeners.size(); j++) {
+                listeners.get(j).queuePopChange(stateId);
+            }
         }
 
         // We only want to add to the data source elements that were added and NOT subsequently read
         for (int i = numReadFromAdded, n = addedElements.size(); i < n; i++) {
             final var addedElement = addedElements.get(i);
             addToDataSource(addedElement);
-            listeners.forEach(l -> l.queuePushChange(addedElement));
+            // Indexed loop avoids allocating a capturing lambda per pushed element
+            for (int j = 0; j < listeners.size(); j++) {
+                listeners.get(j).queuePushChange(stateId, addedElement);
+            }
         }
         reset();
     }

@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.inOrder;
 
 import com.hedera.hapi.node.state.primitives.ProtoBytes;
+import com.swirlds.state.StateChangeListener;
 import com.swirlds.state.test.fixtures.FunctionWritableSingletonState;
 import java.time.Duration;
 import java.util.SplittableRandom;
@@ -221,10 +222,10 @@ public class WritableSingletonStateBaseTest extends ReadableSingletonStateTest {
     @ExtendWith(MockitoExtension.class)
     final class WithRegisteredListeners {
         @Mock
-        private SingletonChangeListener<ProtoBytes> firstListener;
+        private StateChangeListener firstListener;
 
         @Mock
-        private SingletonChangeListener<ProtoBytes> secondListener;
+        private StateChangeListener secondListener;
 
         private final WritableSingletonStateBase<ProtoBytes> subject = createState();
 
@@ -243,8 +244,8 @@ public class WritableSingletonStateBaseTest extends ReadableSingletonStateTest {
             subject.put(dValue);
             subject.commit();
 
-            inOrder.verify(firstListener).singletonUpdateChange(toProtoBytes("Dragonfruit"));
-            inOrder.verify(secondListener).singletonUpdateChange(toProtoBytes("Dragonfruit"));
+            inOrder.verify(firstListener).singletonUpdateChange(COUNTRY_STATE_ID, toProtoBytes("Dragonfruit"));
+            inOrder.verify(secondListener).singletonUpdateChange(COUNTRY_STATE_ID, toProtoBytes("Dragonfruit"));
         }
     }
 }

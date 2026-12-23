@@ -3,6 +3,7 @@ package com.swirlds.state.spi;
 
 import static java.util.Objects.requireNonNull;
 
+import com.swirlds.state.StateChangeListener;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.*;
@@ -20,7 +21,7 @@ public abstract class WritableKVStateBase<K, V> extends ReadableKVStateBase<K, V
     private final Map<K, V> modifications;
 
     /** A list of listeners to be notified of changes to the state */
-    private final ArrayList<KVChangeListener<K, V>> listeners = new ArrayList<>();
+    private final ArrayList<StateChangeListener> listeners = new ArrayList<>();
 
     /**
      * Create a new StateBase.
@@ -73,7 +74,7 @@ public abstract class WritableKVStateBase<K, V> extends ReadableKVStateBase<K, V
      *
      * @param listener the listener to register
      */
-    public void registerListener(@NonNull final KVChangeListener<K, V> listener) {
+    public void registerListener(@NonNull final StateChangeListener listener) {
         requireNonNull(listener);
         listeners.add(listener);
     }
@@ -92,12 +93,12 @@ public abstract class WritableKVStateBase<K, V> extends ReadableKVStateBase<K, V
                 if (value == null) {
                     removeFromDataSource(key);
                     for (int i = 0, n = listeners.size(); i < n; i++) {
-                        listeners.get(i).mapDeleteChange(key);
+                        listeners.get(i).mapDeleteChange(stateId, key);
                     }
                 } else {
                     putIntoDataSource(key, value);
                     for (int i = 0, n = listeners.size(); i < n; i++) {
-                        listeners.get(i).mapUpdateChange(key, value);
+                        listeners.get(i).mapUpdateChange(stateId, key, value);
                     }
                 }
             }

@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.inOrder;
 
 import com.hedera.hapi.node.state.primitives.ProtoBytes;
-import com.swirlds.state.spi.QueueChangeListener;
+import com.swirlds.state.StateChangeListener;
 import com.swirlds.state.test.fixtures.ListWritableQueueState;
 import java.util.ConcurrentModificationException;
 import java.util.LinkedList;
@@ -406,10 +406,10 @@ final class WritableQueueStateBaseTest extends ReadableQueueStateBaseTest {
     @ExtendWith(MockitoExtension.class)
     final class WithRegisteredListeners {
         @Mock
-        private QueueChangeListener<String> firstListener;
+        private StateChangeListener firstListener;
 
         @Mock
-        private QueueChangeListener<String> secondListener;
+        private StateChangeListener secondListener;
 
         private final Queue<String> backingStore = new LinkedList<>();
         private final ListWritableQueueState<String> subject =
@@ -434,12 +434,12 @@ final class WritableQueueStateBaseTest extends ReadableQueueStateBaseTest {
             subject.add("Dragonfruit");
             subject.commit();
 
-            inOrder.verify(firstListener).queuePopChange();
-            inOrder.verify(secondListener).queuePopChange();
-            inOrder.verify(firstListener).queuePopChange();
-            inOrder.verify(secondListener).queuePopChange();
-            inOrder.verify(firstListener).queuePushChange("Dragonfruit");
-            inOrder.verify(secondListener).queuePushChange("Dragonfruit");
+            inOrder.verify(firstListener).queuePopChange(STEAM_STATE_ID);
+            inOrder.verify(secondListener).queuePopChange(STEAM_STATE_ID);
+            inOrder.verify(firstListener).queuePopChange(STEAM_STATE_ID);
+            inOrder.verify(secondListener).queuePopChange(STEAM_STATE_ID);
+            inOrder.verify(firstListener).queuePushChange(STEAM_STATE_ID, "Dragonfruit");
+            inOrder.verify(secondListener).queuePushChange(STEAM_STATE_ID, "Dragonfruit");
         }
     }
 }
