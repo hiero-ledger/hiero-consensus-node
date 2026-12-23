@@ -123,7 +123,7 @@ class ClprDeepDiveBundleAuditTest {
     private static final Bytes INTERMEDIATE_HASH =
             Bytes.wrap(RandomUtils.insecure().randomBytes(32));
     private static final Bytes CONNECTOR_ADDRESS = Bytes.wrap(new byte[] {10, 20, 30});
-    private static final Bytes TARGET_APP = Bytes.wrap(new byte[] {40, 50});
+    private static final Bytes TARGET_APP = Bytes.fromHex("2828282828282828282828282828282828283232");
     private static final Bytes SENDER = Bytes.wrap(new byte[] {60, 70});
     private static final Bytes MESSAGE_DATA = Bytes.wrap(new byte[] {1, 2, 3});
     private static final AccountID PAYER_ID =
@@ -3173,6 +3173,12 @@ class ClprDeepDiveBundleAuditTest {
                 .thenAnswer(invocation -> com.hedera.hapi.node.base.ContractID.newBuilder()
                         .evmAddress(invocation.getArgument(0, Bytes.class))
                         .build());
+        // The default target application is a contract, so DATA messages are dispatched to it.
+        lenient()
+                .when(accountStore.getContractById(com.hedera.hapi.node.base.ContractID.newBuilder()
+                        .evmAddress(TARGET_APP)
+                        .build()))
+                .thenReturn(Account.newBuilder().smartContract(true).build());
     }
 
     private TransactionBody bundleTxn(@NonNull final ClprBundleContent bundle) {
