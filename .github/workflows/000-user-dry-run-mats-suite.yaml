@@ -52,6 +52,11 @@ on:
         type: boolean
         required: false
         default: false
+      enable-ethereum-spec-tests:
+        description: "Ethereum Spec Tests Enabled (one solo deployment, about 2 hours; PR checks enable them only for smart-contract changes)"
+        type: boolean
+        required: false
+        default: false
       custom-job-label:
         description: "Custom Job Label"
         type: string
@@ -96,6 +101,7 @@ jobs:
       enable-gradle-determinism: "${{ inputs.enable-gradle-determinism || 'false' }}"
       enable-docker-determinism: "${{ inputs.enable-docker-determinism || 'false' }}"
       enable-evm-functional-tests: "${{ inputs.enable-evm-functional-tests || 'false' }}"
+      enable-ethereum-spec-tests: "${{ inputs.enable-ethereum-spec-tests || 'false' }}"
       java-version: "${{ needs.extract-jdk-version.outputs.jdk-version }}"
       java-distribution: "temurin"
       custom-job-label: "${{ inputs.custom-job-label || 'MATS (dry-run):' }}"

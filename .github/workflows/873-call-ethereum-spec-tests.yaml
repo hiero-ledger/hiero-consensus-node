@@ -11,8 +11,9 @@ name: "873: [CALL] Ethereum Spec Tests"
 # pytest-xdist workers, sized so the whole run stays under ~2 hours.
 # The command line mirrors the manual runs documented in docs/hedera/*.md of the spec tests repository.
 #
-# Called by 008 (manual runs and pull requests labelled "Run Ethereum Spec Tests") and by 815 (the XTS Ethereum Spec
-# Tests Panel). Blank optional inputs fall back to the DEFAULT_* values in the env below.
+# Called by 008 (manual runs), by 800 (MATS, for pull requests with smart-contract changes or the "Run Ethereum Spec
+# Tests" label) and by 815 (the XTS Ethereum Spec Tests Panel). Blank optional inputs fall back to the DEFAULT_* values
+# in the env below.
 on:
   workflow_call:
     inputs:
@@ -87,14 +88,14 @@ defaults:
   run:
     shell: bash
 
-# Must stay a subset of every caller's permissions (008 and 815 both grant contents: read); a called workflow that
+# Must stay a subset of every caller's permissions (008, 800 and 815 all grant contents: read); a called workflow that
 # asks for more fails at run time.
 permissions:
   contents: read
 
 env:
-  # Defaults for every caller that leaves the matching input blank: XTS (815), pull request runs of 008 and manual
-  # 008 runs with blank inputs.
+  # Defaults for every caller that leaves the matching input blank: MATS (800), XTS (815) and manual 008 runs with
+  # blank inputs.
   # Both test repositories are pinned to commit SHAs because they have no tags yet.
   DEFAULT_SPEC_TESTS_REF: "aa6c89ff08ff909976e6511fe590a8de11e8f587"
   DEFAULT_EVM_TESTING_REF: "0ddc029bdcac92106c93a1ef0744b4e11dc17f52"

@@ -6,6 +6,8 @@ module.exports = async ({ github, context, core }) => {
 
   // "Run EVM Tests" forces the EVM functional tests (871) regardless of which files changed
   const forceEvmTests = labels.some(l => l.name === 'Run EVM Tests');
+  // "Run Ethereum Spec Tests" forces the Ethereum spec tests (873) only; the EVM functional tests stay file-gated
+  const forceSpecTests = labels.some(l => l.name === 'Run Ethereum Spec Tests');
 
   // Check for Run Full CI label first — forces full CI regardless
   if (labels.some(l => l.name === 'Run Full CI')) {
@@ -14,6 +16,7 @@ module.exports = async ({ github, context, core }) => {
     core.setOutput('enable-tests', 'true');
     core.setOutput('workflow-files-changed', 'true');
     core.setOutput('smart-contracts-changed', 'true');
+    core.setOutput('ethereum-spec-tests-enabled', 'true');
     return;
   }
 
@@ -32,6 +35,7 @@ module.exports = async ({ github, context, core }) => {
     core.setOutput('enable-tests', 'true');
     core.setOutput('workflow-files-changed','true');
     core.setOutput('smart-contracts-changed', 'true');
+    core.setOutput('ethereum-spec-tests-enabled', 'true');
     return;
   }
 
@@ -81,6 +85,16 @@ module.exports = async ({ github, context, core }) => {
     core.setOutput('smart-contracts-changed', 'true');
   } else {
     core.setOutput('smart-contracts-changed', 'false');
+  }
+
+  // The Ethereum spec tests (873) run for the same changes as the EVM functional tests, or with their own label
+  if (forceEvmTests || smartContractFiles.length > 0) {
+    core.setOutput('ethereum-spec-tests-enabled', 'true');
+  } else if (forceSpecTests) {
+    core.info('Label "Run Ethereum Spec Tests" detected — enabling Ethereum spec tests');
+    core.setOutput('ethereum-spec-tests-enabled', 'true');
+  } else {
+    core.setOutput('ethereum-spec-tests-enabled', 'false');
   }
 
   // check for all files that are workflow files
