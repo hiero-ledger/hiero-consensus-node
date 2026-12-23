@@ -68,6 +68,7 @@ the time constraint. The time limit for MATS is critical because it is also run 
 | MATS - Docker Determinism                              | [822: [CALL] Verify Docker Build](/.github/workflows/822-call-verify-docker-determinism.yaml)    | `ref: <commit-sha>`                                                                                                     | `gradle-cache-username`<br/>`gradle-cache-password`                                                                   | build           |
 | MATS - Gradle Determinism                              | [823: [CALL] Verify Gradle Build](/.github/workflows/823-call-verify-gradle-determinism.yaml)    | `ref: <commit-sha>`                                                                                                     | `gradle-cache-username`<br/>`gradle-cache-password`                                                                   | build           |
 | MATS - EVM Functional Tests                            | [871: [CALL] EVM Functional Tests](/.github/workflows/871-call-evm-functional-tests.yaml)        | `ref: <commit-sha>`<br/>`solo-version`, `mirror-node-version`, `json-rpc-relay-version`: from `.citr-env`               | `access-token`<br/>`gradle-cache-username`<br/>`gradle-cache-password`                                                | build           |
+| MATS - Ethereum Spec Tests                             | [873: [CALL] Ethereum Spec Tests](/.github/workflows/873-call-ethereum-spec-tests.yaml)          | `ref: <commit-sha>`<br/>`solo-version`, `mirror-node-version`: from `.citr-env`                                         | `access-token`<br/>`gradle-cache-username`<br/>`gradle-cache-password`                                                | build           |
 
 ### EVM Functional Tests
 
@@ -171,26 +172,49 @@ catching regressions without being unnecessarily long-running.
 
 Runs the Ethereum Execution Spec Tests from the Hedera fork of the suite
 ([hiero-ledger/hiero-ethereum-execution-spec-tests](https://github.com/hiero-ledger/hiero-ethereum-execution-spec-tests))
-through [873: [CALL] Ethereum Spec Tests](/.github/workflows/873-call-ethereum-spec-tests.yaml), as a panel of every XTS
-run, so a regression against Ethereum behaviour blocks promotion. The network (1 consensus node built from the
-candidate, mirror node, JSON-RPC relay on kind) is started with `./test.sh solo start --profile spec` of
-[hashgraph/hedera-evm-testing](https://github.com/hashgraph/hedera-evm-testing); every fork directory of the suite
-(`tests/<fork>/`) then runs in parallel against it in `execute remote` mode through the relay. Known-unsupported tests
-are skipped by the spec tests repository itself (`docs/hedera/hedera_skips.toml`).
+through [873: [CALL] Ethereum Spec Tests](/.github/workflows/873-call-ethereum-spec-tests.yaml): in MATS for PRs with
+smart-contract changes, so a regression against Ethereum behaviour blocks the merge, and as a panel of every XTS run, so
+a regression that does get merged blocks promotion. The suite is split over 8 shards, each a matrix job with its own
+runner and its own network (1 consensus node built from the ref under test, mirror node, JSON-RPC relay on kind),
+started with `./test.sh solo start --profile spec` of
+[hashgraph/hedera-evm-testing](https://github.com/hashgraph/hedera-evm-testing). On every shard each fork directory of
+the suite (`tests/<fork>/`) runs in parallel against that shard's network in `execute remote` mode through the relay,
+keeping only the shard's share of the tests: the pytest plugin
+[spec_tests_shard.py](/.github/workflows/support/scripts/spec_tests_shard.py) sorts the collected tests by ID and deals
+them out round-robin, so every shard gets about 1/8 of every fork and of every parametrised test. A final summary job
+merges the shards into one result table
+([summarize-spec-tests.py](/.github/workflows/support/scripts/summarize-spec-tests.py)), one `Ethereum Spec Tests
+Results` artifact and one failure mode. Known-unsupported tests are skipped by the spec tests repository itself
+(`docs/hedera/hedera_skips.toml`).
 
 #### Environment
 
-- Runs on one `hl-cn-rpc-relay-lin-lg` runner (shared with the JSON-RPC relay panel, the EVM functional tests and the
-  adhoc solo tests) and takes about 70 minutes, with a 120-minute job limit.
+- Runs on 8 `hl-cn-rpc-relay-lin-lg` runners at once (shared with the JSON-RPC relay panel, the EVM functional tests
+  and the adhoc solo tests) and targets about 25 minutes: ~8 minutes of network setup, ~10 minutes of tests and a
+  fast teardown (the kind cluster is deleted directly), with a 40-minute limit per shard. A single network ran all
+  tests in about 56 minutes; each shard keeps that run's per-fork worker counts for 1/8 of the tests. A PR that runs
+  both the EVM functional tests and the spec tests takes 13 runners from the shared pool, so queueing for the pool
+  adds to the wall-clock time.
+- **Part of MATS, so it gates `CI Complete`.**
+  [800: [CALL] Exec MATS Tests](/.github/workflows/800-call-mats-tests.yaml) runs it next to the other MATS jobs once
+  the build compiles (`MATS / Ethereum Spec Tests / Standard`); a failed fork fails MATS and therefore `CI Complete`.
+  PR checks (600) enable it for the same PRs as the [EVM Functional Tests](#evm-functional-tests) (PRs into `main`
+  with a non-documentation change under the smart-contract service modules, the `Run EVM Tests` or `Run Full CI`
+  label, or 0 or 100+ changed files), and also when the PR carries the `Run Ethereum Spec Tests` label, which does not
+  run the EVM functional tests. The classifier passes the result to 800 as `enable-ethereum-spec-tests`. MATS on
+  pushes to `main` (300) does not run it, and the MATS dry run (000) runs it only when `enable-ethereum-spec-tests` is
+  ticked.
 - **Blocking in XTS.** A failed fork fails [815: [CALL] Exec XTS Tests](/.github/workflows/815-call-xts-tests.yaml), so
-  the candidate is not tagged `xts-pass` and is not promoted.
-- Versions: solo comes from [.citr-env](/.github/workflows/support/citr/.citr-env) (`citr-solo-version`); the mirror
-  node and JSON-RPC relay versions are pinned by `test.sh` of `hedera-evm-testing`, not by `.citr-env`.
+  the candidate is not tagged `xts-pass` and is not promoted. XTS runs it on every candidate.
+- Versions: solo and the mirror node come from [.citr-env](/.github/workflows/support/citr/.citr-env)
+  (`citr-solo-version`, `citr-mirror-node-version`); on PRs, MATS reads `.citr-env` from the PR's merge commit (800's
+  `citr-vars-ref`), XTS from the candidate. The JSON-RPC relay version is pinned by `test.sh` of `hedera-evm-testing`,
+  not by `.citr-env`.
 - Both test repositories are checked out at commit SHAs pinned in 873's `DEFAULT_SPEC_TESTS_REF` and
   `DEFAULT_EVM_TESTING_REF`, because neither has tags yet. Upstream test changes take effect only when a PR here bumps
-  them; give that PR the `Run Ethereum Spec Tests` label so the suite runs against the new revisions.
+  them; give that PR the `Run Ethereum Spec Tests` label so MATS runs the suite against the new revisions.
 - [008: [USER] Ethereum Spec Tests](/.github/workflows/008-user-ethereum-spec-tests.yaml) runs the same workflow
-  manually (any ref, forks, worker scale or test selection) and on pull requests labelled `Run Ethereum Spec Tests`.
+  manually only (any ref, forks, worker scale or test selection); pull requests run it through MATS.
 
 
 ## SDCT 

@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 name: "008: [USER] Ethereum Spec Tests"
 
-# Runs the Ethereum Execution Spec Tests (Hedera fork) against a single solo network built from the selected ref.
-# The tests themselves live in 873-call-ethereum-spec-tests.yaml, which XTS (815) also calls; this workflow only adds
-# the manual and pull request label triggers.
+# Runs the Ethereum Execution Spec Tests (Hedera fork) against solo networks built from the selected ref (8 shards,
+# one network each).
+# The tests themselves live in 873-call-ethereum-spec-tests.yaml, which MATS (800) and XTS (815) also call; this
+# workflow only adds the manual trigger.
 #
-# Triggers: manually (workflow_dispatch), or on a pull request that carries the "Run Ethereum Spec Tests" label. Pull
-# request runs, and blank inputs of manual runs, use the DEFAULT_* values of 873.
+# Trigger: manually (workflow_dispatch) only. Pull requests run the suite in MATS (PR checks, 600) instead, for
+# smart-contract changes or the "Run Ethereum Spec Tests" label. Blank inputs use the DEFAULT_* values of 873.
 on:
   workflow_dispatch:
     inputs:
@@ -40,12 +41,6 @@ on:
         description: "Solo version to install. Blank → adhoc-solo-version from .citr-env."
         required: false
         type: string
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - labeled
 
 defaults:
   run:
@@ -54,29 +49,20 @@ defaults:
 permissions:
   contents: read
 
-# A new push to a labelled pull request cancels the run in progress instead of queueing another ~2 hour run.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  # On pull requests everything is skipped unless the PR has the "Run Ethereum Spec Tests" label; spec-tests needs
-  # both jobs below, so gating them gates the whole workflow.
   extract-jdk-version:
     name: Extract Java Version
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'Run Ethereum Spec Tests') }}
     uses: ./.github/workflows/854-call-extract-jdk-version.yaml
     with:
-      ref: ${{ inputs.ref || github.ref }}
+      ref: ${{ inputs.ref }}
     secrets:
       github-token: ${{ secrets.GITHUB_TOKEN }}
 
   extract-citr-vars:
     name: Extract CITR Vars
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'Run Ethereum Spec Tests') }}
     uses: ./.github/workflows/855-call-extract-citr-vars.yaml
     with:
-      ref: ${{ inputs.ref || github.ref }}
+      ref: ${{ inputs.ref }}
     secrets:
       github-token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -87,7 +73,7 @@ jobs:
       - extract-citr-vars
     uses: ./.github/workflows/873-call-ethereum-spec-tests.yaml
     with:
-      ref: ${{ inputs.ref || '' }}
+      ref: ${{ inputs.ref }}
       java-version: ${{ needs.extract-jdk-version.outputs.jdk-version }}
       solo-version: ${{ inputs.solo-version || needs.extract-citr-vars.outputs.adhoc-solo-version }}
       mirror-node-version: ${{ needs.extract-citr-vars.outputs.citr-mirror-node-version }}
