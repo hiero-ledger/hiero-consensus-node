@@ -41,7 +41,9 @@ public abstract class WritableKVStateBase<K, V> extends ReadableKVStateBase<K, V
      */
     protected WritableKVStateBase(
             final int stateId, @NonNull final String label, @NonNull final Map<K, V> modifications) {
-        super(stateId, label);
+        // Like the modifications, the read cache of a writable state is only used by one thread at a time, so it
+        // does not need to pay for being concurrent
+        super(stateId, label, new HashMap<>());
         this.modifications = Objects.requireNonNull(modifications);
     }
 
