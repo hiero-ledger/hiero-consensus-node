@@ -142,7 +142,11 @@ public class LearningSynchronizer {
                         + " PULL_TWO_PHASE_PESSIMISTIC, PULL_PARALLEL_SYNC");
         };
         return new LearnerTreeExchanger(
-                vmapLearner, traversalOrder, syncMetrics, leafBacklogThrottleThreshold(vmapLearner));
+                vmapLearner,
+                traversalOrder,
+                syncMetrics,
+                leafBacklogThrottleThreshold(vmapLearner),
+                syncConfig.leafRangeBatchSize());
     }
 
     /// Returns the leaf backlog threshold for the given learner: the configured one, or a larger one, if the

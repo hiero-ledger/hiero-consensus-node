@@ -64,6 +64,10 @@ import java.time.Duration;
  *                                               the next reconnect from the same state sends full hashes. At least 8,
  *                                               since shorter prefixes match by chance too often in a large state. A
  *                                               value of the hash length or more sends full hashes.
+ * @param leafRangeBatchSize                     The maximum number of leaf ranges a send thread takes at once, under
+ *                                               one lock, and then requests one by one. Leaf ranges are short, so with
+ *                                               one range at a time, send threads spend more time waiting for the lock
+ *                                               than requesting leaves. 1 takes one range at a time.
  */
 // spotless:off
 @ConfigData("reconnect.learner")
@@ -76,7 +80,8 @@ public record VirtualMapLearnerSyncConfig(
         @ConfigProperty(defaultValue = "8ms") Duration asyncOutputStreamFlush,
         @ConfigProperty(defaultValue = "2000000") @Positive int flushInterval,
         @ConfigProperty(defaultValue = "4000000") @Positive @ConstraintMethod("validateLeafBacklogThrottleThreshold") int leafBacklogThrottleThreshold,
-        @ConfigProperty(defaultValue = "16") @Min(MIN_HASH_PREFIX_LENGTH) int hashPrefixLength) {
+        @ConfigProperty(defaultValue = "16") @Min(MIN_HASH_PREFIX_LENGTH) int hashPrefixLength,
+        @ConfigProperty(defaultValue = "16") @Positive int leafRangeBatchSize) {
 // spotless:on
 
     /// The shortest hash prefix a learner sends. Shorter prefixes match by chance too often in a large state.
