@@ -49,6 +49,8 @@ import org.hiero.base.crypto.DigestType;
  *
  * <p>Proofs include the channel leaf and each queued message leaf, extended from the state
  * root to the block root using the sibling data from the latest {@link BlockProvenSnapshot}.
+ * Every proof also carries the timestamp path built by {@link ClprProofTimestamp#pathFor}, which
+ * holds the block's consensus timestamp in the clear.
  * In bring-up mode the block root hash is stored in the TSS signature slot; real TSS is Phase 2.</p>
  */
 @Singleton
@@ -210,15 +212,8 @@ public class ClprStateProofManager {
      */
     @Nullable
     public ManifestWithProof buildManifestStateProofWithValue() {
-        return buildManifestStateProofWithValue(false);
-    }
-
-    /** Builds a proof for channel completion, or includes the timestamp path for bundle recovery. */
-    @Nullable
-    public ManifestWithProof buildManifestStateProofWithValue(final boolean forRecovery) {
         return withProvenBinaryState("manifest", (binaryState, snapshot) -> {
-            final var proof =
-                    buildSingletonProof(binaryState, snapshot, ENDPOINT_MANIFEST_STATE_ID, "manifest", forRecovery);
+            final var proof = buildSingletonProof(binaryState, snapshot, ENDPOINT_MANIFEST_STATE_ID, "manifest");
             if (proof == null) {
                 return null;
             }
@@ -241,7 +236,7 @@ public class ClprStateProofManager {
     @Nullable
     private Bytes buildSingletonStateProof(final int stateId, @NonNull final String label) {
         return withProvenBinaryState(
-                label, (binaryState, snapshot) -> buildSingletonProof(binaryState, snapshot, stateId, label, false));
+                label, (binaryState, snapshot) -> buildSingletonProof(binaryState, snapshot, stateId, label));
     }
 
     /**
@@ -289,8 +284,7 @@ public class ClprStateProofManager {
             @NonNull final BinaryState binaryState,
             @NonNull final BlockProvenSnapshot snapshot,
             final int stateId,
-            @NonNull final String label,
-            final boolean includeTimestamp) {
+            @NonNull final String label) {
 
         // Precompute the block-root extension siblings appended to every leaf path
         // (same shape used by buildBundleStateProof: state root → block subtree root → hashed timestamp).
@@ -321,9 +315,7 @@ public class ClprStateProofManager {
         final var singletonProof = MerklePathBuilder.fromStateApi(singletonMerkleProof, digest)
                 .appendSiblingNodes(extendedSibs)
                 .build();
-        final var allPaths = includeTimestamp
-                ? List.of(singletonProof, ClprProofTimestamp.pathFor(singletonProof, tsBytes, digest))
-                : List.of(singletonProof);
+        final var allPaths = List.of(singletonProof, ClprProofTimestamp.pathFor(singletonProof, tsBytes, digest));
 
         final var tssProof = TssSignedBlockProof.newBuilder()
                 .blockSignature(snapshot.tssSignature())
@@ -671,18 +663,21 @@ public class ClprStateProofManager {
         if (includeEndpointManifest && !retryWithoutManifest) {
             addEndpointManifest(allPaths, binaryState, channelId, extendedSibs, digest);
             if (nativeProof && allPaths.size() > 1) {
-                allPaths.add(ClprProofTimestamp.pathFor(allPaths.getLast(), tsBytes, digest));
+                final var manifestPath = allPaths.getLast();
                 standaloneManifest = proofBuilder
-                        .paths(List.copyOf(allPaths.subList(1, allPaths.size())))
+                        .paths(List.of(manifestPath, ClprProofTimestamp.pathFor(manifestPath, tsBytes, digest)))
                         .build();
-            }
-            if (allPaths.size() > 1
-                    && payloadSize.applyAsLong(proofBuilder.paths(allPaths).build()) > maxBundlePayloadBytes) {
-                // The channel carries the receipt. Try the queue before falling back to a standalone manifest.
-                allPaths.subList(1, allPaths.size()).clear();
             }
         }
         boolean hasManifestPath = allPaths.size() > 1;
+        // Added ahead of the message paths, so the size checks below count it.
+        allPaths.add(ClprProofTimestamp.pathFor(allPaths.getFirst(), tsBytes, digest));
+        if (hasManifestPath
+                && payloadSize.applyAsLong(proofBuilder.paths(allPaths).build()) > maxBundlePayloadBytes) {
+            // The channel carries the receipt. Try the queue before falling back to a standalone manifest.
+            allPaths.remove(1);
+            hasManifestPath = false;
+        }
         boolean headTooLarge = false;
 
         // Spec §1.1 sender-side cap: the serialized ClprSyncPayload envelope MUST NOT exceed
@@ -732,7 +727,7 @@ public class ClprStateProofManager {
             // A receipt or terminal reply can release the space the peer needs to install our manifest.
             if (id == firstMessageId && hasManifestPath && candidateSize > maxBundlePayloadBytes) {
                 log.debug("Deferring endpoint manifest to fit queued head (channel={} messageId={})", channelId, id);
-                allPaths.subList(1, allPaths.size() - 1).clear();
+                allPaths.remove(1);
                 hasManifestPath = false;
                 candidateSize =
                         payloadSize.applyAsLong(proofBuilder.paths(allPaths).build());

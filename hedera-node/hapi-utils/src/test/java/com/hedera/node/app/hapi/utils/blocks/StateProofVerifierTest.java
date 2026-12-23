@@ -63,6 +63,53 @@ class StateProofVerifierTest {
     @EnumSource(
             value = DigestType.class,
             names = {"SHA_384", "SHA_256"})
+    void timestampLeafPathClimbsToTheRoot(final DigestType digestType) {
+        final int size = digestType.digestLength();
+        final var timestamp = new byte[] {0x08, 0x01};
+        final var path = timestampPath(timestamp, filled(2, size));
+
+        final var digest = digestType.buildDigest();
+        final var expectedRoot =
+                hash(digest, new byte[] {0x02}, hash(digest, new byte[] {0x00}, timestamp), filled(2, size));
+
+        assertArrayEquals(
+                expectedRoot, StateProofVerifier.computeBlockRootHashFromPath(path, digestType.buildDigest()));
+        assertTrue(StateProofVerifier.verifyPath(path, expectedRoot, digestType.buildDigest()));
+    }
+
+    @Test
+    void independentPathsUnderOneRootYieldThatRoot() {
+        final var digest = DigestType.SHA_256.buildDigest();
+        final var timestamp = new byte[] {0x08, 0x01};
+        final var stateItem = filled(9, 17);
+        final var hashedTimestamp = hash(digest, new byte[] {0x00}, timestamp);
+        final var hashedStateItem = hash(digest, new byte[] {0x00}, stateItem);
+        final var expectedRoot = hash(digest, new byte[] {0x02}, hashedTimestamp, hashedStateItem);
+        final var proof = StateProof.newBuilder()
+                .paths(timestampPath(timestamp, hashedStateItem), stateItemPath(stateItem, hashedTimestamp))
+                .build();
+
+        assertArrayEquals(
+                expectedRoot, StateProofVerifier.computeBlockRootHash(proof, DigestType.SHA_256.buildDigest()));
+    }
+
+    @Test
+    void independentPathsReachingDifferentRootsAreRejected() {
+        final var proof = StateProof.newBuilder()
+                .paths(
+                        timestampPath(new byte[] {0x08, 0x01}, filled(2, 32)),
+                        stateItemPath(filled(9, 17), filled(3, 32)))
+                .build();
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> StateProofVerifier.computeBlockRootHash(proof, DigestType.SHA_256.buildDigest()));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(
+            value = DigestType.class,
+            names = {"SHA_384", "SHA_256"})
     void infersDigestTypeFromExplicitBaseHashLength(final DigestType digestType) {
         final int size = digestType.digestLength();
         final var proof = StateProof.newBuilder()
@@ -168,6 +215,30 @@ class StateProofVerifierTest {
     @Test
     void inferDigestTypeRejectsNullProof() {
         assertThrows(NullPointerException.class, () -> StateProofVerifier.inferDigestType(null));
+    }
+
+    /** A standalone path from a timestamp leaf with one right sibling. */
+    private static MerklePath timestampPath(final byte[] timestamp, final byte[] rightSibling) {
+        return MerklePath.newBuilder()
+                .timestampLeaf(Bytes.wrap(timestamp))
+                .siblings(SiblingNode.newBuilder()
+                        .isLeft(false)
+                        .hash(Bytes.wrap(rightSibling))
+                        .build())
+                .nextPathIndex(-1)
+                .build();
+    }
+
+    /** A standalone path from a state-item leaf with one left sibling. */
+    private static MerklePath stateItemPath(final byte[] stateItem, final byte[] leftSibling) {
+        return MerklePath.newBuilder()
+                .stateItemLeaf(Bytes.wrap(stateItem))
+                .siblings(SiblingNode.newBuilder()
+                        .isLeft(true)
+                        .hash(Bytes.wrap(leftSibling))
+                        .build())
+                .nextPathIndex(-1)
+                .build();
     }
 
     /** A path from an explicit base hash: a right sibling, then a left sibling, then a single-child level. */

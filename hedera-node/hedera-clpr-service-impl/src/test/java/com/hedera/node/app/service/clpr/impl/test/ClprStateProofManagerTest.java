@@ -140,17 +140,19 @@ class ClprStateProofManagerTest {
         assertThat(result).isNotNull();
         assertThat(result.manifest()).isEqualTo(manifest);
         assertThat(result.proof()).isNotEqualTo(Bytes.EMPTY);
-        // The bytes are a real serialized StateProof carrying exactly the one singleton path.
+        // The bytes are a real serialized StateProof carrying the singleton path, then the timestamp path.
         final var proof = StateProof.PROTOBUF.parse(result.proof().toReadableSequentialData());
-        assertThat(proof.paths()).hasSize(1);
+        assertThat(proof.paths()).hasSize(2);
+        assertThat(proof.paths().getFirst().hasStateItemLeaf()).isTrue();
+        assertThat(proof.paths().getLast().hasTimestampLeaf()).isTrue();
     }
 
     @Test
-    void recoveryProofAuthenticatesTheSnapshotTimestamp() throws Exception {
+    void proofAuthenticatesTheSnapshotTimestamp() throws Exception {
         givenProvableSnapshot();
         given(binaryState.getSingleton(ENDPOINT_MANIFEST_STATE_ID)).willReturn(null);
 
-        final var result = subject.buildManifestStateProofWithValue(true);
+        final var result = subject.buildManifestStateProofWithValue();
         assertThat(result).isNotNull();
         final var proof = StateProof.PROTOBUF.parseStrict(result.proof());
         assertThat(proof.paths()).hasSize(2);
@@ -178,7 +180,7 @@ class ClprStateProofManagerTest {
         assertThat(result).isNotNull();
         assertThat(result.manifest()).isEqualTo(manifest);
         final var proof = StateProof.PROTOBUF.parse(result.proof().toReadableSequentialData());
-        assertThat(proof.paths()).hasSize(1);
+        assertThat(proof.paths()).hasSize(2);
     }
 
     private static ConfigProvider configProviderWithDigestType(final DigestType digestType) {
@@ -230,23 +232,23 @@ class ClprStateProofManagerTest {
 
     @ParameterizedTest
     @CsvSource({
-        "512,512,false,true,1,channel message,false",
+        "512,512,false,true,1,channel timestamp message,false",
         "2048,512,false,true,1,channel manifest timestamp message,false",
-        "512,160,false,true,1,channel message,false",
-        "512,160,true,true,1,channel message,false",
-        "512,260,false,true,1,channel message,false",
-        "512,320,false,true,1,channel message,false",
-        "512,160,false,false,1,channel message,false",
+        "512,160,false,true,1,channel timestamp message,false",
+        "512,160,true,true,1,channel timestamp message,false",
+        "512,260,false,true,1,channel timestamp message,false",
+        "512,320,false,true,1,channel timestamp message,false",
+        "512,160,false,false,1,channel timestamp message,false",
         "320,65,true,true,0,manifest timestamp,false",
         "320,512,true,true,0,none,false",
         "320,512,false,true,0,none,false",
         "160,512,true,true,0,none,false",
-        "512,512,false,true,1,channel message,true",
-        "2048,512,false,true,1,channel manifest message,true",
-        "512,160,false,true,1,channel message,true",
-        "512,160,true,true,1,channel message,true",
-        "512,260,false,true,1,channel message,true",
-        "512,160,false,false,1,channel message,true",
+        "512,512,false,true,1,channel timestamp message,true",
+        "2048,512,false,true,1,channel manifest timestamp message,true",
+        "512,160,false,true,1,channel timestamp message,true",
+        "512,160,true,true,1,channel timestamp message,true",
+        "512,260,false,true,1,channel timestamp message,true",
+        "512,160,false,false,1,channel timestamp message,true",
         "320,512,true,true,0,none,true",
         "320,512,false,true,0,none,true"
     })
@@ -322,12 +324,9 @@ class ClprStateProofManagerTest {
                 .extracting(path -> path.hasTimestampLeaf() ? "timestamp" : leafNames.get(path.stateItemLeaf()))
                 .containsExactly(expectedPaths.split(" "));
         if (expectedPaths.contains("timestamp")) {
-            final var manifestPath = proof.paths().stream()
-                    .filter(path -> manifestLeaf.equals(path.stateItemLeaf()))
-                    .findFirst()
-                    .orElseThrow();
             final var digest = StateProofVerifier.inferDigestType(proof).buildDigest();
-            final var root = StateProofVerifier.computeBlockRootHashFromPath(manifestPath, digest);
+            final var root = StateProofVerifier.computeBlockRootHashFromPath(
+                    proof.paths().getFirst(), digest);
             assertThat(ClprProofTimestamp.verifiedTimestamp(proof, root, digest))
                     .isEqualTo(snapshot.blockTimestamp());
         }
