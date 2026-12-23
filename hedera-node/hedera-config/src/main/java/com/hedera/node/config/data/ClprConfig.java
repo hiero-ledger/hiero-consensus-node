@@ -20,7 +20,7 @@ import java.util.Set;
  */
 @ConfigData("clpr")
 public record ClprConfig(
-        @ConfigProperty(defaultValue = "true") @NetworkProperty
+        @ConfigProperty(defaultValue = "false") @NetworkProperty
         boolean enabled,
 
         @ConfigProperty(defaultValue = "1") @NetworkProperty int protocolVersion,

@@ -539,6 +539,7 @@ class ClprUpdateLedgerConfigurationHandlerTest {
 
     private static Configuration configWithGasLimits(final boolean throttleByGas) {
         return HederaTestConfigBuilder.create()
+                .withValue("clpr.enabled", true)
                 .withValue("contracts.maxGasPerTransaction", MAX_GAS_PER_TRANSACTION)
                 .withValue("contracts.maxGasPerSec", MAX_GAS_PER_SEC)
                 .withValue("contracts.throttle.throttleByGas", throttleByGas)
