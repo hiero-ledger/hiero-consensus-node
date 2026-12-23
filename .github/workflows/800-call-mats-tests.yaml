@@ -311,7 +311,7 @@ jobs:
       java-version: "${{ inputs.java-version }}"
       java-distribution: "${{ inputs.java-distribution }}"
       solo-version: "${{ needs.evm-citr-vars.outputs.citr-solo-version }}"
-      mirror-node-version: "${{ needs.evm-citr-vars.outputs.citr-mirror-node-version }}"
+      mirror-node-version: "${{ needs.evm-citr-vars.outputs.mirror-node-version }}"
       json-rpc-relay-version: "${{ needs.evm-citr-vars.outputs.json-rpc-relay-version }}"
     secrets:
       access-token: ${{ secrets.access-token }}

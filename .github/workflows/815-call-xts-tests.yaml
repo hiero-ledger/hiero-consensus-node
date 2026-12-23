@@ -63,7 +63,7 @@ on:
         required: true
       mirror-node-version:
         type: string
-        description: "The mirror node version to deploy for the mirror node regression panel (if not specified, '0.145.2' will be used)"
+        description: "The mirror node version to deploy in the XTS panels"
         default: "latest"
       helm-release-name:
         type: string
@@ -96,10 +96,6 @@ on:
         required: false
       bn-release-version:
         description: "The Block Node release version to use for XTS Panels"
-        type: string
-        required: false
-      bn-mirror-node-version:
-        description: "The Mirror Node release version to use for Block Node XTS Panels"
         type: string
         required: false
       json-rpc-relay-version:
@@ -419,7 +415,7 @@ jobs:
       solo-version: "${{ inputs.solo-version }}"
       java-version: "${{ inputs.java-version }}"
       bn-release-version: "${{ inputs.bn-release-version }}"
-      bn-mirror-node-version: "${{ inputs.bn-mirror-node-version }}"
+      bn-mirror-node-version: "${{ inputs.mirror-node-version }}"
       tck-version: "${{ inputs.tck-version }}"
       js-sdk-version: "${{ inputs.js-sdk-version }}"
     secrets:

@@ -59,8 +59,8 @@ SOLO_UPGRADE_TIMEOUT_SECS="${SOLO_UPGRADE_TIMEOUT_SECS:-1800}"
 # Solo's default mirror node can be too old for the baseline, so use the CITR pins. A
 # blocks-only baseline uses the block node pin and the mirror node pin that reads blocks.
 CITR_ENV_FILE="${REPO_ROOT}/.github/workflows/support/citr/.citr-env"
-MIRROR_NODE_VERSION="${MIRROR_NODE_VERSION:-$({ sed -n 's/^citr-mirror-node-version=//p' "${CITR_ENV_FILE}" 2>/dev/null | head -n 1; } || true)}"
-BLOCKS_MIRROR_NODE_VERSION="${BLOCKS_MIRROR_NODE_VERSION:-$({ sed -n 's/^bn-mirror-node-version=//p' "${CITR_ENV_FILE}" 2>/dev/null | head -n 1; } || true)}"
+MIRROR_NODE_VERSION="${MIRROR_NODE_VERSION:-$({ sed -n 's/^mirror-node-version=//p' "${CITR_ENV_FILE}" 2>/dev/null | head -n 1; } || true)}"
+BLOCKS_MIRROR_NODE_VERSION="${BLOCKS_MIRROR_NODE_VERSION:-$({ sed -n 's/^mirror-node-version=//p' "${CITR_ENV_FILE}" 2>/dev/null | head -n 1; } || true)}"
 BLOCK_NODE_VERSION="${BLOCK_NODE_VERSION:-$({ sed -n 's/^block-node-version=//p' "${CITR_ENV_FILE}" 2>/dev/null | head -n 1; } || true)}"
 
 # Step 4 (CryptoCreate smoke) port-forwards + operator credentials.
@@ -549,7 +549,7 @@ deploy_baseline() {
 
   local mirror_version="${MIRROR_NODE_VERSION}"
   if [[ "${BASELINE_STREAMS_BLOCKS}" == "true" ]]; then
-    mirror_version="${BLOCKS_MIRROR_NODE_VERSION:?bn-mirror-node-version is missing from ${CITR_ENV_FILE}}"
+    mirror_version="${BLOCKS_MIRROR_NODE_VERSION:?mirror-node-version is missing from ${CITR_ENV_FILE}}"
   fi
   log "Adding Mirror Node ${mirror_version:-(solo default)} (with Pinger enabled)"
   # Race-fix for Apple Silicon: the mirror-1-web3 Spring Boot JVM cold-starts
