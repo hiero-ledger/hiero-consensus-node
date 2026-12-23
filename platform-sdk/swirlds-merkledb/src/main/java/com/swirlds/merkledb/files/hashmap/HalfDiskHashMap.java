@@ -9,6 +9,7 @@ import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.merkledb.FileStatisticAware;
 import com.swirlds.merkledb.Snapshotable;
+import com.swirlds.merkledb.collections.IntObjectHashMap;
 import com.swirlds.merkledb.collections.LongList;
 import com.swirlds.merkledb.collections.LongListDisk;
 import com.swirlds.merkledb.collections.LongListSegment;
@@ -37,8 +38,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.eclipse.collections.api.tuple.primitive.IntObjectPair;
-import org.eclipse.collections.impl.map.mutable.primitive.IntObjectHashMap;
 import org.hiero.base.concurrent.AbstractTask;
 import org.hiero.base.file.FileSystemManager;
 
@@ -516,12 +515,14 @@ public class HalfDiskHashMap implements AutoCloseable, Snapshotable, FileStatist
         }
         final int size = oneTransactionsData.size();
         if (logger.isDebugEnabled(MERKLE_DB.getMarker())) {
+            final long[] numOfChangedKeys = {0};
+            oneTransactionsData.forEach((bucketIndex, mutations) -> numOfChangedKeys[0] += mutations.size());
             logger.debug(
                     MERKLE_DB.getMarker(),
                     "Finishing writing to {}, num of changed bins = {}, num of changed keys = {}",
                     storeName,
                     size,
-                    oneTransactionsData.stream().mapToLong(List::size).sum());
+                    numOfChangedKeys[0]);
         }
         final DataFileReader dataFileReader;
         try {
@@ -604,12 +605,8 @@ public class HalfDiskHashMap implements AutoCloseable, Snapshotable, FileStatist
 
         @Override
         protected boolean onExecute() {
-            for (final IntObjectPair<List<BucketMutation>> pair : oneTransactionsData.keyValuesView()) {
-                final int bucketIndex = pair.getOne();
-                final List<BucketMutation> mutations = pair.getTwo();
-                final BucketTask bucketTask = new BucketTask(getPool(), bucketIndex, mutations, notifyTask);
-                bucketTask.send();
-            }
+            oneTransactionsData.forEach(
+                    (bucketIndex, mutations) -> new BucketTask(getPool(), bucketIndex, mutations, notifyTask).send());
             return true;
         }
 

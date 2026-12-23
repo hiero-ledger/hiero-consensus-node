@@ -13,7 +13,6 @@ testModuleInfo {
     requires("com.swirlds.base")
     requires("com.swirlds.state.api.test.fixtures")
     requires("org.assertj.core")
-    requires("org.eclipse.collections.api")
     requires("org.junit.jupiter.api")
     requires("org.junit.jupiter.params")
     requires("org.mockito")
