@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.service.contract.impl.exec.systemcontracts;
 
+import static com.hedera.node.app.service.clpr.BuiltinVerifierIdentity.CANTON;
+
 import com.hedera.node.app.service.contract.impl.exec.metrics.ContractMetrics;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.canton.CantonVerifierCallFactory;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.AbstractClprSystemContract;
@@ -21,7 +23,8 @@ import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 @Singleton
 public class CantonVerifierSystemContract extends AbstractClprSystemContract implements HederaSystemContract {
     public static final String CANTON_VERIFIER_SYSTEM_CONTRACT_NAME = "CantonVerifier";
-    public static final String CANTON_VERIFIER_EVM_ADDRESS = "0x173";
+    public static final String CANTON_VERIFIER_EVM_ADDRESS =
+            "0x" + CANTON.evmAddress().toHex();
 
     @Inject
     public CantonVerifierSystemContract(

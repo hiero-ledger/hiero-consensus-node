@@ -66,7 +66,7 @@ import com.hedera.node.app.service.clpr.ClprService;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator;
 import com.hedera.node.app.service.clpr.impl.ClprHashUtils;
 import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi;
-import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierFactory;
+import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifiers;
 import com.hedera.node.app.service.contract.impl.handlers.ContractCallLocalHandler;
 import com.hedera.node.app.service.contract.impl.handlers.ContractHandlers;
 import com.hedera.node.app.service.entityid.EntityIdService;
@@ -188,7 +188,7 @@ class ClprBundlePrevalidatorTest {
     private ClprChannelLifecycle channelLifecycle;
 
     private final ClprBundleValidator validator = spy(new ClprBundleValidator());
-    private final ClprVerifierFactory verifierFactory = spy(new ClprVerifierFactory());
+    private final ClprVerifiers verifiers = spy(new ClprVerifiers());
     private ClprBundlePrevalidator subject;
 
     @BeforeEach
@@ -219,7 +219,7 @@ class ClprBundlePrevalidatorTest {
         subject = new ClprBundlePrevalidator(
                 stateAccessor,
                 validator,
-                verifierFactory,
+                verifiers,
                 handlersSupplier,
                 recordCache,
                 exchangeRateManager,
@@ -239,14 +239,14 @@ class ClprBundlePrevalidatorTest {
 
         assertRejected(PAYLOAD, CLPR_NOT_ENABLED);
 
-        verifyNoInteractions(stateAccessor, verifierFactory, handlersSupplier, releaseState);
+        verifyNoInteractions(stateAccessor, verifiers, handlersSupplier, releaseState);
     }
 
     @Test
     void rejectsShortChannelIdBeforeAcquiringState() {
         assertRejected(PAYLOAD.copyBuilder().channelId(Bytes.fromHex("01")).build(), INVALID_TRANSACTION_BODY);
 
-        verifyNoInteractions(stateAccessor, verifierFactory, handlersSupplier, releaseState);
+        verifyNoInteractions(stateAccessor, verifiers, handlersSupplier, releaseState);
     }
 
     @Test
@@ -256,7 +256,7 @@ class ClprBundlePrevalidatorTest {
         assertRejected(PAYLOAD, CLPR_CHANNEL_NOT_FOUND);
 
         verify(releaseState).run();
-        verifyNoInteractions(verifierFactory, handlersSupplier);
+        verifyNoInteractions(verifiers, handlersSupplier);
     }
 
     @ParameterizedTest
@@ -270,7 +270,7 @@ class ClprBundlePrevalidatorTest {
         assertRejected(PAYLOAD, CLPR_INVALID_CHANNEL_STATUS);
 
         verify(releaseState).run();
-        verifyNoInteractions(verifierFactory, handlersSupplier);
+        verifyNoInteractions(verifiers, handlersSupplier);
     }
 
     @Test
@@ -279,7 +279,7 @@ class ClprBundlePrevalidatorTest {
                 PAYLOAD.copyBuilder().bundlePayload(Bytes.wrap(new byte[1025])).build(), CLPR_PAYLOAD_TOO_LARGE);
 
         verify(releaseState).run();
-        verifyNoInteractions(verifierFactory, handlersSupplier);
+        verifyNoInteractions(verifiers, handlersSupplier);
     }
 
     @Test
@@ -513,7 +513,7 @@ class ClprBundlePrevalidatorTest {
         assertRejected(PAYLOAD, CLPR_BUNDLE_VERIFICATION_FAILED);
 
         verify(releaseState).run();
-        verifyNoInteractions(verifierFactory, handlersSupplier);
+        verifyNoInteractions(verifiers, handlersSupplier);
     }
 
     @Test
@@ -526,7 +526,7 @@ class ClprBundlePrevalidatorTest {
         assertThat(subject.payloadFitsCallData(PAYLOAD, configuration)).isTrue();
         assertThat(subject.payloadFitsCallData(PAYLOAD, configuration)).isFalse();
 
-        verifyNoInteractions(stateAccessor, verifierFactory, handlersSupplier);
+        verifyNoInteractions(stateAccessor, verifiers, handlersSupplier);
     }
 
     @Test
@@ -625,7 +625,7 @@ class ClprBundlePrevalidatorTest {
 
         verify(stateAccessor).get();
         verify(releaseState).run();
-        verifyNoInteractions(verifierFactory, handlersSupplier, configuration);
+        verifyNoInteractions(verifiers, handlersSupplier, configuration);
     }
 
     @Test

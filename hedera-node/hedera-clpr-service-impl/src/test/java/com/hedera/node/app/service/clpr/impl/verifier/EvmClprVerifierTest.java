@@ -13,6 +13,7 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
 import static com.hedera.hapi.node.base.SubType.DEFAULT;
 import static com.hedera.node.app.service.clpr.ClprServiceConstants.CLPR_EVM_ADDRESS_BYTES;
 import static com.hedera.node.app.service.clpr.ClprServiceConstants.CLPR_SERVICE_ACCOUNT_ID;
+import static com.hedera.node.app.service.clpr.ClprServiceConstants.CLPR_SERVICE_ACCOUNT_NUM;
 import static com.hedera.node.app.spi.fees.NoopFeeCharging.DISPATCH_ONLY_NOOP_FEE_CHARGING;
 import static com.hedera.node.app.spi.fixtures.workflows.ExceptionConditions.responseCode;
 import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.CLPR_DISPATCH;
@@ -88,6 +89,8 @@ class EvmClprVerifierTest {
     private static final long MAX_GAS_PER_TRANSACTION = 15_000_000L;
     private static final long MAX_GAS_PER_SEC = 8_000_000L;
     private static final byte[] SERVICE_ADDR = new byte[20];
+    private static final long DEPLOYED_VERIFIER_NUM = 1001L;
+    private static final Timestamp BLOCK_TIMESTAMP = new Timestamp(100L, 50);
 
     // Manifest-aware config return tuple — single-sourced with the producer + consumer via ClprVerifierAbi.
     private static final TupleType<Tuple> CONFIG_RETURN = ClprVerifierAbi.VERIFY_CONFIG_RETURN;
@@ -139,6 +142,36 @@ class EvmClprVerifierTest {
         assertThatThrownBy(() -> subject.verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context))
                 .isInstanceOf(HandleException.class)
                 .has(responseCode(CLPR_VERIFIER_CONFIG_FAILED));
+    }
+
+    @ParameterizedTest
+    @MethodSource("builtInContractsAsChannelsNameThem")
+    @DisplayName("a built-in verifier dispatches to the contract id the Channel names")
+    void builtInVerifierDispatchesToTheContractIdTheChannelNames(final ContractID verifierContract) {
+        givenConfig();
+        givenDispatchReturns(configWithManifestReturn("295", SERVICE_ADDR, 1L));
+
+        new EvmClprVerifier(verifierContract).verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context);
+
+        final var optionsCaptor = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(context).dispatch(optionsCaptor.capture());
+        assertThat(optionsCaptor.getValue().body().contractCallOrThrow().contractID())
+                .isEqualTo(verifierContract);
+    }
+
+    private static Stream<ContractID> builtInContractsAsChannelsNameThem() {
+        return Stream.of(
+                ContractID.newBuilder()
+                        .shardNum(11L)
+                        .realmNum(12L)
+                        .contractNum(CLPR_SERVICE_ACCOUNT_NUM)
+                        .build(),
+                ContractID.newBuilder()
+                        .shardNum(11L)
+                        .realmNum(12L)
+                        .contractNum(0x16fL)
+                        .build(),
+                ContractID.newBuilder().evmAddress(CLPR_EVM_ADDRESS_BYTES).build());
     }
 
     @Test
@@ -201,32 +234,28 @@ class EvmClprVerifierTest {
     void returnsTimestampOnlyWhenItAuthenticatesAgainstTheVerifiedBlock(final boolean matchingTimestamp) {
         givenConfig();
         givenDispatchReturns(bundleWithManifestReturn(0L, 7L, SERVICE_ADDR));
-        final var digest = DigestType.SHA_384.buildDigest();
-        final var timestamp = new Timestamp(100L, 50);
-        final var serializedTimestamp = Timestamp.PROTOBUF.toBytes(timestamp);
-        final var stateLeaf = Bytes.wrap(new byte[] {1, 2, 3});
-        final var statePath = MerklePath.newBuilder()
-                .stateItemLeaf(stateLeaf)
-                .siblings(SiblingNode.newBuilder()
-                        .isLeft(true)
-                        .hash(Bytes.wrap(HashUtils.computeRawLeafHash(digest, serializedTimestamp)))
-                        .build())
-                .nextPathIndex(-1)
-                .build();
-        final var timestampPath = MerklePath.newBuilder()
-                .timestampLeaf(
-                        matchingTimestamp ? serializedTimestamp : Timestamp.PROTOBUF.toBytes(new Timestamp(101L, 0)))
-                .siblings(SiblingNode.newBuilder()
-                        .hash(Bytes.wrap(HashUtils.computeVirtualMapStateLeafHash(digest, stateLeaf)))
-                        .build())
-                .nextPathIndex(-1)
-                .build();
-        final var payload = StateProof.PROTOBUF.toBytes(
-                StateProof.newBuilder().paths(statePath, timestampPath).build());
+        final var payload =
+                manifestProofPayload(BLOCK_TIMESTAMP, matchingTimestamp ? BLOCK_TIMESTAMP : new Timestamp(101L, 0));
 
         final var content = subject.verifyBundle(payload, Bytes.EMPTY, Bytes.EMPTY, context);
 
-        assertThat(content.manifestProofTimestamp()).isEqualTo(matchingTimestamp ? timestamp : null);
+        assertThat(content.manifestProofTimestamp()).isEqualTo(matchingTimestamp ? BLOCK_TIMESTAMP : null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0x16fL, 0x171L, 0x173L, DEPLOYED_VERIFIER_NUM})
+    @DisplayName("a verifier other than Hiero TSS never returns the manifest proof timestamp")
+    void verifierOtherThanHieroTssNeverReturnsTheManifestProofTimestamp(final long verifierContractNum) {
+        givenConfig();
+        givenDispatchReturns(bundleWithManifestReturn(0L, 7L, SERVICE_ADDR));
+        final var payload = manifestProofPayload(BLOCK_TIMESTAMP, BLOCK_TIMESTAMP);
+        final var verifier = new EvmClprVerifier(
+                ContractID.newBuilder().contractNum(verifierContractNum).build());
+
+        final var content = verifier.verifyBundle(payload, Bytes.EMPTY, Bytes.EMPTY, context);
+
+        assertThat(content.newEndpointManifest()).isNotNull();
+        assertThat(content.manifestProofTimestamp()).isNull();
     }
 
     @Test
@@ -734,5 +763,32 @@ class EvmClprVerifierTest {
                 .encode(Tuple.of(meta, new byte[0][], new byte[0], new byte[0], manifest))
                 .array();
         return Bytes.wrap(encoded);
+    }
+
+    /**
+     * Encodes a manifest state proof whose block is authenticated with {@code blockTimestamp} and whose timestamp path
+     * proves {@code provenTimestamp}; the verifier returns the timestamp only when the two match.
+     */
+    private static Bytes manifestProofPayload(final Timestamp blockTimestamp, final Timestamp provenTimestamp) {
+        final var digest = DigestType.SHA_384.buildDigest();
+        final var stateLeaf = Bytes.wrap(new byte[] {1, 2, 3});
+        final var statePath = MerklePath.newBuilder()
+                .stateItemLeaf(stateLeaf)
+                .siblings(SiblingNode.newBuilder()
+                        .isLeft(true)
+                        .hash(Bytes.wrap(
+                                HashUtils.computeRawLeafHash(digest, Timestamp.PROTOBUF.toBytes(blockTimestamp))))
+                        .build())
+                .nextPathIndex(-1)
+                .build();
+        final var timestampPath = MerklePath.newBuilder()
+                .timestampLeaf(Timestamp.PROTOBUF.toBytes(provenTimestamp))
+                .siblings(SiblingNode.newBuilder()
+                        .hash(Bytes.wrap(HashUtils.computeVirtualMapStateLeafHash(digest, stateLeaf)))
+                        .build())
+                .nextPathIndex(-1)
+                .build();
+        return StateProof.PROTOBUF.toBytes(
+                StateProof.newBuilder().paths(statePath, timestampPath).build());
     }
 }

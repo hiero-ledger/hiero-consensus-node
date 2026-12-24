@@ -345,7 +345,9 @@ enum ClprChannelStatus {
 ```
 
 At channel registration, `verifier_fingerprint` is the Keccak-256 hash of the deployed
-verifier's bytecode, or 32 zero bytes if a custom verifier has no available bytecode.
+verifier's bytecode, or 32 zero bytes if a custom verifier has no available bytecode. The
+contract service stores bytecode under the contract's numeric ID, so the bytecode is read with
+that ID even when the channel names the verifier by its EVM address or alias.
 Built-in verifiers instead use fixed identity hashes computed as
 `keccak256(UTF8("hiero.clpr.builtin-verifier/" + name))`:
 
@@ -353,15 +355,18 @@ Built-in verifiers instead use fixed identity hashes computed as
 |------------------|---------------------------|--------------------------------------------------------------------|
 | `0x16e`          | `hiero-tss`               | `9a0239cbc7be7e16347b8bfe6ab37f7a55d4eb688a0c8b6b141cc5035acac51e` |
 | `0x16f`          | `besu-qbft`               | `9bb5a67f672529e6928db26e11d0a93f56f2f3581fda619f737e3e1615c3e909` |
-| `0x170`          | `sei-cometbft`            | `ee0783a29d06bd654e54a8fd53a8553af7a43b0e601b1a0a1b59034b10e2ff45` |
 | `0x171`          | `ethereum-sync-committee` | `962abc985d9e3cd97cc8598b2399f85e948187d8e56cbb988b4dad04e60c398c` |
+| `0x173`          | `canton`                  | `8779a561b39aa363dda50c36f7df7e7e11262d62a1c3114752f5691271d984a9` |
 
-Numeric contract IDs and their corresponding 20-byte EVM addresses resolve to the same
-fingerprint. These permanent names identify verifier types and remain unchanged across native
-implementation updates. Registration debug logs additionally include readable names and addresses,
-such as `Besu QBFT (0x16f)`; display labels do not affect the hash. Custom verifiers are logged as
-`Deployed contract` alongside their contract ID and bytecode fingerprint. Existing channel
-fingerprints are not rewritten.
+The `BuiltinVerifierIdentity` enum in the CLPR API module defines these names. The Sei
+verifier system contract at `0x170` is not a supported built-in verifier: it halts every call
+with `NOT_SUPPORTED`, and channel creation rejects it like any other address without a
+smart-contract account. Numeric contract IDs and their corresponding 20-byte EVM addresses
+resolve to the same fingerprint. These permanent names identify verifier types and remain
+unchanged across native implementation updates. Registration debug logs additionally include
+readable names and addresses, such as `Besu QBFT (0x16f)`; display labels do not affect the
+hash. Custom verifiers are logged as `Deployed contract` alongside their contract ID and
+bytecode fingerprint. Existing channel fingerprints are not rewritten.
 
 **Channel Status Transitions** (see also cross-platform spec section 2.1.1):
 

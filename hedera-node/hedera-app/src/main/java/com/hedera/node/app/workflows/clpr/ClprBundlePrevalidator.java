@@ -31,7 +31,7 @@ import com.hedera.node.app.service.clpr.ReadableLedgerConfigurationStore;
 import com.hedera.node.app.service.clpr.ReadableMessageQueueStore;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator;
 import com.hedera.node.app.service.clpr.impl.ClprBundleValidator.ValidatedBundle;
-import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierFactory;
+import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifiers;
 import com.hedera.node.app.service.contract.impl.handlers.ContractHandlers;
 import com.hedera.node.app.spi.records.RecordCache;
 import com.hedera.node.app.spi.store.ReadableStoreFactory;
@@ -95,7 +95,7 @@ public class ClprBundlePrevalidator {
 
     private final Supplier<AutoCloseableWrapper<State>> stateAccessor;
     private final ClprBundleValidator bundleValidator;
-    private final ClprVerifierFactory verifierFactory;
+    private final ClprVerifiers verifiers;
     private final Supplier<ContractHandlers> contractHandlers;
     private final RecordCache recordCache;
     private final ExchangeRateManager exchangeRateManager;
@@ -105,7 +105,7 @@ public class ClprBundlePrevalidator {
     /**
      * @param stateAccessor supplies the working state that channels, queues, and verifier contracts are read from
      * @param bundleValidator the node-level bundle checks shared with consensus handling
-     * @param verifierFactory resolves the verifier for a channel's verifier contract
+     * @param verifiers creates the verifier for a channel's verifier contract
      * @param contractHandlers supplies the {@code ContractCallLocal} handler that executes the verifier
      * @param recordCache needed to build the local query context
      * @param exchangeRateManager needed to build the local query context
@@ -117,7 +117,7 @@ public class ClprBundlePrevalidator {
     public ClprBundlePrevalidator(
             @NonNull final Supplier<AutoCloseableWrapper<State>> stateAccessor,
             @NonNull final ClprBundleValidator bundleValidator,
-            @NonNull final ClprVerifierFactory verifierFactory,
+            @NonNull final ClprVerifiers verifiers,
             @NonNull final Supplier<ContractHandlers> contractHandlers,
             @NonNull final RecordCache recordCache,
             @NonNull final ExchangeRateManager exchangeRateManager,
@@ -125,7 +125,7 @@ public class ClprBundlePrevalidator {
             @NonNull final Provider<ClprChannelLifecycle> channelLifecycle) {
         this.stateAccessor = requireNonNull(stateAccessor);
         this.bundleValidator = requireNonNull(bundleValidator);
-        this.verifierFactory = requireNonNull(verifierFactory);
+        this.verifiers = requireNonNull(verifiers);
         this.contractHandlers = requireNonNull(contractHandlers);
         this.recordCache = requireNonNull(recordCache);
         this.exchangeRateManager = requireNonNull(exchangeRateManager);
@@ -200,7 +200,7 @@ public class ClprBundlePrevalidator {
             bundleValidator.validatePayloadSize(payload.bundlePayload(), ledgerConfig.throttlesOrThrow());
             // Spares encoding a payload that cannot verify; the submitter checks this before it hashes a payload.
             validateTruePreCheck(payloadFitsCallData(payload, configuration), CLPR_BUNDLE_VERIFICATION_FAILED);
-            final var verifier = verifierFactory.getVerifier(channel.verifierContractOrThrow());
+            final var verifier = verifiers.createVerifier(channel.verifierContractOrThrow());
             final var content = verifier.verifyBundleLocally(
                     payload.bundlePayload(),
                     channel.trustAnchor(),

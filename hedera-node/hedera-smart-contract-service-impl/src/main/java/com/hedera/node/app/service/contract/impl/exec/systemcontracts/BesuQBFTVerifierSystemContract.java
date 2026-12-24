@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.service.contract.impl.exec.systemcontracts;
 
+import static com.hedera.node.app.service.clpr.BuiltinVerifierIdentity.BESU_QBFT;
 import static com.hedera.node.app.service.contract.impl.utils.ConversionUtils.numberOfLongZero;
 
 import com.hedera.hapi.node.base.ContractID;
@@ -22,7 +23,8 @@ import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 @Singleton
 public class BesuQBFTVerifierSystemContract extends AbstractClprSystemContract implements HederaSystemContract {
     public static final String BESU_QBFT_VERIFIER_SYSTEM_CONTRACT_NAME = "BesuQBFTVerifier";
-    public static final String BESU_QBFT_VERIFIER_EVM_ADDRESS = "0x16f";
+    public static final String BESU_QBFT_VERIFIER_EVM_ADDRESS =
+            "0x" + BESU_QBFT.evmAddress().toHex();
     public static final ContractID BESU_QBFT_VERIFIER_CONTRACT_ID = ContractID.newBuilder()
             .contractNum(numberOfLongZero(Address.fromHexString(BESU_QBFT_VERIFIER_EVM_ADDRESS)))
             .build();

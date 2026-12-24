@@ -54,7 +54,7 @@ import com.hedera.node.app.service.clpr.impl.ClprHashUtils;
 import com.hedera.node.app.service.clpr.impl.ClprHieroProofSupport;
 import com.hedera.node.app.service.clpr.impl.ClprStateProofManager;
 import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi;
-import com.hedera.node.app.service.clpr.impl.verifier.EvmClprVerifier;
+import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifiers;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.clpr.verify.VerifyBundleCall;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.Call.PricedResult;
 import com.hedera.node.app.service.contract.impl.exec.utils.FrameUtils;
@@ -222,6 +222,9 @@ class VerifyBundleCallTest {
 
         private static final byte[] TRUST_ANCHOR = {1, 2, 3, 4};
         private static final Bytes SERVICE_ADDR = Bytes.wrap(new byte[20]);
+        // Not the Hiero TSS verifier, so the verifier attaches no manifest proof timestamp
+        private static final ContractID DEPLOYED_VERIFIER =
+                ContractID.newBuilder().contractNum(1001L).build();
 
         @Test
         @DisplayName("manifest-only bundle (no channel leaf) → SUCCESS with absent metadata + manifest")
@@ -516,7 +519,8 @@ class VerifyBundleCallTest {
                         .thenReturn(true);
                 final var result = subject(proof.payload().toByteArray()).execute(frame);
                 assertThat(result.responseCode()).isEqualTo(SUCCESS);
-                final var content = new EvmClprVerifier(ContractID.DEFAULT)
+                final var content = new ClprVerifiers()
+                        .createVerifier(DEPLOYED_VERIFIER)
                         .verifyBundleLocally(
                                 proof.payload(),
                                 Bytes.wrap(TRUST_ANCHOR),

@@ -29,7 +29,6 @@ import static java.util.Objects.requireNonNull;
 import static org.hyperledger.besu.evm.frame.ExceptionalHaltReason.INVALID_OPERATION;
 import static org.hyperledger.besu.evm.frame.ExceptionalHaltReason.PRECOMPILE_ERROR;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.node.app.service.contract.impl.exec.failure.CustomExceptionalHaltReason;
@@ -47,7 +46,6 @@ import com.hedera.node.config.data.BlockStreamConfig;
 import com.hedera.node.config.data.JumboTransactionsConfig;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
-import java.util.Arrays;
 import java.util.function.Consumer;
 import javax.inject.Singleton;
 import org.apache.logging.log4j.LogManager;
@@ -70,17 +68,6 @@ public abstract class AbstractNativeSystemContract extends AbstractFullContract 
     public static final int FUNCTION_SELECTOR_LENGTH = 4;
 
     private static final Bytes SEND_MESSAGE_SELECTOR = Bytes.wrap(SEND_MESSAGE.selector());
-    private static final long CLPR_ROUTER_SYSTEM_CONTRACT_NUM = 0x16eL;
-    private static final long BESU_QBFT_VERIFIER_SYSTEM_CONTRACT_NUM = 0x16fL;
-    private static final long SEI_VERIFIER_SYSTEM_CONTRACT_NUM = 0x170L;
-    private static final long ETHEREUM_VERIFIER_SYSTEM_CONTRACT_NUM = 0x171L;
-    private static final long CANTON_VERIFIER_SYSTEM_CONTRACT_NUM = 0x173L;
-    private static final byte[] CLPR_ROUTER_EVM_ADDRESS = systemContractAddress(0x6e);
-    private static final byte[] BESU_QBFT_VERIFIER_EVM_ADDRESS = systemContractAddress(0x6f);
-    private static final byte[] SEI_VERIFIER_EVM_ADDRESS = systemContractAddress(0x70);
-
-    private static final byte[] ETHEREUM_VERIFIER_EVM_ADDRESS = systemContractAddress(0x71);
-    private static final byte[] CANTON_VERIFIER_EVM_ADDRESS = systemContractAddress(0x73);
 
     private final CallFactory callFactory;
     private final ContractMetrics contractMetrics;
@@ -117,7 +104,7 @@ public abstract class AbstractNativeSystemContract extends AbstractFullContract 
         requireNonNull(input);
         requireNonNull(frame);
         final var callType = callTypeOf(frame);
-        final var logClprVerifier = isClprVerifierDebugTarget(contractID, input);
+        final var logClprVerifier = this instanceof AbstractClprSystemContract;
         if (logClprVerifier) {
             log.debug(
                     "[CLPR-VERIFY-NATIVE] compute ENTER name={} contractID={} selector={} inputBytes={} "
@@ -252,7 +239,7 @@ public abstract class AbstractNativeSystemContract extends AbstractFullContract 
             @NonNull final ContractID contractID,
             @Nullable final Consumer<FullResult> completion) {
         final Call.PricedResult pricedResult;
-        final var logClprVerifier = isClprVerifierDebugTarget(contractID, input);
+        final var logClprVerifier = this instanceof AbstractClprSystemContract;
         try {
             if (logClprVerifier) {
                 log.debug(
@@ -458,27 +445,6 @@ public abstract class AbstractNativeSystemContract extends AbstractFullContract 
     //
     protected abstract FrameUtils.CallType callTypeOf(@NonNull final MessageFrame frame);
 
-    @VisibleForTesting
-    static boolean isClprVerifierDebugTarget(@NonNull final ContractID contractID, @NonNull final Bytes input) {
-        if (contractID.hasContractNum()) {
-            final var num = contractID.contractNumOrThrow();
-            return num == CLPR_ROUTER_SYSTEM_CONTRACT_NUM
-                    || num == BESU_QBFT_VERIFIER_SYSTEM_CONTRACT_NUM
-                    || num == SEI_VERIFIER_SYSTEM_CONTRACT_NUM
-                    || num == ETHEREUM_VERIFIER_SYSTEM_CONTRACT_NUM
-                    || num == CANTON_VERIFIER_SYSTEM_CONTRACT_NUM;
-        }
-        if (contractID.hasEvmAddress()) {
-            final var evmAddress = contractID.evmAddressOrThrow().toByteArray();
-            return Arrays.equals(evmAddress, CLPR_ROUTER_EVM_ADDRESS)
-                    || Arrays.equals(evmAddress, BESU_QBFT_VERIFIER_EVM_ADDRESS)
-                    || Arrays.equals(evmAddress, SEI_VERIFIER_EVM_ADDRESS)
-                    || Arrays.equals(evmAddress, ETHEREUM_VERIFIER_EVM_ADDRESS)
-                    || Arrays.equals(evmAddress, CANTON_VERIFIER_EVM_ADDRESS);
-        }
-        return false;
-    }
-
     private int maxInputBytes(final Bytes input, final MessageFrame frame) {
         if (this instanceof AbstractClprSystemContract) {
             if (this instanceof ClprSystemContract && selectorOf(input).equals(SEND_MESSAGE_SELECTOR)) {
@@ -500,12 +466,5 @@ public abstract class AbstractNativeSystemContract extends AbstractFullContract 
     @NonNull
     private static Bytes selectorOf(@NonNull final Bytes input) {
         return input.slice(0, Math.min(FUNCTION_SELECTOR_LENGTH, input.size()));
-    }
-
-    private static byte[] systemContractAddress(final int lowByte) {
-        final var address = new byte[20];
-        address[18] = 0x01;
-        address[19] = (byte) lowByte;
-        return address;
     }
 }

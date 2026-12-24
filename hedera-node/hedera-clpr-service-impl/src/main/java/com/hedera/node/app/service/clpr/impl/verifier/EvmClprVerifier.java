@@ -7,9 +7,9 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.INSUFFICIENT_GAS;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INSUFFICIENT_PAYER_BALANCE;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.MAX_GAS_LIMIT_EXCEEDED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
+import static com.hedera.node.app.service.clpr.BuiltinVerifierIdentity.HIERO_TSS;
 import static com.hedera.node.app.service.clpr.ClprServiceConstants.CLPR_EVM_ADDRESS_BYTES;
 import static com.hedera.node.app.service.clpr.ClprServiceConstants.CLPR_SERVICE_ACCOUNT_ID;
-import static com.hedera.node.app.service.clpr.ClprServiceConstants.CLPR_SERVICE_ACCOUNT_NUM;
 import static com.hedera.node.app.spi.fees.NoopFeeCharging.DISPATCH_ONLY_NOOP_FEE_CHARGING;
 import static com.hedera.node.app.spi.workflows.DispatchOptions.stepDispatch;
 import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.CLPR_DISPATCH;
@@ -84,7 +84,7 @@ import org.slf4j.LoggerFactory;
  * </pre>
  * Return values are headlong-decoded tuples rather than protobuf-encoded bytes.
  */
-public class EvmClprVerifier implements ClprVerifier {
+public final class EvmClprVerifier implements ClprVerifier {
 
     private static final Logger log = LoggerFactory.getLogger(EvmClprVerifier.class);
 
@@ -119,7 +119,10 @@ public class EvmClprVerifier implements ClprVerifier {
 
     private final ContractID verifierContract;
 
-    public EvmClprVerifier(@NonNull final ContractID verifierContract) {
+    /**
+     * @param verifierContract the contract that verification calls are dispatched to
+     */
+    EvmClprVerifier(@NonNull final ContractID verifierContract) {
         this.verifierContract = requireNonNull(verifierContract);
     }
 
@@ -254,8 +257,7 @@ public class EvmClprVerifier implements ClprVerifier {
     }
 
     private boolean isHieroVerifier() {
-        return verifierContract.contractNumOrElse(0L) == CLPR_SERVICE_ACCOUNT_NUM
-                || CLPR_EVM_ADDRESS_BYTES.equals(verifierContract.evmAddress());
+        return HIERO_TSS.matches(verifierContract);
     }
 
     @Nullable

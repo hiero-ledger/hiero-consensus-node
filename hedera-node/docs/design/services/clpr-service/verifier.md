@@ -30,14 +30,52 @@ Both throw on verification failure. `Context` carries the `ContractID` of the ve
 the gas budget. `ClprBundleContent` is the proto returned (queue metadata + decoded
 messages).
 
-### `ClprVerifierFactory`
+### `ClprVerifiers`
 
-Resolves a verifier from a `ContractID`:
+The one injected entry point to a channel's verifier contract:
 
-1. Look up in a small built-in registry (today: stub — TODO CLPR-5.3 in code). Reserved
-   for first-party verifiers like the Hiero-source verifier itself, where bypassing the
-   EVM round-trip is desirable.
-2. Otherwise return `EvmClprVerifier(contractId)`.
+- `createVerifier(ContractID)` returns a new `EvmClprVerifier` bound to the `ContractID` the
+  channel names, without reading state, so verification calls the contract the channel was
+  created with. Bundle submission, local prevalidation and channel creation all use it.
+- `resolveIdentity(ContractID, ReadableAccountStore, SmartContractServiceApi)` returns the
+  contract's `VerifierIdentity`. Only `ClprCreateChannelHandler` needs it, once, to derive
+  the channel ID and record the fingerprint.
+
+Both throw `CLPR_INVALID_VERIFIER_CONTRACT` when the `ContractID` has neither a contract
+number nor an EVM address.
+
+### `VerifierIdentity` and `BuiltinVerifierIdentity`
+
+Both live in the CLPR API module (`com.hedera.node.app.service.clpr`). A `VerifierIdentity`
+gives:
+
+- `evmAddress()`: the 20-byte address the channel ID binds. A built-in's is the long-zero
+  form of its number. A deployed contract's is its account's EVM alias, or else the long-zero
+  form of its number, so every way of naming the contract gives the same channel ID.
+- `fingerprint()`: the informational hash stored on the channel. A built-in's is
+  `keccak256("hiero.clpr.builtin-verifier/" + identityName)`. A deployed contract's is
+  keccak256 of its bytecode, which the contract service stores under the contract's numeric
+  ID, so `resolveIdentity` reads it with that ID whatever form the channel names (32 zero
+  bytes if there is none).
+- `displayName()`: used in diagnostics.
+
+The `BuiltinVerifierIdentity` enum is the only list of built-in verifiers:
+
+|         Constant          |          Address          |       Identity name       |
+|---------------------------|---------------------------|---------------------------|
+| `HIERO_TSS`               | `0x16e` (the CLPR router) | `hiero-tss`               |
+| `BESU_QBFT`               | `0x16f`                   | `besu-qbft`               |
+| `ETHEREUM_SYNC_COMMITTEE` | `0x171`                   | `ethereum-sync-committee` |
+| `CANTON`                  | `0x173`                   | `canton`                  |
+
+`ProcessorModule` pairs each constant with its system contract and registers the contract at
+the constant's `evmAddress()`; it throws if two system contracts would share an address.
+The identity names are permanent: renaming a constant or its display name leaves its
+fingerprint unchanged. `matches(ContractID)` compares the contract number or the full 20-byte
+address and ignores the shard and realm. The Sei system contract at `0x170` is not a built-in:
+it halts every call with `NOT_SUPPORTED`, so it has no `BuiltinVerifierIdentity` constant and
+`ProcessorModule` registers it on its own. Like any other address without a smart-contract
+account, it is rejected as a verifier. Any other contract must have a smart-contract account.
 
 ### `EvmClprVerifier`
 
@@ -394,7 +432,7 @@ implicitly when applying any prepended `ConfigUpdate`.
 ## Verification flow inside `ClprSubmitBundleHandler` (spec §4.2)
 
 1. Lookup channel.
-2. Resolve verifier via `ClprVerifierFactory.resolve(channel.verifier_contract)`.
+2. Create the verifier via `ClprVerifiers.createVerifier(channel.verifier_contract)`.
 3. Call `verifyBundle(payload, ctx)` — receives `ClprBundleContent`.
 4. Hiero-side checks (these run *after* the verifier returns and are NOT delegated to the
    contract):
@@ -418,12 +456,13 @@ failure → channel moves to `PAUSED` (spec §4.5).
 - **Upgradeability:** spec §8.8 — proxy verifiers are dangerous; the channel
   immutability rule (§5.1.5) does not stop a verifier owner from rotating implementations
   underneath. There is no Hiero-side check for this.
-- **No native bypass:** `ClprVerifierFactory` has no registry of native verifiers. All
-  verifications go through `EvmClprVerifier`, including the built-in system contracts,
-  which thus pay an EVM round-trip. Canton was briefly a native `ClprVerifier` reached
-  through a `VerifiersRegistry`; that path could not run local prevalidation, so every
-  inbound Canton bundle was dropped before submission. It is now the `0x173` system
-  contract.
+- **No native bypass:** `ClprVerifiers` creates only `EvmClprVerifier`s, and
+  `BuiltinVerifierIdentity` lists the built-in verifiers only to identify them, so there are
+  no native verifiers. All verifications go through `EvmClprVerifier`, including the
+  built-in system contracts, which thus pay an EVM round-trip. Canton was briefly a native
+  `ClprVerifier` reached through a `VerifiersRegistry`; that path could not run local
+  prevalidation, so every inbound Canton bundle was dropped before submission. It is now the
+  `0x173` system contract.
 
 ## Verifier ABI returns
 
@@ -469,11 +508,16 @@ local-prevalidation path (`verifyBundleLocally` throws by default). Follow the E
 2. Add `<Ledger>VerifierSystemContract`, its call factory, call attempt, and
    `verifyConfig(bytes,bytes32,bytes)` / `verifyBundle(bytes,bytes,bytes)` translators and
    calls with the return schemas in `ClprVerifierAbi`.
-3. Register it: the `ProcessorModule` system-contract map and module includes, a
-   `<Ledger>VerifierTranslatorsModule`, `SystemContractMethod.SystemContract` and
-   `Category`, and `AbstractNativeSystemContract.isClprVerifierDebugTarget`.
-4. Add the address to `ClprCreateChannelHandler`'s built-in verifier maps, since it has no
-   account record.
+3. Add a `BuiltinVerifierIdentity` constant with its contract number, display name and a
+   new permanent identity name. It has no account record, so this is how CLPR recognizes it,
+   and the identity name fixes its fingerprint.
+4. Register it: add the system contract to `ProcessorModule.provideHederaSystemContracts`'
+   parameters and a `builtInVerifierEntry(<CONSTANT>, <system contract>)` to its map, and its
+   `<Ledger>VerifierTranslatorsModule` to `ProcessorModule`'s module includes; and add
+   `SystemContractMethod.SystemContract` and `Category` entries. Extend
+   `AbstractClprSystemContract`, which gives the system contract the CLPR input limits and the
+   `[CLPR-VERIFY-NATIVE]` debug logs. `ProcessorModuleTest` fails if a constant has no system
+   contract at its address.
 5. If the call reads state, use a typed `HederaNativeOperations` accessor (such as
    `readableMessageQueueStore()`), never `storeFactory()`, which throws in the query
    context that local prevalidation uses.

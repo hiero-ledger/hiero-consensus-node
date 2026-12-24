@@ -16,12 +16,16 @@ import static com.hedera.node.app.spi.fixtures.workflows.ExceptionConditions.res
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.lenient;
 import static org.mockito.BDDMockito.then;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
@@ -47,7 +51,8 @@ import com.hedera.node.app.service.clpr.impl.ClprGasAccounting;
 import com.hedera.node.app.service.clpr.impl.WritableChannelStore;
 import com.hedera.node.app.service.clpr.impl.handlers.ClprCreateChannelHandler;
 import com.hedera.node.app.service.clpr.impl.test.verifier.PassThroughClprVerifier;
-import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierFactory;
+import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifier;
+import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifiers;
 import com.hedera.node.app.service.clpr.impl.verifier.VerifiedConfig;
 import com.hedera.node.app.service.contract.api.SmartContractServiceApi;
 import com.hedera.node.app.service.entityid.WritableEntityCounters;
@@ -163,8 +168,8 @@ class ClprCreateChannelHandlerTest {
                 SALT);
     }
 
-    @Mock
-    private ClprVerifierFactory verifierFactory;
+    // Resolves real verifier identities, but every verifier it creates is a pass-through
+    private final ClprVerifiers verifiers = spy(new ClprVerifiers());
 
     @Mock
     private ClprChannelLifecycle channelLifecycle;
@@ -198,8 +203,8 @@ class ClprCreateChannelHandlerTest {
 
     @BeforeEach
     void setUp() {
-        subject = new ClprCreateChannelHandler(verifierFactory, channelLifecycle);
-        lenient().when(verifierFactory.getVerifier(any())).thenReturn(new PassThroughClprVerifier());
+        lenient().doReturn(new PassThroughClprVerifier()).when(verifiers).createVerifier(any());
+        subject = new ClprCreateChannelHandler(verifiers, channelLifecycle);
 
         // Channel state
         final var readableChannels = MapReadableKVState.<ProtoBytes, ClprChannel>builder(
@@ -393,6 +398,8 @@ class ClprCreateChannelHandlerTest {
         final var stored = channelStore.getChannel(op.channelId());
         assertThat(stored.verifierContract()).isEqualTo(verifierId);
         assertThat(stored.verifierFingerprint()).isEqualTo(expectedFingerprint);
+        // The verifier dispatches to the contract exactly as the channel names it
+        verify(verifiers).createVerifier(verifierId);
         then(accountStore).shouldHaveNoInteractions();
         then(smartContractServiceApi).shouldHaveNoInteractions();
     }
@@ -430,28 +437,66 @@ class ClprCreateChannelHandlerTest {
         assertThat(channelStore.getChannel(op.channelId())).isNull();
     }
 
+    @Test
+    void rejectsVerifierContractWithoutNumberOrAddressBeforeAnyLookup() {
+        final var op = validOpenTxn()
+                .clprCreateChannelOrThrow()
+                .copyBuilder()
+                .verifierContract(ContractID.newBuilder().shardNum(0).realmNum(0))
+                .build();
+        setupHandleContext(txnWith(op));
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_INVALID_VERIFIER_CONTRACT));
+        assertThat(channelStore.getChannel(op.channelId())).isNull();
+        then(accountStore).shouldHaveNoInteractions();
+    }
+
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void storesDeployedBytecodeHashForCustomVerifier(final boolean useEvmAddress) {
-        final var verifierId = verifierContractId(5001L, useEvmAddress);
+    @MethodSource("deployedVerifiersAsChannelsNameThem")
+    void storesDeployedBytecodeHashForCustomVerifier(
+            final ContractID verifierId, final Bytes alias, final Bytes expectedAddress) {
+        final var expectedChannelId = channelIdForVerifier(
+                ContractID.newBuilder().evmAddress(expectedAddress).build());
         final var op = validOpenTxn()
                 .clprCreateChannelOrThrow()
                 .copyBuilder()
                 .verifierContract(verifierId)
-                .channelId(channelIdForVerifier(verifierId))
+                .channelId(expectedChannelId)
                 .build();
         setupHandleContext(txnWith(op));
         given(accountStore.getContractById(verifierId))
                 .willReturn(Account.newBuilder()
                         .accountId(AccountID.newBuilder().accountNum(5001))
+                        .alias(alias)
                         .smartContract(true)
                         .build());
-        given(smartContractServiceApi.getContractBytecode(verifierId)).willReturn(Bytes.fromHex("60006000f3"));
+        // The contract service stores bytecode under the numeric id only, whichever form the channel names, so a
+        // lookup by the channel's EVM address would find nothing and record 32 zero bytes
+        given(smartContractServiceApi.getContractBytecode(VERIFIER_CONTRACT_ID))
+                .willReturn(Bytes.fromHex("60006000f3"));
 
         subject.handle(handleContext);
 
-        assertThat(channelStore.getChannel(CHANNEL_ID).verifierFingerprint())
+        final var stored = channelStore.getChannel(expectedChannelId);
+        assertThat(stored.verifierContract()).isEqualTo(verifierId);
+        assertThat(stored.verifierFingerprint())
                 .isEqualTo(Bytes.fromHex("d003426e799329b8dca093f3bbab55a5e4e9f3c40160fc942068eef712ae88ad"));
+    }
+
+    private static Stream<Arguments> deployedVerifiersAsChannelsNameThem() {
+        final var longZeroAddress = Bytes.fromHex("0000000000000000000000000000000000001389");
+        final var alias = Bytes.fromHex("1234567890abcdef1234567890abcdef12345678");
+        final var byLongZeroAddress =
+                ContractID.newBuilder().evmAddress(longZeroAddress).build();
+        final var byAlias = ContractID.newBuilder().evmAddress(alias).build();
+        return Stream.of(
+                Arguments.of(VERIFIER_CONTRACT_ID, Bytes.EMPTY, longZeroAddress),
+                Arguments.of(byLongZeroAddress, Bytes.EMPTY, longZeroAddress),
+                Arguments.of(VERIFIER_CONTRACT_ID, alias, alias),
+                Arguments.of(byLongZeroAddress, alias, alias),
+                Arguments.of(byAlias, alias, alias));
     }
 
     @ParameterizedTest
@@ -537,19 +582,26 @@ class ClprCreateChannelHandlerTest {
         given(handleContext.tryToCharge(PAYER_ID, 1000L)).willReturn(true);
         final var result = new ContractGasUsage();
         result.recordGasUsed(400L);
-        given(verifierFactory.getVerifier(any())).willReturn(new PassThroughClprVerifier() {
-            @Override
-            public VerifiedConfig verifyConfig(
-                    final Bytes proof, final Bytes channelId, final Bytes manifestProof, final HandleContext context) {
-                final var accounting = ClprGasAccounting.forContext(context);
-                assertThat(accounting.prepayVerifier(context.payer(), 1000L)).isTrue();
-                accounting.settleVerifierWithGasUsage(context.payer(), 1000L, result);
-                return super.verifyConfig(proof, channelId, manifestProof, context);
-            }
-        });
+        doReturn(new PassThroughClprVerifier() {
+                    @Override
+                    public VerifiedConfig verifyConfig(
+                            final Bytes proof,
+                            final Bytes channelId,
+                            final Bytes manifestProof,
+                            final HandleContext context) {
+                        final var accounting = ClprGasAccounting.forContext(context);
+                        assertThat(accounting.prepayVerifier(context.payer(), 1000L))
+                                .isTrue();
+                        accounting.settleVerifierWithGasUsage(context.payer(), 1000L, result);
+                        return super.verifyConfig(proof, channelId, manifestProof, context);
+                    }
+                })
+                .when(verifiers)
+                .createVerifier(any());
 
         if (failureMode == 2) {
-            given(smartContractServiceApi.getContractBytecode(VERIFIER_CONTRACT_ID))
+            // The local configuration is the first state read after the verifier settles its gas
+            given(localConfigStore.getConfiguration())
                     .willThrow(new IllegalStateException("Unexpected store failure after verifier execution"));
         }
         if (failureMode > 0) {
@@ -584,8 +636,25 @@ class ClprCreateChannelHandlerTest {
 
         assertThatThrownBy(() -> subject.handle(handleContext)).isSameAs(failure);
 
-        verify(verifierFactory, never()).getVerifier(any());
+        verify(verifiers, never()).createVerifier(any());
         verify(handleContext, never()).tryToCharge(any(), org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    @Test
+    void bytecodeReadFailurePropagatesBeforeTheVerifierRunsOrChargesGas() {
+        setupHandleContext(validOpenTxn());
+        setupVerifierAccount(true);
+        final var verifier = mock(ClprVerifier.class);
+        doReturn(verifier).when(verifiers).createVerifier(any());
+        final var failure = new IllegalStateException("Unexpected store failure before verifier execution");
+        given(smartContractServiceApi.getContractBytecode(VERIFIER_CONTRACT_ID)).willThrow(failure);
+
+        assertThatThrownBy(() -> subject.handle(handleContext)).isSameAs(failure);
+
+        verifyNoInteractions(verifier);
+        verify(handleContext, never()).tryToCharge(any(), anyLong());
+        verify(handleContext, never()).dispatch(any());
+        assertThat(channelStore.getChannel(CHANNEL_ID)).isNull();
     }
 
     private static void givenUnitGasPrice(final HandleContext context) {
