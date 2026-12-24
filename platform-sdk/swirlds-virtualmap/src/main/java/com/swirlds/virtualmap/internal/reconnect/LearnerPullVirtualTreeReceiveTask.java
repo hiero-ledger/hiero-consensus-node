@@ -50,7 +50,7 @@ public class LearnerPullVirtualTreeReceiveTask implements Runnable {
     public void run() {
         try {
             while (!Thread.currentThread().isInterrupted()) {
-                final byte[] responseBytes = in.readOrWait(YieldStrategy.SLEEP);
+                final byte[] responseBytes = in.readOrWait(YieldStrategy.BACK_OFF);
                 if (responseBytes == null) {
                     break;
                 }

@@ -85,6 +85,12 @@ public class AsyncOutputStream {
     /// small while 16 waiting producers don't burn CPU. With this cap the slow-consumer benchmark still runs
     /// the writer at its full rate.
     private static final int PRODUCER_MAX_PARK_SHIFT = 7;
+    /// Producers waiting for space while the writer takes nothing, for example while it's blocked in a socket
+    /// write because the peer is stalled: parks grow further, up to `1µs << 10` (about 1ms). No slot can free up
+    /// until the writer moves, so waking up every 128µs would only burn CPU: with 16 producers, that's 125K
+    /// wake-ups a second for as long as the stall lasts. Once the writer takes a message, parks go back to
+    /// [#PRODUCER_MAX_PARK_SHIFT].
+    private static final int PRODUCER_STALLED_MAX_PARK_SHIFT = 10;
     /// Idle writer: parks grow up to `1µs << 10` (about 1ms). It must stay well below `flushInterval`
     /// (8ms by default), the delay already accepted for buffered data, so waking up to 1ms late adds little
     /// latency; going lower would only add idle wake-ups that burn CPU for nothing.
@@ -212,7 +218,8 @@ public class AsyncOutputStream {
             }
             final long nowNanos = System.nanoTime();
             final long currentConsumerIndex = outputQueue.currentConsumerIndex();
-            if (backoffStep == 0 || currentConsumerIndex != consumerIndex) {
+            final boolean writerMoved = (backoffStep == 0) || (currentConsumerIndex != consumerIndex);
+            if (writerMoved) {
                 consumerIndex = currentConsumerIndex;
                 deadlineNanos = nowNanos + timeoutNanos;
             } else if (nowNanos - deadlineNanos >= 0) {
@@ -220,7 +227,10 @@ public class AsyncOutputStream {
                         "Timed out waiting to send data: the writer took no message for "
                                 + Duration.ofNanos(timeoutNanos));
             }
-            backoffStep = backOff(backoffStep, PRODUCER_MAX_PARK_SHIFT);
+            // While the writer takes messages, a slot frees up soon, so parks stay short. While it takes none,
+            // they grow longer. backOff() caps both the park and the returned step, so once the writer moves
+            // again, the next park is back to the shorter cap
+            backoffStep = backOff(backoffStep, writerMoved ? PRODUCER_MAX_PARK_SHIFT : PRODUCER_STALLED_MAX_PARK_SHIFT);
         }
     }
 

@@ -60,7 +60,7 @@ public class TeacherPullVirtualTreeReceiveTask implements Runnable {
             long requestCounter = 0;
             final long start = System.currentTimeMillis();
             while (!Thread.currentThread().isInterrupted()) {
-                final byte[] requestBytes = in.readOrWait(YieldStrategy.SLEEP);
+                final byte[] requestBytes = in.readOrWait(YieldStrategy.BACK_OFF);
                 if (requestBytes == null) {
                     break;
                 }
