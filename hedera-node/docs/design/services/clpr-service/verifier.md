@@ -245,7 +245,9 @@ peer's queue metadata, so the CLPR service checks the messages against `sentRunn
 running hash of `nextMessageId - 1`. A hash cannot be inverted, so the key is bound to `L` by
 trying message IDs.
 The QBFT verifier proves a non-zero value there, and the system contract binds the key to `L` in
-`[ackedMessageId + messageCount, nextMessageId - 1]`, trying at most 512 message IDs.
+`[ackedMessageId + messageCount, nextMessageId - 1]`. It tries the first and the last ID of
+that range, then the rest in order, and charges gas for each ID it tries, so the search is
+bounded by the caller's gas, as in the Solidity verifier.
 The Ethereum and Sei verifiers bind the key by trying `nextMessageId - 1` first, then at most
 10,000 IDs from `ackedMessageId + 1`. Each try costs a keccak256 hash that the system contract
 does not charge gas for: the search is an interim solution until a bundle names its last message.
@@ -260,6 +262,15 @@ their system contracts scope the queue metadata to it: `next_message_id = L + 1`
 `sent_running_hash` is the proven running hash of `L`.
 They also reject a bundle whose first message, `L - messageCount + 1`, is at or before the proven
 `ackedMessageId`, taking `L = nextMessageId - 1` when the Ethereum bundle proves no last-message slot.
+
+The QBFT `verifyBundle` charges the gas the verification uses rather than a flat amount: a
+per-bundle charge, plus a charge for each header's committed seals (per seal, and per seal per
+member of the validator set it is checked against), for each Merkle Patricia proof node, and for
+each message ID tried. The constants are fitted to the Solidity QBFT verifiers' measurements, so
+a bundle costs about what it costs to verify on an EVM chain. The verification may use at most
+the gas left in the calling frame and stops as soon as it is used up, so a bundle can cross any
+number of hops; the caller's gas bounds the work.
+
 Proof order is irrelevant; duplicate, missing, and unrelated keys are rejected. A valid
 state proof for another channel cannot satisfy these checks, even if its counters and
 running hashes have the same values.
