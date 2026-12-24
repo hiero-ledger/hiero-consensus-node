@@ -82,7 +82,7 @@ import com.hedera.node.app.service.clpr.impl.WritableMessageQueueStore;
 import com.hedera.node.app.service.clpr.impl.handlers.ClprSubmitBundleHandler;
 import com.hedera.node.app.service.clpr.impl.test.verifier.PassThroughClprVerifier;
 import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifier;
-import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierFactory;
+import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifiers;
 import com.hedera.node.app.service.clpr.impl.verifier.VerifiedConfig;
 import com.hedera.node.app.service.entityid.EntityIdFactory;
 import com.hedera.node.app.service.entityid.WritableEntityCounters;
@@ -166,7 +166,7 @@ class ClprSubmitBundleHandlerTest {
             Timestamp.newBuilder().seconds(0).nanos(0).build();
 
     @Mock
-    private ClprVerifierFactory verifierFactory;
+    private ClprVerifiers verifiers;
 
     @Mock
     private PureChecksContext pureChecksContext;
@@ -228,9 +228,8 @@ class ClprSubmitBundleHandlerTest {
 
     @BeforeEach
     void setUp() {
-        subject = new ClprSubmitBundleHandler(
-                verifierFactory, entityIdFactory, channelLifecycle, new ClprBundleValidator());
-        lenient().when(verifierFactory.getVerifier(any())).thenReturn(new PassThroughClprVerifier());
+        subject = new ClprSubmitBundleHandler(verifiers, entityIdFactory, channelLifecycle, new ClprBundleValidator());
+        lenient().when(verifiers.createVerifier(any())).thenReturn(new PassThroughClprVerifier());
 
         writableChannels = MapWritableKVState.<Bytes, ClprChannel>builder(CHANNELS_STATE_ID, "ClprService:CHANNELS")
                 .build();
@@ -898,7 +897,7 @@ class ClprSubmitBundleHandlerTest {
         final var time = mock(Time.class);
         final var initialTime = Instant.parse("2026-01-01T00:00:00Z");
         subject = new ClprSubmitBundleHandler(
-                verifierFactory, entityIdFactory, channelLifecycle, new ClprBundleValidator(), time);
+                verifiers, entityIdFactory, channelLifecycle, new ClprBundleValidator(), time);
         putChannel(ClprChannelStatus.ACTIVE, 1, 0, ZERO_HASH);
         channelStore.put(channelStore
                 .getChannel(CHANNEL_ID)
@@ -2779,7 +2778,7 @@ class ClprSubmitBundleHandlerTest {
                 .isInstanceOf(HandleException.class)
                 .has(responseCode(INSUFFICIENT_TX_FEE));
 
-        verify(verifierFactory, never()).getVerifier(any());
+        verify(verifiers, never()).createVerifier(any());
         verify(handleContext, never()).tryToCharge(any(), anyLong());
         verify(handleContext, never()).dispatch(any(DispatchOptions.class));
         verify(tokenServiceApi, never()).transferFromTo(any(), any(), anyLong());
@@ -3597,7 +3596,7 @@ class ClprSubmitBundleHandlerTest {
         assertThatThrownBy(() -> subject.handle(handleContext))
                 .isInstanceOf(HandleException.class)
                 .has(responseCode(AUTHORIZATION_FAILED));
-        verifyNoInteractions(verifierFactory, channelLifecycle);
+        verifyNoInteractions(verifiers, channelLifecycle);
     }
 
     @Test
@@ -4855,7 +4854,7 @@ class ClprSubmitBundleHandlerTest {
 
         @BeforeEach
         void overrideVerifier() {
-            lenient().when(verifierFactory.getVerifier(any())).thenReturn(mockVerifier);
+            lenient().when(verifiers.createVerifier(any())).thenReturn(mockVerifier);
         }
 
         @Test
@@ -5832,7 +5831,7 @@ class ClprSubmitBundleHandlerTest {
         // Capture which channelContext the verifier receives, then reject so we don't need
         // a valid bundle payload.
         final var capturedContext = new Bytes[1];
-        given(verifierFactory.getVerifier(any())).willReturn(getFailureVerifier(capturedContext));
+        given(verifiers.createVerifier(any())).willReturn(getFailureVerifier(capturedContext));
 
         setupHandleContext(submitBundleTxn(alternativeId, Bytes.wrap(new byte[] {1}), ENDPOINT_NODE_ID), true);
 

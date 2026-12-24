@@ -71,7 +71,7 @@ import com.hedera.node.app.service.clpr.impl.WritableMessageQueueStore;
 import com.hedera.node.app.service.clpr.impl.handlers.ClprSubmitBundleHandler;
 import com.hedera.node.app.service.clpr.impl.test.verifier.PassThroughClprVerifier;
 import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifier;
-import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierFactory;
+import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifiers;
 import com.hedera.node.app.service.clpr.impl.verifier.VerifiedConfig;
 import com.hedera.node.app.service.entityid.EntityIdFactory;
 import com.hedera.node.app.service.entityid.WritableEntityCounters;
@@ -151,7 +151,7 @@ class ClprDeepDiveBundleAuditTest {
             Timestamp.newBuilder().seconds(0).nanos(0).build();
 
     @Mock
-    private ClprVerifierFactory verifierFactory;
+    private ClprVerifiers verifiers;
 
     @Mock
     private PureChecksContext pureChecksContext;
@@ -213,9 +213,8 @@ class ClprDeepDiveBundleAuditTest {
 
     @BeforeEach
     void setUp() {
-        subject = new ClprSubmitBundleHandler(
-                verifierFactory, entityIdFactory, channelLifecycle, new ClprBundleValidator());
-        lenient().when(verifierFactory.getVerifier(any())).thenReturn(new PassThroughClprVerifier());
+        subject = new ClprSubmitBundleHandler(verifiers, entityIdFactory, channelLifecycle, new ClprBundleValidator());
+        lenient().when(verifiers.createVerifier(any())).thenReturn(new PassThroughClprVerifier());
 
         writableChannels = MapWritableKVState.<Bytes, ClprChannel>builder(CHANNELS_STATE_ID, "ClprService:CHANNELS")
                 .build();
@@ -2599,7 +2598,7 @@ class ClprDeepDiveBundleAuditTest {
 
         @BeforeEach
         void overrideVerifier() {
-            lenient().when(verifierFactory.getVerifier(any())).thenReturn(mockVerifier);
+            lenient().when(verifiers.createVerifier(any())).thenReturn(mockVerifier);
         }
 
         @ParameterizedTest
@@ -3270,7 +3269,7 @@ class ClprDeepDiveBundleAuditTest {
         // Capture which channelContext the verifier receives, then reject so we don't need
         // a valid bundle payload.
         final var capturedContext = new Bytes[1];
-        given(verifierFactory.getVerifier(any())).willReturn(getFailureVerifier(capturedContext));
+        given(verifiers.createVerifier(any())).willReturn(getFailureVerifier(capturedContext));
 
         setupHandleContext(submitBundleTxn(alternativeId, Bytes.wrap(new byte[] {1}), ENDPOINT_NODE_ID), true);
 

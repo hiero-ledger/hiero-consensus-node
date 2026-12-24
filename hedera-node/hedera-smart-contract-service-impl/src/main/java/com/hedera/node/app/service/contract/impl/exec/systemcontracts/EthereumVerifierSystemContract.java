@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.service.contract.impl.exec.systemcontracts;
 
+import static com.hedera.node.app.service.clpr.BuiltinVerifierIdentity.ETHEREUM_SYNC_COMMITTEE;
+
 import com.hedera.node.app.service.contract.impl.exec.metrics.ContractMetrics;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.AbstractClprSystemContract;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.ethereum.EthereumVerifierCallFactory;
@@ -20,7 +22,8 @@ import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 @Singleton
 public class EthereumVerifierSystemContract extends AbstractClprSystemContract implements HederaSystemContract {
     public static final String ETHEREUM_VERIFIER_SYSTEM_CONTRACT_NAME = "EthereumVerifier";
-    public static final String ETHEREUM_VERIFIER_EVM_ADDRESS = "0x171";
+    public static final String ETHEREUM_VERIFIER_EVM_ADDRESS =
+            "0x" + ETHEREUM_SYNC_COMMITTEE.evmAddress().toHex();
 
     @Inject
     public EthereumVerifierSystemContract(

@@ -58,7 +58,7 @@ import com.hedera.node.app.service.clpr.impl.ClprThrottlesUtils;
 import com.hedera.node.app.service.clpr.impl.WritableChannelStore;
 import com.hedera.node.app.service.clpr.impl.WritableConnectorStore;
 import com.hedera.node.app.service.clpr.impl.WritableMessageQueueStore;
-import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierFactory;
+import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifiers;
 import com.hedera.node.app.service.entityid.EntityIdFactory;
 import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.service.token.api.TokenServiceApi;
@@ -138,7 +138,7 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             EXPLICIT_WRITE_TRACING,
             true));
 
-    private final ClprVerifierFactory verifierFactory;
+    private final ClprVerifiers verifiers;
     private final EntityIdFactory entityIdFactory;
     private final ClprChannelLifecycle channelLifecycle;
     private final ClprBundleValidator bundleValidator;
@@ -150,21 +150,21 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
 
     @Inject
     public ClprSubmitBundleHandler(
-            @NonNull final ClprVerifierFactory verifierFactory,
+            @NonNull final ClprVerifiers verifiers,
             @NonNull final EntityIdFactory entityIdFactory,
             @NonNull final ClprChannelLifecycle channelLifecycle,
             @NonNull final ClprBundleValidator bundleValidator) {
-        this(verifierFactory, entityIdFactory, channelLifecycle, bundleValidator, Time.getCurrent());
+        this(verifiers, entityIdFactory, channelLifecycle, bundleValidator, Time.getCurrent());
     }
 
     /** Allows a controlled clock for diagnostics; the clock does not affect protocol behavior. */
     public ClprSubmitBundleHandler(
-            @NonNull final ClprVerifierFactory verifierFactory,
+            @NonNull final ClprVerifiers verifiers,
             @NonNull final EntityIdFactory entityIdFactory,
             @NonNull final ClprChannelLifecycle channelLifecycle,
             @NonNull final ClprBundleValidator bundleValidator,
             @NonNull final Time time) {
-        this.verifierFactory = requireNonNull(verifierFactory);
+        this.verifiers = requireNonNull(verifiers);
         this.entityIdFactory = requireNonNull(entityIdFactory);
         this.channelLifecycle = requireNonNull(channelLifecycle);
         this.bundleValidator = requireNonNull(bundleValidator);
@@ -1742,7 +1742,7 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
         try {
             final var payload = context.body().clprSubmitBundleOrThrow().bundlePayload();
             bundleValidator.validatePayloadSize(payload, ledgerConfig.throttlesOrThrow());
-            final var verifier = verifierFactory.getVerifier(channel.verifierContractOrThrow());
+            final var verifier = verifiers.createVerifier(channel.verifierContractOrThrow());
             final var content =
                     verifier.verifyBundle(payload, channel.trustAnchor(), channel.channelContext(), context);
             bundleValidator.validateTrustAnchor(content);

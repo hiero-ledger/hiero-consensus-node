@@ -19,6 +19,7 @@ module com.hedera.node.app.service.clpr.impl {
     requires transitive com.hedera.node.app.hapi.utils;
     requires transitive com.hedera.node.app.service.addressbook;
     requires transitive com.hedera.node.app.service.clpr;
+    requires transitive com.hedera.node.app.service.contract;
     requires transitive com.hedera.node.app.service.entityid;
     requires transitive com.hedera.node.app.service.token;
     requires transitive com.hedera.node.app.spi;
@@ -34,7 +35,6 @@ module com.hedera.node.app.service.clpr.impl {
     requires transitive javax.inject;
     requires com.hedera.cryptography.hints;
     requires com.hedera.cryptography.libsodium;
-    requires com.hedera.node.app.service.contract;
     requires org.hiero.base.concurrent;
     requires org.hiero.base.crypto;
     requires org.hiero.consensus.roster;
