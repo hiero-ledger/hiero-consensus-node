@@ -3,6 +3,7 @@ package com.swirlds.state.spi;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * An implementation of {@link WritableKVState} that delegates to another {@link WritableKVState} as
@@ -28,7 +29,7 @@ public class WrappedWritableKVState<K, V> extends WritableKVStateBase<K, V> {
      * @param delegate The delegate. Must not be null.
      */
     public WrappedWritableKVState(@NonNull final WritableKVState<K, V> delegate) {
-        super(delegate.getStateId(), null);
+        super(delegate.getStateId(), null, true);
         this.delegate = Objects.requireNonNull(delegate);
     }
 
@@ -48,6 +49,18 @@ public class WrappedWritableKVState<K, V> extends WritableKVStateBase<K, V> {
     @Override
     protected V readFromDataSource(@NonNull K key) {
         return delegate.get(key);
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>This state does not record reads itself; every read that is not a local modification falls through to the
+     * delegate, which records it. So the read keys are the delegate's read keys.
+     */
+    @NonNull
+    @Override
+    public Set<K> readKeys() {
+        return delegate.readKeys();
     }
 
     /** {@inheritDoc} */

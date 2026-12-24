@@ -33,6 +33,19 @@ public abstract class WritableKVStateBase<K, V> extends ReadableKVStateBase<K, V
     }
 
     /**
+     * Create a new StateBase that does not record the values it reads (see
+     * {@link ReadableKVStateBase#ReadableKVStateBase(int, String, boolean)}).
+     *
+     * @param stateId The state ID
+     * @param label The state label
+     * @param skipReadCache must be {@code true}
+     */
+    protected WritableKVStateBase(final int stateId, final String label, final boolean skipReadCache) {
+        super(stateId, label, skipReadCache);
+        this.modifications = new LinkedHashMap<>();
+    }
+
+    /**
      * Create a new StateBase from the provided map.
      *
      * @param stateId The state ID
