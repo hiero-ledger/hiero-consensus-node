@@ -2,6 +2,7 @@
 package com.swirlds.virtualmap.sync.streams;
 
 import static com.swirlds.logging.legacy.LogMarker.RECONNECT;
+import static org.hiero.base.concurrent.SpinThenParkBackoff.backOff;
 
 import com.hedera.pbj.runtime.io.DataEncodingException;
 import com.hedera.pbj.runtime.io.stream.ReadableStreamingData;
@@ -21,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.hiero.base.concurrent.SpinThenParkBackoff;
 import org.hiero.base.concurrent.pool.StandardWorkGroup;
 
 /**
@@ -56,6 +58,14 @@ public class AsyncInputStream {
     private static final Logger logger = LogManager.getLogger(AsyncInputStream.class);
 
     private static final String THREAD_NAME = "async-input-stream";
+
+    /**
+     * The reader waits for room in a full queue with {@link SpinThenParkBackoff}: parks grow up to
+     * {@code 1µs << 10}, about 1ms. The consumers may be stalled for a long time, for example by the learner's
+     * flusher, and the reader shouldn't use a core while they are. A full queue holds plenty of work for the
+     * consumers, so reading again up to 1ms late slows nothing down.
+     */
+    private static final int READER_MAX_PARK_SHIFT = 10;
 
     /** Lifecycle states of the background reader thread. Transitions are monotonic. */
     public enum Status {
@@ -168,9 +178,10 @@ public class AsyncInputStream {
                 inputQueue.add(messageBytes);
 
                 if (inputQueueSize.incrementAndGet() >= queueSizeThreshold) {
+                    int backoffStep = 0;
                     while (inputQueueSize.get() >= queueSizeThreshold
                             && !Thread.currentThread().isInterrupted()) {
-                        Thread.onSpinWait();
+                        backoffStep = backOff(backoffStep, READER_MAX_PARK_SHIFT);
                     }
                 }
             }
@@ -247,6 +258,7 @@ public class AsyncInputStream {
     @Nullable
     public byte[] readOrWait(@NonNull final YieldStrategy yield) {
         final long start = System.nanoTime();
+        int yieldStep = 0;
         while (!Thread.currentThread().isInterrupted()) {
             final byte[] msg = readOrNull();
             if (msg != null) {
@@ -257,7 +269,7 @@ public class AsyncInputStream {
                 // between our last poll and the background reader transitioning to done as it exits.
                 return readOrNull();
             }
-            yield.yield();
+            yieldStep = yield.yield(yieldStep);
             if (System.nanoTime() - start > timeoutNanos) {
                 throw new MerkleSynchronizationException("Timed out waiting for message from the input stream");
             }

@@ -75,6 +75,7 @@ public class OutputQueueBench {
 
     // Same park caps as AsyncOutputStream
     private static final int PRODUCER_MAX_PARK_SHIFT = 7;
+    private static final int PRODUCER_STALLED_MAX_PARK_SHIFT = 10;
     private static final int WRITER_MAX_PARK_SHIFT = 10;
 
     public enum Impl {
@@ -97,7 +98,7 @@ public class OutputQueueBench {
     public long producerTokens;
 
     private BlockingQueue<byte[]> blockingQueue;
-    private MessagePassingQueue<byte[]> mpscQueue;
+    private MpscVarHandleArrayQueue<byte[]> mpscQueue;
     private ConcurrentLinkedQueue<byte[]> linkedQueue;
     /// Number of messages in [#linkedQueue], including slots reserved by producers that haven't offered yet.
     private AtomicInteger linkedQueueSize;
@@ -134,11 +135,17 @@ public class OutputQueueBench {
         }
         final long deadline = System.nanoTime() + OFFER_TIMEOUT_NANOS;
         int backoffStep = 0;
+        long consumerIndex = 0;
         while (!mpscQueue.offer(PAYLOAD)) {
             if (System.nanoTime() - deadline >= 0) {
                 return false;
             }
-            backoffStep = backOff(backoffStep, PRODUCER_MAX_PARK_SHIFT);
+            // Like AsyncOutputStream: parks grow further only while the consumer takes nothing
+            final long currentConsumerIndex = mpscQueue.currentConsumerIndex();
+            final boolean consumerMoved = (backoffStep == 0) || (currentConsumerIndex != consumerIndex);
+            consumerIndex = currentConsumerIndex;
+            backoffStep =
+                    backOff(backoffStep, consumerMoved ? PRODUCER_MAX_PARK_SHIFT : PRODUCER_STALLED_MAX_PARK_SHIFT);
         }
         return true;
     }
