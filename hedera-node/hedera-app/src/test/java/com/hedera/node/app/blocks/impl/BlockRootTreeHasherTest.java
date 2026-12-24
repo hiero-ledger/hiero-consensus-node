@@ -85,8 +85,9 @@ class BlockRootTreeHasherTest {
 
     /** Every combination of block digest type and populated/empty assigned branches. */
     static Stream<Arguments> everyDigestTypeAndSlotPresenceCombination() {
-        return BLOCK_DIGEST_TYPES.stream().flatMap(digestType -> IntStream.range(0, 1 << ASSIGNED_SLOT_COUNT)
-                .mapToObj(mask -> Arguments.of(digestType, mask)));
+        return BLOCK_DIGEST_TYPES.stream()
+                .flatMap(digestType ->
+                        IntStream.range(0, 1 << ASSIGNED_SLOT_COUNT).mapToObj(mask -> Arguments.of(digestType, mask)));
     }
 
     @Nested

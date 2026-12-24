@@ -181,19 +181,17 @@ public class TokenInfoHTSTest {
                                                             .forFunction(FunctionType.HAPI_GET_FUNGIBLE_TOKEN_INFO_V2)
                                                             .withStatus(SUCCESS)
                                                             .withDecimals(decimals)
-                                                            .withTokenInfo(
-                                                                    getTokenInfoStructForFungibleToken16c(
-                                                                            spec,
-                                                                            FUNGIBLE_TOKEN_NAME,
-                                                                            FUNGIBLE_SYMBOL,
-                                                                            MEMO,
-                                                                            spec.registry()
-                                                                                    .getAccountID(TOKEN_TREASURY),
-                                                                            getTokenKeyFromSpec(
-                                                                                    spec, TokenKeyType.ADMIN_KEY),
-                                                                            expirySecond,
-                                                                            targetLedgerId.get(),
-                                                                            TokenKycStatus.Revoked))))));
+                                                            .withTokenInfo(getTokenInfoStructForFungibleToken16c(
+                                                                    spec,
+                                                                    FUNGIBLE_TOKEN_NAME,
+                                                                    FUNGIBLE_SYMBOL,
+                                                                    MEMO,
+                                                                    spec.registry()
+                                                                            .getAccountID(TOKEN_TREASURY),
+                                                                    getTokenKeyFromSpec(spec, TokenKeyType.ADMIN_KEY),
+                                                                    expirySecond,
+                                                                    targetLedgerId.get(),
+                                                                    TokenKycStatus.Revoked))))));
                 }));
     }
 
@@ -293,17 +291,15 @@ public class TokenInfoHTSTest {
                                                             .forFunction(
                                                                     FunctionType.HAPI_GET_NON_FUNGIBLE_TOKEN_INFO_V2)
                                                             .withStatus(SUCCESS)
-                                                            .withTokenInfo(
-                                                                    getTokenInfoStructForNonFungibleToken16c(
-                                                                            spec,
-                                                                            spec.registry()
-                                                                                    .getAccountID(TOKEN_TREASURY),
-                                                                            getTokenKeyFromSpec(
-                                                                                    spec, TokenKeyType.ADMIN_KEY),
-                                                                            expirySecond,
-                                                                            targetLedgerId.get(),
-                                                                            TokenKycStatus.Revoked,
-                                                                            1L))
+                                                            .withTokenInfo(getTokenInfoStructForNonFungibleToken16c(
+                                                                    spec,
+                                                                    spec.registry()
+                                                                            .getAccountID(TOKEN_TREASURY),
+                                                                    getTokenKeyFromSpec(spec, TokenKeyType.ADMIN_KEY),
+                                                                    expirySecond,
+                                                                    targetLedgerId.get(),
+                                                                    TokenKycStatus.Revoked,
+                                                                    1L))
                                                             .withNftTokenInfo(nftTokenInfo)))));
                 }));
     }

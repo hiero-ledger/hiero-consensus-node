@@ -5,6 +5,13 @@ import com.hedera.node.config.NetworkProperty;
 import com.hedera.node.config.NodeProperty;
 import com.swirlds.config.api.ConfigData;
 import com.swirlds.config.api.ConfigProperty;
+import com.swirlds.config.api.Configuration;
+import com.swirlds.config.api.validation.ConfigViolation;
+import com.swirlds.config.api.validation.annotation.ConstraintMethod;
+import com.swirlds.config.api.validation.annotation.Min;
+import com.swirlds.config.extensions.validators.DefaultConfigViolation;
+import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
 import java.util.Set;
 
@@ -13,7 +20,7 @@ import java.util.Set;
  */
 @ConfigData("clpr")
 public record ClprConfig(
-        @ConfigProperty(defaultValue = "true") @NetworkProperty
+        @ConfigProperty(defaultValue = "false") @NetworkProperty
         boolean enabled,
 
         @ConfigProperty(defaultValue = "1") @NetworkProperty int protocolVersion,
@@ -28,6 +35,10 @@ public record ClprConfig(
         // with a synthetic ClprUpdateLedgerConfiguration, when they differ from the current ones.
         @ConfigProperty(defaultValue = "clprLedgerConfiguration.json")
         String upgradeLedgerConfigurationFile,
+
+        // Upper bound for new queue credit. Lowering this ceiling does not revoke existing credit.
+        @ConfigProperty(defaultValue = "10000") @Min(1) @NetworkProperty
+        int maxQueueDepthCeiling,
 
         @ConfigProperty(defaultValue = "100000000") @NetworkProperty
         long minLockedStake,
@@ -54,12 +65,16 @@ public record ClprConfig(
         int endpointMarginPercent,
         // --- Sync orchestration (CLPR-4.3) ---
         @ConfigProperty(defaultValue = "4") int maxConcurrentSyncs,
-        @ConfigProperty(defaultValue = "30") int syncTimeoutSeconds,
+        // Deadline for each sync this node starts, and the longest an inbound stream may stay open; must be positive.
+        @ConfigProperty(defaultValue = "30") @Min(1) int syncTimeoutSeconds,
         @ConfigProperty(defaultValue = "300") int reputationDecaySeconds,
         @ConfigProperty(defaultValue = "1000") long retryInitialDelayMs,
         @ConfigProperty(defaultValue = "30000") long retryMaxDelayMs,
         @ConfigProperty(defaultValue = "5") @NetworkProperty int retryMaxAttempts,
         @ConfigProperty(defaultValue = "120") int circuitBreakerCooldownSeconds,
+        // Syncs a peer may close for a ClprSyncCloseReason after its last successful sync before each further one
+        // counts as a failure. The peer names the reason, which this node cannot check; zero counts every one.
+        @ConfigProperty(defaultValue = "5") @Min(0) int syncMaxDeferralsWithoutSuccess,
         // Additional numeric IP ranges this node may dial for CLPR sync, such as a local test network.
         // Ordinary public unicast addresses need no entry; other unicast ranges require an IPv4 or IPv6 CIDR.
         @ConfigProperty(defaultValue = "") @NodeProperty Set<String> additionalPeerEndpointCidrs,
@@ -67,14 +82,62 @@ public record ClprConfig(
         // When false, CLPR does not reject inbound requests or remove outbound candidates
         // due to local shunning or open circuit-breaker state.
         @ConfigProperty(defaultValue = "false") boolean syncPeerExclusionEnabled,
+        // --- Inbound sync limits (node-local) ---
+        // Local resource settings for callers of this node's sync RPC, described in clpr-hiero-endpoint-spec.md
+        // §3.3 and listed in §9.2; the throttles a ledger advertises to its peers are separate (§9.5). The node's
+        // own outbound syncs are not counted. A source address is the caller's IPv4 address or IPv6 /64 as the
+        // transport reports it, so callers behind one proxy or NAT share one; loopback callers skip the
+        // per-source-address limits, and callers the transport reports no IP address for share the "unknown" source
+        // address. A positive limit or budget only delays a refused caller, which retries on its next sync; a zero
+        // one refuses it every time. Zero inboundSyncMaxStreams turns inbound sync off, zero
+        // inboundSyncMaxStreamsPerSourceAddress refuses every caller but loopback, and a zero verification budget
+        // skips every bundle it applies to. Peers' bundles then arrive only on syncs this node starts, which it does
+        // only while it has something to send, so if every endpoint a peer can reach refuses it, that peer's messages
+        // wait until then. With a zero build budget, peers likewise get this node's bundles, and the acknowledgements
+        // they carry, only on syncs this node starts. syncTimeoutSeconds also caps how long an inbound stream may
+        // stay open.
+        @ConfigProperty(defaultValue = "32") @Min(0) int inboundSyncMaxStreams,
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundSyncMaxStreamsPerSourceAddress,
+        // Longest wait for the caller's first message after its stream is admitted; must be positive and at most
+        // Long.MAX_VALUE nanoseconds, the longest delay the deadline timer can take.
+        @ConfigProperty(defaultValue = "2s") @ConstraintMethod("inboundSyncFirstFrameTimeoutIsSchedulable")
+        Duration inboundSyncFirstFrameTimeout,
+        // Longest wait for the caller's next message, or for it to read this node's reply, before the stream is closed;
+        // must be positive and at most Long.MAX_VALUE nanoseconds.
+        @ConfigProperty(defaultValue = "10s") @ConstraintMethod("inboundSyncIdleTimeoutIsSchedulable")
+        Duration inboundSyncIdleTimeout,
+        // Local verifier calls per second for bundles received on inbound streams: node-wide, per channel, and per
+        // source address. Each call may use up to verifierGasLimit gas.
+        // A NAT or proxy can put a whole peer ledger behind one source address, so the per-source-address budgets
+        // default to the per-channel ones: such a peer still gets a channel's full budget, and no one address takes
+        // more than half of the node's.
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundVerificationsPerSecond,
+        @ConfigProperty(defaultValue = "2") @Min(0) int inboundVerificationsPerSecondPerChannel,
+        @ConfigProperty(defaultValue = "2") @Min(0) int inboundVerificationsPerSecondPerSourceAddress,
+        // Bundles built per second in reply to inbound streams: node-wide, per channel, and per source address.
+        @ConfigProperty(defaultValue = "20") @Min(0) int inboundBundleBuildsPerSecond,
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundBundleBuildsPerSecondPerChannel,
+        @ConfigProperty(defaultValue = "4") @Min(0) int inboundBundleBuildsPerSecondPerSourceAddress,
+        // --- Bundle submission (node-local) ---
+        // Longest a bundle this node submitted holds back further submissions for its channel that do not go beyond
+        // it, described in sync-workflow.md; the hold ends sooner once committed state shows the submission landed.
+        // Zero turns the hold off; must not be negative, and at most Long.MAX_VALUE nanoseconds.
+        @ConfigProperty(defaultValue = "10s") @ConstraintMethod("bundleSubmissionInFlightWindowIsInRange")
+        Duration bundleSubmissionInFlightWindow,
+        // The nodes take turns submitting a peer's bundle, so that normally one of them pays for it. The node of rank r
+        // for a bundle waits r x bundleSubmissionStaggerStep, at most bundleSubmissionStaggerMax, and then submits the
+        // bundle only if its effect has not landed yet. Ranks rotate with the bundle. A zero step or maximum turns the
+        // wait off.
+        @ConfigProperty(defaultValue = "3s") Duration bundleSubmissionStaggerStep,
+        @ConfigProperty(defaultValue = "9s") Duration bundleSubmissionStaggerMax,
         // --- Queue monopolization protection (CLPR-3.5) ---
         @ConfigProperty(defaultValue = "50") @NetworkProperty
         int connectorQueueQuotaPct,
 
         // --- Verifier contract dispatch (CLPR-5.3) ---
-        // The dispatched call's gas must cover the EIP-7623 calldata floor (~40 gas per proof byte); a Hiero
-        // state proof carrying a WRAPS proof is ~15 KB, so even a single-message bundle needs ~640K gas
-        @ConfigProperty(defaultValue = "2000000") @NetworkProperty
+        // A 126 KiB Hiero proof plus ABI arguments needs up to 40 gas per calldata byte, plus execution.
+        // This also covers Ethereum mainnet verifyConfig with two 512-key sync committees (~2.2M gas).
+        @ConfigProperty(defaultValue = "8000000") @NetworkProperty
         long verifierGasLimit,
 
         // --- Node-submitted ClprSubmitBundle fee cap (tinybars) ---
@@ -90,14 +153,6 @@ public record ClprConfig(
         // on a buggy proof builder; can be turned off in steady state to save CPU since the
         // receiver verifies independently.
         @ConfigProperty(defaultValue = "true") boolean verifyProofsAtSender,
-
-        // --- Restart rehydration (node-local, CLPR-4.3) ---
-        // Node-local file recording the outbound sync orchestrator's per-channel peer endpoints
-        // (and the channel ids themselves), so a restarted node can re-register channels and
-        // re-seed endpoints without iterating consensus state. Path is relative to the node working
-        // directory; serialized as JSON. This is NOT consensus state.
-        @ConfigProperty(defaultValue = "data/clpr/peer-endpoints.json")
-        String peerEndpointsFile,
 
         // --- Endpoint manifest construction lifecycle (design doc §8.1) ---
         // Grace period, extension size, and extension budget for the manifest construction that
@@ -123,4 +178,58 @@ public record ClprConfig(
         Duration manifestSubmissionRetryDelay,
 
         @ConfigProperty(defaultValue = "10") @NetworkProperty
-        int manifestSubmissionDistinctTxnIds) {}
+        int manifestSubmissionDistinctTxnIds) {
+    /** The longest delay the inbound sync deadline timer can take: its delay in nanoseconds must fit in a long. */
+    private static final Duration MAX_DEADLINE = Duration.ofNanos(Long.MAX_VALUE);
+
+    /** The longest in-flight window the submitter can measure: in nanoseconds, it must fit in a long. */
+    private static final Duration MAX_IN_FLIGHT_WINDOW = Duration.ofNanos(Long.MAX_VALUE);
+
+    /**
+     * A deadline of zero or less would close every inbound stream as soon as it was admitted, and one longer than
+     * {@code Long.MAX_VALUE} nanoseconds could not be scheduled, so no stream could start.
+     */
+    public @Nullable ConfigViolation inboundSyncFirstFrameTimeoutIsSchedulable(
+            @NonNull final Configuration configuration) {
+        return schedulable("clpr.inboundSyncFirstFrameTimeout", inboundSyncFirstFrameTimeout);
+    }
+
+    /**
+     * A deadline of zero or less would close every inbound stream as soon as it was admitted, and one longer than
+     * {@code Long.MAX_VALUE} nanoseconds could not be scheduled, so no stream could be answered.
+     */
+    public @Nullable ConfigViolation inboundSyncIdleTimeoutIsSchedulable(@NonNull final Configuration configuration) {
+        return schedulable("clpr.inboundSyncIdleTimeout", inboundSyncIdleTimeout);
+    }
+
+    /**
+     * A negative window has no meaning; zero turns the hold off. The submitter measures the window in nanoseconds of a
+     * monotonic clock, so a window longer than {@code Long.MAX_VALUE} nanoseconds could not be measured. The duration
+     * converter refuses a value such as {@code -1s}, but an ISO-8601 value such as {@code PT-1S} would get through.
+     */
+    public @Nullable ConfigViolation bundleSubmissionInFlightWindowIsInRange(
+            @NonNull final Configuration configuration) {
+        final var name = "clpr.bundleSubmissionInFlightWindow";
+        final var value = bundleSubmissionInFlightWindow;
+        if (value == null || value.isNegative()) {
+            return new DefaultConfigViolation(name, String.valueOf(value), true, name + " must not be negative");
+        }
+        if (value.compareTo(MAX_IN_FLIGHT_WINDOW) > 0) {
+            return new DefaultConfigViolation(
+                    name, String.valueOf(value), true, name + " must be at most Long.MAX_VALUE nanoseconds");
+        }
+        return null;
+    }
+
+    private static @Nullable ConfigViolation schedulable(@NonNull final String name, @Nullable final Duration value) {
+        if (value == null || value.isZero() || value.isNegative()) {
+            // clpr.inboundSyncMaxStreams=0 is the way to turn inbound sync off
+            return new DefaultConfigViolation(name, String.valueOf(value), true, name + " must be positive");
+        }
+        if (value.compareTo(MAX_DEADLINE) > 0) {
+            return new DefaultConfigViolation(
+                    name, String.valueOf(value), true, name + " must be at most Long.MAX_VALUE nanoseconds");
+        }
+        return null;
+    }
+}

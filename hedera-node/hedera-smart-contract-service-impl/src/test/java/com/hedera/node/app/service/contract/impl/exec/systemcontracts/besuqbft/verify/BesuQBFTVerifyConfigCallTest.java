@@ -174,13 +174,16 @@ class BesuQBFTVerifyConfigCallTest extends CallTestBase {
 
     private static MockedConstruction<BesuQbftVerifier> mockVerifier(
             final ClprLedgerConfiguration config, final byte[] endpointManifestBytes) {
-        return mockConstruction(BesuQbftVerifier.class, (mock, ctx) -> given(mock.verifyConfigPayload(any(), any()))
-                .willReturn(new BesuQbftVerifier.VerifiedConfig(new byte[32], config, endpointManifestBytes)));
+        return mockConstruction(
+                BesuQbftVerifier.class,
+                (mock, ctx) -> given(mock.verifyConfigPayload(any(), any()))
+                        .willReturn(new BesuQbftVerifier.VerifiedConfig(new byte[32], config, endpointManifestBytes)));
     }
 
     private static MockedConstruction<BesuQbftVerifier> mockVerifierThrowing(final RuntimeException toThrow) {
-        return mockConstruction(BesuQbftVerifier.class, (mock, ctx) -> given(mock.verifyConfigPayload(any(), any()))
-                .willThrow(toThrow));
+        return mockConstruction(
+                BesuQbftVerifier.class,
+                (mock, ctx) -> given(mock.verifyConfigPayload(any(), any())).willThrow(toThrow));
     }
 
     private static void assertFailed(final PricedResult result) {

@@ -1202,9 +1202,8 @@ public class AtomicLeakyContractTestsSuite {
                                         .contractCallResult(resultWith()
                                                 .contractCallResult(htsPrecompileResult()
                                                         .forFunction(FunctionType.ERC_OWNER)
-                                                        .withOwner(asAddress(
-                                                                spec.registry()
-                                                                        .getAccountID(SOME_ERC_721_SCENARIOS)))))),
+                                                        .withOwner(asAddress(spec.registry()
+                                                                .getAccountID(SOME_ERC_721_SCENARIOS)))))),
                         childRecordsCheck(
                                 "CIVILIAN_OWNER",
                                 SUCCESS,

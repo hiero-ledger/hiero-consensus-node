@@ -78,8 +78,9 @@ class EventStreamGeneratorTest {
             assertThat(event.getBirthRound()).isEqualTo(EventStreamGenerator.BIRTH_ROUND);
             assertThat(event.getAllParents())
                     .allSatisfy(parent -> assertThat(parent.birthRound()).isLessThanOrEqualTo(event.getBirthRound()));
-            assertThat(event.getTransactions()).hasSize(3).allSatisfy(transaction -> assertThat(transaction.getSize())
-                    .isEqualTo(445));
+            assertThat(event.getTransactions())
+                    .hasSize(3)
+                    .allSatisfy(transaction -> assertThat(transaction.getSize()).isEqualTo(445));
             assertThat(event.getHash()).isNotNull();
             assertThat(event.getOrigin()).isEqualTo(EventOrigin.RUNTIME);
         }
@@ -192,8 +193,9 @@ class EventStreamGeneratorTest {
     void unsignedEventsHaveRandomSignaturesOfRsaLength() {
         final List<PlatformEvent> events = EventStreamGenerator.generateUnsignedEvents(MIXED, ROSTER, COUNT, SEED);
 
-        assertThat(events).allSatisfy(event -> assertThat(event.getSignature().length())
-                .isEqualTo(SignatureType.RSA.signatureLength()));
+        assertThat(events)
+                .allSatisfy(event ->
+                        assertThat(event.getSignature().length()).isEqualTo(SignatureType.RSA.signatureLength()));
         assertThat(events.stream().map(PlatformEvent::getSignature).distinct()).hasSize(COUNT);
     }
 

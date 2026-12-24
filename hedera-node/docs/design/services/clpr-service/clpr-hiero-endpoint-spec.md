@@ -170,10 +170,12 @@ Account key changes (e.g., rotating the node account's Ed25519 key) do NOT affec
 
 ## 2.4 gRPC Message Size
 
-The gRPC server and client MUST configure max message sizes to accommodate `max_sync_bytes` from the
-ledger's configuration. The max inbound message size MUST be set to `max_sync_bytes`. This value
-bounds the serialized `ClprSyncPayload` protobuf message, which IS the gRPC message — no additional padding
-is required.
+Both directions of the Hiero gRPC stream accept serialized `ClprStreamingSyncPayload` frames
+up to 4 MiB. The ledger's advertised `max_sync_bytes` bounds delivery within that transport
+capacity. Hiero senders reserve 114 bytes from the peer's wire limit for framing. They also reserve
+2 KiB from the smaller of 128 KiB and the local consensus calldata limit for verifier arguments.
+The default proof limit is 126 KiB. Larger backlogs drain over successive exchanges.
+Peers with a legacy advertisement above 4 MiB must keep each frame within transport capacity.
 
 ---
 
@@ -258,11 +260,31 @@ channels, CPU for proof construction) on any single node.
 **Per-Channel limit.** At most one outbound sync per Channel may be in progress at any time. This prevents
 redundant work — if a sync is already in progress for a Channel, the orchestrator skips it on the current tick.
 
-**Inbound concurrency.** Inbound sync calls (from peer endpoints contacting this node) are handled by the gRPC
-server's thread pool. There is no hard limit on inbound concurrency beyond the gRPC server's max concurrent
-streams configuration. If `clpr.syncPeerExclusionEnabled=true` and a peer endpoint exceeds the local ledger's
-`max_syncs_per_sec`, the excess calls SHOULD be rejected with a gRPC `RESOURCE_EXHAUSTED` status; when the flag
-is false, this local exclusion path fails open.
+**Inbound concurrency.** Inbound sync calls (from peer endpoints contacting this node) never run on the gRPC
+server's event loops, which also serve HAPI; each admitted stream is handled on a small worker pool shared by all
+inbound streams. A node admits at most `clpr.inboundSyncMaxStreams` inbound streams at once, and
+`clpr.inboundSyncMaxStreamsPerSourceAddress` from one source address: the IPv4 address or IPv6 /64 the transport
+reports for the caller, never one from a header the caller sends. Loopback callers are exempt from the
+per-source-address limits. The node rejects any other stream with a gRPC `RESOURCE_EXHAUSTED` status before reading
+state. An admitted stream is closed with `DEADLINE_EXCEEDED` if its caller sends no first message within
+`clpr.inboundSyncFirstFrameTimeout`, after `clpr.inboundSyncIdleTimeout` without progress from the caller, or after
+`clpr.syncTimeoutSeconds` in total, even while every worker is busy; a message that arrives in time counts even while
+it waits for a worker. A stream counts against these limits until the call has ended and none of its work is running
+or queued; a frame not yet handled when the call ends is dropped unread. The protocol sets no number of exchanges per
+stream; as a Hiero receiver policy, a stream may carry three messages, two of them with a bundle, and the message over
+a limit closes the stream with `RESOURCE_EXHAUSTED` before its bundle is verified. Local verification of the bundles a
+caller delivers, and the bundles this node builds in reply, draw on per-second budgets for the node, the channel and
+the source address; when one is exhausted the work is skipped. A positive limit or budget only delays the work it
+refuses, which the peer's next sync retries. A limit or budget of zero refuses that work every time instead: zero
+`clpr.inboundSyncMaxStreams` turns inbound sync off, zero `clpr.inboundSyncMaxStreamsPerSourceAddress` refuses every
+caller but loopback, a zero verification budget skips every bundle it applies to, and a zero build budget sends every
+reply without a bundle. Bundles then move between this node and that peer only on syncs this node starts. A refusal,
+deadline close or limit close names its reason in the `clpr-sync-close-reason` trailer (`busy`, `source-address-busy`,
+`first-frame-deadline`, `idle-deadline`, `lifetime-deadline`, `message-limit` or `bundle-limit`), and a Hiero sync
+client that receives one retries on its next sync without counting a failure against that endpoint, up to
+`clpr.syncMaxDeferralsWithoutSuccess` such closes since its last successful sync with it (Section 13.2). If
+`clpr.syncPeerExclusionEnabled=true` and a peer endpoint exceeds the local ledger's `max_syncs_per_sec`, the excess
+calls SHOULD also be rejected with `RESOURCE_EXHAUSTED`; when the flag is false, this local exclusion path fails open.
 
 ## 3.4 Sync Call Flow (Initiator Side)
 
@@ -577,7 +599,7 @@ Peer endpoints come from the peer ledger's **endpoint manifest**. There is no en
 its endpoints, each with a service endpoint and TLS CA certificate. The peer's manifest is proven and cached on the
 Channel record (`Channel.endpoint_manifest` / `endpoint_manifest_version`):
 
-- at `completeChannel`, from the proven manifest returned by `verifyConfig`, retaining the declared-order
+- at `createChannel`, from the proven manifest returned by `verifyConfig`, retaining the declared-order
   prefix that fits both this ledger's `max_peer_endpoints` and the 16,384-byte serialized manifest ceiling;
 - mid-life, when a `submitBundle` verifier response carries a `new_endpoint_manifest` whose version strictly
   advances the stored one, applying the same count and byte bounds.
@@ -666,12 +688,26 @@ the standard Hiero configuration system. Parameters prefixed with `clpr.` in pro
 
 ## 9.2 Sync Parameters
 
-|         Parameter          |    Type     | Default |                          Description                           |
-|----------------------------|-------------|---------|----------------------------------------------------------------|
-| `clpr.maxConcurrentSyncs`  | `int`       | `4`     | Maximum simultaneous outbound sync calls per node.             |
-| `clpr.syncTimeoutSeconds`  | `int`       | `30`    | Timeout for a single sync gRPC call.                           |
-| `clpr.maxPayloadBufferAge` | `long` (ms) | `60000` | Maximum age of a buffered inbound payload before discard.      |
-| `clpr.maxStateAgeSeconds`  | `int`       | `30`    | Maximum acceptable age of signed state for proof construction. |
+|                             Parameter                              |    Type     |    Default     |                                                         Description                                                          |
+|--------------------------------------------------------------------|-------------|----------------|------------------------------------------------------------------------------------------------------------------------------|
+| `clpr.maxConcurrentSyncs`                                          | `int`       | `4`            | Maximum simultaneous outbound sync calls per node.                                                                           |
+| `clpr.syncTimeoutSeconds`                                          | `int`       | `30`           | Timeout for a single sync gRPC call.                                                                                         |
+| `clpr.maxPayloadBufferAge`                                         | `long` (ms) | `60000`        | Maximum age of a buffered inbound payload before discard.                                                                    |
+| `clpr.maxStateAgeSeconds`                                          | `int`       | `30`           | Maximum acceptable age of signed state for proof construction.                                                               |
+| `clpr.inboundSyncMaxStreams`                                       | `int`       | `32`           | Node-local. Inbound sync streams admitted at once; `0` turns inbound sync off.                                               |
+| `clpr.inboundSyncMaxStreamsPerSourceAddress`                       | `int`       | `4`            | Node-local. Inbound streams admitted at once from one IPv4 address or IPv6 /64; loopback callers are exempt.                 |
+| `clpr.inboundSyncFirstFrameTimeout`                                | `Duration`  | `2s`           | Node-local. Longest wait for an admitted caller's first frame; must be positive.                                             |
+| `clpr.inboundSyncIdleTimeout`                                      | `Duration`  | `10s`          | Node-local. Longest wait for an inbound caller's next frame, or for it to read the reply; must be positive.                  |
+| `clpr.inboundVerificationsPerSecond[PerChannel\|PerSourceAddress]` | `int`       | `4`, `2`, `2`  | Node-local. Local verifier calls per second for bundles received on inbound streams.                                         |
+| `clpr.inboundBundleBuildsPerSecond[PerChannel\|PerSourceAddress]`  | `int`       | `20`, `4`, `4` | Node-local. Bundles built per second in reply to inbound streams.                                                            |
+| `clpr.bundleSubmissionInFlightWindow`                              | `Duration`  | `10s`          | Node-local. Longest a submitted bundle holds back bundles for its channel that do not go beyond it; `0s` turns the hold off. |
+| `clpr.bundleSubmissionStaggerStep`                                 | `Duration`  | `3s`           | Node-local. How much longer each rank waits for its turn to submit a bundle (Section 13.5); `0s` turns the wait off.         |
+| `clpr.bundleSubmissionStaggerMax`                                  | `Duration`  | `9s`           | Node-local. Longest any node waits for its turn to submit a bundle (Section 13.5).                                           |
+
+`clpr.syncTimeoutSeconds` must be positive too, and each inbound sync timeout must be at most `Long.MAX_VALUE`
+nanoseconds (about 292 years), the longest delay the node's deadline timer accepts. `clpr.bundleSubmissionInFlightWindow`
+must not be negative and has the same upper bound, since the node measures it in nanoseconds. A value outside these
+bounds fails configuration validation.
 
 ## 9.3 Peer Selection Parameters
 
@@ -685,13 +721,14 @@ the standard Hiero configuration system. Parameters prefixed with `clpr.` in pro
 
 ## 9.4 Retry Parameters
 
-|              Parameter               |  Type  | Default |                                               Description                                                |
-|--------------------------------------|--------|---------|----------------------------------------------------------------------------------------------------------|
-| `clpr.retryInitialDelayMs`           | `long` | `1000`  | Initial delay for exponential backoff on transient failures.                                             |
-| `clpr.retryMaxDelayMs`               | `long` | `30000` | Maximum delay for exponential backoff.                                                                   |
-| `clpr.retryMaxAttempts`              | `int`  | `5`     | Maximum retry attempts before circuit breaker opens.                                                     |
-| `clpr.circuitBreakerCooldownSeconds` | `int`  | `120`   | Time a circuit breaker stays open before allowing a probe.                                               |
-| `clpr.syncPeerExclusionEnabled`      | `bool` | `false` | Enables local peer-exclusion heuristics such as inbound shunning and outbound circuit-breaker filtering. |
+|               Parameter               |  Type  | Default |                                               Description                                                |
+|---------------------------------------|--------|---------|----------------------------------------------------------------------------------------------------------|
+| `clpr.retryInitialDelayMs`            | `long` | `1000`  | Initial delay for exponential backoff on transient failures.                                             |
+| `clpr.retryMaxDelayMs`                | `long` | `30000` | Maximum delay for exponential backoff.                                                                   |
+| `clpr.retryMaxAttempts`               | `int`  | `5`     | Maximum retry attempts before circuit breaker opens.                                                     |
+| `clpr.circuitBreakerCooldownSeconds`  | `int`  | `120`   | Time a circuit breaker stays open before allowing a probe.                                               |
+| `clpr.syncMaxDeferralsWithoutSuccess` | `int`  | `5`     | Syncs a peer may close with a close reason between successful syncs before each counts as a failure.     |
+| `clpr.syncPeerExclusionEnabled`       | `bool` | `false` | Enables local peer-exclusion heuristics such as inbound shunning and outbound circuit-breaker filtering. |
 
 ## 9.5 Throttle Parameters (Published to Peers)
 
@@ -931,6 +968,14 @@ Each peer endpoint has an independent circuit breaker with three states:
 - **HALF-OPEN:** A single probe sync is attempted. If it succeeds, transition to CLOSED. If it fails, transition
   back to OPEN.
 
+A sync that ends because the peer does not have the Channel yet (`NOT_FOUND`), or because the peer closed it with a
+`clpr-sync-close-reason` trailer and that reason's status (Section 3.3), is not a failure: it changes neither the
+breaker, the retry delay nor the peer's reputation, and the Channel's next tick tries again. The peer names a close
+reason and the client cannot check it, so for closes with a close reason this holds only for the first
+`clpr.syncMaxDeferralsWithoutSuccess` (default 5) by one peer endpoint since the client's last successful sync with
+it; each further one counts as a failure until a sync with that endpoint succeeds. `NOT_FOUND` is not counted. A
+deadline the client reaches on its own carries no such trailer and still counts as a failure.
+
 ## 13.3 Channel-Level Resilience
 
 When peer exclusion is enabled and all peer endpoints for a Channel have open circuit breakers:
@@ -990,7 +1035,7 @@ close-notification bundle carrying CLOSED status and the final acknowledgement p
 [the canonical endpoint close-notification obligation](https://github.com/LFDT-CLPR/clpr-spec/blob/945082d69e65dd0fd9e9bdf8d59cb8121579f6fd/clpr-service-spec.md#34-endpoint-close-notification-obligation).
 The endpoint retries until the peer accepts the bundle or rejects it because its Channel is already CLOSED.
 The peer can then complete its DRAINED → CLOSED transition using the final acknowledgement. If delivery is
-permanently unavailable, the peer's admin may use the DRAINED → CLOSED recovery path (`ClprCloseChannel` on the
+permanently unavailable, the peer's admin may use the DRAINED → CLOSED recovery path (`ClprDeleteChannel` on the
 DRAINED Channel). That path does not check acknowledgements, so Response Messages without a proven
 acknowledgement may be left undelivered.
 
@@ -1003,14 +1048,40 @@ in [#28315](https://github.com/hiero-ledger/hiero-consensus-node/issues/28315).
 
 Multiple nodes on the same Hiero network may receive the same sync payload and independently submit
 `submitBundle` transactions. Per cross-platform spec §4.2, only the first submission succeeds. To reduce wasted
-duplicate submissions, nodes SHOULD incorporate the following Hiero-specific heuristics:
+duplicate submissions, the nodes take turns submitting each bundle (`ClprBundleSubmitter`,
+`ClprSubmissionStagger`):
 
-- **Delay before submission.** After receiving a sync payload, wait a random delay in the range
-  `[0, sync_interval_ms / numLocalEndpoints]` before submitting the transaction (where `sync_interval_ms` is
-  derived from `max_syncs_per_sec` per Section 3.1). This staggers submissions across nodes and increases the
-  chance that only one node submits per sync round.
-- **Check latest state before submission.** Before submitting, re-read the Channel's `received_message_id`
-  from the latest signed state. If it already covers the messages in the received payload, skip submission.
+- **Who goes first.** For each bundle, every node ranks the roster the same way: the ids of the nodes with weight,
+  in ascending order, rotated left by the bundle's digest (the SHA-256 of the Channel id and the payload, whose
+  first eight bytes are read as a signed `long`, modulo the number of nodes). The rotation follows the bundle, so
+  the node that goes first, and pays, changes from one bundle to the next. A node outside that list, such as a
+  node with zero weight, ranks after all of them.
+- **How long a node waits.** The node of rank `r` waits `r × clpr.bundleSubmissionStaggerStep`, at most
+  `clpr.bundleSubmissionStaggerMax` (Section 9.2). Rank 0 submits at once. A zero step or maximum turns the wait
+  off, and a single-node roster never waits. A node therefore submits a bundle it holds no later than
+  `clpr.bundleSubmissionStaggerMax` after verifying it, unless the bundle has landed by then; if the nodes before
+  it are down, or their copies fail or have not landed, the next node in turn delivers it.
+- **What runs before and after the wait.** A node verifies the bundle and decides whether it is worth submitting
+  before it waits; only the gossip is delayed, on a timer. When its turn comes, the node checks again that CLPR is
+  enabled, that gossip is available and that the platform is not freezing, and re-reads the Channel from its
+  working state, which is never older than the latest signed state. It skips the bundle if the Channel shows
+  everything the bundle applies (its messages, its acknowledgement, and any trust anchor, manifest, status or
+  configuration update it carries), or if a submission it has gossiped meanwhile carries the bundle. Otherwise it
+  submits.
+- **While a bundle waits.** A replay of the same bytes is answered without verifying it again. The bundle holds
+  back bundles for its Channel that do not go beyond it, as a submission in flight does, and its in-flight window
+  (`clpr.bundleSubmissionInFlightWindow`) starts at its turn. At most 64 bundles wait at once; a bundle that would
+  wait beyond that is not submitted on that sync.
+- **Metrics and logs.** `clpr.bundleSubmissionsDeferred` counts bundles that waited for their turn;
+  `clpr.bundleSubmissionsSkipped_superseded` those skipped at their turn because they had landed;
+  `clpr.bundleSubmissionsTakenOver` those submitted at their turn because they had not; and
+  `clpr.bundleSubmissionsSkipped_too_many_deferred` those not submitted because too many bundles were waiting. The
+  skips and takeovers are also logged at `INFO`, at most once a minute, with the Channel id.
+
+**Choosing the step.** The node of rank `b` skips the copy of the node of rank `a < b` only if that copy is
+visible in its working state by its turn. So `(b − a) × clpr.bundleSubmissionStaggerStep` should cover how much
+earlier node `b` can hold the bundle than node `a`, plus the time from a node's gossip to a state that shows the
+bundle. The defaults are placeholders until that time is measured.
 
 These are best-effort optimizations. The protocol is correct regardless of duplicate submissions.
 

@@ -119,11 +119,10 @@ public class CustomSelfDestructOperation extends AbstractOperation {
         }
         final boolean contractCreatedInThisTransaction = frame.wasCreatedInTransaction(tbdAddress);
         final boolean contractIsItsOwnBeneficiary = tbdAddress.equals(beneficiaryAddress);
-        final boolean contractIsToBeDeleted =
-                switch (eip6780Semantics) {
-                    case NO -> true;
-                    case YES -> contractCreatedInThisTransaction;
-                };
+        final boolean contractIsToBeDeleted = switch (eip6780Semantics) {
+            case NO -> true;
+            case YES -> contractCreatedInThisTransaction;
+        };
 
         // inheritance == amount hbar to sweep
         final var inheritance =

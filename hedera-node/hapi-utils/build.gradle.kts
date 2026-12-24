@@ -14,7 +14,7 @@ testModuleInfo {
 
 tasks.test {
     jvmArgs(
-        "--enable-native-access=com.hedera.common.nativesupport,com.hedera.cryptography.libsecp256k1"
+        "--enable-native-access=com.hedera.common.nativesupport,com.hedera.cryptography.libsecp256k1",
     )
 }
 

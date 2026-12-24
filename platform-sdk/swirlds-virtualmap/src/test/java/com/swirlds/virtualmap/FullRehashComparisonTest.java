@@ -38,9 +38,10 @@ class FullRehashComparisonTest extends VirtualTestBase {
         // Chunk heights 1, 2, 3 (in-memory data source default), and 6 (MerkleDb default). Leaf
         // counts cover first leaf ranks aligned and not aligned with chunk ranks, as well as single
         // leaf and two leaves trees
-        return IntStream.of(1, 2, 3, 6).boxed().flatMap(height -> IntStream.of(
-                        1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 63, 64, 65, 100, 1000, 5000)
-                .mapToObj(leaves -> Arguments.of(height, leaves)));
+        return IntStream.of(1, 2, 3, 6)
+                .boxed()
+                .flatMap(height -> IntStream.of(1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 63, 64, 65, 100, 1000, 5000)
+                        .mapToObj(leaves -> Arguments.of(height, leaves)));
     }
 
     @ParameterizedTest(name = "chunkHeight={0}, leaves={1}")

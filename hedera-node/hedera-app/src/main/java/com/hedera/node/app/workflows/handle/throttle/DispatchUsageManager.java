@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.workflows.handle.throttle;
 
-import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_COMPLETE_CHANNEL;
+import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_CREATE_CHANNEL;
 import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_SUBMIT_BUNDLE;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONTRACT_CALL;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONTRACT_CREATE;
@@ -90,7 +90,7 @@ public class DispatchUsageManager {
                 throw ThrottleException.newNativeThrottleException();
             }
             final var txnInfo = dispatch.txnInfo();
-            if ((txnInfo.functionality() == CLPR_COMPLETE_CHANNEL || txnInfo.functionality() == CLPR_SUBMIT_BUNDLE)
+            if ((txnInfo.functionality() == CLPR_CREATE_CHANNEL || txnInfo.functionality() == CLPR_SUBMIT_BUNDLE)
                     && dispatch.config().getConfigData(ClprConfig.class).enabled()
                     && dispatch.config().getConfigData(ContractsConfig.class).throttleThrottleByGas()
                     && !isPayerThrottleExempt(txnInfo, dispatch.config())) {
@@ -167,7 +167,8 @@ public class DispatchUsageManager {
      * two legs are additive, so a transfer doing both charges both buckets, and auto associations are charged
      * only when {@link EntitiesConfig#unlimitedAutoAssociationsEnabled()} is set. The claim picks one bucket
      * (normal or high-volume) for both legs from the implicit creation count, so the reclaim leaks each leg it
-     * charged back into that same bucket.
+     * charged back into that same bucket. A high-volume transfer also claims one normal CryptoTransfer unit,
+     * which is not reclaimed, as for any other transfer.
      *
      * @param dispatch the failed dispatch
      * @param function the functionality of the dispatch

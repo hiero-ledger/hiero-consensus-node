@@ -22,6 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -37,6 +38,7 @@ import com.hedera.hapi.block.stream.StateProof;
 import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.FeeData;
+import com.hedera.hapi.node.base.Key;
 import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.transaction.ExchangeRate;
 import com.hedera.node.app.hapi.utils.blocks.HashUtils;
@@ -94,6 +96,9 @@ class EvmClprVerifierTest {
     @Mock
     private HookDispatchStreamBuilder dispatchResult;
 
+    @Mock
+    private HandleContext.SavepointStack savepointStack;
+
     private final EvmClprVerifier subject = new EvmClprVerifier(VERIFIER);
 
     @Test
@@ -139,6 +144,23 @@ class EvmClprVerifierTest {
                 .orElseThrow();
         assertThat(metadata.senderId()).isEqualTo(CLPR_SERVICE_ACCOUNT_ID);
         assertThat(metadata.senderAddress()).isEqualTo(CLPR_EVM_ADDRESS_BYTES);
+    }
+
+    @Test
+    @DisplayName("Verifier dispatch treats no key as signed")
+    void verifierDispatchTreatsNoKeyAsSigned() {
+        givenConfig();
+        givenDispatchReturns(configWithManifestReturn("295", SERVICE_ADDR, 1L));
+
+        subject.verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context);
+
+        final var optionsCaptor = ArgumentCaptor.forClass(DispatchOptions.class);
+        verify(context).dispatch(optionsCaptor.capture());
+        final var keyVerifier = optionsCaptor.getValue().effectiveKeyVerifier();
+        assertThat(keyVerifier).isNotNull();
+        assertThat(keyVerifier.test(
+                        Key.newBuilder().ed25519(Bytes.wrap(new byte[32])).build()))
+                .isFalse();
     }
 
     @Test
@@ -370,6 +392,33 @@ class EvmClprVerifierTest {
     }
 
     @Test
+    void verifierDispatchCanCreateOnlyAStandaloneContractCallsRecords() {
+        givenConfig();
+        givenDispatchReturns(configWithManifestReturn("295", SERVICE_ADDR, 1L));
+
+        subject.verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context);
+
+        // Its own record and the default consensus.handle.maxFollowingRecords
+        final var order = inOrder(savepointStack, context);
+        order.verify(savepointStack).createSavepoint(1 + 50);
+        order.verify(context).dispatch(any(DispatchOptions.class));
+        order.verify(savepointStack).commit();
+        verify(savepointStack, never()).rollback();
+    }
+
+    @Test
+    void verifierDispatchFailureStillClosesItsSavepoint() {
+        givenPricedConfig(true);
+        given(context.dispatch(any(DispatchOptions.class))).willThrow(new HandleException(MAX_CHILD_RECORDS_EXCEEDED));
+
+        assertThatThrownBy(() -> subject.verifyConfig(Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY, context))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(MAX_CHILD_RECORDS_EXCEEDED));
+        verify(savepointStack).createSavepoint(1 + 50);
+        verify(savepointStack).commit();
+    }
+
+    @Test
     void zeroVerifierLimitReportsInsufficientGasInsteadOfBalance() {
         given(context.configuration())
                 .willReturn(HederaTestConfigBuilder.create()
@@ -460,12 +509,12 @@ class EvmClprVerifierTest {
         final Configuration cfg = HederaTestConfigBuilder.create().getOrCreateConfig();
         given(context.configuration()).willReturn(cfg);
         given(context.dispatchMetadata()).willReturn(new HandleContext.DispatchMetadata(new HashMap<>()));
+        lenient().when(context.savepointStack()).thenReturn(savepointStack);
     }
 
     private void givenBaseBuilder() {
-        final var stack = mock(HandleContext.SavepointStack.class);
-        given(context.savepointStack()).willReturn(stack);
-        given(stack.getBaseBuilder(StreamBuilder.class)).willReturn(mock(StreamBuilder.class));
+        given(context.savepointStack()).willReturn(savepointStack);
+        given(savepointStack.getBaseBuilder(StreamBuilder.class)).willReturn(mock(StreamBuilder.class));
     }
 
     private void givenDispatchReturns(final Bytes evmResult) {

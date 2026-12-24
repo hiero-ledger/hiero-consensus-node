@@ -9,7 +9,7 @@ val writeSemanticVersionProperties =
         property("hedera.services.version", project.version)
 
         destinationFile.set(
-            layout.buildDirectory.file("generated/version/semantic-version.properties")
+            layout.buildDirectory.file("generated/version/semantic-version.properties"),
         )
     }
 

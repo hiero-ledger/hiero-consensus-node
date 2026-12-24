@@ -14,6 +14,7 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.hedera.hapi.node.base.TransactionID;
 import com.hedera.hapi.node.state.clpr.ClprEndpoint;
@@ -44,6 +45,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -121,6 +124,19 @@ class ClprEndpointPublicationHandlerTest {
         assertThatThrownBy(() -> subject.handle(handleContext))
                 .isInstanceOf(HandleException.class)
                 .has(responseCode(CLPR_NOT_ENABLED));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\u0000", "10.0.0.1\u0000", "node_1.svc.cluster.local", "fe80::1%eth0"})
+    void handleDropsMalformedHostBeforeOpeningOrJoiningAConstruction(final String host) {
+        final var malformed = ENDPOINT.copyBuilder()
+                .serviceEndpoint(ENDPOINT.serviceEndpointOrThrow().copyBuilder().ipAddress(host))
+                .build();
+        setupHandleContext(bodyWithEndpoint(malformed), true);
+
+        subject.handle(handleContext);
+
+        verifyNoInteractions(constructionStore, manifestStore, rosterStore);
     }
 
     @Test
@@ -229,10 +245,14 @@ class ClprEndpointPublicationHandlerTest {
     }
 
     private static TransactionBody bodyWithEndpoint() {
+        return bodyWithEndpoint(ENDPOINT);
+    }
+
+    private static TransactionBody bodyWithEndpoint(final ClprEndpoint endpoint) {
         return TransactionBody.newBuilder()
                 .transactionID(TransactionID.DEFAULT)
                 .clprEndpointPublication(ClprEndpointPublicationTransactionBody.newBuilder()
-                        .endpoint(ENDPOINT)
+                        .endpoint(endpoint)
                         .build())
                 .build();
     }

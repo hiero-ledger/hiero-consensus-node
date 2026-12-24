@@ -19,11 +19,10 @@ import io.grpc.StatusRuntimeException;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.inject.Provider;
+import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -78,8 +77,6 @@ class ClprRuntimeFacadeTest {
         subject.start();
         subject.stop();
         subject.onChannelActivated(Bytes.EMPTY);
-        subject.onChannelClosed(Bytes.EMPTY);
-        subject.seedPeerEndpoints(Bytes.EMPTY, List.of());
         subject.recordPeerObservedManifestVersion(Bytes.EMPTY, 1L);
 
         assertAllInboundCallsDisabled(subject);
@@ -87,27 +84,26 @@ class ClprRuntimeFacadeTest {
         assertThat(syncWorkflowProviderCalls).hasValue(0);
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void defaultOrExplicitlyEnabledConfigurationLazilyConstructsRuntime(final boolean explicitTrue) {
-        final var builder = HederaTestConfigBuilder.create();
-        if (explicitTrue) {
-            builder.withValue("clpr.enabled", true);
-        }
+    @Test
+    void explicitlyEnabledConfigurationLazilyConstructsRuntime() {
         given(configuration.getConfigData(ClprConfig.class))
-                .willReturn(builder.getOrCreateConfig().getConfigData(ClprConfig.class));
+                .willReturn(HederaTestConfigBuilder.create()
+                        .withValue("clpr.enabled", true)
+                        .getOrCreateConfig()
+                        .getConfigData(ClprConfig.class));
 
         assertThat(channelManagerProviderCalls).hasValue(0);
         assertThat(syncWorkflowProviderCalls).hasValue(0);
 
+        final var permit = permit();
         subject.start();
-        subject.openStreamingSync();
+        subject.openStreamingSync("facade-test", permit);
         subject.stop();
 
         assertThat(channelManagerProviderCalls).hasValue(1);
         verify(channelManager).start();
         assertThat(syncWorkflowProviderCalls).hasValue(1);
-        verify(syncWorkflow).openStreamingSync();
+        verify(syncWorkflow).openStreamingSync("facade-test", permit);
         verify(channelManager).stop();
     }
 
@@ -121,7 +117,6 @@ class ClprRuntimeFacadeTest {
 
         subject.start();
         subject.onChannelActivated(Bytes.EMPTY);
-        subject.seedPeerEndpoints(Bytes.EMPTY, List.of());
         assertAllInboundCallsDisabled(subject);
         subject.stop();
 
@@ -134,14 +129,12 @@ class ClprRuntimeFacadeTest {
     void disablingAnInitializedRuntimeRejectsNewWorkAndStillAllowsShutdown() {
         given(clprConfig.enabled()).willReturn(true);
         subject.start();
-        subject.openStreamingSync();
+        subject.openStreamingSync("facade-test", permit());
         clearInvocations(channelManager, syncWorkflow);
 
         given(clprConfig.enabled()).willReturn(false);
         subject.start();
         subject.onChannelActivated(Bytes.EMPTY);
-        subject.onChannelClosed(Bytes.EMPTY);
-        subject.seedPeerEndpoints(Bytes.EMPTY, List.of());
         subject.recordPeerObservedManifestVersion(Bytes.EMPTY, 1L);
         assertAllInboundCallsDisabled(subject);
 
@@ -171,12 +164,19 @@ class ClprRuntimeFacadeTest {
     }
 
     private static void assertAllInboundCallsDisabled(final ClprRuntimeFacade runtime) {
-        final List<Runnable> calls =
-                List.of(() -> runtime.openStreamingSync(), () -> runtime.openStreamingSync("disabled-test"));
+        final List<Runnable> calls = List.of(() -> runtime.openStreamingSync("disabled-test", permit()));
         for (final var call : calls) {
             final var error = assertThrows(StatusRuntimeException.class, call::run);
             assertEquals(Status.Code.UNAVAILABLE, error.getStatus().getCode());
             assertEquals("CLPR is not enabled", error.getStatus().getDescription());
         }
+    }
+
+    private static ClprInboundSyncLimits.Permit permit() {
+        final var limits = new ClprInboundSyncLimits(HederaTestConfigBuilder.createConfigProvider(), new NoOpMetrics());
+        if (limits.tryAdmit("192.0.2.1") instanceof ClprInboundSyncLimits.Admitted admitted) {
+            return admitted.permit();
+        }
+        throw new AssertionError("the test stream was not admitted");
     }
 }

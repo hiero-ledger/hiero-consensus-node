@@ -487,6 +487,23 @@ public interface HandleContext {
         void createSavepoint();
 
         /**
+         * Creates a savepoint like {@link #createSavepoint()} that holds at most {@code maxChildRecords} child
+         * records, or fewer if the current savepoint has less capacity. While it is the current savepoint, a
+         * dispatch that would exceed this limit fails with {@code MAX_CHILD_RECORDS_EXCEEDED}.
+         *
+         * @param maxChildRecords the maximum number of child records the savepoint holds
+         */
+        void createSavepoint(int maxChildRecords);
+
+        /**
+         * Returns the number of child records the current savepoint can still hold. A dispatch that needs more
+         * fails with {@code MAX_CHILD_RECORDS_EXCEEDED}.
+         *
+         * @return the remaining child record capacity
+         */
+        int childRecordCapacity();
+
+        /**
          * Commits all changes since the last savepoint.
          *
          * @throws IllegalStateException if the savepoint stack is empty
@@ -499,6 +516,9 @@ public interface HandleContext {
          * @throws IllegalStateException if the savepoint stack is empty
          */
         void rollback();
+
+        /** Rolls back application effects while retaining finalized child resource usage in the enclosing savepoint. */
+        void rollbackPreservingThrottleUsage();
 
         /**
          * Returns the depth of the savepoint stack.

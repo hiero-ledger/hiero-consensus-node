@@ -34,6 +34,7 @@ import com.hedera.node.app.blocks.impl.streaming.config.BlockNodeHelidonGrpcConf
 import com.hedera.node.app.blocks.impl.streaming.config.BlockNodeHelidonHttpConfiguration;
 import com.hedera.node.app.blocks.impl.streaming.obs.BlockStreamingObs;
 import com.hedera.node.app.metrics.BlockStreamMetrics;
+import com.hedera.node.app.spi.fixtures.util.LogCaptor;
 import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.types.BlockStreamGrpcCompressionType;
 import com.hedera.pbj.runtime.grpc.GrpcCall;
@@ -63,6 +64,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
+import org.apache.logging.log4j.LogManager;
 import org.hiero.block.api.BlockEnd;
 import org.hiero.block.api.PublishStreamRequest.EndStream;
 import org.hiero.block.api.PublishStreamResponse;
@@ -442,8 +444,9 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         verify(metrics).recordMultiItemRequestExceedsSoftLimit();
         verify(metrics, times(3)).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, times(2)).recordBlockItemsSent(2);
-        verify(metrics, times(2)).recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
-        verify(metrics).recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
+        verify(metrics, times(2))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
         verify(metrics, atLeastOnce()).recordRequestBlockItemCount(anyInt());
         verify(metrics, atLeastOnce()).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, atLeastOnce()).recordStreamingBlockNumber(anyLong());
@@ -532,8 +535,10 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         assertThat(connection.closeReason()).isEqualTo(CloseReason.INTERNAL_ERROR);
 
         verify(metrics).recordRequestExceedsHardLimit();
-        verify(metrics).recordRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.ERROR);
+        verify(metrics).recordPublisherRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.ERROR);
         verify(metrics).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_STREAM);
         verify(metrics).recordConnectionClosed(ConnectionType.BLOCK_STREAMING, CloseReason.INTERNAL_ERROR);
         verify(requestCall).completeRequests();
         verify(bufferService).getEarliestAvailableBlockNumber();
@@ -645,7 +650,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
 
         // Wait up to 20 seconds for all block end messages to be sent
         verify(metrics, timeout(20_000).times(numBlocks))
-                .recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
         verify(requestCall, atLeast(numBlocks + 1)).sendRequest(requestCaptor.capture(), anyBoolean());
 
         // Stop the worker thread before verifying no more interactions
@@ -692,7 +697,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
 
         verify(metrics, times(requests.size())).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, times(requests.size() - numBlocks))
-                .recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
 
         final ArgumentCaptor<Integer> numItemsSentCaptor = ArgumentCaptor.forClass(Integer.class);
         verify(metrics, atLeastOnce()).recordBlockItemsSent(numItemsSentCaptor.capture());
@@ -842,8 +847,9 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         verify(metrics, times(6)).recordMultiItemRequestExceedsSoftLimit();
         verify(metrics, times(3)).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, times(2)).recordBlockItemsSent(anyInt());
-        verify(metrics, times(2)).recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
-        verify(metrics).recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
+        verify(metrics, times(2))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
         verify(metrics, atLeastOnce()).recordRequestBlockItemCount(anyInt());
         verify(metrics, atLeastOnce()).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, atLeastOnce()).recordStreamingBlockNumber(anyLong());
@@ -987,8 +993,10 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         verify(metrics, times(6)).recordMultiItemRequestExceedsSoftLimit();
         verify(metrics, times(3)).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, times(2)).recordBlockItemsSent(anyInt());
-        verify(metrics, times(2)).recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
-        verify(metrics).recordRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.ERROR);
+        verify(metrics, times(2))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_STREAM);
+        verify(metrics).recordPublisherRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.ERROR);
         verify(metrics, atLeastOnce()).recordRequestBlockItemCount(anyInt());
         verify(metrics, atLeastOnce()).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, atLeastOnce()).recordStreamingBlockNumber(anyLong());
@@ -1028,7 +1036,7 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
                     return null;
                 })
                 .when(metrics)
-                .recordRequestSent(any(ConnectionType.class), any(RequestOneOfType.class));
+                .recordPublisherRequestSent(any(ConnectionType.class), any(RequestOneOfType.class));
 
         // Create the request pipeline before starting the worker thread
         connection.initialize();
@@ -1043,8 +1051,8 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
 
         assertThat(workerThreadRef).doesNotHaveNullValue();
         verify(requestCall, times(2)).sendRequest(any(PublishStreamRequestBytes.class), anyBoolean());
-        verify(metrics).recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
-        verify(metrics).recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
         verify(metrics).recordBlockItemsSent(1);
         verify(metrics, times(2)).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
     }
@@ -1112,7 +1120,9 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         verify(bufferService).getHighestAckedBlockNumber();
         verify(metrics).recordConnectionOpened(ConnectionType.BLOCK_STREAMING);
         verify(metrics).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
-        verify(metrics).recordRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.RESET);
+        verify(metrics).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_STREAM);
+        verify(metrics).recordPublisherRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.RESET);
         verify(metrics).recordConnectionClosed(ConnectionType.BLOCK_STREAMING, CloseReason.SHUTDOWN);
 
         verifyNoMoreInteractions(metrics);
@@ -1242,15 +1252,241 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         verify(metrics, atLeastOnce()).recordStreamingBlockNumber(anyLong());
         verify(metrics).recordConnectionOpened(ConnectionType.BLOCK_STREAMING);
         verify(metrics, atLeastOnce()).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
-        verify(metrics, atLeastOnce()).recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics, atLeastOnce())
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
         verify(metrics, atLeastOnce()).recordBlockItemsSent(anyInt());
-        verify(metrics).recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
-        verify(metrics).recordRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.RESET);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_STREAM);
+        verify(metrics).recordPublisherRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.RESET);
         verify(metrics).recordConnectionClosed(ConnectionType.BLOCK_STREAMING, CloseReason.SHUTDOWN);
 
         verifyNoMoreInteractions(metrics);
         verifyNoMoreInteractions(requestCall);
         verifyNoMoreInteractions(bufferService);
+    }
+
+    @Test
+    void workerClosesAfterDeadlineWhenBlockNeverCloses() throws Exception {
+        configProvider = createConfigProvider(
+                createDefaultConfigProvider().withValue("blockNode.closeAtBlockBoundaryTimeout", "200ms"));
+        final long blockNumber = 10;
+        final BlockState block = new BlockState(blockNumber, 2_000L);
+        block.addItem(newBlockHeaderItem(blockNumber));
+        block.addItem(newBlockTxItem(1_345));
+        lenient().when(bufferService.getBlockState(blockNumber)).thenReturn(block);
+
+        connection = new BlockNodeStreamingConnection(
+                configProvider,
+                new BlockNode(
+                        configProvider,
+                        nodeConfig,
+                        globalActiveStreamingConnectionCount,
+                        globalActiveObservingConnectionCount,
+                        new BlockNodeStats()),
+                connectionManager,
+                bufferService,
+                metrics,
+                pipelineExecutor,
+                blockNumber,
+                clientFactory,
+                NODE_ID,
+                streamingObs);
+        lenient().doReturn(requestCall).when(grpcServiceClient).publishBlockStream(connection);
+
+        connection.initialize();
+        connection.updateConnectionState(ConnectionState.ACTIVE); // starts the worker thread
+        final Thread workerThread = workerThreadRef().get();
+        assertThat(workerThread).isNotNull();
+
+        // the block is never closed, so the boundary is never reached
+        connection.closeAtBlockBoundary(CloseReason.SHUTDOWN);
+
+        assertThat(workerThread.join(Duration.ofSeconds(2))).isTrue();
+        assertThat(connection.currentState()).isEqualTo(ConnectionState.CLOSED);
+        assertThat(connection.closeReason()).isEqualTo(CloseReason.SHUTDOWN);
+        final ArgumentCaptor<PublishStreamRequestBytes> requests =
+                ArgumentCaptor.forClass(PublishStreamRequestBytes.class);
+        verify(requestCall, atLeastOnce()).sendRequest(requests.capture(), anyBoolean());
+        final PublishStreamRequestBytes lastRequest = requests.getAllValues().getLast();
+        assertThat(lastRequest.endStream()).isNotNull();
+        assertThat(lastRequest.endStream().endCode()).isEqualTo(EndStream.Code.RESET);
+        verify(metrics, times(1)).recordConnectionClosed(ConnectionType.BLOCK_STREAMING, CloseReason.SHUTDOWN);
+        verify(connectionManager, times(1)).notifyConnectionClosed(connection);
+        verify(grpcServiceClient, times(1)).close();
+        verify(pipelineExecutor, times(1)).shutdown();
+    }
+
+    @Test
+    void closesAtOnceWhenOpenBlockIsNoLongerBuffered() throws Exception {
+        final long blockNumber = 10;
+        final BlockState block = new BlockState(blockNumber, 2_000L);
+        block.addItem(newBlockHeaderItem(blockNumber));
+        block.addItem(newBlockTxItem(1_345));
+        final AtomicBoolean dropped = new AtomicBoolean(false);
+        final CountDownLatch loaded = new CountDownLatch(1);
+        lenient()
+                .doAnswer(_ -> {
+                    if (dropped.get()) {
+                        return null;
+                    }
+                    loaded.countDown();
+                    return block;
+                })
+                .when(bufferService)
+                .getBlockState(blockNumber);
+        connection = newConnectionStartingAt(blockNumber);
+
+        final LogCaptor logCaptor = new LogCaptor(LogManager.getLogger(BlockNodeStreamingConnection.class));
+        try {
+            connection.initialize();
+            connection.updateConnectionState(ConnectionState.ACTIVE); // starts the worker thread
+            final Thread workerThread = workerThreadRef().get();
+            assertThat(workerThread).isNotNull();
+            assertThat(loaded.await(2, TimeUnit.SECONDS)).isTrue();
+
+            // as on manager shutdown: the close is requested, then the buffer is cleared while the block is open
+            connection.closeAtBlockBoundary(CloseReason.SHUTDOWN);
+            dropped.set(true);
+
+            assertThat(workerThread.join(Duration.ofSeconds(1))).isTrue();
+        } finally {
+            logCaptor.stopCapture();
+        }
+        assertThat(connection.currentState()).isEqualTo(ConnectionState.CLOSED);
+        assertThat(connection.closeReason()).isEqualTo(CloseReason.SHUTDOWN);
+        verify(grpcServiceClient, times(1)).close();
+        verify(metrics, times(1)).recordConnectionClosed(ConnectionType.BLOCK_STREAMING, CloseReason.SHUTDOWN);
+        verify(connectionManager, times(1)).notifyConnectionClosed(connection);
+        assertThat(logCaptor.infoLogs())
+                .anyMatch(log ->
+                        log.contains("Block boundary unreachable (open block no longer buffered); closing connection"));
+        assertThat(logCaptor.warnLogs()).noneMatch(log -> log.contains("before the close deadline"));
+    }
+
+    @Test
+    void finishesSendingClosedBlockThatIsNoLongerBuffered() throws Exception {
+        // nothing is sent before the block closes, so its items are still unsent when it is dropped
+        configProvider =
+                createConfigProvider(createDefaultConfigProvider().withValue("blockNode.maxRequestDelay", "1m"));
+        final long blockNumber = 10;
+        final BlockState block = new BlockState(blockNumber, 2_000L);
+        block.addItem(newBlockHeaderItem(blockNumber));
+        block.addItem(newBlockTxItem(1_345));
+        block.addItem(newBlockProofItem(blockNumber, 3_501));
+        final CountDownLatch loaded = new CountDownLatch(1);
+        // the buffer drops the block as it closes, as when shutdown clears it after the freeze ACK wait timed out
+        lenient()
+                .doAnswer(_ -> {
+                    if (block.isClosed()) {
+                        return null;
+                    }
+                    loaded.countDown();
+                    return block;
+                })
+                .when(bufferService)
+                .getBlockState(blockNumber);
+        connection = newConnectionStartingAt(blockNumber);
+
+        final LogCaptor logCaptor = new LogCaptor(LogManager.getLogger(BlockNodeStreamingConnection.class));
+        try {
+            connection.initialize();
+            connection.updateConnectionState(ConnectionState.ACTIVE); // starts the worker thread
+            final Thread workerThread = workerThreadRef().get();
+            assertThat(workerThread).isNotNull();
+            assertThat(loaded.await(2, TimeUnit.SECONDS)).isTrue();
+
+            connection.closeAtBlockBoundary(CloseReason.SHUTDOWN);
+            block.closeBlock();
+
+            assertThat(workerThread.join(Duration.ofSeconds(2))).isTrue();
+        } finally {
+            logCaptor.stopCapture();
+        }
+        assertThat(connection.currentState()).isEqualTo(ConnectionState.CLOSED);
+        assertThat(connection.closeReason()).isEqualTo(CloseReason.SHUTDOWN);
+        final ArgumentCaptor<PublishStreamRequestBytes> requestCaptor =
+                ArgumentCaptor.forClass(PublishStreamRequestBytes.class);
+        verify(requestCall, atLeast(3)).sendRequest(requestCaptor.capture(), anyBoolean());
+        final List<PublishStreamRequestBytes> requests = requestCaptor.getAllValues();
+        assertThat(requests.getLast().endStream()).isNotNull();
+        assertThat(requests.getLast().endStream().endCode()).isEqualTo(EndStream.Code.RESET);
+        assertThat(requests.get(requests.size() - 2).endOfBlock()).isNotNull();
+        assertThat(requests.get(requests.size() - 2).endOfBlock().blockNumber()).isEqualTo(blockNumber);
+        final List<BlockItem> items = new ArrayList<>();
+        for (final PublishStreamRequestBytes request : requests.subList(0, requests.size() - 2)) {
+            assertThat(request.blockItems()).isNotNull();
+            request.blockItems().blockItems().forEach(b -> items.add(parse(b)));
+        }
+        assertThat(items).hasSize(3);
+        assertThat(items.getFirst().blockHeader()).isNotNull();
+        assertThat(items.getLast().blockProof()).isNotNull();
+        assertThat(logCaptor.infoLogs())
+                .anyMatch(log -> log.contains("Block boundary reached; closing connection (finished sending block)"));
+        assertThat(logCaptor.warnLogs()).noneMatch(log -> log.contains("before the close deadline"));
+    }
+
+    @Test
+    void finishesSendingBlockThatClosesWhileBeingLookedUp() throws Exception {
+        configProvider =
+                createConfigProvider(createDefaultConfigProvider().withValue("blockNode.maxRequestDelay", "1m"));
+        final long blockNumber = 10;
+        final BlockState block = new BlockState(blockNumber, 2_000L);
+        block.addItem(newBlockHeaderItem(blockNumber));
+        block.addItem(newBlockTxItem(1_345));
+        block.addItem(newBlockProofItem(blockNumber, 3_501));
+        final AtomicBoolean closeRequested = new AtomicBoolean(false);
+        final CountDownLatch loaded = new CountDownLatch(1);
+        // the block closes and leaves the buffer during the lookup, after the worker last saw it open
+        lenient()
+                .doAnswer(_ -> {
+                    if (closeRequested.get()) {
+                        block.closeBlock();
+                        return null;
+                    }
+                    loaded.countDown();
+                    return block;
+                })
+                .when(bufferService)
+                .getBlockState(blockNumber);
+        connection = newConnectionStartingAt(blockNumber);
+
+        final LogCaptor logCaptor = new LogCaptor(LogManager.getLogger(BlockNodeStreamingConnection.class));
+        try {
+            connection.initialize();
+            connection.updateConnectionState(ConnectionState.ACTIVE); // starts the worker thread
+            final Thread workerThread = workerThreadRef().get();
+            assertThat(workerThread).isNotNull();
+            assertThat(loaded.await(2, TimeUnit.SECONDS)).isTrue();
+
+            connection.closeAtBlockBoundary(CloseReason.SHUTDOWN);
+            closeRequested.set(true);
+
+            assertThat(workerThread.join(Duration.ofSeconds(2))).isTrue();
+        } finally {
+            logCaptor.stopCapture();
+        }
+        assertThat(block.isClosed()).isTrue();
+        assertThat(connection.currentState()).isEqualTo(ConnectionState.CLOSED);
+        assertThat(connection.closeReason()).isEqualTo(CloseReason.SHUTDOWN);
+        final ArgumentCaptor<PublishStreamRequestBytes> requestCaptor =
+                ArgumentCaptor.forClass(PublishStreamRequestBytes.class);
+        verify(requestCall, atLeast(3)).sendRequest(requestCaptor.capture(), anyBoolean());
+        final List<PublishStreamRequestBytes> requests = requestCaptor.getAllValues();
+        assertThat(requests.getLast().endStream()).isNotNull();
+        assertThat(requests.getLast().endStream().endCode()).isEqualTo(EndStream.Code.RESET);
+        assertThat(requests.get(requests.size() - 2).endOfBlock()).isNotNull();
+        assertThat(requests.get(requests.size() - 2).endOfBlock().blockNumber()).isEqualTo(blockNumber);
+        final List<BlockItem> items = new ArrayList<>();
+        for (final PublishStreamRequestBytes request : requests.subList(0, requests.size() - 2)) {
+            assertThat(request.blockItems()).isNotNull();
+            request.blockItems().blockItems().forEach(b -> items.add(parse(b)));
+        }
+        assertThat(items).hasSize(3);
+        assertThat(items.getFirst().blockHeader()).isNotNull();
+        assertThat(items.getLast().blockProof()).isNotNull();
+        assertThat(logCaptor.infoLogs()).noneMatch(log -> log.contains("Block boundary unreachable"));
+        assertThat(logCaptor.infoLogs())
+                .anyMatch(log -> log.contains("Block boundary reached; closing connection (finished sending block)"));
     }
 
     /**
@@ -1462,9 +1698,9 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         }
 
         verify(metrics, times(endOfBlockRequest))
-                .recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
         verify(metrics, times(totalRequestsSent - endOfBlockRequest))
-                .recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
         verify(metrics, times(totalRequestsSent - endOfBlockRequest)).recordBlockItemsSent(anyInt());
         verify(metrics, times(totalRequestsSent)).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(stats).recordBlockProofSent(eq(10L), any(Instant.class));
@@ -1530,10 +1766,6 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         final BlockState block = new BlockState(10, 2_000L);
         doReturn(block).when(bufferService).getBlockState(10);
 
-        connection.updateConnectionState(ConnectionState.ACTIVE);
-        // sleep to let the worker detect the state change and start doing work
-        Thread.sleep(100);
-
         doAnswer(inv -> {
                     final PublishStreamRequestBytes req = inv.getArgument(0);
                     final BlockItemSetBytes itemSet = req.blockItems();
@@ -1568,9 +1800,14 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
                 .when(metrics)
                 .recordConnectionClosed(any(ConnectionType.class), closeReasonCaptor.capture());
 
+        // Buffer every item before the worker starts, so each attempt batches the items the same way. If items are
+        // added while the worker runs, a pause longer than maxRequestDelay between two adds sends the earlier items
+        // in a request of their own, which changes the request counts verified below.
         block.addItem(newBlockHeaderItem());
         block.addItem(newBlockTxItem(10_240)); // 10 KB
         block.addItem(newBlockTxItem(5_242_880)); // 5 MB
+
+        connection.updateConnectionState(ConnectionState.ACTIVE);
 
         assertThat(waitLatch.await(20, TimeUnit.SECONDS)).isTrue();
 
@@ -1581,12 +1818,14 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         verify(metrics, times(3)).recordOperationTimeout(ConnectionType.BLOCK_STREAMING);
         verify(metrics, times(3)).recordRequestSendFailure(ConnectionType.BLOCK_STREAMING);
         verify(metrics, times(3)).recordStreamingBlockNumber(10L);
-        verify(metrics, times(3)).recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
-        verify(metrics, times(3)).recordBlockItemsSent(2);
-        verify(metrics, times(3)).recordRequestBlockItemCount(2);
-        verify(metrics, times(3)).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics, times(6))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics).recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_STREAM);
+        verify(metrics, times(6)).recordBlockItemsSent(anyInt());
+        verify(metrics, times(6)).recordRequestBlockItemCount(anyInt());
+        verify(metrics, times(7)).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics, times(4)).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
-        verify(metrics).recordRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.ERROR);
+        verify(metrics).recordPublisherRequestEndStreamSent(ConnectionType.BLOCK_STREAMING, EndStream.Code.ERROR);
         verify(requestCall, times(7)).sendRequest(any(PublishStreamRequestBytes.class), anyBoolean());
         verify(requestCall).completeRequests();
         verifyNoMoreInteractions(requestCall);
@@ -1632,10 +1871,6 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         doReturn(block).when(bufferService).getBlockState(10);
         doReturn(new BlockState(11, 2_000L)).when(bufferService).getBlockState(11);
 
-        connection.updateConnectionState(ConnectionState.ACTIVE);
-        // sleep to let the worker detect the state change and start doing work
-        Thread.sleep(100);
-
         final AtomicBoolean isFirstBlockEnd = new AtomicBoolean(true);
         doAnswer(inv -> {
                     final PublishStreamRequestBytes req = inv.getArgument(0);
@@ -1669,12 +1904,17 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         final Bytes item2 = BlockItem.PROTOBUF.toBytes(newBlockTxItem(5_242_880)); // 5 MB item
         final Bytes footer = BlockItem.PROTOBUF.toBytes(newBlockFooter());
         final Bytes proof = BlockItem.PROTOBUF.toBytes(newBlockProofItem(10, 1024));
+        // Buffer every item before the worker starts, so each attempt batches the items the same way. If items are
+        // added while the worker runs, a pause longer than maxRequestDelay between two adds sends the earlier items
+        // in a request of their own, which changes the request counts verified below.
         block.addSerializedItem(header, BlockItem.ItemOneOfType.BLOCK_HEADER);
         block.addSerializedItem(item1, BlockItem.ItemOneOfType.SIGNED_TRANSACTION);
         block.addSerializedItem(item2, BlockItem.ItemOneOfType.SIGNED_TRANSACTION);
         block.addSerializedItem(footer, BlockItem.ItemOneOfType.BLOCK_FOOTER);
         block.addSerializedItem(proof, BlockItem.ItemOneOfType.BLOCK_PROOF);
         block.closeBlock();
+
+        connection.updateConnectionState(ConnectionState.ACTIVE);
 
         assertThat(waitLatch.await(20, TimeUnit.SECONDS)).isTrue();
         assertThat(connection.currentState()).isEqualTo(ConnectionState.ACTIVE);
@@ -1717,13 +1957,15 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
         assertThat(req8.endOfBlock()).isNotNull();
 
         // recording of the block end being sent will only happen once, since the other time failed
-        verify(metrics).recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
+        verify(metrics, times(2))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.END_OF_BLOCK);
         // similarly, there are only 7 out of 8 successful requests that will have latency recorded
         verify(metrics, times(7)).recordRequestLatency(eq(ConnectionType.BLOCK_STREAMING), anyLong());
-        verify(metrics, times(6)).recordRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
+        verify(metrics, times(6))
+                .recordPublisherRequestSent(ConnectionType.BLOCK_STREAMING, RequestOneOfType.BLOCK_ITEMS);
         verify(metrics, times(6)).recordBlockItemsSent(anyInt());
         verify(metrics, times(6)).recordRequestBlockItemCount(anyInt());
-        verify(metrics, times(6)).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
+        verify(metrics, times(8)).recordRequestBytes(eq(ConnectionType.BLOCK_STREAMING), anyLong());
         verify(metrics).recordRequestSendFailure(ConnectionType.BLOCK_STREAMING);
         verify(metrics).recordOperationTimeout(ConnectionType.BLOCK_STREAMING);
         verify(metrics, times(2)).recordStreamingBlockNumber(10);
@@ -1793,6 +2035,27 @@ class BlockNodeStreamingConnectionComponentTest extends BlockNodeCommunicationTe
     }
 
     // Utilities
+
+    private BlockNodeStreamingConnection newConnectionStartingAt(final long blockNumber) {
+        final BlockNodeStreamingConnection newConnection = new BlockNodeStreamingConnection(
+                configProvider,
+                new BlockNode(
+                        configProvider,
+                        nodeConfig,
+                        globalActiveStreamingConnectionCount,
+                        globalActiveObservingConnectionCount,
+                        new BlockNodeStats()),
+                connectionManager,
+                bufferService,
+                metrics,
+                pipelineExecutor,
+                blockNumber,
+                clientFactory,
+                NODE_ID,
+                streamingObs);
+        lenient().doReturn(requestCall).when(grpcServiceClient).publishBlockStream(newConnection);
+        return newConnection;
+    }
 
     private void openConnectionAndResetMocks() {
         connection.initialize();

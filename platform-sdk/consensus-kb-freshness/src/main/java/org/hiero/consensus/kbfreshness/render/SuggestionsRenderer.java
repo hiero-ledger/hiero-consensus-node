@@ -100,12 +100,11 @@ public final class SuggestionsRenderer {
             } else {
                 final boolean topicTag =
                         f.kind() == AnchorKind.CROSS_DOC_LINK && f.target().contains("/architecture/topics/");
-                final NearNameMatcher.Candidates candidates =
-                        switch (f.kind()) {
-                            case CROSS_DOC_LINK -> topicTag ? topicDocPool : docPool;
-                            case SOURCE_PATH, SOURCE_BASENAME -> sourcePool;
-                            default -> null;
-                        };
+                final NearNameMatcher.Candidates candidates = switch (f.kind()) {
+                    case CROSS_DOC_LINK -> topicTag ? topicDocPool : docPool;
+                    case SOURCE_PATH, SOURCE_BASENAME -> sourcePool;
+                    default -> null;
+                };
                 if (candidates == null) {
                     continue;
                 }

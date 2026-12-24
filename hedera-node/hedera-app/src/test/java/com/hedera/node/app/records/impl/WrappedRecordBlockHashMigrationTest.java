@@ -272,9 +272,11 @@ class WrappedRecordBlockHashMigrationTest {
         }
         final var recentHashesDir = createRecentHashesDir(entries);
 
-        final var config = recordsConfigWith(RECORDS, true, b -> b.withValue(
-                        "hedera.recordStream.wrappedRecordHashesDir", recentHashesDir.toString())
-                .withValue("hedera.recordStream.numOfBlockHashesInState", 256));
+        final var config = recordsConfigWith(
+                RECORDS,
+                true,
+                b -> b.withValue("hedera.recordStream.wrappedRecordHashesDir", recentHashesDir.toString())
+                        .withValue("hedera.recordStream.numOfBlockHashesInState", 256));
 
         subject.execute(StreamMode.RECORDS, config, jumpstartConfig(45, 31, 5), false, DigestType.SHA_384);
 
@@ -498,9 +500,11 @@ class WrappedRecordBlockHashMigrationTest {
         }
         final var recentHashesDir = createRecentHashesDir(entries);
         final var file = recentHashesDir.resolve(WrappedRecordFileBlockHashesDiskWriter.DEFAULT_FILE_NAME);
-        final var config = recordsConfigWith(RECORDS, true, b -> b.withValue(
-                        "hedera.recordStream.wrappedRecordHashesDir", recentHashesDir.toString())
-                .withValue("hedera.recordStream.writeWrappedRecordFileBlockHashesToDisk", true));
+        final var config = recordsConfigWith(
+                RECORDS,
+                true,
+                b -> b.withValue("hedera.recordStream.wrappedRecordHashesDir", recentHashesDir.toString())
+                        .withValue("hedera.recordStream.writeWrappedRecordFileBlockHashesToDisk", true));
 
         subject.execute(StreamMode.RECORDS, config, jumpstartConfig(98, 4, 1), false, DigestType.SHA_384);
 
@@ -518,9 +522,11 @@ class WrappedRecordBlockHashMigrationTest {
         }
         final var recentHashesDir = createRecentHashesDir(entries);
         final var file = recentHashesDir.resolve(WrappedRecordFileBlockHashesDiskWriter.DEFAULT_FILE_NAME);
-        final var config = recordsConfigWith(RECORDS, true, b -> b.withValue(
-                        "hedera.recordStream.wrappedRecordHashesDir", recentHashesDir.toString())
-                .withValue("hedera.recordStream.writeWrappedRecordFileBlockHashesToDisk", true));
+        final var config = recordsConfigWith(
+                RECORDS,
+                true,
+                b -> b.withValue("hedera.recordStream.wrappedRecordHashesDir", recentHashesDir.toString())
+                        .withValue("hedera.recordStream.writeWrappedRecordFileBlockHashesToDisk", true));
 
         // No jumpstart config populated (blockNum defaults to -1), so the migration itself is a no-op
         // and must not touch the file, even though writing is enabled.
@@ -559,9 +565,11 @@ class WrappedRecordBlockHashMigrationTest {
         }
         final var recentHashesDir = createRecentHashesDir(entries);
         final var file = recentHashesDir.resolve(WrappedRecordFileBlockHashesDiskWriter.DEFAULT_FILE_NAME);
-        final var config = recordsConfigWith(RECORDS, true, b -> b.withValue(
-                        "hedera.recordStream.wrappedRecordHashesDir", recentHashesDir.toString())
-                .withValue("hedera.recordStream.writeWrappedRecordFileBlockHashesToDisk", false));
+        final var config = recordsConfigWith(
+                RECORDS,
+                true,
+                b -> b.withValue("hedera.recordStream.wrappedRecordHashesDir", recentHashesDir.toString())
+                        .withValue("hedera.recordStream.writeWrappedRecordFileBlockHashesToDisk", false));
 
         subject.execute(StreamMode.RECORDS, config, jumpstartConfig(98, 4, 1), false, DigestType.SHA_384);
 
@@ -571,10 +579,13 @@ class WrappedRecordBlockHashMigrationTest {
 
     @Test
     void truncateHelperDoesNotFailWhenFileMissing() throws Exception {
-        final var config = recordsConfigWith(RECORDS, true, b -> b.withValue(
-                        "hedera.recordStream.wrappedRecordHashesDir",
-                        tempDir.resolve("missing-dir").toString())
-                .withValue("hedera.recordStream.writeWrappedRecordFileBlockHashesToDisk", true));
+        final var config = recordsConfigWith(
+                RECORDS,
+                true,
+                b -> b.withValue(
+                                "hedera.recordStream.wrappedRecordHashesDir",
+                                tempDir.resolve("missing-dir").toString())
+                        .withValue("hedera.recordStream.writeWrappedRecordFileBlockHashesToDisk", true));
 
         final Method truncate = WrappedRecordBlockHashMigration.class.getDeclaredMethod(
                 "truncateHashesFileIfWritingEnabled", BlockRecordStreamConfig.class, String.class);
@@ -654,8 +665,10 @@ class WrappedRecordBlockHashMigrationTest {
     void truncateOnUpgradeDoesNotFailWhenFileMissingOrDirBlank() {
         final var missingDir = tempDir.resolve("missing-dir");
         final var missingDirConfig = recordsConfigWithWriting(missingDir, true);
-        final var blankDirConfig =
-                recordsConfigWith(RECORDS, true, b -> b.withValue("hedera.recordStream.wrappedRecordHashesDir", "")
+        final var blankDirConfig = recordsConfigWith(
+                RECORDS,
+                true,
+                b -> b.withValue("hedera.recordStream.wrappedRecordHashesDir", "")
                         .withValue("hedera.recordStream.writeWrappedRecordFileBlockHashesToDisk", true));
 
         assertDoesNotThrow(() -> subject.truncateHashesFileOnUpgrade(missingDirConfig, defaultJumpstartConfig()));
@@ -673,7 +686,9 @@ class WrappedRecordBlockHashMigrationTest {
 
     private BlockRecordStreamConfig recordsConfigWithWriting(final Path dir, final boolean writeToDisk) {
         return recordsConfigWith(
-                RECORDS, true, b -> b.withValue("hedera.recordStream.wrappedRecordHashesDir", dir.toString())
+                RECORDS,
+                true,
+                b -> b.withValue("hedera.recordStream.wrappedRecordHashesDir", dir.toString())
                         .withValue("hedera.recordStream.writeWrappedRecordFileBlockHashesToDisk", writeToDisk));
     }
 
