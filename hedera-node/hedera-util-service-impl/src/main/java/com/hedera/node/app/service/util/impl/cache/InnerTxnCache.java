@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.service.util.impl.cache;
 
-import com.github.benmanes.caffeine.cache.Caffeine;
-import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.hedera.hapi.node.transaction.TransactionBody;
+import com.hedera.node.app.hapi.utils.cache.LocalCache;
 import com.hedera.node.app.spi.workflows.PreCheckException;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.config.api.Configuration;
 import edu.umd.cs.findbugs.annotations.NonNull;
-import java.util.concurrent.TimeUnit;
+import java.time.Duration;
+import java.util.concurrent.CompletionException;
 
 /**
  * Cache for parsing and storing transaction bodies.
@@ -17,13 +17,20 @@ import java.util.concurrent.TimeUnit;
  */
 public class InnerTxnCache {
     private static final int INNER_TXN_CACHE_TIMEOUT = 15;
-    private final LoadingCache<Bytes, TransactionBody> transactionsCache;
+    private final LocalCache<Bytes, TransactionBody> transactionsCache;
 
     public InnerTxnCache(
             @NonNull final TransactionParser transactionParser, @NonNull final Configuration configuration) {
-        transactionsCache = Caffeine.newBuilder()
-                .expireAfterWrite(INNER_TXN_CACHE_TIMEOUT, TimeUnit.SECONDS)
-                .build(transactionBytes -> transactionParser.parse(transactionBytes, configuration));
+        transactionsCache = LocalCache.<Bytes, TransactionBody>newBuilder()
+                .expireAfterWrite(Duration.ofSeconds(INNER_TXN_CACHE_TIMEOUT))
+                .build(transactionBytes -> {
+                    try {
+                        return transactionParser.parse(transactionBytes, configuration);
+                    } catch (PreCheckException e) {
+                        // Same wrapping Caffeine applied to checked loader exceptions
+                        throw new CompletionException(e);
+                    }
+                });
     }
 
     /**

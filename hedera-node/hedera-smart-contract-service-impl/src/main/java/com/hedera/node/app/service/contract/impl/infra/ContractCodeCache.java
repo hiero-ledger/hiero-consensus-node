@@ -5,8 +5,7 @@ import static com.hedera.node.app.service.contract.impl.utils.ConversionUtils.pb
 import static com.hedera.node.app.service.contract.impl.utils.ConversionUtils.tuweniToPbjBytes;
 import static java.util.Objects.requireNonNull;
 
-import com.github.benmanes.caffeine.cache.Caffeine;
-import com.github.benmanes.caffeine.cache.LoadingCache;
+import com.hedera.node.app.hapi.utils.cache.LocalCache;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import javax.inject.Inject;
@@ -40,11 +39,11 @@ public class ContractCodeCache {
      */
     private static final long MAX_WEIGHT_BYTES = 256L * 1024L * 1024L;
 
-    private final LoadingCache<BytecodeContentKey, CachedBytecode> cache = Caffeine.newBuilder()
-            .maximumWeight(MAX_WEIGHT_BYTES)
-            .weigher((BytecodeContentKey key, CachedBytecode value) ->
-                    (int) Math.min(Integer.MAX_VALUE, key.content().length()))
-            .build(key -> CachedBytecode.fromPbj(key.content()));
+    private final LocalCache<BytecodeContentKey, CachedBytecode> cache =
+            LocalCache.<BytecodeContentKey, CachedBytecode>newBuilder()
+                    .maximumWeight(MAX_WEIGHT_BYTES, (key, value) ->
+                            (int) Math.min(Integer.MAX_VALUE, key.content().length()))
+                    .build(key -> CachedBytecode.fromPbj(key.content()));
 
     /**
      * Default constructor for injection.
