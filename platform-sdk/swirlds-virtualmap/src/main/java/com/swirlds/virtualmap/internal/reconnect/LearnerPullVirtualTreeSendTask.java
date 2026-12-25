@@ -6,6 +6,8 @@ import static com.swirlds.logging.legacy.LogMarker.RECONNECT;
 import com.hedera.pbj.runtime.io.buffer.BufferedData;
 import com.swirlds.virtualmap.sync.LearnerTreeExchanger;
 import com.swirlds.virtualmap.sync.streams.AsyncOutputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -53,24 +55,28 @@ public class LearnerPullVirtualTreeSendTask implements Runnable {
     }
 
     /**
-     * Main loop for the sender thread. Continuously queries the exchanger for the next node range to
-     * request. Task finishes when all ranges are exhausted (null is returned).
+     * Main loop for the sender thread. Continuously takes the next node ranges to request from the exchanger,
+     * and requests them. Task finishes when all ranges are exhausted.
      */
     @Override
     public void run() {
         try {
+            final List<NodeRange> ranges = new ArrayList<>();
             while (!Thread.currentThread().isInterrupted()) {
-                final NodeRange range = treeExchanger.getNextRangeToSend();
-                if (range == null) {
+                if (!treeExchanger.takeRangesToSend(ranges)) {
                     break;
                 }
-                if (range.isEmpty()) {
+                if (ranges.isEmpty()) {
                     // No range available to send yet. Slow down
                     Thread.sleep(0, 1);
                     continue;
                 }
-                sendRequest(new PullVirtualTreeRequest(range, treeExchanger.getNodeHashes(range), hashPrefixLength));
-                treeExchanger.onRequestSend();
+                for (final NodeRange range : ranges) {
+                    sendRequest(
+                            new PullVirtualTreeRequest(range, treeExchanger.getNodeHashes(range), hashPrefixLength));
+                    treeExchanger.onRequestSend();
+                }
+                ranges.clear();
             }
         } catch (final InterruptedException ex) {
             logger.warn(RECONNECT.getMarker(), "Learner sending task is interrupted");

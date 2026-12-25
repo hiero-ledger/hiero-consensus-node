@@ -32,8 +32,8 @@ import org.hiero.base.crypto.Hash;
 /**
  * Class for learner handle merkle tree node exchanges.
  * <p>
- * It uses {@link NodeTraversalOrder} to provide the next node range to request from teacher via
- * {@link #getNextRangeToSend()}.
+ * It uses {@link NodeTraversalOrder} to provide the next node ranges to request from teacher via
+ * {@link #takeRangesToSend(List)}.
  * Responses from teacher should be handled via {@link #responseReceived(PullVirtualTreeResponse)}.
  */
 public final class LearnerTreeExchanger {
@@ -70,7 +70,7 @@ public final class LearnerTreeExchanger {
 
     private final AtomicBoolean lastLeafSent = new AtomicBoolean(false);
 
-    /// While the [#leafBacklog] is at this threshold or above, [#getNextRangeToSend()] doesn't return leaf ranges.
+    /// While the [#leafBacklog] is at this threshold or above, [#takeRangesToSend(List)] doesn't take leaf ranges.
     /// Flusher backpressure throttles both receiving and hashing, but it doesn't keep hashing up with receiving.
     /// Without this threshold, leaves that are received faster than they are hashed pile up in memory, either in
     /// [#responses] or in the hasher. Dirty leaves leave the backlog only when they are flushed, so the threshold
@@ -81,6 +81,15 @@ public final class LearnerTreeExchanger {
     /// requested. Decremented when a clean leaf response is applied, since a clean leaf is already on disk, or
     /// when a dirty leaf is flushed together with its hash.
     private final LongAdder leafBacklog = new LongAdder();
+
+    /// The maximum number of leaf ranges [#takeRangesToSend(List)] takes at once, under the lock
+    private final int leafRangeBatchSize;
+
+    /// The number of times leaf ranges were taken, and the number of leaf ranges taken, for the status log.
+    /// Guarded by `this`
+    private long leafRangeTakes;
+
+    private long leafRangesTaken;
 
     /**
      * How often the applier thread logs the state of the leaf pipeline (responses waiting, hashing buffer,
@@ -102,12 +111,15 @@ public final class LearnerTreeExchanger {
      * @param leafBacklogThrottleThreshold
      *      the leaf backlog at which the learner stops requesting leaves, see
      *      {@code reconnect.learner.leafBacklogThrottleThreshold}
+     * @param leafRangeBatchSize
+     *      the maximum number of leaf ranges to take at once, see {@code reconnect.learner.leafRangeBatchSize}
      */
     public LearnerTreeExchanger(
             @NonNull final VirtualMapLearner vmapLearner,
             @NonNull final NodeTraversalOrder traversalOrder,
             @NonNull final LearnerSyncMetrics stats,
-            final int leafBacklogThrottleThreshold) {
+            final int leafBacklogThrottleThreshold,
+            final int leafRangeBatchSize) {
         this.vmapLearner = Objects.requireNonNull(vmapLearner, "vmapLearner is null");
         this.traversalOrder = Objects.requireNonNull(traversalOrder, "traversalOrder is null");
         this.stats = Objects.requireNonNull(stats, "mapStats is null");
@@ -116,6 +128,10 @@ public final class LearnerTreeExchanger {
                     "leafBacklogThrottleThreshold must be positive: " + leafBacklogThrottleThreshold);
         }
         this.leafBacklogThrottleThreshold = leafBacklogThrottleThreshold;
+        if (leafRangeBatchSize <= 0) {
+            throw new IllegalArgumentException("leafRangeBatchSize must be positive: " + leafRangeBatchSize);
+        }
+        this.leafRangeBatchSize = leafRangeBatchSize;
     }
 
     /**
@@ -158,45 +174,65 @@ public final class LearnerTreeExchanger {
     }
 
     /**
-     * Returns the next node range to request from the teacher. Internal ranges are returned first. A leaf range
-     * holds only leaves, and is added to the queue of anticipated leaf ranges.
+     * Takes the next node ranges to request from the teacher, and adds them to the given list. Internal ranges
+     * come first, one at a time. Otherwise, up to {@code reconnect.learner.leafRangeBatchSize} leaf ranges are
+     * taken at once, under one lock, so that send threads take the lock less often. A leaf range holds only
+     * leaves, and is added to the queue of anticipated leaf ranges. The caller must request all ranges it
+     * takes, in the list order.
      *
      * <p>This method is called concurrently from multiple threads.
      *
-     * @return the next range to request, {@link NodeTraversalOrder#NOT_AVAILABLE_YET} if a range may be
-     *     available later, or null if there is nothing left to request
+     * @param ranges the list to add the ranges to
+     * @return false if there is nothing left to request, true otherwise. If true, but no ranges are added,
+     *     ranges may be available later
      */
-    @Nullable
-    public NodeRange getNextRangeToSend() {
+    public boolean takeRangesToSend(@NonNull final List<NodeRange> ranges) {
         // If the last leaf range request has been sent, don't send anything else
         if (lastLeafSent.get()) {
-            return null;
+            return false;
         }
         final NodeRange internals = traversalOrder.getNextInternalRangeToSend();
         if (internals != null) {
             assert !internals.isEmpty() && !isLeafRange(internals) : "Wrong internal range: " + internals;
-            return internals;
+            ranges.add(internals);
+            return true;
         }
         // No internal nodes to send at the moment, proceed to leaves
         synchronized (this) {
+            // If the last leaf range is taken by another thread meanwhile, getNextLeafRangeToSend() returns
+            // null again, so there is no need to check lastLeafSent.get() here again
+            int taken = 0;
             // Backpressure: don't request more leaves until some of the requested ones are stored. Checked
-            // under the lock, so concurrent senders overshoot the threshold by less than one range
-            if (leafBacklog.sum() >= leafBacklogThrottleThreshold) {
-                return NodeTraversalOrder.NOT_AVAILABLE_YET;
-            }
-            // If the last leaf range is sent, all subsequent calls to getNextRangeToSend()
-            // are expected to return null, so there is no need to check
-            // lastLeafSent.get() here again
-            final NodeRange leaves = traversalOrder.getNextLeafRangeToSend();
-            if (leaves == null) {
-                lastLeafSent.set(true);
-            } else if (!leaves.isEmpty()) {
+            // under the lock for every range, so the backlog overshoots the threshold by less than one range
+            while ((taken < leafRangeBatchSize) && (leafBacklog.sum() < leafBacklogThrottleThreshold)) {
+                final NodeRange leaves = traversalOrder.getNextLeafRangeToSend();
+                if (leaves == null) {
+                    lastLeafSent.set(true);
+                    break;
+                }
+                if (leaves.isEmpty()) {
+                    // The next leaves aren't known yet
+                    break;
+                }
                 assert isLeafRange(leaves);
                 anticipatedLeafRanges.add(leaves);
                 leafBacklog.add(leaves.count());
+                ranges.add(leaves);
+                taken++;
             }
-            return leaves;
+            if (taken > 0) {
+                leafRangeTakes++;
+                leafRangesTaken += taken;
+            }
+            return (taken > 0) || !lastLeafSent.get();
         }
+    }
+
+    /**
+     * @return the number of times leaf ranges were taken, and the number of leaf ranges taken, for the status log
+     */
+    private synchronized String getLeafRangeTakeStatus() {
+        return "leafRangeTakes=" + leafRangeTakes + ", leafRangesTaken=" + leafRangesTaken;
     }
 
     /**
@@ -346,11 +382,12 @@ public final class LearnerTreeExchanger {
             lastLogNanos = now;
             logger.info(
                     RECONNECT.getMarker(),
-                    "Learner leaf pipeline: appliedRanges={}, leafBacklog={} (throttle threshold {}), "
+                    "Learner leaf pipeline: appliedRanges={}, {}, leafBacklog={} (throttle threshold {}), "
                             + "responsesWaiting={}, "
                             + "applyMillis={}, parkedMillis={}, waitingForRange={}, waitingMillis={}, "
                             + "hashingBuffer={}, chunk status: {}, flusher: {}",
                     appliedRanges,
+                    getLeafRangeTakeStatus(),
                     leafBacklog.sum(),
                     leafBacklogThrottleThreshold,
                     responses.size(),
