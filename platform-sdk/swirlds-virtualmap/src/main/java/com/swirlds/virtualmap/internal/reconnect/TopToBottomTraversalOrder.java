@@ -7,11 +7,10 @@ import com.swirlds.virtualmap.MerklePathUtils;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Deque;
 import java.util.Queue;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongPredicate;
 import org.apache.logging.log4j.LogManager;
@@ -223,15 +222,18 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
 
         /**
          * Clean internal nodes for this chunk. Used by {@code skipCleanPaths} to skip
-         * subtrees known to be identical on learner and teacher.
+         * subtrees known to be identical on learner and teacher. Clean nodes are at the
+         * checked ranks only: from {@link #chunkFirstCheckedRank} down to {@link #BOTTOM_GAP}
+         * ranks above the leaf rank, every {@link #RANK_STEP} ranks.
          */
-        final Set<Long> cleanPaths = ConcurrentHashMap.newKeySet();
+        final ChunkPathSet cleanPaths;
 
         /**
          * Dirty internal nodes within RANK_STEP of the leaf rank for this chunk. Together
          * with {@code cleanPaths}, used to determine whether a leaf can be sent or must wait.
+         * These are at the lowest checked rank only, {@link #BOTTOM_GAP} ranks above the leaf rank.
          */
-        final Set<Long> someDirtyPaths = ConcurrentHashMap.newKeySet();
+        final ChunkPathSet someDirtyPaths;
 
         /**
          * Queue of internal node ranges to send to the teacher for this chunk. Initially
@@ -259,6 +261,8 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
                     MerklePathUtils.getRightGrandChildPath(chunkRootPath, chunkLastRank - chunkRootRank);
 
             final int chunkHeight = chunkLastRank - chunkRootRank;
+            this.cleanPaths = new ChunkPathSet(chunkRootPath, chunkHeight);
+            this.someDirtyPaths = new ChunkPathSet(chunkRootPath, chunkHeight);
             final int skipRanks = seedRankOffset(chunkHeight);
             this.chunkFirstCheckedRank = chunkRootRank + skipRanks;
             // Seeds are consecutive paths, which are requested in ranges. Seed an internal only if part of its
@@ -318,6 +322,15 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
     private final Deque<ChunkState> activeChunks = new ConcurrentLinkedDeque<>();
 
     /**
+     * Active chunks by their root path, indexed by the root's offset from the first path at
+     * {@link #chunkRootRank}, so that {@link #findOwningChunk} finds a response's chunk without walking
+     * {@link #activeChunks}. A chunk is put here before it's added to {@code activeChunks}, and removed after
+     * it's taken out. One slot per chunk root: {@code 2^chunkRootRank} slots, about one per 8M leaves. Null in
+     * simple mode.
+     */
+    private volatile AtomicReferenceArray<ChunkState> chunksByRoot;
+
+    /**
      * Set to {@code true} when the current chunk's leaf phase stalls (parent status unknown);
      * cleared to {@code false} only inside {@link #getNextLeafRangeToSend()}, when a leaf becomes
      * sendable or the chunk completes.
@@ -360,10 +373,11 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             simpleMode = true;
         } else {
             chunkRootRank = Math.max(1, lastLeafRank - DEFAULT_CHUNK_HEIGHT);
+            chunksByRoot = new AtomicReferenceArray<>(Math.toIntExact(1L << chunkRootRank));
             final long startingLeaf = Math.max(firstLeafPath, oldFirstLeafPath);
             final int chunkLastRank = MerklePathUtils.getRank(startingLeaf);
             final long chunkRootPath = MerklePathUtils.getGrandParentPath(startingLeaf, chunkLastRank - chunkRootRank);
-            activeChunks.addLast(new ChunkState(chunkRootPath, chunkLastRank, oldFirstLeafPath, oldLastLeafPath));
+            addActiveChunk(new ChunkState(chunkRootPath, chunkLastRank, oldFirstLeafPath, oldLastLeafPath));
             chunks.increment();
 
             // Tree geometry. Together with traversal statistics (see getStatistics()), it's enough to
@@ -415,10 +429,10 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
      *
      * <p>Reports the number of active chunks (the current chunk plus pre-fetched ones) and the total sizes of
      * their state, which is kept until each chunk's leaves are processed: internals not sent yet (nodes, not
-     * ranges), clean
-     * internals, and dirty internals near the leaf rank. Example: {@code activeChunks=3, queuedInternals=120,
-     * cleanPaths=5321, someDirtyPaths=874}. Counting queued internals takes time proportional to their number,
-     * the other sizes are cheap.
+     * ranges), clean internals, dirty internals near the leaf rank, and the memory of the clean and dirty
+     * internal sets. Example: {@code activeChunks=3, queuedInternals=120, cleanPaths=5321, someDirtyPaths=874,
+     * pathSetBytes=1048576}. Counting queued internals takes time proportional to their number, the other sizes
+     * are cheap.
      */
     @Override
     public String getStatus() {
@@ -429,6 +443,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         long queuedInternals = 0;
         long cleanPathCount = 0;
         long someDirtyPathCount = 0;
+        long pathSetBytes = 0;
         for (final ChunkState chunk : activeChunks) {
             chunkCount++;
             for (final NodeRange range : chunk.internals) {
@@ -436,11 +451,13 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             }
             cleanPathCount += chunk.cleanPaths.size();
             someDirtyPathCount += chunk.someDirtyPaths.size();
+            pathSetBytes += chunk.cleanPaths.bitsetBytes() + chunk.someDirtyPaths.bitsetBytes();
         }
         return "activeChunks=" + chunkCount
                 + ", queuedInternals=" + queuedInternals
                 + ", cleanPaths=" + cleanPathCount
-                + ", someDirtyPaths=" + someDirtyPathCount;
+                + ", someDirtyPaths=" + someDirtyPathCount
+                + ", pathSetBytes=" + pathSetBytes;
     }
 
     private LeafRankStats statsForLeafRank(final int leafRank) {
@@ -487,10 +504,9 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
                     + chunkRootRank + " — not part of any chunk's subtree");
         }
         final long ancestor = MerklePathUtils.getGrandParentPath(path, rank - chunkRootRank);
-        for (final ChunkState chunk : activeChunks) {
-            if (chunk.chunkRootPath == ancestor) {
-                return chunk;
-            }
+        final ChunkState chunk = chunksByRoot.get(chunkRootIndex(ancestor));
+        if (chunk != null) {
+            return chunk;
         }
 
         // No active chunk owns this path. Reachable only for INTERNAL responses (nodeReceived
@@ -511,6 +527,36 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
                 rank,
                 activeChunks.size());
         return null;
+    }
+
+    /**
+     * Returns the index of a chunk root path in {@link #chunksByRoot}: its offset from the first path at
+     * {@link #chunkRootRank}.
+     */
+    private int chunkRootIndex(final long chunkRootPath) {
+        return (int) (chunkRootPath - ((1L << chunkRootRank) - 1));
+    }
+
+    /**
+     * Makes a chunk active: findable by {@link #findOwningChunk}, and last in {@link #activeChunks}.
+     *
+     * @throws IllegalStateException if another active chunk has the same root, see {@link #crossesRankBoundary}
+     */
+    private void addActiveChunk(final ChunkState chunk) {
+        if (!chunksByRoot.compareAndSet(chunkRootIndex(chunk.chunkRootPath), null, chunk)) {
+            throw new IllegalStateException("Another active chunk has root " + chunk.chunkRootPath);
+        }
+        activeChunks.addLast(chunk);
+    }
+
+    /**
+     * Removes the current chunk, the first in {@link #activeChunks}. Late responses for its internals are then
+     * ignored as stale, see {@link #findOwningChunk}.
+     */
+    private void removeCurrentChunk() {
+        final ChunkState chunk = activeChunks.pollFirst();
+        assert chunk != null : "activeChunks must not be empty when the current chunk completes";
+        chunksByRoot.set(chunkRootIndex(chunk.chunkRootPath), null);
     }
 
     @Override
@@ -633,13 +679,12 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
             // WITHOUT waiting on the internals that would have classified them, so this chunk's
             // seeded/drill-down internal requests may still be unanswered and in flight. (This is
             // the all-clean-skip completion; a chunk that finishes by sending its last leaf has,
-            // by contrast, already received that leaf's governing internal responses.) Pop the
-            // chunk now — for both the last-chunk (return) and promote paths — and advance the
-            // popped-rightmost watermark, so a late in-flight internal response for this chunk is
-            // recognized as stale by findOwningChunk (returns null → discarded) rather than
-            // triggering its "no owning chunk" IllegalStateException. Response reordering under
-            // load makes such late arrivals routine, not exceptional.
-            activeChunks.pollFirst();
+            // by contrast, already received that leaf's governing internal responses.) Remove the
+            // chunk now — for both the last-chunk (return) and promote paths. This clears its slot
+            // in chunksByRoot, so findOwningChunk returns null for a late in-flight internal
+            // response for this chunk, and the response is discarded as stale. Response reordering
+            // under load makes such late arrivals routine, not exceptional.
+            removeCurrentChunk();
 
             leafPath = chunk.chunkLastLeafPath + 1;
             if (leafPath > lastLeafPath) {
@@ -654,7 +699,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
                 // No pre-fetched chunk available — compute the next one.
                 final ChunkState next = computeNextChunk(chunk);
                 assert next != null : "computeNextChunk returned null despite leafPath <= lastLeafPath";
-                activeChunks.addLast(next);
+                addActiveChunk(next);
             }
             currentLeafPath.set(leafPath);
             // Proceed to internal nodes of the new chunk
@@ -714,12 +759,12 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
      * {@code firstLeafRank} to {@code lastLeafRank}.
      *
      * <p>At that boundary, {@link #computeNextChunk} wraps the incremented root back via
-     * {@code getParentPath()} to a root path already used by the pre-boundary chunk. During
-     * promotion that is safe (the pre-boundary chunk has already been popped). During
-     * pre-fetch it is not: if both chunks are live in {@link #activeChunks} simultaneously,
-     * {@link #findOwningChunk} — which routes by {@code chunkRootPath} — would match the
-     * earlier chunk and misroute the post-boundary chunk's responses, stalling it
-     * indefinitely. Pre-fetch therefore must not seed across this boundary.
+     * {@code getParentPath()} to the leftmost root at {@code chunkRootRank}. If the traversal
+     * started in that root's subtree, the first chunk already used this root, at the first
+     * leaf rank. {@link #findOwningChunk} routes responses by {@code chunkRootPath}, so two
+     * active chunks must never share a root. Without pre-fetch across the boundary, the first
+     * chunk is always removed before the post-boundary chunk is added. Pre-fetch therefore
+     * must not seed across this boundary.
      */
     private boolean crossesRankBoundary(final ChunkState lastChunk) {
         return MerklePathUtils.getRank(lastChunk.chunkRootPath + 1) != chunkRootRank;
@@ -756,7 +801,15 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
      * inserts its initial internals ({@code 2^seedRankOffset} entries) under the view's sync lock, so
      * seeding several at once would hold that lock proportionally longer and block other senders.
      * Sender threads cycle back quickly, so a subsequent stall seeds the subsequent chunk if still
-     * warranted. Pre-fetch is unbounded — sustained stalls grow the deque one chunk per stall.
+     * warranted.
+     *
+     * <p>Pre-fetch has no depth limit, by design: sustained stalls grow the deque one chunk per stall.
+     * Deep pre-fetch is what keeps large diffs fast, and a limit would throttle exactly those
+     * reconnects. The state of a pre-fetched chunk is bounded anyway: its clean and dirty internals
+     * are bitsets of the checked ranks (see {@link ChunkPathSet}), about 550 KB for a chunk of
+     * {@link #DEFAULT_CHUNK_HEIGHT} ranks, and there is one chunk per {@code 2^DEFAULT_CHUNK_HEIGHT}
+     * (8M) leaves. So even if all chunks of a tree with 4B leaves are active, these sets take under
+     * 300 MB.
      *
      * <p>Two gates apply here that promotion does not need:
      * <ul>
@@ -764,8 +817,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
      *       sent immediately as dirty without internal queries, so pre-fetching their internals would
      *       waste bandwidth.</li>
      *   <li>The next chunk must not cross the rank-change boundary (see {@link #crossesRankBoundary}) —
-     *       seeding across it would place two chunks with the same root path in the deque and misroute
-     *       responses.</li>
+     *       seeding across it could make two active chunks share a root path.</li>
      * </ul>
      */
     private void seedNextPrefetchChunk() {
@@ -779,7 +831,7 @@ public class TopToBottomTraversalOrder implements NodeTraversalOrder {
         }
         final ChunkState prefetched = computeNextChunk(lastInDeque);
         if (prefetched != null) {
-            activeChunks.addLast(prefetched);
+            addActiveChunk(prefetched);
         }
     }
 
