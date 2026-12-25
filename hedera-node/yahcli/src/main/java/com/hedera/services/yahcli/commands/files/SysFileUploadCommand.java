@@ -9,11 +9,11 @@ import com.hedera.services.yahcli.suites.SysFileUploadSuite;
 import com.hedera.services.yahcli.util.ParseUtils;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "upload",
-        subcommands = {picocli.CommandLine.HelpCommand.class},
+        subcommands = {org.hiero.picocli.CommandLine.HelpCommand.class},
         description = "Uploads a system file")
 public class SysFileUploadCommand implements Callable<Integer> {
     private static final int DEFAULT_BYTES_PER_APPEND = TxnUtils.BYTES_4K;

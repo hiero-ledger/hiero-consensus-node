@@ -10,7 +10,7 @@ import com.hedera.services.yahcli.suites.CreateSuite;
 import com.hedera.services.yahcli.util.ParseUtils;
 import java.io.File;
 import java.util.concurrent.Callable;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "create",

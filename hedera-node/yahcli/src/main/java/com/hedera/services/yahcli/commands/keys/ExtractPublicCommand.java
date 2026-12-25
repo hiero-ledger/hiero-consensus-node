@@ -13,11 +13,11 @@ import java.nio.file.Paths;
 import java.util.concurrent.Callable;
 import net.i2p.crypto.eddsa.EdDSAPrivateKey;
 import org.hiero.base.utility.CommonUtils;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "print-public",
-        subcommands = {picocli.CommandLine.HelpCommand.class},
+        subcommands = {org.hiero.picocli.CommandLine.HelpCommand.class},
         description = "Prints the public part of a Ed25519 key in PEM or mnemonic form")
 public class ExtractPublicCommand implements Callable<Integer> {
     @CommandLine.ParentCommand

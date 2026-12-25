@@ -7,9 +7,9 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.HexFormat;
 import java.util.concurrent.Callable;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.HelpCommand;
-import picocli.CommandLine.Option;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.HelpCommand;
+import org.hiero.picocli.CommandLine.Option;
 
 /** Derives the shared channel identity offline from the two ledgers' verifier choices. */
 @Command(

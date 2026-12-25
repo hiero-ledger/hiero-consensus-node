@@ -43,11 +43,11 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.hiero.picocli.CommandLine;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.Constructor;
 import org.yaml.snakeyaml.nodes.Tag;
-import picocli.CommandLine;
 
 @CommandLine.Command(
         name = "scenarios",
@@ -156,44 +156,38 @@ public class ValidationScenariosCommand implements Callable<Integer> {
             @NonNull final YahcliKeys yahcliKeys,
             final int networkSize) {
         requireNonNull(scenariosConfig);
-        final HapiSuite delegate =
-                switch (scenario) {
-                    case CRYPTO ->
-                        new IvyCryptoScenarioSuite(
-                                specConfig, scenariosConfig, nodeAccounts, persistUpdatedScenarios, yahcliKeys, novel);
-                    case FILE ->
-                        new IvyFileScenarioSuite(
-                                specConfig,
-                                scenariosConfig,
-                                nodeAccounts,
-                                persistUpdatedScenarios,
-                                yahcliKeys,
-                                novel,
-                                scenariosLoc);
-                    case CONTRACT ->
-                        new IvyContractScenarioSuite(
-                                specConfig,
-                                scenariosConfig,
-                                nodeAccounts,
-                                persistUpdatedScenarios,
-                                yahcliKeys,
-                                novel,
-                                scenariosLoc);
-                    case CONSENSUS ->
-                        new IvyConsensusScenarioSuite(
-                                specConfig, scenariosConfig, nodeAccounts, persistUpdatedScenarios, yahcliKeys, novel);
-                    case XFERS ->
-                        new IvyXfersScenarioSuite(
-                                specConfig,
-                                scenariosConfig,
-                                nodeAccounts,
-                                persistUpdatedScenarios,
-                                yahcliKeys,
-                                networkSize);
-                    case STAKING ->
-                        new IvyStakingScenarioSuite(
-                                specConfig, scenariosConfig, nodeAccounts, persistUpdatedScenarios, yahcliKeys);
-                };
+        final HapiSuite delegate = switch (scenario) {
+            case CRYPTO ->
+                new IvyCryptoScenarioSuite(
+                        specConfig, scenariosConfig, nodeAccounts, persistUpdatedScenarios, yahcliKeys, novel);
+            case FILE ->
+                new IvyFileScenarioSuite(
+                        specConfig,
+                        scenariosConfig,
+                        nodeAccounts,
+                        persistUpdatedScenarios,
+                        yahcliKeys,
+                        novel,
+                        scenariosLoc);
+            case CONTRACT ->
+                new IvyContractScenarioSuite(
+                        specConfig,
+                        scenariosConfig,
+                        nodeAccounts,
+                        persistUpdatedScenarios,
+                        yahcliKeys,
+                        novel,
+                        scenariosLoc);
+            case CONSENSUS ->
+                new IvyConsensusScenarioSuite(
+                        specConfig, scenariosConfig, nodeAccounts, persistUpdatedScenarios, yahcliKeys, novel);
+            case XFERS ->
+                new IvyXfersScenarioSuite(
+                        specConfig, scenariosConfig, nodeAccounts, persistUpdatedScenarios, yahcliKeys, networkSize);
+            case STAKING ->
+                new IvyStakingScenarioSuite(
+                        specConfig, scenariosConfig, nodeAccounts, persistUpdatedScenarios, yahcliKeys);
+        };
         delegate.runSuiteSync();
         return delegate.getFinalSpecs().getFirst().getStatus();
     }

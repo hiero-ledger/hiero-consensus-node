@@ -22,9 +22,9 @@ import org.hiero.consensus.kbfreshness.render.ReportRenderer;
 import org.hiero.consensus.kbfreshness.render.SuggestionsRenderer;
 import org.hiero.consensus.kbfreshness.render.WorklistRenderer;
 import org.hiero.consensus.kbfreshness.resolve.Allowlist;
-import picocli.CommandLine;
-import picocli.CommandLine.Command;
-import picocli.CommandLine.Option;
+import org.hiero.picocli.CommandLine;
+import org.hiero.picocli.CommandLine.Command;
+import org.hiero.picocli.CommandLine.Option;
 
 /**
  * Command-line entry point for the deterministic KB freshness checker. Scans the curated

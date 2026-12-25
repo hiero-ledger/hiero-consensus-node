@@ -11,9 +11,9 @@ import org.hiero.consensus.pcli.Pcli;
 import org.hiero.consensus.pcli.PcliCommandProvider;
 import org.hiero.consensus.pcli.StateCommand;
 import org.hiero.consensus.pcli.utility.CommandBuilder.Subcommand;
+import org.hiero.picocli.CommandLine;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import picocli.CommandLine;
 
 @DisplayName("CommandBuilder Tests")
 class CommandBuilderTest {

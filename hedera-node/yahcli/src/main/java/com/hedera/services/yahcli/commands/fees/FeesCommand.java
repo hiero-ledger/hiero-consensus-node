@@ -3,11 +3,11 @@ package com.hedera.services.yahcli.commands.fees;
 
 import com.hedera.services.yahcli.Yahcli;
 import java.util.concurrent.Callable;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "fees",
-        subcommands = {picocli.CommandLine.HelpCommand.class, FeeBasePriceCommand.class},
+        subcommands = {org.hiero.picocli.CommandLine.HelpCommand.class, FeeBasePriceCommand.class},
         description = "Reports network fees")
 public class FeesCommand implements Callable<Integer> {
     @CommandLine.ParentCommand
@@ -15,7 +15,7 @@ public class FeesCommand implements Callable<Integer> {
 
     @Override
     public Integer call() throws Exception {
-        throw new picocli.CommandLine.ParameterException(
+        throw new org.hiero.picocli.CommandLine.ParameterException(
                 yahcli.getSpec().commandLine(), "Please specify a fee subcommand!");
     }
 

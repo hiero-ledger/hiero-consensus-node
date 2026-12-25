@@ -15,7 +15,7 @@ import org.hiero.consensus.wiring.framework.model.diagram.ModelManualLink;
 import org.hiero.consensus.wiring.framework.schedulers.TaskScheduler;
 import org.hiero.consensus.wiring.framework.schedulers.builders.TaskSchedulerType;
 import org.hiero.consensus.wiring.framework.wires.SolderType;
-import picocli.CommandLine;
+import org.hiero.picocli.CommandLine;
 
 @CommandLine.Command(
         name = "legend",
