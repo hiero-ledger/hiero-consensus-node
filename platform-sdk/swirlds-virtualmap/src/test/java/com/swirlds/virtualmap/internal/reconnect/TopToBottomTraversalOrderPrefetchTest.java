@@ -154,12 +154,6 @@ class TopToBottomTraversalOrderPrefetchTest {
         return (Deque<TopToBottomTraversalOrder.ChunkState>) field.get(order);
     }
 
-    private static int getMaxLookaheadReached(final TopToBottomTraversalOrder order) throws Exception {
-        final Field field = TopToBottomTraversalOrder.class.getDeclaredField("maxLookaheadReached");
-        field.setAccessible(true);
-        return (int) field.get(order);
-    }
-
     /**
      * Triggers a stall in the current chunk by draining its initial internals without
      * providing any nodeReceived responses, then calling getNextLeafPathToSend.
@@ -190,7 +184,7 @@ class TopToBottomTraversalOrderPrefetchTest {
             triggerStall(order);
 
             final var chunks = getActiveChunks(order);
-            assertEquals(2, chunks.size(), "Deque must have 2 chunks after stall with depth=1");
+            assertEquals(2, chunks.size(), "Deque must have 2 chunks after a stall");
 
             // Verify the pre-fetched chunk has internals seeded
             final var prefetched = chunks.peekLast();
@@ -335,7 +329,7 @@ class TopToBottomTraversalOrderPrefetchTest {
     class OneChunkPerCallTests {
 
         @Test
-        @DisplayName("Depth=5 seeds only one chunk per stall call")
+        @DisplayName("A stall seeds only one chunk per call")
         void onlyOneChunkPerCall() throws Exception {
             // Use the large tree for multiple chunks
             final long first = 100_000_000L;
@@ -471,7 +465,7 @@ class TopToBottomTraversalOrderPrefetchTest {
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
             assertEquals(
-                    "activeChunks=1, queuedInternals=16, cleanPaths=0, someDirtyPaths=0",
+                    "activeChunks=1, queuedInternals=16, cleanPaths=0, someDirtyPaths=0, pathSetBytes=0",
                     order.getStatus(),
                     "Chunk 1 is seeded with 16 internals (31–46)");
         }
@@ -493,7 +487,7 @@ class TopToBottomTraversalOrderPrefetchTest {
             assertEquals(PATH_NOT_AVAILABLE_YET, order.getNextLeafPathToSend());
 
             assertEquals(
-                    "activeChunks=2, queuedInternals=24, cleanPaths=1, someDirtyPaths=1",
+                    "activeChunks=2, queuedInternals=24, cleanPaths=1, someDirtyPaths=1, pathSetBytes=24",
                     order.getStatus(),
                     "Status must include both the current chunk and the pre-fetched one");
         }
@@ -539,7 +533,7 @@ class TopToBottomTraversalOrderPrefetchTest {
     class SimpleModeTests {
 
         @Test
-        @DisplayName("Simple mode tree with depth=1: no chunks, all leaves sent in order")
+        @DisplayName("Simple mode tree: no chunks, all leaves sent in order")
         void simpleModeNoChunks() throws Exception {
             final var order = new FlatTopToBottomTraversalOrder();
             order.start(SIMPLE_FIRST, SIMPLE_LAST, SIMPLE_FIRST, SIMPLE_LAST);
@@ -569,16 +563,16 @@ class TopToBottomTraversalOrderPrefetchTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // Unbounded mode
+    // Deep pre-fetch
     // ═════════════════════════════════════════════════════════════════════════
 
     @Nested
-    @DisplayName("Unbounded pre-fetch depth")
-    class UnboundedModeTests {
+    @DisplayName("Deep pre-fetch")
+    class DeepPrefetchTests {
 
         @Test
-        @DisplayName("Unbounded depth: all-dirty completes correctly")
-        void unboundedAllDirtyCompletes() {
+        @DisplayName("All-dirty tree completes correctly")
+        void deepPrefetchAllDirtyCompletes() {
             final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
@@ -587,8 +581,8 @@ class TopToBottomTraversalOrderPrefetchTest {
         }
 
         @Test
-        @DisplayName("Unbounded depth: all-clean completes correctly")
-        void unboundedAllCleanCompletes() {
+        @DisplayName("All-clean tree completes correctly")
+        void deepPrefetchAllCleanCompletes() {
             final var order = new FlatTopToBottomTraversalOrder();
             order.start(CHUNK_FIRST, CHUNK_LAST, CHUNK_FIRST, CHUNK_LAST);
 
@@ -649,7 +643,7 @@ class TopToBottomTraversalOrderPrefetchTest {
         private static final long E2E_LAST = 200_000L; // 2 * E2E_FIRST
 
         @Test
-        @DisplayName("Multi-chunk tree completes correctly with depth=1 (all dirty)")
+        @DisplayName("Multi-chunk tree completes correctly (all dirty)")
         void multiChunkAllDirtyWithPrefetch() {
             final var order = new FlatTopToBottomTraversalOrder();
             order.start(E2E_FIRST, E2E_LAST, E2E_FIRST, E2E_LAST);
@@ -661,7 +655,7 @@ class TopToBottomTraversalOrderPrefetchTest {
         }
 
         @Test
-        @DisplayName("Multi-chunk tree completes correctly with all-clean and depth=1")
+        @DisplayName("Multi-chunk tree completes correctly (all clean)")
         void multiChunkAllCleanWithPrefetch() {
             final var order = new FlatTopToBottomTraversalOrder();
             order.start(E2E_FIRST, E2E_LAST, E2E_FIRST, E2E_LAST);
@@ -690,7 +684,7 @@ class TopToBottomTraversalOrderPrefetchTest {
         private static final long MR_LAST = 2200L;
 
         @Test
-        @DisplayName("Depth=2 does not pre-fetch across the rank-change boundary (no duplicate roots)")
+        @DisplayName("Pre-fetch does not cross the rank-change boundary (no duplicate roots)")
         void noPrefetchAcrossRankChangeBoundary() throws Exception {
             final var order = new FlatTopToBottomTraversalOrder();
             order.start(MR_FIRST, MR_LAST, MR_FIRST, MR_LAST);
@@ -721,7 +715,7 @@ class TopToBottomTraversalOrderPrefetchTest {
         }
 
         @Test
-        @DisplayName("Mixed-rank tree with depth=2 completes correctly despite boundary block")
+        @DisplayName("Mixed-rank tree completes correctly despite the boundary block")
         void mixedRankTreeCompletesWithPrefetch() {
             final var order = new FlatTopToBottomTraversalOrder();
             order.start(MR_FIRST, MR_LAST, MR_FIRST, MR_LAST);
@@ -737,8 +731,8 @@ class TopToBottomTraversalOrderPrefetchTest {
         }
 
         @Test
-        @DisplayName("Unbounded depth also blocks at rank-change boundary")
-        void unboundedBlocksAtRankChange() throws Exception {
+        @DisplayName("Repeated stalls still stop at the rank-change boundary")
+        void repeatedStallsBlockAtRankChange() throws Exception {
             final var order = new FlatTopToBottomTraversalOrder();
             order.start(MR_FIRST, MR_LAST, MR_FIRST, MR_LAST);
 
@@ -748,11 +742,9 @@ class TopToBottomTraversalOrderPrefetchTest {
             order.getNextLeafPathToSend(); // second stall attempt
 
             final var chunks = getActiveChunks(order);
-            // Even with unbounded depth, deque must not exceed 2 (A + B)
+            // However many stalls, the deque must not exceed 2 (A + B)
             // because the boundary blocks C
-            assertTrue(
-                    chunks.size() <= 2,
-                    "Unbounded depth must still block pre-fetch at rank-change boundary, got " + chunks.size());
+            assertTrue(chunks.size() <= 2, "Pre-fetch must stop at the rank-change boundary, got " + chunks.size());
 
             // Verify no duplicate roots
             final Set<Long> roots = new HashSet<>();
