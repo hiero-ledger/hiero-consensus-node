@@ -7,6 +7,9 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.nio.file.Path;
 import java.time.Instant;
+import org.hiero.consensus.event.creator.EventCreatorModule;
+import org.hiero.consensus.event.intake.EventIntakeModule;
+import org.hiero.consensus.hashgraph.HashgraphModule;
 import org.hiero.consensus.main.model.QuiescenceCommand;
 import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.pces.PcesModule;
@@ -155,6 +158,24 @@ public interface ConsensusLayer {
      */
     @Deprecated
     StatusMonitorModule getStatusMonitorModule();
+
+    /**
+     * This method is temporary and will be removed when the adapter work is complete.
+     */
+    @Deprecated
+    EventIntakeModule getEventIntakeModule();
+
+    /**
+     * This method is temporary and will be removed when the adapter work is complete.
+     */
+    @Deprecated
+    EventCreatorModule getEventCreatorModule();
+
+    /**
+     * This method is temporary and will be removed when the adapter work is complete.
+     */
+    @Deprecated
+    HashgraphModule getHashgraphModule();
 
     /**
      * This method is temporary and will be removed when the adapter work is complete.
