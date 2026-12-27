@@ -13,6 +13,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 import org.hiero.consensus.main.model.NodeId;
+import org.hiero.consensus.model.event.EventOrigin;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.otter.fixtures.util.CursoredLog.Cursor;
@@ -596,7 +597,9 @@ final class EventRouter {
     private void putInFlight(
             final PlatformEvent event, final int sender, final int receiver, final Instant arrivalTime) {
         final NodeId senderId = roster.nodeIdAtIndex(sender);
-        final PlatformEvent eventToDeliver = event.copyGossipedData();
+        // A received event has GOSSIP origin, as in production; a RUNTIME origin would skip signature validation
+        final PlatformEvent eventToDeliver = new PlatformEvent(event.getGossipEvent(), EventOrigin.GOSSIP);
+        eventToDeliver.setHash(event.getHash());
         eventToDeliver.setSenderId(senderId);
         eventToDeliver.setTimeReceived(arrivalTime);
         inFlightEvents.add(sender, receiver, new EventInTransit(eventToDeliver, senderId, arrivalTime));
