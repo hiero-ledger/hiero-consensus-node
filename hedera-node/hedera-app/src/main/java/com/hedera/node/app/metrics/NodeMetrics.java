@@ -9,6 +9,7 @@ import com.swirlds.metrics.api.DoubleGauge;
 import com.swirlds.metrics.api.LongGauge;
 import com.swirlds.metrics.api.Metrics;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.Map;
@@ -17,7 +18,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import javax.inject.Inject;
 import javax.inject.Singleton;
-import org.apache.commons.lang3.stream.Streams;
 import org.hiero.consensus.metrics.RunningAverageMetric;
 
 @Singleton
@@ -145,7 +145,7 @@ public class NodeMetrics {
      */
     private void evictGaugesForNode(final long nodeId) {
         final String nodeIdMetricPrefix = prefixWithNodeId(nodeId);
-        Streams.of(NODE_REWARD_METRIC_LABELS).forEach(type -> {
+        Arrays.stream(NODE_REWARD_METRIC_LABELS).forEach(type -> {
             final var metricName = nodeIdMetricPrefix + type;
             metrics.remove(new LongGauge.Config(APP_CATEGORY, metricName));
             nodeRewardTinybarsGauges.remove(metricName);

@@ -14,8 +14,8 @@ import com.hedera.services.bdd.spec.infrastructure.OpProvider;
 import com.hedera.services.bdd.spec.infrastructure.listeners.TokenAccountRegistryRel;
 import com.hedera.services.bdd.spec.infrastructure.providers.names.RegistrySourcedNameProvider;
 import com.hederahashgraph.api.proto.java.ResponseCodeEnum;
+import com.swirlds.base.utility.Pair;
 import java.util.Optional;
-import org.apache.commons.lang3.tuple.Pair;
 
 public class RandomTokenDissociation implements OpProvider {
     private final RegistrySourcedNameProvider<TokenAccountRegistryRel> tokenRels;
@@ -45,9 +45,9 @@ public class RandomTokenDissociation implements OpProvider {
 
         var implicitRel = relToDissociate.get();
         var rel = explicit(implicitRel);
-        var op = tokenDissociate(rel.getLeft(), rel.getRight())
-                .payingWith(rel.getLeft())
-                .signedBy(rel.getLeft())
+        var op = tokenDissociate(rel.left(), rel.right())
+                .payingWith(rel.left())
+                .signedBy(rel.left())
                 .hasPrecheckFrom(plus(STANDARD_PERMISSIBLE_PRECHECKS, customOutcomes))
                 .hasKnownStatusFrom(plus(permissibleOutcomes, customOutcomes));
         return Optional.of(op);

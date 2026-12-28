@@ -39,9 +39,9 @@ public class RandomTokenMint implements OpProvider {
         var tokenAccountRel = explicit(rel.get());
         var amount = BASE_RANDOM.nextLong(1, DEFAULT_MAX_SUPPLY);
 
-        var op = mintToken(tokenAccountRel.getRight(), amount)
-                .payingWith(tokenAccountRel.getLeft())
-                .signedBy(tokenAccountRel.getLeft())
+        var op = mintToken(tokenAccountRel.right(), amount)
+                .payingWith(tokenAccountRel.left())
+                .signedBy(tokenAccountRel.left())
                 .hasPrecheckFrom(plus(STANDARD_PERMISSIBLE_PRECHECKS, customOutcomes))
                 .hasKnownStatusFrom(plus(permissibleOutcomes, customOutcomes));
 

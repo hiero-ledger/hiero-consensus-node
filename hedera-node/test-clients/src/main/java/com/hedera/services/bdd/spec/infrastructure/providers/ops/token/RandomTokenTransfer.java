@@ -45,15 +45,17 @@ public class RandomTokenTransfer implements OpProvider {
 
         HapiSpecOperation op;
         var rel = explicit(xferRel.get());
-        var token = rel.getRight();
+        var token = rel.right();
         if (BASE_RANDOM.nextBoolean()) {
-            op = cryptoTransfer(moving(1, token)
-                            .between(spec -> spec.registry().getTreasury(token), ignore -> rel.getLeft()))
+            op = cryptoTransfer(
+                            moving(1, token).between(spec -> spec.registry().getTreasury(token), ignore -> rel.left()))
                     .hasPrecheckFrom(STANDARD_PERMISSIBLE_PRECHECKS)
                     .hasKnownStatusFrom(permissibleOutcomes);
         } else {
-            op = cryptoTransfer(moving(1, token).between(ignore -> rel.getLeft(), spec -> spec.registry()
-                            .getTreasury(token)))
+            op = cryptoTransfer(moving(1, token)
+                            .between(
+                                    ignore -> rel.left(),
+                                    spec -> spec.registry().getTreasury(token)))
                     .hasPrecheckFrom(plus(STANDARD_PERMISSIBLE_PRECHECKS, customOutcomes))
                     .hasKnownStatusFrom(plus(permissibleOutcomes, customOutcomes));
         }

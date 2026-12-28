@@ -25,7 +25,6 @@ module com.hedera.node.app.service.network.admin.impl {
     requires com.hedera.node.config;
     requires org.hiero.base.utility;
     requires com.google.common;
-    requires org.apache.commons.io;
     requires org.apache.logging.log4j;
     requires static transitive com.github.spotbugs.annotations;
 

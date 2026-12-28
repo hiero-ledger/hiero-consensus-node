@@ -14,6 +14,7 @@ import com.hedera.services.stream.proto.HashObject;
 import com.hedera.services.stream.proto.RecordStreamFile;
 import com.hedera.services.stream.proto.SignatureFile;
 import com.hedera.services.stream.proto.SignatureObject;
+import com.swirlds.base.utility.Pair;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.BufferedOutputStream;
 import java.io.File;
@@ -40,7 +41,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.Marker;
@@ -309,25 +309,25 @@ public class FileSignTool {
             final Pair<Integer, Optional<RecordStreamFile>> recordResult =
                     readMaybeCompressedRecordStreamFile(authorizedDir, recordFile);
 
-            if (recordResult == null || recordResult.getValue().isEmpty()) {
+            if (recordResult == null || recordResult.value().isEmpty()) {
                 throw new RuntimeException("Record result is empty");
             }
 
-            final long blockNumber = recordResult.getValue().get().getBlockNumber();
+            final long blockNumber = recordResult.value().get().getBlockNumber();
             final byte[] startRunningHash = recordResult
-                    .getValue()
+                    .value()
                     .get()
                     .getStartObjectRunningHash()
                     .getHash()
                     .toByteArray();
             final byte[] endRunningHash = recordResult
-                    .getValue()
+                    .value()
                     .get()
                     .getEndObjectRunningHash()
                     .getHash()
                     .toByteArray();
-            final int version = recordResult.getKey();
-            final byte[] serializedBytes = recordResult.getValue().get().toByteArray();
+            final int version = recordResult.key();
+            final byte[] serializedBytes = recordResult.value().get().toByteArray();
 
             if (LOGGER.isInfoEnabled()) {
                 final var fileHeaderString = Arrays.toString(fileHeader);

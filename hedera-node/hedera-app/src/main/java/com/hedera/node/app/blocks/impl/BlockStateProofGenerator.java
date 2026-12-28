@@ -14,7 +14,6 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.stream.Streams;
 import org.hiero.base.crypto.DigestType;
 
 /**
@@ -84,9 +83,8 @@ public class BlockStateProofGenerator {
         // Construct the necessary merkle paths for all blocks from [current, blockNumber - 1]. This makes it necessary
         // to read each pending block, but not dequeue them. The current pending block was already polled from the
         // pending blocks queue, so combine it in a stream with all the other pending blocks still in the queue.
-        final Map<Long, PendingBlock> allPendingBlocks = Streams.of(
+        final Map<Long, PendingBlock> allPendingBlocks = Stream.concat(
                         Stream.of(currentPendingBlock), remainingPendingBlocks)
-                .flatMap(s -> s)
                 .collect(Collectors.toMap(PendingBlock::number, Function.identity(), (a, b) -> {
                     throw new IllegalStateException(
                             "Duplicate pending block #%d in the pending block queue".formatted(a.number()));

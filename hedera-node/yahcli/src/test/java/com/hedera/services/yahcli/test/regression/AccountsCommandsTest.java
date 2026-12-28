@@ -36,7 +36,6 @@ import com.hedera.services.yahcli.test.profile.Civilian;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Tag;
@@ -63,13 +62,13 @@ public class AccountsCommandsTest {
         return hapiTest(
                 overriding("hedera.transaction.maxMemoUtf8Bytes", "133120"),
                 // Create an account with yahcli (fails if yahcli exits with a non-zero return code)
-                yahcliAccounts("create", "-d", "hbar", "-a", "1", "--memo", StringUtils.repeat("a", 100_000))
+                yahcliAccounts("create", "-d", "hbar", "-a", "1", "--memo", "a".repeat(100_000))
                         // Capture the new account number from the yahcli output
                         .exposingOutputTo(newAccountCapturer(newAccountNum::set)),
                 // Query the new account by number and assert it has the expected memo and balance
                 sourcingContextual(spec -> getAccountInfo(
                                 asAccountString(spec.accountIdFactory().apply(newAccountNum.get())))
-                        .has(accountWith().balance(ONE_HBAR).memo(StringUtils.repeat("a", 100_000)))));
+                        .has(accountWith().balance(ONE_HBAR).memo("a".repeat(100_000)))));
     }
 
     @HapiTest

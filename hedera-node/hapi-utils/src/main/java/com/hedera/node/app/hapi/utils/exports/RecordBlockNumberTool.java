@@ -4,6 +4,7 @@ package com.hedera.node.app.hapi.utils.exports;
 import static org.hiero.base.file.FileUtils.getAbsolutePath;
 
 import com.hedera.services.stream.proto.RecordStreamFile;
+import com.swirlds.base.utility.Pair;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -13,7 +14,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.Marker;
@@ -107,22 +107,22 @@ public class RecordBlockNumberTool {
             final Pair<Integer, Optional<RecordStreamFile>> recordResult =
                     readMaybeCompressedRecordStreamFile(recordFile);
 
-            if (recordResult.getValue().isEmpty()) {
+            if (recordResult.value().isEmpty()) {
                 throw new RuntimeException("Record result is empty");
             }
 
-            final long blockNumber = recordResult.getValue().get().getBlockNumber();
+            final long blockNumber = recordResult.value().get().getBlockNumber();
 
             trackBlockNumber(blockNumber);
 
             final byte[] startRunningHash = recordResult
-                    .getValue()
+                    .value()
                     .get()
                     .getStartObjectRunningHash()
                     .getHash()
                     .toByteArray();
             final byte[] endRunningHash = recordResult
-                    .getValue()
+                    .value()
                     .get()
                     .getEndObjectRunningHash()
                     .getHash()
@@ -193,11 +193,11 @@ public class RecordBlockNumberTool {
         for (final File item : totalList) {
             final Pair<byte[], byte[]> hashes = readRecordFile(item.getAbsolutePath());
             // check if pair left and right are null
-            if (hashes.getLeft() == null || hashes.getRight() == null) {
+            if (hashes.left() == null || hashes.right() == null) {
                 LOGGER.error(MARKER, "startRunningHash or endRunningHash of file {} is null", item.getAbsolutePath());
                 return;
             }
-            startRunningHash = hashes.getLeft();
+            startRunningHash = hashes.left();
             if (endRunningHash != null) {
                 if (!Arrays.equals(startRunningHash, endRunningHash)) {
                     LOGGER.error(
@@ -206,7 +206,7 @@ public class RecordBlockNumberTool {
                             item.getAbsolutePath());
                 }
             }
-            endRunningHash = hashes.getRight();
+            endRunningHash = hashes.right();
         }
     }
 }

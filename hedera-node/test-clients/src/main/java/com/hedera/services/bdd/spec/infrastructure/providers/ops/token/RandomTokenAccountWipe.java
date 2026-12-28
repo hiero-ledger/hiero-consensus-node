@@ -47,9 +47,9 @@ public class RandomTokenAccountWipe implements OpProvider {
         var implicitRel = relToWipe.get();
         var rel = explicit(implicitRel);
         var amount = BASE_RANDOM.nextLong(1, RandomToken.DEFAULT_MAX_SUPPLY);
-        var op = wipeTokenAccount(rel.getRight(), rel.getLeft(), amount)
-                .payingWith(rel.getLeft())
-                .signedBy(rel.getLeft())
+        var op = wipeTokenAccount(rel.right(), rel.left(), amount)
+                .payingWith(rel.left())
+                .signedBy(rel.left())
                 .hasPrecheckFrom(plus(STANDARD_PERMISSIBLE_PRECHECKS, customOutcomes))
                 .hasKnownStatusFrom(plus(permissibleOutcomes, customOutcomes));
         return Optional.of(op);

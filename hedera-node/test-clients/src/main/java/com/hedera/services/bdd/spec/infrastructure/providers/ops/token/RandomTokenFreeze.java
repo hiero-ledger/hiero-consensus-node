@@ -37,9 +37,9 @@ public class RandomTokenFreeze implements OpProvider {
 
         var implicitRel = relToFreeze.get();
         var rel = explicit(implicitRel);
-        var op = tokenFreeze(rel.getRight(), rel.getLeft())
-                .payingWith(rel.getLeft())
-                .signedBy(rel.getLeft())
+        var op = tokenFreeze(rel.right(), rel.left())
+                .payingWith(rel.left())
+                .signedBy(rel.left())
                 .hasPrecheckFrom(plus(STANDARD_PERMISSIBLE_PRECHECKS, customOutcomes))
                 .hasKnownStatusFrom(plus(permissibleOutcomes, customOutcomes));
         return Optional.of(op);

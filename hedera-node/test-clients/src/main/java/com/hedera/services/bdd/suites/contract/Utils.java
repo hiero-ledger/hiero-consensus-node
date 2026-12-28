@@ -15,7 +15,6 @@ import static com.hedera.services.bdd.spec.utilops.UtilVerbs.withOpContext;
 import static com.hedera.services.bdd.suites.contract.Utils.FunctionType.CONSTRUCTOR;
 import static java.lang.System.arraycopy;
 import static java.util.Objects.requireNonNull;
-import static org.apache.commons.lang3.StringUtils.EMPTY;
 import static org.hiero.base.utility.CommonUtils.hex;
 import static org.hiero.base.utility.CommonUtils.unhex;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -63,7 +62,6 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
-import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.tuweni.bytes.Bytes;
@@ -244,9 +242,9 @@ public class Utils {
      */
     public static String getABIForContract(final String contractName) {
         final var path = getResourcePath(contractName, JSON_EXTENSION);
-        var ABI = EMPTY;
+        var ABI = "";
         try {
-            ABI = FileUtils.readFileToString(new File(path), StandardCharsets.UTF_8);
+            ABI = Files.readString(Path.of(path), StandardCharsets.UTF_8);
         } catch (IOException e) {
             e.printStackTrace();
         }

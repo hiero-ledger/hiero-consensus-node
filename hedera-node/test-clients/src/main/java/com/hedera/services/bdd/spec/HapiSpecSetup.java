@@ -9,6 +9,7 @@ import static com.hedera.services.bdd.spec.HapiPropertySource.inPriorityOrder;
 import static com.hedera.services.bdd.spec.keys.KeyFactory.KeyType;
 import static com.hedera.services.bdd.spec.keys.deterministic.Bip0032.mnemonicToEd25519Key;
 import static com.hedera.services.bdd.spec.transactions.TxnUtils.bytecodePath;
+import static org.hiero.base.utility.StringUtils.isNotEmpty;
 
 import com.esaulpaugh.headlong.abi.Address;
 import com.hedera.node.app.hapi.utils.CommonPbjConverters;
@@ -43,7 +44,6 @@ import java.util.SplittableRandom;
 import java.util.function.Function;
 import java.util.stream.Stream;
 import net.i2p.crypto.eddsa.EdDSAPrivateKey;
-import org.apache.commons.lang3.StringUtils;
 import org.hiero.base.utility.CommonUtils;
 
 /**
@@ -167,14 +167,14 @@ public class HapiSpecSetup {
      * @return the Ed25519 private key for the default payer in this spec setup
      */
     private EdDSAPrivateKey payerKeyAsEd25519() {
-        if (StringUtils.isNotEmpty(defaultPayerKey())) {
+        if (isNotEmpty(defaultPayerKey())) {
             return Ed25519Utils.keyFrom(CommonUtils.unhex(defaultPayerKey()));
-        } else if (StringUtils.isNotEmpty(defaultPayerMnemonic())) {
+        } else if (isNotEmpty(defaultPayerMnemonic())) {
             return mnemonicToEd25519Key(defaultPayerMnemonic());
-        } else if (StringUtils.isNotEmpty(defaultPayerMnemonicFile())) {
+        } else if (isNotEmpty(defaultPayerMnemonicFile())) {
             final var mnemonic = Bip0032.mnemonicFromFile(defaultPayerMnemonicFile());
             return mnemonicToEd25519Key(mnemonic);
-        } else if (StringUtils.isNotEmpty(defaultPayerPemKeyResource())) {
+        } else if (isNotEmpty(defaultPayerPemKeyResource())) {
             return defaultPayerKeyFromResource(in -> Ed25519Utils.readKeyFrom(in, defaultPayerPemKeyPassphrase()));
         } else {
             return Ed25519Utils.readKeyFrom(defaultPayerPemKeyLoc(), defaultPayerPemKeyPassphrase());
@@ -187,9 +187,9 @@ public class HapiSpecSetup {
      * @return the ECDSA private key for the default payer in this spec setup
      */
     private ECPrivateKey payerKeyAsEcdsa() {
-        if (StringUtils.isNotEmpty(defaultPayerKey())) {
+        if (isNotEmpty(defaultPayerKey())) {
             return Secp256k1Utils.readECKeyFrom(CommonUtils.unhex(defaultPayerKey()));
-        } else if (StringUtils.isNotEmpty(defaultPayerPemKeyResource())) {
+        } else if (isNotEmpty(defaultPayerPemKeyResource())) {
             return defaultPayerKeyFromResource(in -> Secp256k1Utils.readECKeyFrom(in, defaultPayerPemKeyPassphrase()));
         } else {
             return Secp256k1Utils.readECKeyFrom(new File(defaultPayerPemKeyLoc()), defaultPayerPemKeyPassphrase());

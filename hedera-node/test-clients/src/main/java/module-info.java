@@ -118,6 +118,7 @@ open module com.hedera.node.test.clients {
     requires org.hiero.base.concurrent;
     requires org.hiero.base.crypto;
     requires org.hiero.base.utility;
+    requires org.hiero.base.utility.test.fixtures;
     requires org.hiero.consensus.event.stream;
     requires org.hiero.consensus.metrics;
     requires org.hiero.consensus.main.model;
@@ -146,8 +147,6 @@ open module com.hedera.node.test.clients {
     requires java.net.http;
     requires jdk.httpserver;
     requires net.i2p.crypto.eddsa;
-    requires org.apache.commons.io;
-    requires org.apache.commons.lang3;
     requires org.apache.logging.log4j.core;
     requires org.apache.logging.log4j;
     requires org.assertj.core;

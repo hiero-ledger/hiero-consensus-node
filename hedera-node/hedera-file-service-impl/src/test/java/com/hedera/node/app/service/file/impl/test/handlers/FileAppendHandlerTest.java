@@ -43,7 +43,7 @@ import com.hedera.node.app.workflows.prehandle.PreHandleContextImpl;
 import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.config.api.Configuration;
-import org.apache.commons.lang3.ArrayUtils;
+import org.hiero.base.utility.ArrayUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -247,7 +247,7 @@ class FileAppendHandlerTest extends FileTestBase {
         givenValidFile(false);
         refreshStoresWithCurrentFileInBothReadableAndWritable();
 
-        var newContent = ArrayUtils.addAll(contents, additionalContent);
+        var newContent = ArrayUtils.concat(contents, additionalContent);
         var bytesNewContentExpected = Bytes.wrap(newContent);
         final var txBody = TransactionBody.newBuilder()
                 .fileAppend(OP_BUILDER.fileID(wellKnownId()).contents(bytesNewContent))

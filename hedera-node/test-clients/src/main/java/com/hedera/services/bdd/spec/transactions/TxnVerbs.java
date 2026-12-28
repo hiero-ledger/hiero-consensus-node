@@ -25,7 +25,6 @@ import static com.hedera.services.bdd.suites.contract.Utils.extractByteCode;
 import static com.hedera.services.bdd.suites.contract.Utils.getABIFor;
 import static com.hedera.services.bdd.suites.contract.Utils.getResourcePath;
 import static java.util.Objects.requireNonNull;
-import static org.apache.commons.lang3.StringUtils.EMPTY;
 
 import com.esaulpaugh.headlong.abi.Address;
 import com.esaulpaugh.headlong.abi.Tuple;
@@ -685,7 +684,7 @@ public class TxnVerbs {
 
     public static HapiContractCreate contractCreate(final String contractName, final Object... constructorParams) {
         if (constructorParams.length > 0) {
-            final var constructorABI = getABIFor(CONSTRUCTOR, EMPTY, contractName);
+            final var constructorABI = getABIFor(CONSTRUCTOR, "", contractName);
             return new HapiContractCreate(contractName, constructorABI, constructorParams).bytecode(contractName);
         } else {
             return new HapiContractCreate(contractName).bytecode(contractName);
@@ -744,7 +743,7 @@ public class TxnVerbs {
     public static HapiContractCreate contractCustomCreate(
             final String contractName, final String suffix, final Object... constructorParams) {
         if (constructorParams.length > 0) {
-            final var constructorABI = getABIFor(CONSTRUCTOR, EMPTY, contractName);
+            final var constructorABI = getABIFor(CONSTRUCTOR, "", contractName);
             return new HapiContractCreate(contractName + suffix, constructorABI, constructorParams)
                     .bytecode(contractName);
         } else {

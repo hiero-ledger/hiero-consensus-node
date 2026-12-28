@@ -8,11 +8,11 @@ import com.hedera.services.bdd.spec.HapiSpec;
 import com.hederahashgraph.api.proto.java.AccountID;
 import com.hederahashgraph.api.proto.java.TokenID;
 import com.hederahashgraph.api.proto.java.TokenTransferList;
+import com.swirlds.base.utility.Pair;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import org.apache.commons.lang3.tuple.Pair;
 import org.junit.jupiter.api.Assertions;
 
 public class SomeFungibleTransfers implements ErroringAssertsProvider<List<TokenTransferList>> {
@@ -41,7 +41,7 @@ public class SomeFungibleTransfers implements ErroringAssertsProvider<List<Token
             final var tokenName = entry.getKey();
             tokenNameLookup.put(registry.getTokenID(tokenName), tokenName);
             for (var change : entry.getValue()) {
-                final var accountName = change.getLeft();
+                final var accountName = change.left();
                 accountNameLookup.put(registry.getAccountID(accountName), accountName);
             }
         }
@@ -118,8 +118,8 @@ public class SomeFungibleTransfers implements ErroringAssertsProvider<List<Token
                     String.format(EXCEPTION_MESSAGE_NOT_EXPECTED_CHANGE_ACCOUNT_FOR_TOKEN, account, token));
         }
         for (var change : expectations) {
-            if (change.getKey().equals(account)) {
-                return change.getValue();
+            if (change.key().equals(account)) {
+                return change.value();
             }
         }
         throw new IllegalStateException(
@@ -134,7 +134,7 @@ public class SomeFungibleTransfers implements ErroringAssertsProvider<List<Token
         }
         for (var iter = expectations.iterator(); iter.hasNext(); ) {
             final var change = iter.next();
-            if (change.getKey().equals(account)) {
+            if (change.key().equals(account)) {
                 iter.remove();
                 break;
             }

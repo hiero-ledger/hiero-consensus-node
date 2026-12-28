@@ -12,7 +12,7 @@ import com.hedera.hapi.node.base.ThresholdKey;
 import com.hedera.node.app.hapi.utils.keys.KeyUtils;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.util.UUID;
-import org.apache.commons.lang3.ArrayUtils;
+import org.hiero.base.utility.ArrayUtils;
 import org.junit.jupiter.api.Test;
 
 public class KeyUtilsTest {
@@ -156,7 +156,7 @@ public class KeyUtilsTest {
     public static byte[] randomValidECDSASecp256K1Key() {
         final var firstByte = new byte[] {0x02};
         final var randomBytes = randomUtf8Bytes(ECDSA_SECP256K1_COMPRESSED_KEY_LENGTH - 1);
-        return ArrayUtils.addAll(firstByte, randomBytes);
+        return ArrayUtils.concat(firstByte, randomBytes);
     }
 
     public static byte[] randomUtf8Bytes(int n) {

@@ -31,7 +31,6 @@ import com.hedera.services.bdd.suites.regression.system.LifecycleTest;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Map;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.DynamicTest;
@@ -57,7 +56,7 @@ public class GovernanceTransactionsTests implements LifecycleTest {
 
     private static final int OVERSIZED_TXN_SIZE = 130 * 1024; // ~130KB
     private static final int LARGE_TXN_SIZE = 90 * 1024; // ~90KB
-    private static final String LARGE_SIZE_MEMO = StringUtils.repeat("a", LARGE_TXN_SIZE);
+    private static final String LARGE_SIZE_MEMO = "a".repeat(LARGE_TXN_SIZE);
     private static final KeyShape LARGE_SIZE_KEY = listOf(50);
 
     @BeforeAll

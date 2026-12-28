@@ -70,7 +70,6 @@ import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_FULL_P
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_SIGNATURE;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_SOLIDITY_ADDRESS;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.SUCCESS;
-import static org.apache.commons.lang3.StringUtils.EMPTY;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -599,7 +598,7 @@ class AtomicHelloWorldEthereumSuite {
                 newKeyNamed(contractAdminKey),
                 uploadInitCodeWithConstructorArguments(
                         OC_TOKEN_CONTRACT,
-                        getABIFor(CONSTRUCTOR, EMPTY, OC_TOKEN_CONTRACT),
+                        getABIFor(CONSTRUCTOR, "", OC_TOKEN_CONTRACT),
                         BigInteger.valueOf(1_000_000L),
                         "OpenCrowd Token",
                         "OCT"),
