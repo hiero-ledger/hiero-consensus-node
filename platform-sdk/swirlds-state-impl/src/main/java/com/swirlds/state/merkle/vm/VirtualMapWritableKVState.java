@@ -78,8 +78,7 @@ public final class VirtualMapWritableKVState<K, V> extends WritableKVStateBase<K
     @Override
     protected void removeFromDataSource(@NonNull K key) {
         final Bytes stateKey = getStateKeyForKv(stateId, key, keyCodec);
-        final StateValue<V> stateValue = virtualMap.remove(stateKey, stateValueCodec);
-        final var removedValue = stateValue != null ? stateValue.value() : null;
+        virtualMap.delete(stateKey);
     }
 
     /** {@inheritDoc} */
