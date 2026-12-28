@@ -139,7 +139,8 @@ public class BoundaryStateChangeListener implements StateChangeListener {
         }
         final var stateChange = StateChange.newBuilder()
                 .stateId(stateId)
-                .singletonUpdate(new SingletonUpdateChange(false, List.of(), singletonUpdateChangeValueFor(value)))
+                .singletonUpdate(new SingletonUpdateChange(
+                        false, List.of(), List.of(), List.of(), singletonUpdateChangeValueFor(value)))
                 .build();
         singletonUpdates.put(stateId, stateChange);
         if (stateId == ENTITY_COUNTS_STATE_ID) {

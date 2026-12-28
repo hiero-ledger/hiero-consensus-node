@@ -122,7 +122,8 @@ public class ImmediateStateChangeListener implements StateChangeListener {
         if (isImmediateSingleton(stateId)) {
             singletonStateChanges.add(StateChange.newBuilder()
                     .stateId(stateId)
-                    .singletonUpdate(new SingletonUpdateChange(false, List.of(), singletonUpdateChangeValueFor(value)))
+                    .singletonUpdate(new SingletonUpdateChange(
+                            false, List.of(), List.of(), List.of(), singletonUpdateChangeValueFor(value)))
                     .build());
         }
     }

@@ -87,6 +87,8 @@ public class ClprMaintenanceTransactions {
                         .singletonUpdate(new SingletonUpdateChange(
                                 false,
                                 List.of(),
+                                List.of(),
+                                List.of(),
                                 singletonUpdateChangeValueFor(Objects.requireNonNull(
                                         updated, "CLPR singleton removal must use its empty value"))))
                         .build());

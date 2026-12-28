@@ -683,6 +683,19 @@ message SingletonUpdateChange {
     /** Sorted, unique top-level fields to reset; valid only when partial is true. */
     repeated uint32 cleared_fields = 10002;
 
+    /**
+     * Index-based edits to top-level repeated fields of new_value, as defined
+     * for MapUpdateChange.list_splices. Valid only when partial is true.
+     */
+    repeated ListSplice list_splices = 10003;
+
+    /**
+     * Sorted, unique top-level bytes fields of new_value whose bytes are
+     * appended, as defined for MapUpdateChange.appended_fields. Valid only
+     * when partial is true.
+     */
+    repeated uint32 appended_fields = 10004;
+
     // Field numbers 24 through 10000 are intentionally left unused so that
     // they remain available for future `new_value` singleton oneof members.
 
@@ -889,8 +902,9 @@ message MapUpdateChange {
      * If `partial` is false, this is the complete value of the map entry
      * _after_ the asserted update.<br/>
      * If `partial` is true, this value carries only the top-level fields
-     * that changed; together with `cleared_fields` and the preceding value
-     * it determines the complete value _after_ the update.<br/>
+     * that changed; together with `cleared_fields`, `list_splices`,
+     * `appended_fields` and the preceding value it determines the complete
+     * value _after_ the update.<br/>
      * This field is REQUIRED.
      */
     MapChangeValue value = 2;
@@ -909,9 +923,12 @@ message MapUpdateChange {
     /**
      * False means a complete replacement. True means a sparse top-level value,
      * applied against the preceding value for this state and key. Supplied fields
-     * replace entire fields, including messages, bytes and repeated lists. Omitted
-     * fields remain unchanged unless listed in cleared_fields. A prior value is
-     * REQUIRED for partial updates. An empty partial with no clears is a no-op.
+     * replace entire fields, including messages, bytes and repeated lists, unless
+     * list_splices or appended_fields names the field; then the supplied field holds
+     * only the inserted elements or appended bytes. Omitted fields remain unchanged
+     * unless listed in cleared_fields or named by a list splice. A prior value is
+     * REQUIRED for partial updates. An empty partial with no clears or edits is a
+     * no-op.
      *
      * Message presence and selected default-valued oneof members are significant.
      * Switching a oneof member MUST explicitly clear its previously selected
@@ -927,12 +944,15 @@ message MapUpdateChange {
      * does not set it to zero.<br/>
      * A reader that does not implement partial updates MUST reject an update
      * with `partial` set, rather than treat the sparse value as complete.
+     * Implementing partial updates includes applying list_splices and
+     * appended_fields.
      * <p>
-     * Producers MAY emit any update in full; when to emit a partial instead
-     * is producer policy, not part of this format.<br/>
+     * Producers MAY emit any update in full, and MAY replace any edited field
+     * whole instead; when to emit a partial or an edit is producer policy, not
+     * part of this format.<br/>
      * A block proof covers the encoded bytes. For a partial update, it proves
-     * the changed fields and clears only; the complete value is proven only
-     * together with the proven updates that established the preceding value.
+     * the changed fields, clears and edits only; the complete value is proven
+     * only together with the proven updates that established the preceding value.
      */
     bool partial = 4;
 
@@ -943,6 +963,76 @@ message MapUpdateChange {
      * A switch can clear an old oneof alternative and supply a different alternative.
      */
     repeated uint32 cleared_fields = 5;
+
+    /**
+     * Index-based edits to top-level, non-packed repeated fields of the entity
+     * value. Valid only for partial updates.
+     * <p>
+     * Splices MUST be sorted by field, then by index. For each field named here,
+     * value carries only the inserted elements, which the splices on that field
+     * consume in order; see `ListSplice`.<br/>
+     * A field named here MUST NOT be listed in cleared_fields or appended_fields.
+     * A producer SHOULD clear a field that an edit would leave empty.
+     */
+    repeated ListSplice list_splices = 6;
+
+    /**
+     * Sorted, unique top-level field numbers of `bytes` fields in the entity
+     * value whose bytes are appended. Valid only for partial updates.
+     * <p>
+     * The new value of each field listed here is its preceding value followed by
+     * the bytes of the same field in value, so value carries only the appended
+     * bytes. Bytes fields support appends only; no edit removes or replaces bytes
+     * within a bytes field.<br/>
+     * Each field listed here MUST name a top-level, singular `bytes` field that is
+     * not a member of a oneof, and MUST be present and non-empty in value.<br/>
+     * A field listed here MUST NOT be listed in cleared_fields or named in
+     * list_splices.
+     */
+    repeated uint32 appended_fields = 7;
+}
+
+/**
+ * An index-based edit to a top-level repeated field of a partial value.
+ *
+ * Replaces `delete_count` elements of the preceding list, starting at `index`,
+ * with the next `insert_count` elements of the same field in the partial value.
+ * <p>
+ * `field` MUST name a top-level, non-packed repeated field (message, string or
+ * bytes elements) that is not a member of a oneof.<br/>
+ * Indices refer to the preceding list. Splices on one field MUST NOT touch or
+ * overlap: each MUST start after the end of the previous one, that is
+ * `index > previous.index + previous.delete_count`. Adjacent edits are merged
+ * into one splice, so the result does not depend on the order of application.<br/>
+ * `index + delete_count` MUST NOT exceed the length of the preceding list, and
+ * `delete_count + insert_count` MUST be greater than zero.<br/>
+ * For each field, the partial value MUST carry exactly as many elements as the
+ * sum of `insert_count` over the splices on that field. Inserted elements are
+ * complete values; there is no nested diff inside an element.
+ */
+message ListSplice {
+    /**
+     * The top-level field number of the repeated field.
+     */
+    uint32 field = 1;
+
+    /**
+     * The index, in the preceding list, of the first element to remove or
+     * insert before. It MAY equal the preceding length, to append.
+     */
+    uint32 index = 2;
+
+    /**
+     * The number of elements of the preceding list to remove, starting at
+     * `index`.
+     */
+    uint32 delete_count = 3;
+
+    /**
+     * The number of elements of the field in the partial value to insert at
+     * `index`.
+     */
+    uint32 insert_count = 4;
 }
 
 /**
