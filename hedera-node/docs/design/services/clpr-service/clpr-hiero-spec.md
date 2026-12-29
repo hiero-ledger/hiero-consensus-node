@@ -126,18 +126,19 @@ Hiero enforces a per-connector queue quota: a single connector may occupy at mos
 
 Default: **50%**. A single connector cannot hold more than half the total queue.
 
-**How it works:** `ClprServiceApiImpl.countConnectorMessages` scans the queue to count
-messages currently owned by the connector attempting to send. If the count would
-exceed `(maxQueueDepth * connectorQueueQuotaPct / 100)`, the `sendMessage` call
-reverts with `CLPR_QUEUE_FULL`.
+**How it works:** each `ClprConnector` keeps `in_flight_message_count`, the number of its
+DATA messages still waiting for a reply. `sendMessage` raises it, and the reply that
+completes a message lowers it before the reply callback runs. If the count has reached
+`(maxQueueDepth * connectorQueueQuotaPct / 100)`, the `sendMessage` call reverts with
+`CLPR_QUEUE_QUOTA_EXCEEDED`. The channel keeps the same count for all connectors in
+`queued_data_message_count`, which bounds the DATA in flight to the peer's `max_queue_depth`.
 
 **Why this exists:** it is an anti-griefing measure. Without the quota, a single
 high-volume connector could monopolize the entire queue for a channel, blocking all
 other connectors on that channel from sending messages.
 
-**Performance note:** the current implementation scans O(queue depth) entries on every
-`sendMessage`. Consider maintaining an aggregated `in_flight_count` counter on the
-`ClprConnector` record as the queue grows large.
+**Performance note:** both checks read counters, so the cost of `sendMessage` does not grow
+with the queue.
 
 **Long-term direction (Richard's note):** the correct long-term model is for connectors
 to pay for their queue slots. A connector's maximum occupancy should be proportional

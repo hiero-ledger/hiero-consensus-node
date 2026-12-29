@@ -90,6 +90,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @ExtendWith(MockitoExtension.class)
 class ClprCreateChannelHandlerTest {
 
+    /** Consensus time for every test; the peer configuration's timestamp (1000 s) is shortly before it. */
+    private static final java.time.Instant CONSENSUS_NOW = java.time.Instant.ofEpochSecond(1_100);
+
     private static final AccountID PAYER_ID =
             AccountID.newBuilder().shardNum(0).realmNum(0).accountNum(1001).build();
     private static final ContractID VERIFIER_CONTRACT_ID =
@@ -775,6 +778,40 @@ class ClprCreateChannelHandlerTest {
     }
 
     @Test
+    void rejectsPeerConfigDatedFarAheadOfConsensusTime() {
+        // Later ConfigUpdates must carry a later timestamp, so one a year ahead would block them all
+        final var peerConfig = PEER_CONFIG
+                .copyBuilder()
+                .timestamp(Timestamp.newBuilder()
+                        .seconds(CONSENSUS_NOW.getEpochSecond() + 365L * 24 * 3600)
+                        .build())
+                .build();
+        setupHandleContext(validOpenTxnWithPeerConfig(peerConfig));
+        setupVerifierAccount(true);
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_VERIFIER_CONFIG_FAILED));
+        assertThat(channelStore.getChannel(CHANNEL_ID)).isNull();
+    }
+
+    @Test
+    void acceptsPeerConfigDatedWithinAllowedSkew() {
+        final var peerConfig = PEER_CONFIG
+                .copyBuilder()
+                .timestamp(Timestamp.newBuilder()
+                        .seconds(CONSENSUS_NOW.getEpochSecond() + 300)
+                        .build())
+                .build();
+        setupHandleContext(validOpenTxnWithPeerConfig(peerConfig));
+        setupVerifierAccount(true);
+
+        subject.handle(handleContext);
+
+        assertThat(channelStore.getChannel(CHANNEL_ID)).isNotNull();
+    }
+
+    @Test
     void rejectsPeerConfigWithNanosOutOfRange() {
         final var peerConfig = PEER_CONFIG
                 .copyBuilder()
@@ -896,7 +933,7 @@ class ClprCreateChannelHandlerTest {
         lenient().when(handleContext.payer()).thenReturn(PAYER_ID);
         lenient().when(handleContext.configuration()).thenReturn(configuration);
         lenient().when(handleContext.storeFactory()).thenReturn(storeFactory);
-        lenient().when(handleContext.consensusNow()).thenReturn(java.time.Instant.EPOCH);
+        lenient().when(handleContext.consensusNow()).thenReturn(CONSENSUS_NOW);
         lenient().when(storeFactory.writableStore(WritableChannelStore.class)).thenReturn(channelStore);
         lenient().when(storeFactory.readableStore(ReadableAccountStore.class)).thenReturn(accountStore);
         lenient()

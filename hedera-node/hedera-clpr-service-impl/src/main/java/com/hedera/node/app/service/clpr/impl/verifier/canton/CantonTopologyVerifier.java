@@ -313,9 +313,9 @@ final class CantonTopologyVerifier {
         if (t.operation() != CantonTopology.OP_ADD_REPLACE) {
             throw CantonProofException.rotationsNotSupported();
         }
+        // The reader has refused a threshold below 1, so requireOwners can never pass with no signature.
         final CantonTopology.DecentralizedNamespace dn = CantonTopology.readDecentralizedNamespace(t.body());
         if (!Arrays.equals(dn.namespace(), anchor.synchronizerNamespace())
-                || dn.threshold() == 0
                 || dn.threshold() > dn.owners().size()) {
             throw CantonProofException.invalidTopologyChange();
         }
@@ -383,11 +383,11 @@ final class CantonTopologyVerifier {
         if (t.operation() != CantonTopology.OP_ADD_REPLACE) {
             throw CantonProofException.rotationsNotSupported();
         }
+        // The reader has refused a threshold below 1.
         final CantonTopology.MediatorState ms = CantonTopology.readMediatorState(t.body());
         final byte[] logicalId = logicalId(anchor.synchronizerId().getBytes(StandardCharsets.UTF_8));
         if (!CantonProto.equals(t.body(), ms.synchronizerId(), logicalId)
                 || ms.group() != Integer.toUnsignedLong(anchor.mediatorGroup())
-                || ms.threshold() == 0
                 || ms.threshold() > ms.active().size()) {
             throw CantonProofException.invalidTopologyChange();
         }
@@ -538,20 +538,26 @@ final class CantonTopologyVerifier {
 
     // ── Logical Synchronizer Upgrade ───────────────────────────────────────
 
+    /**
+     * The anchor's upgrade fields after the announcement {@code t}. Canton raises the serial of the announcement
+     * with every change, its removal included, so {@code lsu.serial()} is the highest serial followed so far, of a
+     * pending announcement or of the removal that withdrew one, and {@code t} must have a greater one: a withdrawn
+     * announcement cannot be applied again.
+     */
     private static Lsu applyLsuAnnouncement(
             final CantonAnchor.Anchor anchor, final Lsu lsu, final CantonTopology.Transaction t) {
         final CantonTopology.LsuAnnouncement a = CantonTopology.readLsuAnnouncement(t.body());
-        final boolean pending = !lsu.successor().isEmpty();
-        if (pending && Long.compareUnsigned(t.serial(), Integer.toUnsignedLong(lsu.serial())) <= 0) {
+        if (Long.compareUnsigned(t.serial(), Integer.toUnsignedLong(lsu.serial())) <= 0
+                || Long.compareUnsigned(t.serial(), 0xffffffffL) > 0) {
             throw CantonProofException.invalidLsuAnnouncement();
         }
         if (t.operation() == CantonTopology.OP_REMOVE) {
-            if (!pending) {
+            if (lsu.successor().isEmpty()) {
                 throw CantonProofException.invalidLsuAnnouncement();
             }
-            return new Lsu("", 0, 0);
+            return new Lsu("", 0, (int) t.serial());
         }
-        if (t.operation() != CantonTopology.OP_ADD_REPLACE || Long.compareUnsigned(t.serial(), 0xffffffffL) > 0) {
+        if (t.operation() != CantonTopology.OP_ADD_REPLACE) {
             throw CantonProofException.invalidLsuAnnouncement();
         }
         if (!succeeds(a.successor(), anchor.synchronizerId().getBytes(StandardCharsets.UTF_8))) {

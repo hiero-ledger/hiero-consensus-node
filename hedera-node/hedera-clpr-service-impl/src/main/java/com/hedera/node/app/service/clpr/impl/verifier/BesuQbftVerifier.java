@@ -112,11 +112,12 @@ public final class BesuQbftVerifier {
     private static final int CONTRACT_MODE_VALIDATOR_SOURCE_ITEMS = 3;
 
     /**
-     * Most hops a contract-mode bundle may cross. Each hop costs a validator-array proof and up to a quorum of
-     * signature recoveries; a relay that is further behind delivers the catch-up over several bundles (the relay
-     * sends at most 5 by default).
+     * Most hops a bundle may cross, in either mode. Each hop costs up to a quorum of signature recoveries (and, in
+     * contract mode, a validator-array proof); a relay that is further behind delivers the catch-up over several
+     * bundles (the relay sends at most 5 by default). Checked before any seal is recovered, both by
+     * {@link #bundleWork} and by verification.
      */
-    static final int MAX_CONTRACT_MODE_HOPS = 32;
+    static final int MAX_HOPS = 32;
 
     /** Field index of {@code stateRoot} inside the canonical Ethereum block-header RLP. */
     private static final int HEADER_STATE_ROOT_INDEX = 3;
@@ -178,10 +179,9 @@ public final class BesuQbftVerifier {
 
     /**
      * Most message ids {@link #findLastMessageId} tries. Each probe costs two keccak256 hashes (about 84 gas in the
-     * EVM); 512 probes is roughly half of the flat {@code verifyBundle} charge of 100k gas, leaving the rest for the
-     * other verification work. An honest bundle starts right after the peer's acked id and matches on the first probe.
-     *
-     * <p>Future: charge gas by the work done (per probe, seal, hop and byte) instead of a flat amount.
+     * EVM); 512 probes is roughly half of the fixed part of the {@code verifyBundle} charge of 100k gas, which the
+     * system contract adds to its per-header and per-seal charges (see {@link #bundleWork}). An honest bundle starts
+     * right after the peer's acked id and matches on the first probe.
      */
     static final int MAX_LAST_MESSAGE_PROBES = 512;
 
@@ -263,6 +263,93 @@ public final class BesuQbftVerifier {
             case TrustAnchor.CONTRACT_MODE -> verifyContractModeBundle(bundlePayload, trustAnchor, channelId);
             default -> throw ProofException.besuQbft("unknown trust anchor mode " + trustAnchor.mode());
         });
+    }
+
+    /**
+     * The signature work of verifying a bundle, counted from its shape alone so a caller can price the bundle before
+     * any seal is recovered.
+     *
+     * @param headers the block headers whose committed seals {@link #verifyBundle} checks: every hop and the current
+     *     block
+     * @param seals the committed seals those headers carry; each is at most one signature recovery
+     */
+    public record BundleWork(int headers, int seals) {}
+
+    /**
+     * Counts the headers and committed seals of a bundle payload without recovering any signature. Every seal counts,
+     * including ones verification would reject before recovering it (a header with fewer seals than its quorum, or
+     * more than its validators), so padding a bundle only raises its price. Every shape this requires is one
+     * {@link #verifyBundle} also requires, so a bundle it rejects is one verification would reject too; in particular
+     * a bundle that crosses more than {@link #MAX_HOPS} hops is rejected here.
+     *
+     * @param bundlePayload the RLP-encoded bundle payload
+     * @param trustAnchor the channel's trust anchor, whose mode fixes the shape of the hops
+     * @return the headers and seals verification checks
+     * @throws ProofException if the payload does not have the bundle shape or crosses too many hops
+     */
+    @NonNull
+    public BundleWork bundleWork(@NonNull final byte[] bundlePayload, @NonNull final TrustAnchor trustAnchor) {
+        Objects.requireNonNull(bundlePayload, "bundlePayload");
+        Objects.requireNonNull(trustAnchor, "trustAnchor");
+        return rejectingMalformedInput(() -> {
+            final boolean contractMode = switch (trustAnchor.mode()) {
+                case TrustAnchor.HEADER_MODE -> false;
+                case TrustAnchor.CONTRACT_MODE -> true;
+                default -> throw ProofException.besuQbft("unknown trust anchor mode " + trustAnchor.mode());
+            };
+            final List<Rlp.Item> fields = decodeBundleFields(bundlePayload);
+            final Rlp.Item validatorSource = fields.get(1);
+            final int validatorSourceItems =
+                    contractMode ? CONTRACT_MODE_VALIDATOR_SOURCE_ITEMS : VALIDATOR_SOURCE_ITEMS;
+            if (!validatorSource.isList() || validatorSource.children().size() != validatorSourceItems) {
+                throw ProofException.besuQbft(
+                        "validator source (field 1) must be an RLP list of " + validatorSourceItems + " items");
+            }
+            final Rlp.Item hopsItem = validatorSource.children().get(1);
+            if (!hopsItem.isList()) {
+                throw ProofException.besuQbft("validator source hops must be an RLP list");
+            }
+            final List<Rlp.Item> hops = hopsItem.children();
+            requireAtMostMaxHops(hops.size());
+            int seals = committedSealCount(fields.get(0), "block header");
+            for (int i = 0; i < hops.size(); i++) {
+                final String name = "hops[" + i + "]";
+                final Rlp.Item hop = hops.get(i);
+                if (!contractMode) {
+                    seals += committedSealCount(hop, name);
+                } else if (hop.isList() && hop.children().size() == 2) {
+                    seals += committedSealCount(hop.children().get(0), name + ".changeBlockHeader");
+                } else {
+                    throw ProofException.besuQbft(name + " must be an RLP list of [changeBlockHeader, contractProof]");
+                }
+            }
+            return new BundleWork(hops.size() + 1, seals);
+        });
+    }
+
+    /**
+     * Rejects a bundle that crosses more than {@link #MAX_HOPS} hops, before any of them is verified.
+     *
+     * @throws ProofException if {@code hops} exceeds the cap
+     */
+    private static void requireAtMostMaxHops(final int hops) {
+        if (hops > MAX_HOPS) {
+            throw ProofException.besuQbft("bundle crosses " + hops + " hops; at most " + MAX_HOPS + " are accepted");
+        }
+    }
+
+    /**
+     * The number of committed seals in a header's QBFT extra-data, read without recovering any of them.
+     *
+     * @throws ProofException if the header or its extra-data does not have the QBFT shape
+     */
+    private static int committedSealCount(@NonNull final Rlp.Item headerItem, @NonNull final String name) {
+        requireHeader(headerItem, name);
+        final Rlp.Item committedSeals = decodeQbftExtra(headerItem).children().get(QBFT_EXTRA_INDEX_COMMITTED_SEALS);
+        if (!committedSeals.isList()) {
+            throw ProofException.besuQbft(name + ".extraData.committedSeals is not an RLP list");
+        }
+        return committedSeals.children().size();
     }
 
     /**
@@ -425,10 +512,7 @@ public final class BesuQbftVerifier {
                     "validator source trustedSet does not match the trust anchor's validator set");
         }
         final List<Rlp.Item> hops = hopsItem.children();
-        if (hops.size() > MAX_CONTRACT_MODE_HOPS) {
-            throw ProofException.besuQbft(
-                    "bundle crosses " + hops.size() + " hops; at most " + MAX_CONTRACT_MODE_HOPS + " are accepted");
-        }
+        requireAtMostMaxHops(hops.size());
 
         // --- 0. Walk the hops: each is sealed by the trusted set and its state gives the next set -------------
         List<byte[]> validators = anchorValidators;
@@ -1196,6 +1280,7 @@ public final class BesuQbftVerifier {
         List<byte[]> validatorSet = anchorValidators;
         long lastBlockNumber = anchorBlockNumber;
         final List<Rlp.Item> hops = hopsItem.children();
+        requireAtMostMaxHops(hops.size());
         for (int i = 0; i < hops.size(); i++) {
             final Rlp.Item hop = hops.get(i);
             final String name = "hops[" + i + "]";

@@ -115,6 +115,16 @@ derived from the network's HIP-26 EVM chain ID, `contracts.chainId`, as `eip155:
 > `clpr.enabled=true` explicitly to activate it after the `LEDGER_CONFIGURATION`
 > singleton exists.
 
+### Peer verification (used by `ClprCreateChannelHandler` and the Ethereum verifier)
+
+|             Key             | Default | Network? |                                            Purpose                                            |
+|-----------------------------|---------|----------|-----------------------------------------------------------------------------------------------|
+| `maxPeerConfigFutureSkew`   | `300s`  | yes      | Furthest a peer configuration's timestamp may be ahead of consensus time at channel creation. |
+| `ethereumTrustAnchorMaxAge` | `14d`   | yes      | Longest an Ethereum trust anchor may go unmoved; older anchors refuse every bundle.           |
+
+A channel whose Ethereum anchor is older than `ethereumTrustAnchorMaxAge` cannot be re-anchored in place; it has to
+be closed, and a new channel created from a recent light-client bootstrap.
+
 ## Throttles inside `ClprLedgerConfiguration`
 
 Distinct from `ClprConfig` — these are *protocol-level* limits stored in state, changed

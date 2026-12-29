@@ -6,7 +6,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -22,6 +21,7 @@ import com.hedera.node.app.workflows.clpr.ClprEndpointClientImpl.ClientException
 import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.VersionedConfiguration;
 import com.hedera.node.config.data.ClprConfig;
+import com.hedera.pbj.runtime.io.buffer.Bytes;
 import io.grpc.Deadline;
 import io.grpc.ManagedChannel;
 import java.net.InetAddress;
@@ -47,6 +47,8 @@ class ClprEndpointClientCacheTest {
     private static final String HOST = "8.8.8.8";
     private static final int PORT = 50211;
     private static final InetSocketAddress ADDRESS = ClprEndpointAddressPolicy.addressFor(HOST, PORT, Set.of());
+    private static final Bytes CERTIFICATE = Bytes.wrap(new byte[] {1, 2, 3});
+    private static final Bytes ROTATED_CERTIFICATE = Bytes.wrap(new byte[] {4, 5, 6});
 
     private final ConfigProvider configProvider = mock(ConfigProvider.class);
     private final VersionedConfiguration configuration = mock(VersionedConfiguration.class);
@@ -74,11 +76,26 @@ class ClprEndpointClientCacheTest {
     void reusesClientWhenTransportIsUnchanged() {
         final var channel = mock(ManagedChannel.class);
         try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(eq(ADDRESS), anyBoolean()))
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(eq(ADDRESS), any(Bytes.class)))
                     .thenReturn(channel);
             final var first = clientFor(HOST, PORT, true);
             assertThat(clientFor(HOST, PORT, true)).isSameAs(first);
-            mocked.verify(() -> ClprEndpointClientImpl.newChannel(ADDRESS, true), times(1));
+            mocked.verify(() -> ClprEndpointClientImpl.newChannel(ADDRESS, CERTIFICATE), times(1));
+        }
+    }
+
+    @Test
+    void rebuildsClientPinnedToTheNewCertificateWhenThePeerRotatesIt() {
+        final var oldChannel = mock(ManagedChannel.class);
+        try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, CERTIFICATE))
+                    .thenReturn(oldChannel);
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, ROTATED_CERTIFICATE))
+                    .thenReturn(mock(ManagedChannel.class));
+            final var first = clientFor(HOST, PORT, CERTIFICATE);
+            assertThat(clientFor(HOST, PORT, ROTATED_CERTIFICATE)).isNotSameAs(first);
+            mocked.verify(() -> ClprEndpointClientImpl.newChannel(ADDRESS, ROTATED_CERTIFICATE), times(1));
+            verify(oldChannel).shutdown();
         }
     }
 
@@ -87,12 +104,12 @@ class ClprEndpointClientCacheTest {
         final var oldChannel = mock(ManagedChannel.class);
         final var newChannel = mock(ManagedChannel.class);
         try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(eq(ADDRESS), anyBoolean()))
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(eq(ADDRESS), any(Bytes.class)))
                     .thenReturn(oldChannel, newChannel);
             final var first = clientFor(HOST, PORT, false);
             assertThat(clientFor(HOST, PORT, true)).isNotSameAs(first);
-            mocked.verify(() -> ClprEndpointClientImpl.newChannel(ADDRESS, false), times(1));
-            mocked.verify(() -> ClprEndpointClientImpl.newChannel(ADDRESS, true), times(1));
+            mocked.verify(() -> ClprEndpointClientImpl.newChannel(ADDRESS, Bytes.EMPTY), times(1));
+            mocked.verify(() -> ClprEndpointClientImpl.newChannel(ADDRESS, CERTIFICATE), times(1));
             verify(oldChannel).shutdown();
         }
     }
@@ -102,7 +119,7 @@ class ClprEndpointClientCacheTest {
         final var channelA = mock(ManagedChannel.class);
         final var channelB = mock(ManagedChannel.class);
         try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(any(InetSocketAddress.class), anyBoolean()))
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(any(InetSocketAddress.class), any(Bytes.class)))
                     .thenReturn(channelA, channelB, mock(ManagedChannel.class));
             clientFor(HOST, PORT, false);
             clientFor(HOST, PORT + 1, false);
@@ -110,7 +127,7 @@ class ClprEndpointClientCacheTest {
             verify(channelA).shutdown();
             verify(channelB).shutdown();
             clientFor(HOST, PORT, false);
-            mocked.verify(() -> ClprEndpointClientImpl.newChannel(ADDRESS, false), times(2));
+            mocked.verify(() -> ClprEndpointClientImpl.newChannel(ADDRESS, Bytes.EMPTY), times(2));
         }
     }
 
@@ -123,7 +140,8 @@ class ClprEndpointClientCacheTest {
     void shutdownAllIsIdempotent() {
         final var channel = mock(ManagedChannel.class);
         try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, false)).thenReturn(channel);
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, Bytes.EMPTY))
+                    .thenReturn(channel);
             clientFor(HOST, PORT, false);
             cache.shutdownAll();
             cache.shutdownAll();
@@ -152,8 +170,10 @@ class ClprEndpointClientCacheTest {
         final var firstChannel = mock(ManagedChannel.class);
         final var secondChannel = mock(ManagedChannel.class);
         try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(first, true)).thenReturn(firstChannel);
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(second, true)).thenReturn(secondChannel);
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(first, CERTIFICATE))
+                    .thenReturn(firstChannel);
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(second, CERTIFICATE))
+                    .thenReturn(secondChannel);
             final var firstClient = clientFor(SOLO_HOST, PORT, true);
             assertThat(clientFor(SOLO_HOST, PORT, true)).isSameAs(firstClient);
             assertThat(clientFor(SOLO_HOST, PORT, true)).isNotSameAs(firstClient);
@@ -189,10 +209,11 @@ class ClprEndpointClientCacheTest {
         final var second = ClprEndpointAddressPolicy.addressFor("10.0.0.2", PORT, cidrs);
         when(resolver.resolve(SOLO_HOST)).thenReturn(answers(first, second), answers(second, first));
         try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(first, false)).thenReturn(mock(ManagedChannel.class));
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(first, Bytes.EMPTY))
+                    .thenReturn(mock(ManagedChannel.class));
             final var client = clientFor(SOLO_HOST, PORT, false);
             assertThat(clientFor(SOLO_HOST, PORT, false)).isSameAs(client);
-            mocked.verify(() -> ClprEndpointClientImpl.newChannel(second, false), never());
+            mocked.verify(() -> ClprEndpointClientImpl.newChannel(second, Bytes.EMPTY), never());
         }
     }
 
@@ -203,10 +224,10 @@ class ClprEndpointClientCacheTest {
         when(resolver.resolve(SOLO_HOST))
                 .thenReturn(new InetAddress[] {InetAddresses.forString("192.168.1.5"), permitted.getAddress()});
         try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(permitted, false))
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(permitted, Bytes.EMPTY))
                     .thenReturn(mock(ManagedChannel.class));
             clientFor(SOLO_HOST, PORT, false);
-            mocked.verify(() -> ClprEndpointClientImpl.newChannel(permitted, false), times(1));
+            mocked.verify(() -> ClprEndpointClientImpl.newChannel(permitted, Bytes.EMPTY), times(1));
         }
     }
 
@@ -223,7 +244,7 @@ class ClprEndpointClientCacheTest {
         final var firstChannel = mock(ManagedChannel.class);
         final var secondChannel = mock(ManagedChannel.class);
         try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(address, false))
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(address, Bytes.EMPTY))
                     .thenReturn(firstChannel, secondChannel, mock(ManagedChannel.class));
             final var first = clientFor(SOLO_HOST, PORT, false);
             assertThatThrownBy(() -> clientFor(SOLO_HOST, PORT, false)).isInstanceOf(ClientException.class);
@@ -243,8 +264,10 @@ class ClprEndpointClientCacheTest {
         when(resolver.resolve(SOLO_HOST)).thenReturn(answers(address));
         final var plaintext = mock(ManagedChannel.class);
         try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(address, false)).thenReturn(plaintext);
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(address, true)).thenReturn(mock(ManagedChannel.class));
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(address, Bytes.EMPTY))
+                    .thenReturn(plaintext);
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(address, CERTIFICATE))
+                    .thenReturn(mock(ManagedChannel.class));
             final var first = clientFor(SOLO_HOST, PORT, false);
             assertThat(clientFor(SOLO_HOST, PORT, true)).isNotSameAs(first);
             verify(plaintext).shutdown();
@@ -256,7 +279,8 @@ class ClprEndpointClientCacheTest {
     void numericPeersNeverUseTheResolverWhenDnsIsAllowed() {
         when(clprConfig.allowDnsPeerEndpoints()).thenReturn(true);
         try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, false)).thenReturn(mock(ManagedChannel.class));
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, Bytes.EMPTY))
+                    .thenReturn(mock(ManagedChannel.class));
             clientFor(HOST, PORT, false);
             clientFor("::ffff:8.8.8.8", PORT, false);
             verifyNoInteractions(resolver);
@@ -294,7 +318,7 @@ class ClprEndpointClientCacheTest {
         when(deadline.timeRemaining(TimeUnit.NANOSECONDS)).thenReturn(TimeUnit.SECONDS.toNanos(10));
         when(resolver.resolve(SOLO_HOST)).thenReturn(answers(ADDRESS));
         try (final var transport = mockStatic(ClprEndpointClientImpl.class)) {
-            assertThatThrownBy(() -> cache.clientFor(SOLO_HOST, PORT, false, deadline))
+            assertThatThrownBy(() -> cache.clientFor(SOLO_HOST, PORT, Bytes.EMPTY, deadline))
                     .isInstanceOf(ClientException.class);
             verify(resolver).resolve(SOLO_HOST);
             transport.verifyNoInteractions();
@@ -307,7 +331,7 @@ class ClprEndpointClientCacheTest {
         when(resolver.resolve(any())).thenReturn(answers(ADDRESS));
         try (final var transport = mockStatic(ClprEndpointClientImpl.class)) {
             transport
-                    .when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, false))
+                    .when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, Bytes.EMPTY))
                     .thenReturn(mock(ManagedChannel.class), mock(ManagedChannel.class));
             final var relative = clientFor(SOLO_HOST, PORT, false);
             final var absolute = clientFor(SOLO_HOST + ".", PORT, false);
@@ -319,7 +343,7 @@ class ClprEndpointClientCacheTest {
             verify(resolver).resolve(SOLO_HOST + ".");
             verify(resolver).resolve(upper);
             verify(resolver).resolve(upper + ".");
-            transport.verify(() -> ClprEndpointClientImpl.newChannel(ADDRESS, false), times(2));
+            transport.verify(() -> ClprEndpointClientImpl.newChannel(ADDRESS, Bytes.EMPTY), times(2));
         }
     }
 
@@ -344,7 +368,7 @@ class ClprEndpointClientCacheTest {
             final var newer = worker.submit(() -> {
                 try (var workerTransport = mockStatic(ClprEndpointClientImpl.class)) {
                     workerTransport
-                            .when(() -> ClprEndpointClientImpl.newChannel(newerAddress, false))
+                            .when(() -> ClprEndpointClientImpl.newChannel(newerAddress, Bytes.EMPTY))
                             .thenReturn(channel);
                     assertThat(lookupStarted.await(5, TimeUnit.SECONDS)).isTrue();
                     return clientFor(SOLO_HOST, PORT, false);
@@ -352,7 +376,7 @@ class ClprEndpointClientCacheTest {
                     newerPinInstalled.countDown();
                 }
             });
-            final var client = cache.clientFor(SOLO_HOST, PORT, false, deadline);
+            final var client = cache.clientFor(SOLO_HOST, PORT, Bytes.EMPTY, deadline);
             assertThat(client).isSameAs(newer.get(5, TimeUnit.SECONDS));
             verify(resolver, times(3)).resolve(SOLO_HOST);
             verify(deadline, times(2)).timeRemaining(TimeUnit.NANOSECONDS);
@@ -376,7 +400,7 @@ class ClprEndpointClientCacheTest {
         when(deadline.timeRemaining(TimeUnit.NANOSECONDS)).thenReturn(TimeUnit.SECONDS.toNanos(10));
 
         try (var transport = mockStatic(ClprEndpointClientImpl.class)) {
-            assertThatThrownBy(() -> cache.clientFor(SOLO_HOST, PORT, false, deadline))
+            assertThatThrownBy(() -> cache.clientFor(SOLO_HOST, PORT, Bytes.EMPTY, deadline))
                     .hasCauseInstanceOf(UnknownHostException.class);
             verify(resolver, times(3)).resolve(SOLO_HOST);
             verify(deadline, times(2)).timeRemaining(TimeUnit.NANOSECONDS);
@@ -394,7 +418,7 @@ class ClprEndpointClientCacheTest {
                     // Complete two other syncs while the original resolver still holds its answer.
                     try (var transport = mockStatic(ClprEndpointClientImpl.class)) {
                         transport
-                                .when(() -> ClprEndpointClientImpl.newChannel(newerAddress, false))
+                                .when(() -> ClprEndpointClientImpl.newChannel(newerAddress, Bytes.EMPTY))
                                 .thenReturn(channel);
                         clientFor(SOLO_HOST, PORT, false);
                         assertThatThrownBy(() -> clientFor(SOLO_HOST, PORT, false))
@@ -409,7 +433,7 @@ class ClprEndpointClientCacheTest {
         when(deadline.timeRemaining(TimeUnit.NANOSECONDS)).thenReturn(TimeUnit.SECONDS.toNanos(10));
 
         try (var transport = mockStatic(ClprEndpointClientImpl.class)) {
-            assertThatThrownBy(() -> cache.clientFor(SOLO_HOST, PORT, false, deadline))
+            assertThatThrownBy(() -> cache.clientFor(SOLO_HOST, PORT, Bytes.EMPTY, deadline))
                     .hasCauseInstanceOf(UnknownHostException.class);
             verify(resolver, times(4)).resolve(SOLO_HOST);
             verify(deadline, times(2)).timeRemaining(TimeUnit.NANOSECONDS);
@@ -432,7 +456,7 @@ class ClprEndpointClientCacheTest {
         try (var workers = Executors.newVirtualThreadPerTaskExecutor();
                 var transport = mockStatic(ClprEndpointClientImpl.class)) {
             transport
-                    .when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, false))
+                    .when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, Bytes.EMPTY))
                     .thenReturn(mock(ManagedChannel.class));
             final var numeric = clientFor(HOST, PORT, false);
             final var lookups = IntStream.range(0, dnsSlots)
@@ -465,10 +489,10 @@ class ClprEndpointClientCacheTest {
         try (var worker = Executors.newVirtualThreadPerTaskExecutor();
                 var transport = mockStatic(ClprEndpointClientImpl.class)) {
             transport
-                    .when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, false))
+                    .when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, Bytes.EMPTY))
                     .thenReturn(oldChannel);
             transport
-                    .when(() -> ClprEndpointClientImpl.newChannel(rotated, false))
+                    .when(() -> ClprEndpointClientImpl.newChannel(rotated, Bytes.EMPTY))
                     .thenReturn(replacement);
             final var oldClient = clientFor(SOLO_HOST, PORT, false);
             doAnswer(invocation -> {
@@ -501,8 +525,8 @@ class ClprEndpointClientCacheTest {
             return new InetAddress[0];
         });
         try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
-            assertThatThrownBy(
-                            () -> cache.clientFor(SOLO_HOST, PORT, false, Deadline.after(250, TimeUnit.MILLISECONDS)))
+            assertThatThrownBy(() ->
+                            cache.clientFor(SOLO_HOST, PORT, Bytes.EMPTY, Deadline.after(250, TimeUnit.MILLISECONDS)))
                     .isInstanceOf(ClientException.class)
                     .hasCauseInstanceOf(TimeoutException.class);
             mocked.verifyNoInteractions();
@@ -519,17 +543,17 @@ class ClprEndpointClientCacheTest {
         final var channel = mock(ManagedChannel.class);
         final var replacementChannel = mock(ManagedChannel.class);
         try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(privateAddress, false))
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(privateAddress, Bytes.EMPTY))
                     .thenReturn(channel, replacementChannel);
             final var first = clientFor(privateHost, PORT, false);
             when(clprConfig.additionalPeerEndpointCidrs()).thenReturn(Set.of());
             assertThatThrownBy(() -> clientFor(privateHost, PORT, false)).isInstanceOf(ClientException.class);
             verify(channel).shutdown();
             verify(channel).shutdownNow();
-            mocked.verify(() -> ClprEndpointClientImpl.newChannel(privateAddress, false), times(1));
+            mocked.verify(() -> ClprEndpointClientImpl.newChannel(privateAddress, Bytes.EMPTY), times(1));
             when(clprConfig.additionalPeerEndpointCidrs()).thenReturn(Set.of("10.0.0.1/32"));
             assertThat(clientFor(privateHost, PORT, false)).isNotSameAs(first);
-            mocked.verify(() -> ClprEndpointClientImpl.newChannel(privateAddress, false), times(2));
+            mocked.verify(() -> ClprEndpointClientImpl.newChannel(privateAddress, Bytes.EMPTY), times(2));
         }
     }
 
@@ -537,12 +561,13 @@ class ClprEndpointClientCacheTest {
     void rejectsInvalidConfigurationBeforeReusingPublicClient() {
         final var channel = mock(ManagedChannel.class);
         try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, false)).thenReturn(channel);
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, Bytes.EMPTY))
+                    .thenReturn(channel);
             clientFor(HOST, PORT, false);
             when(clprConfig.additionalPeerEndpointCidrs()).thenReturn(Set.of("10.0.0.0/33"));
             assertThatThrownBy(() -> clientFor(HOST, PORT, false)).isInstanceOf(ClientException.class);
             verify(channel).shutdown();
-            mocked.verify(() -> ClprEndpointClientImpl.newChannel(ADDRESS, false), times(1));
+            mocked.verify(() -> ClprEndpointClientImpl.newChannel(ADDRESS, Bytes.EMPTY), times(1));
         }
     }
 
@@ -552,10 +577,11 @@ class ClprEndpointClientCacheTest {
         final var address = ClprEndpointAddressPolicy.addressFor(host, PORT, Set.of());
         final var channel = mock(ManagedChannel.class);
         try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(address, true)).thenReturn(channel);
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(address, CERTIFICATE))
+                    .thenReturn(channel);
             final var first = clientFor(host, PORT, true);
             assertThat(clientFor("2001:4860:4860:0:0:0:0:8888", PORT, true)).isSameAs(first);
-            mocked.verify(() -> ClprEndpointClientImpl.newChannel(address, true), times(1));
+            mocked.verify(() -> ClprEndpointClientImpl.newChannel(address, CERTIFICATE), times(1));
         }
     }
 
@@ -563,15 +589,21 @@ class ClprEndpointClientCacheTest {
     void reusesClientForIpv4MappedLiteral() {
         final var channel = mock(ManagedChannel.class);
         try (final var mocked = mockStatic(ClprEndpointClientImpl.class)) {
-            mocked.when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, false)).thenReturn(channel);
+            mocked.when(() -> ClprEndpointClientImpl.newChannel(ADDRESS, Bytes.EMPTY))
+                    .thenReturn(channel);
             final var first = clientFor(HOST, PORT, false);
             assertThat(clientFor("::ffff:8.8.8.8", PORT, false)).isSameAs(first);
-            mocked.verify(() -> ClprEndpointClientImpl.newChannel(ADDRESS, false), times(1));
+            mocked.verify(() -> ClprEndpointClientImpl.newChannel(ADDRESS, Bytes.EMPTY), times(1));
         }
     }
 
+    /** Gets a client for a peer advertising {@link #CERTIFICATE}, over TLS, or no certificate, in plaintext. */
     private ClprEndpointClient clientFor(final String host, final int port, final boolean useTls) {
-        return cache.clientFor(host, port, useTls, Deadline.after(10, TimeUnit.SECONDS));
+        return clientFor(host, port, useTls ? CERTIFICATE : Bytes.EMPTY);
+    }
+
+    private ClprEndpointClient clientFor(final String host, final int port, final Bytes tlsCertificate) {
+        return cache.clientFor(host, port, tlsCertificate, Deadline.after(10, TimeUnit.SECONDS));
     }
 
     private Set<String> allowDnsWith(final String cidr) {

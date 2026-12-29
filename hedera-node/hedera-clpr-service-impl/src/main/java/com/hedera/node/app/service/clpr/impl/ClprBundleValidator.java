@@ -164,7 +164,7 @@ public class ClprBundleValidator {
         // Compare against the original channel, before installing either state update.
         final boolean shouldUpdateManifest = advancesManifest(channel, content);
         if (metadata == null) {
-            validateStateUpdateOnlyBundle(content, shouldUpdateManifest);
+            validateStateUpdateOnlyBundle(channel, content, shouldUpdateManifest);
             return new ValidatedBundle(content, List.of(), channel.receivedRunningHash(), true, shouldUpdateManifest);
         }
         // The sender may overlap messages already processed, but it must not skip any unseen
@@ -175,11 +175,11 @@ public class ClprBundleValidator {
                 lastIdBeforeBundle >= 0 && lastIdBeforeBundle <= channel.receivedMessageId(),
                 CLPR_BUNDLE_VERIFICATION_FAILED);
         final long skipCount = channel.receivedMessageId() - lastIdBeforeBundle;
-        validateTruePreCheck(skipCount <= messages.size(), CLPR_BUNDLE_VERIFICATION_FAILED);
-        final boolean hasStateProgress = validateProgress(channel, content, metadata, shouldUpdateManifest);
-        validateSizeLimits(messages, ledgerConfig.throttlesOrThrow());
-
+        validateNotSuperseded(skipCount, messages);
         final var newMessages = skipCount > 0 ? messages.subList((int) skipCount, messages.size()) : messages;
+        final boolean hasStateProgress =
+                validateProgress(channel, content, metadata, newMessages, shouldUpdateManifest);
+        validateSizeLimits(messages, ledgerConfig.throttlesOrThrow());
 
         final var computedHash = validateRunningHash(channel, metadata, newMessages);
 
@@ -236,20 +236,21 @@ public class ClprBundleValidator {
         final var messages = content.messages();
         final boolean shouldUpdateManifest = advancesManifest(channel, content);
         if (metadata == null) {
-            validateStateUpdateOnlyBundle(content, shouldUpdateManifest);
+            validateStateUpdateOnlyBundle(channel, content, shouldUpdateManifest);
             return new ValidatedBundle(content, List.of(), channel.receivedRunningHash(), true, shouldUpdateManifest);
         }
         // As in validate, a malformed range is rejected before the progress check.
         final long lastIdBeforeBundle = metadata.nextMessageId() - messages.size() - 1;
         validateTruePreCheck(lastIdBeforeBundle >= 0, CLPR_BUNDLE_VERIFICATION_FAILED);
         final long skipCount = channel.receivedMessageId() - lastIdBeforeBundle;
-        validateTruePreCheck(skipCount <= messages.size(), CLPR_BUNDLE_VERIFICATION_FAILED);
-        final boolean hasStateProgress = validateProgress(channel, content, metadata, shouldUpdateManifest);
-        validateSizeLimits(messages, ledgerConfig.throttlesOrThrow());
+        validateNotSuperseded(skipCount, messages);
         // The channel is read as one record, so its received id, running hash and peer configuration timestamp always
         // describe the same point. When the bundle continues from that point, the tail can be checked against it.
         final var continuesChannel = skipCount >= 0;
         final var newMessages = continuesChannel ? messages.subList((int) skipCount, messages.size()) : messages;
+        final boolean hasStateProgress =
+                validateProgress(channel, content, metadata, newMessages, shouldUpdateManifest);
+        validateSizeLimits(messages, ledgerConfig.throttlesOrThrow());
         if (continuesChannel) {
             validateRunningHash(channel, metadata, newMessages);
         }
@@ -422,19 +423,54 @@ public class ClprBundleValidator {
     }
 
     /**
-     * Checks that a bundle without queue metadata carries no messages and a proven anchor or manifest update.
+     * Checks that a bundle without queue metadata carries no messages and a proven anchor or manifest update that
+     * advances the channel. A trust anchor whose id equals the installed one is not an advancement (progress criterion
+     * 2), so a bundle that repeats it makes no progress.
      *
+     * @param channel the channel before this bundle is applied
      * @param content the verifier's attested bundle content
      * @param shouldUpdateManifest whether the bundle's manifest advances the channel's cached version
-     * @throws PreCheckException for malformed content, or with {@code CLPR_NO_PROGRESS} for a stale manifest
+     * @throws PreCheckException for malformed content, or with {@code CLPR_NO_PROGRESS} for a repeated anchor or a
+     *     stale manifest
      */
     private static void validateStateUpdateOnlyBundle(
-            @NonNull final ClprBundleContent content, final boolean shouldUpdateManifest) throws PreCheckException {
+            @NonNull final ClprChannel channel,
+            @NonNull final ClprBundleContent content,
+            final boolean shouldUpdateManifest)
+            throws PreCheckException {
         validateTruePreCheck(
                 content.messages().isEmpty()
                         && (content.newTrustAnchor().length() > 0 || content.hasNewEndpointManifest()),
                 CLPR_BUNDLE_VERIFICATION_FAILED);
-        validateTruePreCheck(content.newTrustAnchor().length() > 0 || shouldUpdateManifest, CLPR_NO_PROGRESS);
+        validateTruePreCheck(advancesTrustAnchor(channel, content) || shouldUpdateManifest, CLPR_NO_PROGRESS);
+    }
+
+    /**
+     * Returns whether the bundle installs a trust anchor whose id differs from the channel's installed one.
+     *
+     * @param channel the channel before this bundle is applied
+     * @param content the verifier's attested bundle content
+     * @return whether the bundle advances the trust anchor
+     */
+    private static boolean advancesTrustAnchor(
+            @NonNull final ClprChannel channel, @NonNull final ClprBundleContent content) {
+        return content.newTrustAnchor().length() > 0
+                && !content.newTrustAnchorId().equals(channel.trustAnchorId());
+    }
+
+    /**
+     * Rejects a bundle whose messages all end before the channel's received point. Such a bundle was valid against an
+     * earlier state of the channel and was overtaken by a longer one, for example when several nodes submit
+     * overlapping bundles. Delivering it changes nothing, and submitting it is not misbehavior, so it fails with
+     * {@code CLPR_NO_PROGRESS}, which carries no endpoint penalty.
+     *
+     * @param skipCount how many of the bundle's leading messages the channel has already received
+     * @param messages the bundle's messages
+     * @throws PreCheckException with {@code CLPR_NO_PROGRESS} if the channel has received past the bundle's last message
+     */
+    private static void validateNotSuperseded(final long skipCount, @NonNull final List<ClprMessagePayload> messages)
+            throws PreCheckException {
+        validateTruePreCheck(skipCount <= messages.size(), CLPR_NO_PROGRESS);
     }
 
     /**
@@ -443,6 +479,7 @@ public class ClprBundleValidator {
      * @param channel the channel before this bundle is applied
      * @param content the verifier's attested bundle content
      * @param metadata the bundle's queue metadata
+     * @param newMessages the bundle's messages after the channel's received point, in order
      * @param shouldUpdateManifest whether the bundle's manifest advances the channel's cached version
      * @return whether the bundle carries an anchor, manifest, or status update independent of message acceptance
      * @throws PreCheckException with {@code CLPR_NO_PROGRESS} if it meets none
@@ -451,15 +488,13 @@ public class ClprBundleValidator {
             @NonNull final ClprChannel channel,
             @NonNull final ClprBundleContent content,
             @NonNull final ClprQueueMetadata metadata,
+            @NonNull final List<ClprMessagePayload> newMessages,
             final boolean shouldUpdateManifest)
             throws PreCheckException {
         // Any one of the five progress criteria suffices. The claimed ack is rechecked by the
         // handler against the outbound queue because replies may legitimately be deferred.
-        final var newTrustAnchor = content.newTrustAnchor();
-        final boolean hasTrustAnchorAdvancement =
-                newTrustAnchor.length() > 0 && !content.newTrustAnchorId().equals(channel.trustAnchorId());
-        final boolean hasStateProgress = hasTrustAnchorAdvancement
-                || isStateTransitionProgress(metadata.status(), channel.status())
+        final boolean hasStateProgress = advancesTrustAnchor(channel, content)
+                || isStateTransitionProgress(metadata.status(), channel, newMessages)
                 || shouldUpdateManifest;
         // Messages count only if the last one is past the received point. A bundle whose messages were all
         // received already, such as a resubmitted bundle, makes no progress through them.
@@ -771,15 +806,19 @@ public class ClprBundleValidator {
     /**
      * Returns whether the peer's reported status, relative to this channel's status, is a state transition that counts
      * as bundle progress: the peer is shutting down while this channel is still {@code ACTIVE} or {@code PAUSED}; the
-     * peer has drained or closed while this channel is {@code DRAINED}; or this channel is {@code CLOSING}, and the
-     * bundle may complete its drain.
+     * peer has drained or closed while this channel is {@code DRAINED}; or this channel is {@code CLOSING} and the
+     * bundle completes its drain ({@link #completesDrain}).
      *
      * @param peerStatus the peer's status from the bundle metadata
-     * @param localStatus this channel's stored status
+     * @param channel this channel before the bundle is applied
+     * @param newMessages the bundle's messages after the channel's received point
      * @return {@code true} if the transition counts as progress
      */
     public static boolean isStateTransitionProgress(
-            @NonNull final ClprChannelStatus peerStatus, @NonNull final ClprChannelStatus localStatus) {
+            @NonNull final ClprChannelStatus peerStatus,
+            @NonNull final ClprChannel channel,
+            @NonNull final List<ClprMessagePayload> newMessages) {
+        final var localStatus = channel.status();
         if ((peerStatus == ClprChannelStatus.CLOSING
                         || peerStatus == ClprChannelStatus.DRAINED
                         || peerStatus == ClprChannelStatus.CLOSED)
@@ -790,7 +829,27 @@ public class ClprBundleValidator {
                 && localStatus == ClprChannelStatus.DRAINED) {
             return true;
         }
-        return localStatus == ClprChannelStatus.CLOSING;
+        return completesDrain(channel, newMessages);
+    }
+
+    /**
+     * Returns whether a bundle can move a {@code CLOSING} channel to {@code DRAINED} (progress criterion 5b): once its
+     * replies are handled, no outbound DATA message is left waiting for one. Each reply in the bundle completes one
+     * queued DATA message, so this holds when the bundle carries at least as many replies as the channel has DATA
+     * messages queued. Consensus handling still checks the queue itself before it changes the status.
+     *
+     * @param channel this channel before the bundle is applied
+     * @param newMessages the bundle's messages after the channel's received point
+     * @return whether the channel is {@code CLOSING} and the bundle leaves no DATA message unanswered
+     */
+    public static boolean completesDrain(
+            @NonNull final ClprChannel channel, @NonNull final List<ClprMessagePayload> newMessages) {
+        if (channel.status() != ClprChannelStatus.CLOSING) {
+            return false;
+        }
+        final long replies =
+                newMessages.stream().filter(ClprMessagePayload::hasMessageReply).count();
+        return channel.queuedDataMessageCount() <= replies;
     }
 
     /**

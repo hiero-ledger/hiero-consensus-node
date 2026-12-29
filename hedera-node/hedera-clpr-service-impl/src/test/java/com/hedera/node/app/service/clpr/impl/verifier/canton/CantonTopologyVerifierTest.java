@@ -309,10 +309,43 @@ class CantonTopologyVerifierTest {
             final byte[] other = repeat((byte) 0x22, 32);
             for (final byte[] body : List.of(
                     dn(other, 1, OWNER_A), // not the synchronizer's namespace
-                    dn(SYNC_NAMESPACE, 0, OWNER_A), // threshold zero
                     dn(SYNC_NAMESPACE, 3, OWNER_A, OWNER_B))) { // threshold above the owners
                 final Rot r = rot(tx(ADD, 2, CantonTopology.MAPPING_DECENTRALIZED_NAMESPACE, body, OWNER_A));
                 assertThat(error(owners(OWNER_A), mediators(), r)).isEqualTo("InvalidTopologyChange");
+            }
+        }
+
+        @Test
+        void ownersWithAThresholdBelowOneRejected() {
+            // Read as a signed 64-bit number, a threshold below 1 would let every later rotation of the bundle pass
+            // with no owner signature: here an announcement that no one signed follows the owners change.
+            // 0xFFFF_FFFF_0000_0001 is threshold 1 to Canton, which keeps only the low 32 bits.
+            for (final long threshold : new long[] {-1L, Long.MIN_VALUE, 0xFFFF_FFFF_0000_0001L, 0}) {
+                final Rot change = rot(tx(
+                        ADD,
+                        2,
+                        CantonTopology.MAPPING_DECENTRALIZED_NAMESPACE,
+                        dn(SYNC_NAMESPACE, threshold, OWNER_A),
+                        OWNER_A));
+                final Rot unsigned = lsu(ADD, 1, SYNC_LOGICAL + "::35-1");
+                assertThat(error(owners(OWNER_A), mediators(), change, unsigned))
+                        .as("threshold %d", threshold)
+                        .isEqualTo("CantonProtoMalformed");
+            }
+        }
+
+        @Test
+        void ownersWithAThresholdAboveTheLargestInt32Rejected() {
+            for (final long threshold : new long[] {1L << 31, (1L << 32) + 1}) {
+                final Rot r = rot(tx(
+                        ADD,
+                        2,
+                        CantonTopology.MAPPING_DECENTRALIZED_NAMESPACE,
+                        dn(SYNC_NAMESPACE, threshold, OWNER_A),
+                        OWNER_A));
+                assertThat(error(owners(OWNER_A), mediators(), r))
+                        .as("threshold %d", threshold)
+                        .isEqualTo("CantonProtoMalformed");
             }
         }
 
@@ -517,9 +550,52 @@ class CantonTopologyVerifierTest {
             final CantonAnchor.Anchor out = res.newAnchor();
             assertThat(out.successorSynchronizerId()).isEmpty();
             assertThat(out.upgradeTime()).isZero();
-            assertThat(out.lsuSerial()).isZero();
+            // The removal's serial is kept, so that the announcement it withdrew cannot be applied again.
+            assertThat(out.lsuSerial()).isEqualTo(6);
 
             assertThat(error(owners(OWNER_A), mediators(), lsu(REMOVE, 1, SYNC_LOGICAL + "::35-1", OWNER_A)))
+                    .isEqualTo("InvalidLsuAnnouncement");
+        }
+
+        @Test
+        void aWithdrawnAnnouncementCannotBeAppliedAgainInTheSameBundle() {
+            final String successor = SYNC_LOGICAL + "::35-1";
+            final Rot announce = lsu(ADD, 5, successor, OWNER_A);
+            final Rot withdraw = lsu(REMOVE, 6, successor, OWNER_A);
+            assertThat(error(owners(OWNER_A), mediators(), announce, withdraw, announce))
+                    .isEqualTo("InvalidLsuAnnouncement");
+        }
+
+        @Test
+        void aWithdrawnAnnouncementCannotBeAppliedAgainInALaterBundle() {
+            final String successor = SYNC_LOGICAL + "::35-1";
+            final CantonAnchor.Anchor pending = anchorOf(SYNC_ID, successor, 1_000L, 5, owners(OWNER_A), mediators());
+            final CantonAnchor.Anchor withdrawn = run(
+                            pending, owners(OWNER_A), mediators(), lsu(REMOVE, 6, successor, OWNER_A))
+                    .newAnchor();
+
+            // The signed announcement of serial 5 is replayed: it was withdrawn and stays withdrawn.
+            assertThat(error(withdrawn, owners(OWNER_A), mediators(), lsu(ADD, 5, successor, OWNER_A)))
+                    .isEqualTo("InvalidLsuAnnouncement");
+            assertThat(error(withdrawn, owners(OWNER_A), mediators(), lsu(ADD, 6, successor, OWNER_A)))
+                    .isEqualTo("InvalidLsuAnnouncement");
+            // A new announcement, with a greater serial, is followed.
+            final CantonAnchor.Anchor again = run(
+                            withdrawn, owners(OWNER_A), mediators(), lsu(ADD, 7, successor, OWNER_A))
+                    .newAnchor();
+            assertThat(again.successorSynchronizerId()).isEqualTo(successor);
+            assertThat(again.lsuSerial()).isEqualTo(7);
+        }
+
+        @Test
+        void anLsuRemovalWithASerialAboveUint32Rejected() {
+            final CantonAnchor.Anchor pending =
+                    anchorOf(SYNC_ID, SYNC_LOGICAL + "::35-1", 1_000L, 5, owners(OWNER_A), mediators());
+            assertThat(error(
+                            pending,
+                            owners(OWNER_A),
+                            mediators(),
+                            lsu(REMOVE, 0x1_0000_0000L, SYNC_LOGICAL + "::35-1", OWNER_A)))
                     .isEqualTo("InvalidLsuAnnouncement");
         }
 
@@ -589,9 +665,20 @@ class CantonTopologyVerifierTest {
             for (final Rot r : List.of(
                     mediatorState(ADD, 2, utf8("other::1220" + "11".repeat(32)), 0, 1, one), // another synchronizer
                     mediatorState(ADD, 2, logical, 1, 1, one), // another group
-                    mediatorState(ADD, 2, logical, 0, 0, one), // threshold zero
                     mediatorState(ADD, 2, logical, 0, 2, one))) { // threshold above the members
                 assertThat(error(owners(OWNER_A), mediators(), r)).isEqualTo("InvalidTopologyChange");
+            }
+        }
+
+        @Test
+        void mediatorStateWithAThresholdThatIsNotAPositiveInt32Rejected() {
+            final byte[] logical = utf8(SYNC_LOGICAL);
+            final List<byte[]> one = List.of(MEDIATOR_UID);
+            for (final long threshold :
+                    new long[] {-1L, Long.MIN_VALUE, 0xFFFF_FFFF_0000_0001L, 0, 1L << 31, (1L << 32) + 1}) {
+                assertThat(error(owners(OWNER_A), mediators(), mediatorState(ADD, 2, logical, 0, threshold, one)))
+                        .as("threshold %d", threshold)
+                        .isEqualTo("CantonProtoMalformed");
             }
         }
 

@@ -553,7 +553,7 @@ class BesuQbftContractModeTest {
         @Test
         void tooManyHopsAreRejected() {
             final List<byte[]> hops = new ArrayList<>();
-            for (int i = 0; i <= BesuQbftVerifier.MAX_CONTRACT_MODE_HOPS; i++) {
+            for (int i = 0; i <= BesuQbftVerifier.MAX_HOPS; i++) {
                 hops.add(Rlp.encodeList(List.of()));
             }
             final byte[] payload = bundle(
@@ -561,7 +561,7 @@ class BesuQbftContractModeTest {
 
             assertThatThrownBy(() -> BUNDLE_SUBJECT.verifyBundle(payload, anchor, CHANNEL_ID))
                     .isInstanceOf(ProofException.class)
-                    .hasMessageContaining("at most " + BesuQbftVerifier.MAX_CONTRACT_MODE_HOPS);
+                    .hasMessageContaining("at most " + BesuQbftVerifier.MAX_HOPS);
         }
 
         @Test

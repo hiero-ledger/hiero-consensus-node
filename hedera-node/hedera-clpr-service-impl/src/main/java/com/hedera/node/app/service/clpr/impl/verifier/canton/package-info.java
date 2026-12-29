@@ -55,6 +55,12 @@
  * bug, not a style difference. The verifier keeps no state of its own; the trust anchor it is handed and returns
  * is the only persisted trust state.
  *
+ * <p>Where the reference reads a value differently than Canton does, this port follows Canton and is stricter, and
+ * the reference must make the same change: a confirmation-quorum index, weight or threshold, or a topology
+ * threshold, must be a non-negative {@code int32} (and a topology threshold at least 1); a created contract marked
+ * as rolled back is refused; and a withdrawn upgrade announcement keeps its serial in the anchor, so that it cannot
+ * be applied again.
+ *
  * <h2>Not supported yet</h2>
  * Per the design doc: the authorization chain at setup, session-key signatures, and topology transactions of
  * proto version 31 are not supported. They are rejected, and the channel waits for a verifier that reads them.

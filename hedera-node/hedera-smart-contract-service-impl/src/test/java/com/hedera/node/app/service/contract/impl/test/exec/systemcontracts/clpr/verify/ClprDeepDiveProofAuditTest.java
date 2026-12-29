@@ -533,9 +533,11 @@ class ClprDeepDiveProofAuditTest {
      * (so the frame is its own initial frame) carrying a default config whose
      * {@code BlockStreamConfig.digestType()} is {@code SHA_384}. Lenient because the verifier only reads the
      * configured digest as a fallback — a proof carrying a usable hash-length signal is verified with the
-     * inferred digest and never touches the config, which strict stubbing would flag as unnecessary.
+     * inferred digest and never touches the config, which strict stubbing would flag as unnecessary. The frame also
+     * has enough gas for any proof, since the call checks its gas requirement before the signature.
      */
     private static void stubFrameConfigOn(@NonNull final MessageFrame frame) {
+        lenient().when(frame.getRemainingGas()).thenReturn(Long.MAX_VALUE);
         lenient().when(frame.getMessageFrameStack()).thenReturn(new ArrayDeque<>());
         lenient()
                 .when(frame.getContextVariable(FrameUtils.CONFIG_CONTEXT_VARIABLE))

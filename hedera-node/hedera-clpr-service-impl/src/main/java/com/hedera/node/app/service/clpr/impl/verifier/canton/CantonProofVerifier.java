@@ -969,7 +969,8 @@ public final class CantonProofVerifier {
     /**
      * The create-argument fields of a contract that is {@code entity} of the pinned package, with at least
      * {@code minFields} fields, whose field 0 is the operator, field {@code channelField} this channel, and field
-     * {@code appField} the app, which must sign it.
+     * {@code appField} the app, which must sign it. Its creation must not have been rolled back: a view that is not
+     * rolled back can still create a contract under a rollback node, and that contract never exists.
      */
     private static List<Range> openContract(
             final byte[] vpd,
@@ -980,6 +981,9 @@ public final class CantonProofVerifier {
             final int channelField,
             final int appField) {
         final CantonProto.Contract contract = CantonProto.parseContract(vpd, contractRange);
+        if (contract.rolledBack()) {
+            throw CantonProofException.rolledBack("the contract's creation was rolled back");
+        }
         if (!CantonProto.equals(
                 vpd,
                 contract.templateId(),
@@ -1062,6 +1066,10 @@ public final class CantonProofVerifier {
      * the rejection): {@code ClprService} slashes the connector of the answered DATA message on
      * {@code CONNECTOR_NOT_FOUND} and {@code CONNECTOR_UNDERFUNDED}, and on Canton the app chooses the answer to a
      * message sent to it, so it could claim either status.
+     *
+     * <p>For a DATA message this proves that the app sent it, not that the connector it names approved it: the
+     * connector's approval is not in the Canton view, and proving it would need changes on the Canton side. On
+     * Canton a connector must therefore trust the application whose messages name it.
      *
      * @param outbound the calling service's live outbound messages, to find the DATA message that a REPLY answers
      * @return the strictly parsed payload and whether it is a REPLY, so callers need not parse it again

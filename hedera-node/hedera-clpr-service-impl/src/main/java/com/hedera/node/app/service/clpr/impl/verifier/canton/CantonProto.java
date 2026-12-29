@@ -80,11 +80,15 @@ final class CantonProto {
     /** The protobuf inside a Merkle leaf and its proto version. */
     record Versioned(@NonNull byte[] data, long version) {}
 
-    /** The parsed template id, create argument and signatories of an encoded contract (ranges into the buffer). */
+    /**
+     * The parsed template id, create argument and signatories of an encoded contract (ranges into the buffer), and
+     * whether its creation was rolled back.
+     */
     record Contract(
             @NonNull Range templateId,
             @NonNull List<Range> signatories,
-            @NonNull Range createArg) {}
+            @NonNull Range createArg,
+            boolean rolledBack) {}
 
     // ── Wire primitives ─────────────────────────────────────────────────────
 
@@ -202,6 +206,19 @@ final class CantonProto {
         return value;
     }
 
+    /**
+     * As {@link #getVarint}, for a field that Canton declares {@code int32} or {@code uint32} and so reads into a
+     * Java {@code int}, keeping only the low 32 bits of the varint. A value outside {@code [0, Integer.MAX_VALUE]}
+     * would read as another number, or as a negative one, in Canton, so it is malformed here.
+     */
+    static int getNonNegativeInt32(final byte[] b, final Range r, final long number) {
+        final long value = getVarint(b, r, number);
+        if (value < 0 || value > Integer.MAX_VALUE) {
+            throw CantonProofException.cantonProtoMalformed("field " + number + " is not a non-negative int32");
+        }
+        return (int) value;
+    }
+
     /** Every LEN field {@code number} in {@code r}, in order. */
     static List<Range> getAll(final byte[] b, final Range r, final long number) {
         final List<Range> out = new ArrayList<>();
@@ -304,7 +321,9 @@ final class CantonProto {
      * some quorum, the weights of the other members stay below the threshold without it.
      *
      * <p>{@code ViewCommonData{2: informees (party ids), 3: Quorum{1: PartyIndexAndWeight{1: index,
-     * 2: weight}, 2: threshold}}}. A quorum entry indexes into {@code informees}.
+     * 2: weight}, 2: threshold}}}. A quorum entry indexes into {@code informees}. Canton reads the index, the
+     * weight and the threshold as {@code int32}, so each must be a non-negative {@code int32}: a wider value, which
+     * Canton cuts to its low 32 bits, could make a party look required here that Canton does not need.
      */
     static boolean isRequiredConfirmer(@NonNull final byte[] b, @NonNull final byte[] party) {
         final Range r = whole(b);
@@ -322,24 +341,21 @@ final class CantonProto {
 
         final List<Range> quorums = getAll(b, r, 3);
         for (final Range quorum : quorums) {
+            final int threshold = getNonNegativeInt32(b, quorum, 2);
             final List<Range> entries = getAll(b, quorum, 1);
-            // The reference sums uint64 weights in a uint256. A uint64 sum that wraps has certainly passed every
-            // uint64 threshold, so remember the overflow instead of letting the sum wrap.
+            // Fewer than 2^31 entries of weights below 2^31 each: the sum cannot overflow a long.
             long others = 0;
-            boolean othersOverflowed = false;
             boolean member = false;
             for (final Range entry : entries) {
-                final long index = getVarint(b, entry, 1);
-                final long weight = getVarint(b, entry, 2);
+                final int index = getNonNegativeInt32(b, entry, 1);
+                final int weight = getNonNegativeInt32(b, entry, 2);
                 if (index == partyIndex) {
                     member = true;
                 } else {
-                    final long sum = others + weight;
-                    othersOverflowed |= Long.compareUnsigned(sum, others) < 0;
-                    others = sum;
+                    others += weight;
                 }
             }
-            if (member && !othersOverflowed && Long.compareUnsigned(others, getVarint(b, quorum, 2)) < 0) {
+            if (member && others < threshold) {
                 return true;
             }
         }
@@ -393,19 +409,23 @@ final class CantonProto {
     // ── Contracts ──────────────────────────────────────────────────────────
 
     /**
-     * The template id, the signatories and the create argument of an encoded contract.
+     * The template id, the signatories and the create argument of an encoded contract, and whether its creation
+     * was rolled back.
      *
      * <p>{@code contractRange} is an {@code InputContract} or a {@code CreatedContract}; both hold the
      * contract in field 1 as {@code Versioned{2: FatContractInstance{3: template_id, 4: create_arg,
-     * 5: signatories}}}.
+     * 5: signatories}}}. A {@code CreatedContract} also carries {@code 3: rolled_back}, set for a contract created
+     * under a rollback node of a view that is not itself rolled back; an {@code InputContract} has no field 3.
      */
     @NonNull
     static Contract parseContract(@NonNull final byte[] b, @NonNull final ContractRange contractRange) {
-        final Range fat = get(b, get(b, contractRange.range(), 1), 2);
+        final Range r = contractRange.range();
+        final Range fat = get(b, get(b, r, 1), 2);
         final Range templateId = get(b, fat, 3);
         final Range createArg = get(b, fat, 4);
         final List<Range> signatories = getAll(b, fat, 5);
-        return new Contract(templateId, signatories, createArg);
+        final boolean rolledBack = getVarint(b, r, 3) != 0;
+        return new Contract(templateId, signatories, createArg, rolledBack);
     }
 
     /**

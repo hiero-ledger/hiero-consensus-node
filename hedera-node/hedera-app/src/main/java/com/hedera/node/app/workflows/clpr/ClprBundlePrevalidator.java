@@ -50,6 +50,7 @@ import com.swirlds.state.State;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import javax.inject.Inject;
 import javax.inject.Provider;
@@ -201,12 +202,32 @@ public class ClprBundlePrevalidator {
             // Spares encoding a payload that cannot verify; the submitter checks this before it hashes a payload.
             validateTruePreCheck(payloadFitsCallData(payload, configuration), CLPR_BUNDLE_VERIFICATION_FAILED);
             final var verifier = verifierFactory.getVerifier(channel.verifierContractOrThrow());
-            final var content = verifier.verifyBundleLocally(
-                    payload.bundlePayload(),
-                    channel.trustAnchor(),
-                    channel.channelContext(),
-                    callData -> callVerifier(
-                            state, stores, channel, configuration, config.verifierGasLimit(), callData, permit));
+            final var charged = new AtomicBoolean();
+            final ClprBundleContent content;
+            try {
+                content = verifier.verifyBundleLocally(
+                        payload.bundlePayload(),
+                        channel.trustAnchor(),
+                        channel.channelContext(),
+                        callData -> callVerifier(
+                                state,
+                                stores,
+                                channel,
+                                configuration,
+                                config.verifierGasLimit(),
+                                callData,
+                                permit,
+                                charged));
+            } catch (final HandleException e) {
+                // A bundle that was verified and failed slows its source address down; a refused charge does not
+                if (permit != null && charged.get() && e.getStatus() != BUSY) {
+                    permit.recordVerificationFailure();
+                }
+                throw e;
+            }
+            if (permit != null && charged.get()) {
+                permit.recordVerificationSuccess();
+            }
             bundleValidator.validateTrustAnchor(content);
             // Pure acks may be rejected as NoProgress. Still retain the peer's proven view of our
             // manifest so the sync runtime does not keep resending an already observed manifest.
@@ -380,6 +401,7 @@ public class ClprBundlePrevalidator {
      * @param gasLimit the gas available to the verifier, {@code clpr.verifierGasLimit}
      * @param callData the ABI-encoded {@code verifyBundle} call
      * @param permit the inbound stream's permit, charged for the call before it runs; or {@code null}
+     * @param charged set once {@code permit} was charged for the call
      * @return the raw EVM return bytes
      * @throws HandleException with {@code CLPR_BUNDLE_VERIFICATION_FAILED} if the call data is over its limit, or the
      *     call fails or reverts, or returns no result; or with {@code BUSY} if the permit's verification budget is
@@ -392,13 +414,18 @@ public class ClprBundlePrevalidator {
             @NonNull final Configuration configuration,
             final long gasLimit,
             @NonNull final Bytes callData,
-            @Nullable final ClprInboundSyncLimits.Permit permit) {
+            @Nullable final ClprInboundSyncLimits.Permit permit,
+            @NonNull final AtomicBoolean charged) {
         // ABI encoding adds to the payload, so call data can go over the limit even when the raw payload did not.
         if (!fitsCallData(channel.channelId(), "encoded call data", callData, configuration)) {
             throw new HandleException(CLPR_BUNDLE_VERIFICATION_FAILED);
         }
-        if (permit != null && !permit.tryStartVerification(channel.channelId())) {
-            throw new HandleException(BUSY);
+        if (permit != null) {
+            // Callers the channel's peer manifest lists use the share set aside for them first
+            if (!permit.tryStartVerification(channel)) {
+                throw new HandleException(BUSY);
+            }
+            charged.set(true);
         }
         final var query = Query.newBuilder()
                 .contractCallLocal(ContractCallLocalQuery.newBuilder()

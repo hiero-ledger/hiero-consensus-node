@@ -16,6 +16,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Objects.requireNonNull;
 
 import com.hedera.hapi.node.base.ContractID;
+import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.clpr.ClprCreateChannelTransactionBody;
 import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
@@ -42,9 +43,12 @@ import com.hedera.node.app.spi.workflows.HandleException;
 import com.hedera.node.app.spi.workflows.PreCheckException;
 import com.hedera.node.app.spi.workflows.PreHandleContext;
 import com.hedera.node.app.spi.workflows.PureChecksContext;
+import com.hedera.node.config.data.ClprConfig;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import javax.inject.Inject;
@@ -328,6 +332,12 @@ public final class ClprCreateChannelHandler extends AbstractClprHandler {
 
         // Reject peer configs with a semantically invalid timestamp
         validateTimestamp(peerConfig.timestamp(), CLPR_VERIFIER_CONFIG_FAILED);
+        // Every later ConfigUpdate must carry a later timestamp, so a timestamp far in the future would block them all
+        final var maxFutureSkew =
+                context.configuration().getConfigData(ClprConfig.class).maxPeerConfigFutureSkew();
+        validateTrue(
+                isNotTooFarAhead(peerConfig.timestamp(), context.consensusNow(), maxFutureSkew),
+                CLPR_VERIFIER_CONFIG_FAILED);
 
         // Seed Channel.trust_anchor / trust_anchor_id from the verified config's
         // initial_trust_anchor / initial_trust_anchor_id. For Hiero TSS this is the peer
@@ -474,5 +484,26 @@ public final class ClprCreateChannelHandler extends AbstractClprHandler {
             return hex;
         }
         return hex.substring(0, 64) + "...";
+    }
+
+    /**
+     * Returns whether a peer configuration timestamp is at most {@code maxFutureSkew} after consensus time. A missing
+     * timestamp has no bound to check.
+     *
+     * @param timestamp the peer configuration's timestamp, or {@code null}
+     * @param consensusNow the current consensus time
+     * @param maxFutureSkew how far ahead of consensus time the timestamp may be
+     * @return whether the timestamp is within the bound
+     */
+    static boolean isNotTooFarAhead(
+            @Nullable final Timestamp timestamp,
+            @NonNull final Instant consensusNow,
+            @NonNull final Duration maxFutureSkew) {
+        if (timestamp == null) {
+            return true;
+        }
+        final var latest = consensusNow.plus(maxFutureSkew);
+        return timestamp.seconds() < latest.getEpochSecond()
+                || (timestamp.seconds() == latest.getEpochSecond() && timestamp.nanos() <= latest.getNano());
     }
 }

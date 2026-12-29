@@ -21,6 +21,11 @@ import java.util.Objects;
  * window by one period. The {@code trustAnchorId} is the period as 8 big-endian bytes, which is how the relay reads
  * it back.
  *
+ * <p>The anchor also records the consensus time at which this ledger last set it, so the verifier can refuse an
+ * anchor that has not moved for too long (see
+ * {@link EthereumSyncCommitteeProofVerifier#verifyBundle(byte[], byte[], byte[],
+ * EthereumSyncCommitteeProofVerifier.AnchorAgeLimit)}).
+ *
  * @param preset                  the consensus preset of the channel
  * @param genesisValidatorsRoot32 the beacon chain genesis validators root
  * @param forkVersion4            the fork version of the signing domain
@@ -29,6 +34,8 @@ import java.util.Objects;
  * @param next                    the committee of {@code period + 1}
  * @param codeHash32              the keccak256 of the source CLPR service contract's code, which every proven account
  *                                must carry
+ * @param updatedAtSeconds        the consensus time, in seconds since the epoch, at which this ledger last set the
+ *                                anchor (channel creation or a rotation); 0 when it was not recorded
  */
 record TrustAnchor(
         @NonNull SyncCommitteePreset preset,
@@ -37,7 +44,8 @@ record TrustAnchor(
         long period,
         @NonNull SyncCommittee current,
         @NonNull SyncCommittee next,
-        @NonNull byte[] codeHash32) {
+        @NonNull byte[] codeHash32,
+        long updatedAtSeconds) {
 
     private static final int HASH_LENGTH = 32;
 
@@ -48,6 +56,20 @@ record TrustAnchor(
         Objects.requireNonNull(current, "current must not be null");
         Objects.requireNonNull(next, "next must not be null");
         codeHash32 = checkedCopy(codeHash32, HASH_LENGTH, "codeHash");
+    }
+
+    /**
+     * An anchor that records no update time; see {@link #withUpdatedAt(long)}.
+     */
+    TrustAnchor(
+            @NonNull final SyncCommitteePreset preset,
+            @NonNull final byte[] genesisValidatorsRoot32,
+            @NonNull final byte[] forkVersion4,
+            final long period,
+            @NonNull final SyncCommittee current,
+            @NonNull final SyncCommittee next,
+            @NonNull final byte[] codeHash32) {
+        this(preset, genesisValidatorsRoot32, forkVersion4, period, current, next, codeHash32, 0L);
     }
 
     /**
@@ -78,7 +100,8 @@ record TrustAnchor(
                     anchor.period(),
                     toSyncCommittee(anchor.currentOrThrow()),
                     toSyncCommittee(anchor.nextOrThrow()),
-                    anchor.codeHash().toByteArray());
+                    anchor.codeHash().toByteArray(),
+                    anchor.updatedAtSeconds());
         } catch (final IllegalArgumentException e) {
             throw EthProofs.fail("trustAnchor has a field of the wrong length", e);
         }
@@ -105,6 +128,7 @@ record TrustAnchor(
                         .current(toProto(current))
                         .next(toProto(next))
                         .codeHash(Bytes.wrap(codeHash32))
+                        .updatedAtSeconds(updatedAtSeconds)
                         .build())
                 .toByteArray();
     }
@@ -146,11 +170,28 @@ record TrustAnchor(
 
     /**
      * The anchor one period later: it trusts {@code next} for {@code period + 1} and {@code nextNext} for
-     * {@code period + 2}. The domain fields and the code hash carry over.
+     * {@code period + 2}. The domain fields, the code hash and the update time carry over.
      */
     @NonNull
     TrustAnchor rotatedTo(@NonNull final SyncCommittee nextNext) {
-        return new TrustAnchor(preset, genesisValidatorsRoot32, forkVersion4, period + 1, next, nextNext, codeHash32);
+        return new TrustAnchor(
+                preset,
+                genesisValidatorsRoot32,
+                forkVersion4,
+                period + 1,
+                next,
+                nextNext,
+                codeHash32,
+                updatedAtSeconds);
+    }
+
+    /**
+     * This anchor, set by this ledger at consensus time {@code updatedAtSeconds}.
+     */
+    @NonNull
+    TrustAnchor withUpdatedAt(final long updatedAtSeconds) {
+        return new TrustAnchor(
+                preset, genesisValidatorsRoot32, forkVersion4, period, current, next, codeHash32, updatedAtSeconds);
     }
 
     @Override

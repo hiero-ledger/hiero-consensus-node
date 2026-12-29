@@ -11,6 +11,10 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import com.hedera.hapi.node.state.clpr.ClprChannel;
+import com.hedera.hapi.node.state.clpr.ClprEndpoint;
+import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
+import com.hedera.hapi.node.state.clpr.ClprServiceEndpoint;
 import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits.Admission;
 import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits.Admitted;
 import com.hedera.node.app.workflows.clpr.ClprInboundSyncLimits.Permit;
@@ -28,7 +32,9 @@ import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -485,6 +491,166 @@ class ClprInboundSyncLimitsTest {
     }
 
     @Nested
+    @DisplayName("listed peers and failing callers")
+    class ListedPeersAndFailingCallers {
+        private static final String PEER = "203.0.113.7";
+        private static final String STRANGER = "192.0.2.9";
+
+        @Test
+        @DisplayName("a caller is listed when the channel's manifest has its numeric address, or it is on loopback")
+        void listing() {
+            final var channel = channelListing(PEER, "2001:db8:1:2::10", "peer.example");
+
+            assertThat(ClprInboundSyncLimits.isListedPeer(PEER, channel)).isTrue();
+            // An IPv6 caller is matched by its /64, as its budgets are.
+            assertThat(ClprInboundSyncLimits.isListedPeer("20010db800010002::/64", channel))
+                    .isTrue();
+            assertThat(ClprInboundSyncLimits.isListedPeer(null, channel)).isTrue();
+            assertThat(ClprInboundSyncLimits.isListedPeer(STRANGER, channel)).isFalse();
+            assertThat(ClprInboundSyncLimits.isListedPeer(ClprInboundSyncLimits.UNKNOWN_SOURCE_ADDRESS, channel))
+                    .isFalse();
+            // A DNS name is not resolved, and a channel without a manifest lists no one.
+            assertThat(ClprInboundSyncLimits.isListedPeer(PEER, channelListing("peer.example")))
+                    .isFalse();
+            assertThat(ClprInboundSyncLimits.isListedPeer(
+                            PEER, ClprChannel.newBuilder().channelId(CHANNEL_A).build()))
+                    .isFalse();
+        }
+
+        @Test
+        @DisplayName("while one address sends failing bundles, a listed peer's bundle is still verified")
+        void listedPeerIsVerifiedWhileAnotherAddressFails() {
+            final var subject = limits(
+                    "clpr.inboundVerificationsPerSecond", "2",
+                    "clpr.inboundVerificationsPerSecondPerChannel", "2",
+                    "clpr.inboundVerificationsPerSecondPerSourceAddress", "2",
+                    "clpr.inboundVerificationsReservedPerSecond", "1",
+                    "clpr.inboundVerificationsReservedPerSecondPerChannel", "1",
+                    "clpr.inboundVerificationFailureBackoff", "1s",
+                    "clpr.inboundVerificationFailureMaxBackoff", "60s");
+            final var channel = channelListing(PEER);
+            final var stranger = admit(subject, STRANGER);
+            final var peer = admit(subject, PEER);
+
+            // The stranger spends every shared verification on bundles that fail...
+            assertThat(stranger.tryStartVerification(channel)).isTrue();
+            assertThat(stranger.tryStartVerification(channel)).isTrue();
+            stranger.recordVerificationFailure();
+            stranger.recordVerificationFailure();
+            // ...yet the listed peer's bundle is verified from the share set aside for it.
+            assertThat(peer.tryStartVerification(channel)).isTrue();
+            peer.recordVerificationSuccess();
+
+            // Once the shared budgets refill, the stranger still waits after its failures, so the peer gets them.
+            nanos.addAndGet(600 * MS);
+            assertThat(stranger.tryStartVerification(channel)).isFalse();
+            assertThat(peer.tryStartVerification(channel)).isTrue();
+        }
+
+        @Test
+        @DisplayName("a caller that is not listed cannot use the share set aside for listed peers")
+        void strangersCannotUseTheReservedShare() {
+            final var subject = limits(
+                    "clpr.inboundVerificationsPerSecond", "1",
+                    "clpr.inboundVerificationsPerSecondPerChannel", "100",
+                    "clpr.inboundVerificationsPerSecondPerSourceAddress", "100",
+                    "clpr.inboundVerificationsReservedPerSecond", "5",
+                    "clpr.inboundVerificationsReservedPerSecondPerChannel", "5");
+            final var channel = channelListing(PEER);
+            final var stranger = admit(subject, STRANGER);
+            final var peer = admit(subject, PEER);
+
+            assertThat(stranger.tryStartVerification(channel)).isTrue();
+            assertThat(stranger.tryStartVerification(channel)).isFalse();
+            for (int i = 0; i < 5; i++) {
+                assertThat(peer.tryStartVerification(channel)).isTrue();
+            }
+            // With its share spent, the peer falls back to the shared budget, which the stranger spent.
+            assertThat(peer.tryStartVerification(channel)).isFalse();
+            // The channel-blind charge never uses the reserved share.
+            nanos.addAndGet(1_000 * MS);
+            assertThat(peer.tryStartVerification(CHANNEL_A)).isTrue();
+            assertThat(peer.tryStartVerification(CHANNEL_A)).isFalse();
+        }
+
+        @Test
+        @DisplayName("each failure doubles a caller's wait up to the maximum, and a bundle that verifies ends it")
+        void failingCallersBackOff() {
+            final var subject = limits(
+                    "clpr.inboundVerificationsPerSecond", "100",
+                    "clpr.inboundVerificationsPerSecondPerChannel", "100",
+                    "clpr.inboundVerificationsPerSecondPerSourceAddress", "100",
+                    "clpr.inboundVerificationFailureBackoff", "1s",
+                    "clpr.inboundVerificationFailureMaxBackoff", "3s");
+            final var stranger = admit(subject, STRANGER);
+            final var other = admit(subject, "192.0.2.10");
+
+            assertThat(stranger.tryStartVerification(CHANNEL_A)).isTrue();
+            stranger.recordVerificationFailure();
+            // Other source addresses are not held back.
+            assertThat(other.tryStartVerification(CHANNEL_A)).isTrue();
+            nanos.addAndGet(999 * MS);
+            assertThat(stranger.tryStartVerification(CHANNEL_A)).isFalse();
+            nanos.addAndGet(MS);
+            assertThat(stranger.tryStartVerification(CHANNEL_A)).isTrue();
+
+            stranger.recordVerificationFailure();
+            nanos.addAndGet(1_999 * MS);
+            assertThat(stranger.tryStartVerification(CHANNEL_A)).isFalse();
+            nanos.addAndGet(MS);
+            assertThat(stranger.tryStartVerification(CHANNEL_A)).isTrue();
+
+            // The third failure would wait 4 s; the maximum is 3 s.
+            stranger.recordVerificationFailure();
+            nanos.addAndGet(3_000 * MS);
+            assertThat(stranger.tryStartVerification(CHANNEL_A)).isTrue();
+
+            stranger.recordVerificationFailure();
+            stranger.recordVerificationSuccess();
+            assertThat(stranger.tryStartVerification(CHANNEL_A)).isTrue();
+        }
+
+        @Test
+        @DisplayName("a zero backoff never holds a caller back, and loopback callers are never held back")
+        void backoffCanBeTurnedOff() {
+            final var subject = limits(
+                    "clpr.inboundVerificationsPerSecond", "100",
+                    "clpr.inboundVerificationsPerSecondPerChannel", "100",
+                    "clpr.inboundVerificationsPerSecondPerSourceAddress", "100",
+                    "clpr.inboundVerificationFailureBackoff", "0s");
+            final var stranger = admit(subject, STRANGER);
+            final var loopback = admit(subject, null);
+
+            stranger.recordVerificationFailure();
+            loopback.recordVerificationFailure();
+
+            assertThat(stranger.tryStartVerification(CHANNEL_A)).isTrue();
+            assertThat(loopback.tryStartVerification(CHANNEL_A)).isTrue();
+        }
+
+        @Test
+        @DisplayName("the wait doubles from the base up to the maximum, and is never longer than the maximum")
+        void backoffNanos() {
+            final var base = Duration.ofSeconds(1);
+            final var max = Duration.ofSeconds(60);
+
+            assertThat(ClprInboundSyncLimits.backoffNanos(base, max, 1))
+                    .isEqualTo(Duration.ofSeconds(1).toNanos());
+            assertThat(ClprInboundSyncLimits.backoffNanos(base, max, 2))
+                    .isEqualTo(Duration.ofSeconds(2).toNanos());
+            assertThat(ClprInboundSyncLimits.backoffNanos(base, max, 6))
+                    .isEqualTo(Duration.ofSeconds(32).toNanos());
+            assertThat(ClprInboundSyncLimits.backoffNanos(base, max, 7)).isEqualTo(max.toNanos());
+            assertThat(ClprInboundSyncLimits.backoffNanos(base, max, Integer.MAX_VALUE - 1))
+                    .isEqualTo(max.toNanos());
+            assertThat(ClprInboundSyncLimits.backoffNanos(Duration.ofSeconds(90), max, 1))
+                    .isEqualTo(max.toNanos());
+            assertThat(ClprInboundSyncLimits.backoffNanos(base, Duration.ofDays(365L * 1000), Integer.MAX_VALUE - 1))
+                    .isLessThan(Long.MAX_VALUE / 2);
+        }
+    }
+
+    @Nested
     @DisplayName("metrics")
     class Reporting {
         private final Map<String, Counter> counters = new HashMap<>();
@@ -533,6 +699,29 @@ class ClprInboundSyncLimitsTest {
             verify(counter("inboundBundleBuildsDenied"), never()).increment();
         }
 
+        @Test
+        @DisplayName("charges to the listed peers' share, failures, and refusals while a caller waits are counted")
+        void reportsListedPeersAndFailures() {
+            final var subject = metered(
+                    "clpr.inboundVerificationsPerSecond", "100",
+                    "clpr.inboundVerificationsReservedPerSecond", "1",
+                    "clpr.inboundVerificationsReservedPerSecondPerChannel", "1");
+            final var channel = channelListing("203.0.113.7");
+            final var peer = admitted(subject.tryAdmit("203.0.113.7"));
+            final var stranger = admitted(subject.tryAdmit("192.0.2.9"));
+
+            peer.tryStartVerification(channel);
+            stranger.tryStartVerification(channel);
+            stranger.recordVerificationFailure();
+            stranger.tryStartVerification(channel);
+
+            verify(counter("inboundVerifications"), times(2)).increment();
+            verify(counter("inboundVerificationsReserved")).increment();
+            verify(counter("inboundVerificationFailures")).increment();
+            verify(counter("inboundVerificationsDenied")).increment();
+            verify(counter("inboundVerificationsDeniedAfterFailures")).increment();
+        }
+
         private ClprInboundSyncLimits metered(final String... keysAndValues) {
             final var metrics = mock(Metrics.class);
             given(metrics.getOrCreate(any(IntegerGauge.Config.class))).willReturn(open);
@@ -562,6 +751,21 @@ class ClprInboundSyncLimitsTest {
             builder = builder.withValue(keysAndValues[i], keysAndValues[i + 1]);
         }
         config.set(new VersionedConfigImpl(builder.getOrCreateConfig(), 1));
+    }
+
+    private static ClprChannel channelListing(final String... addresses) {
+        return ClprChannel.newBuilder()
+                .channelId(CHANNEL_A)
+                .endpointManifest(ClprEndpointManifest.newBuilder()
+                        .version(1)
+                        .endpoints(Arrays.stream(addresses)
+                                .map(address -> ClprEndpoint.newBuilder()
+                                        .serviceEndpoint(ClprServiceEndpoint.newBuilder()
+                                                .ipAddress(address)
+                                                .port(50211))
+                                        .build())
+                                .toList()))
+                .build();
     }
 
     private static Permit admit(final ClprInboundSyncLimits subject) {

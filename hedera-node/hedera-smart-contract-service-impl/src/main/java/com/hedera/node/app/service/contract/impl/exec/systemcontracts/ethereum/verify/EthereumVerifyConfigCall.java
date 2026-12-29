@@ -40,9 +40,10 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
  * <p>The {@code configPayload} is the protobuf {@code EthereumPosLedgerConfigurationPayload} carrying the initial sync
  * committee, the chain-pinning {@code genesisValidatorsRoot}/{@code forkVersion}, and the advertised
  * {@link ClprLedgerConfiguration}. Decoding and verification are delegated to
- * {@link EthereumSyncCommitteeProofVerifier#verifyConfigPayload(byte[], byte[])}, which derives the initial trust
+ * {@link EthereumSyncCommitteeProofVerifier#verifyConfigPayload(byte[], byte[], long)}, which derives the initial trust
  * anchor, attaches it as {@code initial_trust_anchor} / {@code initial_trust_anchor_id}, and proves the manifest
- * under it.
+ * under it. The anchor records the frame's consensus time as the time this ledger set it, from which the bundle
+ * verifier measures its age.
  */
 public class EthereumVerifyConfigCall extends AbstractCall {
     private static final Logger log = LogManager.getLogger(EthereumVerifyConfigCall.class);
@@ -77,7 +78,7 @@ public class EthereumVerifyConfigCall extends AbstractCall {
     public @NonNull PricedResult execute(@NonNull final MessageFrame frame) {
         log.info("[EthereumVerifier] verifyConfig ENTER: configPayload={} bytes", configPayload.length);
 
-        final VerifiedConfig verified = runVerifier();
+        final VerifiedConfig verified = runVerifier(frame.getBlockValues().getTimestamp());
         if (verified == null) {
             return fail();
         }
@@ -94,15 +95,16 @@ public class EthereumVerifyConfigCall extends AbstractCall {
     }
 
     /**
-     * Runs the config-payload verifier over the payload and the endpoint-manifest proof. Returns the verified config,
+     * Runs the config-payload verifier over the payload and the endpoint-manifest proof, recording
+     * {@code consensusSeconds} in the initial trust anchor as the time this ledger set it. Returns the verified config,
      * or {@code null} when either is rejected or the verifier errors unexpectedly.
      */
     @Nullable
-    private VerifiedConfig runVerifier() {
+    private VerifiedConfig runVerifier(final long consensusSeconds) {
         final var verifier = new EthereumSyncCommitteeProofVerifier(NativeBlsSignatureVerifier.INSTANCE);
         final VerifiedConfig verified;
         try {
-            verified = verifier.verifyConfigPayload(configPayload, manifestProofBytes);
+            verified = verifier.verifyConfigPayload(configPayload, manifestProofBytes, consensusSeconds);
         } catch (final ProofException e) {
             log.info("[EthereumVerifier] verifyConfig: config rejected: {}", e.getMessage());
             return null;

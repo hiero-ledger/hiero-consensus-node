@@ -7,6 +7,7 @@ import static java.util.Objects.requireNonNull;
 import com.hedera.node.app.workflows.clpr.ClprEndpointClientImpl.ClientException;
 import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.data.ClprConfig;
+import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import io.grpc.Deadline;
@@ -38,7 +39,9 @@ import org.apache.logging.log4j.Logger;
  *
  * <p>Numeric peers share clients by normalized address. DNS peers, dialed only when
  * {@code clpr.allowDnsPeerEndpoints} is set, keep their client while DNS still returns its address and the
- * transport matches. Changing either destination-policy setting retires all cached clients.
+ * transport matches. A client is rebuilt when the TLS certificate the peer must present changes, so a channel never
+ * keeps trusting a certificate its peer's manifest no longer lists. Changing either destination-policy setting retires
+ * all cached clients.
  *
  * <p>DNS lookups run outside the cache lock on a separate thread, bounded by {@code clpr.syncTimeoutSeconds}.
  * Cache mutations are serialized with changes to the destination policy. Internally the cache holds each entry
@@ -93,19 +96,24 @@ public class ClprEndpointClientCache implements AutoCloseable {
 
     /**
      * Returns the cached client for the given peer, creating it on first use and rebuilding it if the
-     * transport (TLS vs. plaintext) or a DNS peer's address has changed since it was built.
+     * transport (TLS with a given certificate vs. plaintext) or a DNS peer's address has changed since it was built.
      *
      * @param host the peer's IP address or DNS name
      * @param port the peer's gRPC port
-     * @param useTls whether to encrypt the channel with TLS
+     * @param tlsCertificate the DER encoding of the certificate the peer must present over TLS, from its endpoint
+     *     manifest, or empty for plaintext
      * @param deadline deadline of the sync requesting the client
      * @return the cached client for this peer
      * @throws RejectedExecutionException when the local DNS resolver cannot accept another lookup
      */
     @NonNull
     public ClprEndpointClient clientFor(
-            @NonNull final String host, final int port, final boolean useTls, @NonNull final Deadline deadline) {
+            @NonNull final String host,
+            final int port,
+            @NonNull final Bytes tlsCertificate,
+            @NonNull final Deadline deadline) {
         requireNonNull(host);
+        requireNonNull(tlsCertificate);
         requireNonNull(deadline);
         final Policy policy;
         final InetSocketAddress key;
@@ -151,12 +159,12 @@ public class ClprEndpointClientCache implements AutoCloseable {
                         observedInvalidations = pending.invalidations;
                         continue;
                     }
-                    if (pinStillPermitted && current.useTls() == useTls) {
+                    if (pinStillPermitted && current.tlsCertificate().equals(tlsCertificate)) {
                         return current.client();
                     }
                     final var address = pinStillPermitted ? current.address() : candidates.getFirst();
-                    client = new ClprEndpointClientImpl(address, useTls);
-                    clients.put(key, new CachedClient(client, address, useTls));
+                    client = new ClprEndpointClientImpl(address, tlsCertificate);
+                    clients.put(key, new CachedClient(client, address, tlsCertificate));
                     replaced = current;
                     break;
                 }
@@ -171,7 +179,7 @@ public class ClprEndpointClientCache implements AutoCloseable {
             }
         }
         if (replaced != null) {
-            logger.debug("[CLPR] rebuilding CLPR client for peer {} (useTls={})", key, useTls);
+            logger.debug("[CLPR] rebuilding CLPR client for peer {} (useTls={})", key, tlsCertificate.length() > 0);
             replaced.client().retireChannel();
         }
         return client;
@@ -299,8 +307,11 @@ public class ClprEndpointClientCache implements AutoCloseable {
     private record Policy(boolean allowDns, @NonNull ClprEndpointAddressPolicy addresses) {}
 
     /**
-     * A cached client paired with the address and transport it was built for.
+     * A cached client paired with the address and transport it was built for: the certificate the peer must present
+     * over TLS, or empty for plaintext.
      */
     private record CachedClient(
-            @NonNull ClprEndpointClientImpl client, @NonNull InetSocketAddress address, boolean useTls) {}
+            @NonNull ClprEndpointClientImpl client,
+            @NonNull InetSocketAddress address,
+            @NonNull Bytes tlsCertificate) {}
 }

@@ -48,6 +48,15 @@ final class PayloadDecoder {
     private static final int BUNDLE_INDEX_DELIVERY = 1;
 
     /**
+     * Most committee rotations a bundle may carry. Each one is a BLS aggregate signature check, so the cap bounds the
+     * work of one verification whatever gas the caller supplies; checked before any rotation is decoded. A rotation
+     * moves the anchor by one sync-committee period: 32 periods is about 36 days on the mainnet preset, more than an
+     * anchor may lag before {@code clpr.ethereumTrustAnchorMaxAge} (14 days by default) refuses it, and about 3.4 hours
+     * on the minimal preset of local devnets, where a channel idle for longer must be configured again.
+     */
+    static final int MAX_ROTATIONS = 32;
+
+    /**
      * A rotation is {@code [attestedHeader, syncAggregate, nonSignerProofs, finalizedHeader, finalityBranch,
      * nextCommittee, nextCommitteeBranch]}.
      */
@@ -156,6 +165,10 @@ final class PayloadDecoder {
         final Rlp.Item rotationsItem = fields.get(BUNDLE_INDEX_ROTATIONS);
         if (!rotationsItem.isList()) {
             throw EthProofs.fail("rotations is not an RLP list");
+        }
+        if (rotationsItem.children().size() > MAX_ROTATIONS) {
+            throw EthProofs.fail("bundle carries " + rotationsItem.children().size() + " rotations; at most "
+                    + MAX_ROTATIONS + " are accepted");
         }
         final List<CommitteeRotation> rotations =
                 new ArrayList<>(rotationsItem.children().size());

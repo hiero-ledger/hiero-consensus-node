@@ -103,6 +103,12 @@ class ClprStreamingSynchronizerTest {
     private static final Bytes INBOUND_BUNDLE = Bytes.wrap("inbound-bundle");
     private static final String PEER_HOST = "10.0.0.1";
     private static final int PEER_PORT = 50211;
+    /**
+     * Non-empty dummy certificate bytes, so the endpoint is dialed over TLS; the client is stubbed via the cache, so the
+     * bytes are never parsed.
+     */
+    private static final Bytes PEER_CERTIFICATE = Bytes.wrap(new byte[] {1, 2, 3});
+
     private static final String PEER_ID = PEER_HOST + ":" + PEER_PORT;
     private static final String DEFERRALS_COUNTED_AS_FAILURES = "outboundSyncDeferralsCountedAsFailures";
 
@@ -155,9 +161,7 @@ class ClprStreamingSynchronizerTest {
                 .thenReturn(HederaTestConfigBuilder.createConfig().getConfigData(BlockStreamConfig.class));
         // Peer selection is covered by ClprPeerSelectorTest; here it just hands back the one peer.
         lenient().when(peerSelector.selectEndpoint(any(), any())).thenReturn(new SelectedPeer(PEER_ID, endpoint()));
-        lenient()
-                .when(clientCache.clientFor(any(), anyInt(), anyBoolean(), any()))
-                .thenReturn(client);
+        lenient().when(clientCache.clientFor(any(), anyInt(), any(), any())).thenReturn(client);
         lenient().when(client.sync(any())).thenReturn(streamingCall);
         lenient().when(bundleSubmitter.submitBundle(any())).thenReturn(true);
         lenient()
@@ -402,7 +406,8 @@ class ClprStreamingSynchronizerTest {
         synchronize(channel(1L, 0L, 0L));
 
         final var deadline = ArgumentCaptor.forClass(Deadline.class);
-        verify(clientCache).clientFor(eq(PEER_HOST), eq(PEER_PORT), eq(true), deadline.capture());
+        // The advertised certificate is handed on, so the client accepts only a server presenting it.
+        verify(clientCache).clientFor(eq(PEER_HOST), eq(PEER_PORT), eq(PEER_CERTIFICATE), deadline.capture());
         verify(client).sync(deadline.getValue());
         verify(streamingCall).halfClose();
     }
@@ -418,7 +423,7 @@ class ClprStreamingSynchronizerTest {
 
         synchronize(channel(1L, 0L, 0L));
 
-        verify(clientCache).clientFor(eq(PEER_HOST), eq(PEER_PORT), eq(false), any());
+        verify(clientCache).clientFor(eq(PEER_HOST), eq(PEER_PORT), eq(Bytes.EMPTY), any());
         verify(streamingCall).halfClose();
     }
 
@@ -680,7 +685,7 @@ class ClprStreamingSynchronizerTest {
         @Test
         @DisplayName("given the TLS client cannot be built, then the peer is penalized")
         void givenClientCannotBeBuilt_thenPeerIsPenalized() {
-            given(clientCache.clientFor(any(), anyInt(), anyBoolean(), any()))
+            given(clientCache.clientFor(any(), anyInt(), any(), any()))
                     .willThrow(new ClientException("bad TLS context", new IllegalArgumentException()));
 
             synchronize(channel(6L, 0L, 0L));
@@ -690,7 +695,7 @@ class ClprStreamingSynchronizerTest {
 
         @Test
         void localResolverSaturationDefersSyncWithoutPenalizingPeer() {
-            given(clientCache.clientFor(any(), anyInt(), anyBoolean(), any()))
+            given(clientCache.clientFor(any(), anyInt(), any(), any()))
                     .willThrow(new RejectedExecutionException("DNS resolver busy"));
             synchronize(channel(6L, 0L, 0L));
             thenNoOutcomeIsRecorded();
@@ -920,6 +925,7 @@ class ClprStreamingSynchronizerTest {
         verify(peerSelector).recordSuccess(CHANNEL_ID, PEER_ID);
         verify(peerSelector, never()).recordFailure(any(), any());
         verify(peerSelector, never()).recordDeferral(any(), any());
+        verify(counter("outboundSyncs_succeeded")).increment();
     }
 
     private void thenFailureIsRecorded() {
@@ -935,6 +941,7 @@ class ClprStreamingSynchronizerTest {
         verify(peerSelector).recordDeferral(CHANNEL_ID, PEER_ID);
         verify(peerSelector, never()).recordSuccess(any(), any());
         verify(peerSelector, never()).recordFailure(any(), any());
+        verify(counter("outboundSyncs_deferred_by_peer")).increment();
     }
 
     private void thenNoOutcomeIsRecorded() {
@@ -1013,9 +1020,7 @@ class ClprStreamingSynchronizerTest {
                         .ipAddress(PEER_HOST)
                         .port(PEER_PORT)
                         .build())
-                // Non-empty dummy cert bytes so the tls_certificate skip check does not fire; the client is
-                // stubbed via the cache, so the bytes are never parsed.
-                .tlsCertificate(Bytes.wrap(new byte[] {1, 2, 3}))
+                .tlsCertificate(PEER_CERTIFICATE)
                 .build();
     }
 

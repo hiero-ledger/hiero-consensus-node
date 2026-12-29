@@ -40,8 +40,8 @@ import java.nio.charset.StandardCharsets;
  *       (the HAPI TLS listener); otherwise the node falls back to its address-book HAPI gRPC port, on
  *       which plaintext {@code sync} runs.</li>
  *   <li>{@code tls_certificate} = the DER-encoded HAPI TLS certificate, or empty when the node has none
- *       (dev/test). Peers use it only as the signal to dial over TLS; they do not verify it. An empty
- *       cert is a valid endpoint and signals the plaintext path.</li>
+ *       (dev/test). Peers dial over TLS when it is present and accept only a server presenting exactly this
+ *       certificate. An empty cert is a valid endpoint and signals the plaintext path.</li>
  *   <li>{@code account_id} = the node operator account, serialized via
  *       {@link AccountID#PROTOBUF}.</li>
  * </ul>

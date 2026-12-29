@@ -9,6 +9,8 @@ import static com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi.man
 import static com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi.metadataTuple;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.ordinalRevertResult;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.successResult;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.besuqbft.verify.BesuQBFTVerifierGas.BASE_GAS;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.besuqbft.verify.BesuQBFTVerifierGas.gasRequirement;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.Call.PricedResult.gasOnly;
 import static java.util.Objects.requireNonNull;
 
@@ -56,10 +58,14 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
  * the proof: the relayed queue metadata must equal the proven Channel slots, a partial bundle's metadata is
  * scoped to its proven last message, and a new trust anchor is returned only when the verifier proved a
  * rotation. The proven manifest is appended as the fifth tuple member.
+ *
+ * <p>The gas requirement grows with the headers the bundle authenticates and the committed seals they carry
+ * ({@link BesuQBFTVerifierGas}). It is counted with {@link BesuQbftVerifier#bundleWork}, which also refuses a bundle
+ * that crosses more than {@code BesuQbftVerifier.MAX_HOPS} hops, and checked against the frame's remaining gas before
+ * any seal is recovered.
  */
 public class BesuQBFTVerifyBundleCall extends AbstractCall {
     private static final Logger log = LogManager.getLogger(BesuQBFTVerifyBundleCall.class);
-    private static final long GAS_REQUIREMENT = 100_000L;
 
     private static final int ADDRESS_LENGTH = 20;
     private static final int CHANNEL_ID_LENGTH = 32;
@@ -101,7 +107,7 @@ public class BesuQBFTVerifyBundleCall extends AbstractCall {
             anchor = BesuQbftVerifier.TrustAnchor.decode(trustAnchor);
         } catch (final Exception e) {
             log.warn("verifyBundle (QBFT): malformed trustAnchor ({})", e.getMessage());
-            return fail();
+            return fail(BASE_GAS);
         }
         final byte[] trustedClprServiceAddress20 = anchor.serviceAddress20();
         final byte[] trustedClprServiceCodeHash32 = anchor.codeHash32();
@@ -125,22 +131,43 @@ public class BesuQBFTVerifyBundleCall extends AbstractCall {
             log.warn(
                     "verifyBundle (QBFT): channelContext ({} bytes) does not match the trusted service address",
                     channelContext.length);
-            return fail();
+            return fail(BASE_GAS);
         }
         final byte[] channelId32 = Arrays.copyOfRange(channelContext, 0, CHANNEL_ID_LENGTH);
 
         final var verifier = new BesuQbftVerifier(
                 new BesuQbftVerifier.Config(trustedClprServiceAddress20, trustedClprServiceCodeHash32));
 
+        // Price the bundle by its headers and seals before recovering any seal. The enclosing system contract only
+        // compares remaining gas to the requirement after execute() returns; checking first means an underfunded
+        // frame fails with INSUFFICIENT_GAS before any signature is recovered.
+        final long gasRequirement;
+        try {
+            gasRequirement = gasRequirement(verifier.bundleWork(bundlePayload, anchor));
+        } catch (final ProofException e) {
+            log.warn("verifyBundle (QBFT): bundle cannot be priced: {}", e.getMessage());
+            return fail(BASE_GAS);
+        } catch (final Exception e) {
+            log.warn("verifyBundle (QBFT): unexpected error pricing the bundle", e);
+            return fail(BASE_GAS);
+        }
+        if (frame.getRemainingGas() < gasRequirement) {
+            log.debug(
+                    "verifyBundle (QBFT): insufficient gas, remaining={} required={}",
+                    frame.getRemainingGas(),
+                    gasRequirement);
+            return fail(gasRequirement);
+        }
+
         final BesuQbftVerifier.VerifiedBundle verified;
         try {
             verified = verifier.verifyBundle(bundlePayload, anchor, channelId32);
         } catch (final ProofException e) {
             log.warn("verifyBundle (QBFT): proof rejected: {}", e.getMessage());
-            return fail();
+            return fail(gasRequirement);
         } catch (final Exception e) {
             log.warn("verifyBundle (QBFT): unexpected error", e);
-            return fail();
+            return fail(gasRequirement);
         }
 
         final var bundleContentBytes = verified.bundleContentBytes();
@@ -150,7 +177,7 @@ public class BesuQBFTVerifyBundleCall extends AbstractCall {
         // and code hash) are stable across advances and carry forward from the current trust anchor.
         if (verified.newTrustAnchor().length > 0 && verified.newTrustAnchorId().length != Long.BYTES) {
             log.warn("verifyBundle (QBFT): proven trust anchor id is not an 8-byte block number");
-            return fail();
+            return fail(gasRequirement);
         }
         final byte[] provenTrustAnchor;
         try {
@@ -163,7 +190,7 @@ public class BesuQBFTVerifyBundleCall extends AbstractCall {
                     : null;
         } catch (final IllegalArgumentException e) {
             log.warn("verifyBundle (QBFT): proven trust anchor advance is malformed ({})", e.getMessage());
-            return fail();
+            return fail(gasRequirement);
         }
         if (provenTrustAnchor != null) {
             log.info(
@@ -177,9 +204,12 @@ public class BesuQBFTVerifyBundleCall extends AbstractCall {
         if (bundleContentBytes.length == 0) {
             if (verified.newEndpointManifestBytes().length > 0 || provenTrustAnchor != null) {
                 return stateUpdateOnlySuccess(
-                        verified.newEndpointManifestBytes(), provenTrustAnchor, verified.newTrustAnchorId());
+                        verified.newEndpointManifestBytes(),
+                        provenTrustAnchor,
+                        verified.newTrustAnchorId(),
+                        gasRequirement);
             }
-            return fail();
+            return fail(gasRequirement);
         }
 
         final ClprBundleContent parsedContent;
@@ -189,22 +219,22 @@ public class BesuQBFTVerifyBundleCall extends AbstractCall {
             requireNonNull(parsedContent);
         } catch (final Exception e) {
             log.warn("verifyBundle (QBFT): inner bytes are not a valid ClprBundleContent", e);
-            return fail();
+            return fail(gasRequirement);
         }
 
         if (!relayedMetadataMatchesProven(parsedContent, verified.queueMetadata())) {
-            return fail();
+            return fail(gasRequirement);
         }
         final ClprBundleContent scopedContent =
                 scopeToLastMessage(parsedContent, verified.queueMetadata(), channelId32);
         if (scopedContent == null) {
-            return fail();
+            return fail(gasRequirement);
         }
 
         final ClprBundleContent reconciledContent =
                 reconcileTrustAnchor(scopedContent, provenTrustAnchor, verified.newTrustAnchorId());
         if (reconciledContent == null) {
-            return fail();
+            return fail(gasRequirement);
         }
         final byte[] finalBundleContentBytes =
                 ClprBundleContent.PROTOBUF.toBytes(reconciledContent).toByteArray();
@@ -220,7 +250,8 @@ public class BesuQBFTVerifyBundleCall extends AbstractCall {
         return bundleSuccess(
                 finalBundleContentBytes,
                 verified.newEndpointManifestBytes(),
-                verified.queueMetadata().endpointManifestVersion());
+                verified.queueMetadata().endpointManifestVersion(),
+                gasRequirement);
     }
 
     /**
@@ -339,20 +370,21 @@ public class BesuQBFTVerifyBundleCall extends AbstractCall {
     private PricedResult bundleSuccess(
             @NonNull final byte[] finalBundleContentBytes,
             @NonNull final byte[] newEndpointManifestBytes,
-            final long provenEndpointManifestVersion) {
+            final long provenEndpointManifestVersion,
+            final long gasRequirement) {
         final ClprBundleContent outContent;
         try {
             outContent = ClprBundleContent.PROTOBUF.parseStrict(
                     Bytes.wrap(finalBundleContentBytes).toReadableSequentialData());
         } catch (final Exception e) {
             log.warn("verifyBundle (QBFT): failed to parse final bundle content", e);
-            return fail();
+            return fail(gasRequirement);
         }
         final ClprQueueMetadata meta = outContent.metadataOrElse(ClprQueueMetadata.DEFAULT);
         final Tuple metaTuple = metadataTuple(meta, provenEndpointManifestVersion);
         if (metaTuple == null) {
             log.warn("verifyBundle (QBFT): queue metadata is not ABI-encodable");
-            return fail();
+            return fail(gasRequirement);
         }
         final byte[][] messageBytes = outContent.messages().stream()
                 .map(msg -> ClprMessagePayload.PROTOBUF.toBytes(msg).toByteArray())
@@ -368,7 +400,7 @@ public class BesuQBFTVerifyBundleCall extends AbstractCall {
                         Bytes.wrap(newEndpointManifestBytes).toReadableSequentialData());
             } catch (final Exception e) {
                 log.warn("verifyBundleWithManifest (QBFT): newEndpointManifestBytes are not a ClprEndpointManifest", e);
-                return fail();
+                return fail(gasRequirement);
             }
         }
         return gasOnly(
@@ -379,7 +411,7 @@ public class BesuQBFTVerifyBundleCall extends AbstractCall {
                                 newTrustAnchor,
                                 newTrustAnchorId,
                                 manifestStructTuple(manifest))),
-                        GAS_REQUIREMENT),
+                        gasRequirement),
                 SUCCESS,
                 true);
     }
@@ -394,12 +426,14 @@ public class BesuQBFTVerifyBundleCall extends AbstractCall {
      * @param newEndpointManifestBytes the proven manifest, or empty when there is none
      * @param provenTrustAnchor the proven successor anchor, or {@code null} when there was no rotation
      * @param provenTrustAnchorId the successor's id (ignored when there was no rotation)
+     * @param gasRequirement the bundle's gas requirement
      */
     @NonNull
     private PricedResult stateUpdateOnlySuccess(
             @NonNull final byte[] newEndpointManifestBytes,
             @Nullable final byte[] provenTrustAnchor,
-            @NonNull final byte[] provenTrustAnchorId) {
+            @NonNull final byte[] provenTrustAnchorId,
+            final long gasRequirement) {
         ClprEndpointManifest manifest = ClprEndpointManifest.DEFAULT;
         if (newEndpointManifestBytes.length > 0) {
             try {
@@ -407,7 +441,7 @@ public class BesuQBFTVerifyBundleCall extends AbstractCall {
                         Bytes.wrap(newEndpointManifestBytes).toReadableSequentialData());
             } catch (final Exception e) {
                 log.warn("verifyBundle (QBFT): manifest-only recovery bytes are not a ClprEndpointManifest", e);
-                return fail();
+                return fail(gasRequirement);
             }
         }
         final Tuple absentMetadata = absentMetadataTuple();
@@ -419,15 +453,15 @@ public class BesuQBFTVerifyBundleCall extends AbstractCall {
                                 provenTrustAnchor == null ? new byte[0] : provenTrustAnchor,
                                 provenTrustAnchor == null ? new byte[0] : provenTrustAnchorId,
                                 manifestStructTuple(manifest))),
-                        GAS_REQUIREMENT),
+                        gasRequirement),
                 SUCCESS,
                 true);
     }
 
     @NonNull
-    private PricedResult fail() {
+    private PricedResult fail(final long gasRequirement) {
         return gasOnly(
-                ordinalRevertResult(CLPR_BUNDLE_VERIFICATION_FAILED, GAS_REQUIREMENT),
+                ordinalRevertResult(CLPR_BUNDLE_VERIFICATION_FAILED, gasRequirement),
                 CLPR_BUNDLE_VERIFICATION_FAILED,
                 true);
     }

@@ -150,6 +150,20 @@ public class HapiClprCreateConnector extends HapiTxnOp<HapiClprCreateConnector> 
         });
     }
 
+    /**
+     * The connector contract consents to paying for its messages by signing with its admin key, so a contract named
+     * by {@link #connectorContract(String)} signs too when the spec knows its admin key.
+     */
+    @Override
+    protected Function<HapiSpec, List<Key>> variableDefaultSigners() {
+        return spec -> connectorContractName
+                .filter(name -> spec.registry().hasKey(name))
+                .map(name -> spec.registry().getKey(name))
+                .filter(key -> !Key.getDefaultInstance().equals(key))
+                .map(List::of)
+                .orElse(List.of());
+    }
+
     @Override
     protected MoreObjects.ToStringHelper toStringHelper() {
         return super.toStringHelper();

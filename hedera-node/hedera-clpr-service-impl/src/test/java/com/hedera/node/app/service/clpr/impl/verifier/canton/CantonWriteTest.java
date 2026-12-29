@@ -158,6 +158,34 @@ class CantonWriteTest {
         }
 
         @Test
+        void aChannelVersionCreatedUnderARollbackIsRolledBack() {
+            // The view itself is not rolled back, but it created this channel version under a rollback node, so the
+            // version never existed.
+            for (final boolean v32 : new boolean[] {false, true}) {
+                final byte[] vpd = new Pb()
+                        .field(3, rolledBackCreation(channel().build()))
+                        .field(6, exercise())
+                        .build();
+                assertRejects("RolledBack", () -> CantonProofVerifier.readWrite(vpd, v32, 0, SERVICE, APP));
+            }
+        }
+
+        @Test
+        void onlyTheChosenCreationMustNotBeRolledBack() {
+            final byte[] vpd = new Pb()
+                    .field(3, rolledBackCreation(channel().next(99).build()))
+                    .field(3, Pb.lenField(1, channel().build()))
+                    .field(6, exercise())
+                    .build();
+            assertRejects("RolledBack", () -> CantonProofVerifier.readWrite(vpd, false, 0, SERVICE, APP));
+            assertEquals(
+                    7,
+                    CantonProofVerifier.readWrite(vpd, false, 1, SERVICE, APP)
+                            .metadata()
+                            .nextMessageId());
+        }
+
+        @Test
         void createdIndexOutOfRangeIsWrongContract() {
             final byte[] vpd = vpd(false, exercise(), false, channel().build());
             assertRejects("WrongContract", () -> CantonProofVerifier.readWrite(vpd, false, 1, SERVICE, APP));
@@ -518,6 +546,11 @@ class CantonWriteTest {
             pb.field(7, Pb.lenField(1, new byte[] {9}));
         }
         return pb.build();
+    }
+
+    /** A {@code CreatedContract{1: contract, 3: rolled_back = true}}. */
+    private static byte[] rolledBackCreation(final byte[] contract) {
+        return new Pb().field(1, contract).varint(3, 1).build();
     }
 
     private static Chan channel() {

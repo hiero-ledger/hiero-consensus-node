@@ -28,7 +28,10 @@ public final class CantonAnchor {
      * Decoded anchor. {@code lastRequestId}/{@code upgradeTime} are unsigned 64-bit, {@code mediatorGroup}/
      * {@code lsuSerial} unsigned 32-bit (use {@code Long/Integer.toUnsignedString} / {@code compareUnsigned}).
      * {@code app} and {@code endpoints} are the party ids of the channel's app and of its CLPR endpoint party,
-     * both from its {@code ChannelConfig}.
+     * both from its {@code ChannelConfig}. {@code successorSynchronizerId} and {@code upgradeTime} describe a
+     * pending upgrade and are empty and zero when none is pending; {@code lsuSerial} is the serial of the last
+     * upgrade announcement followed, and stays set after that announcement is withdrawn, so that it cannot be
+     * replayed (it is reset to zero only when an upgrade completes).
      */
     public record Anchor(
             @NonNull String synchronizerId,

@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.verify;
 
 import com.hedera.hapi.node.state.clpr.ClprBundleContent;
 import com.hedera.hapi.node.state.clpr.ClprChannelStatus;
@@ -60,17 +61,24 @@ class BesuQBFTProofBindingAuditTest extends CallTestBase {
                 new byte[0],
                 new byte[0],
                 new byte[0]);
-        try (final var ignored = mockConstruction(
-                BesuQbftVerifier.class,
-                (mock, context) -> given(mock.verifyBundle(any(), any(BesuQbftVerifier.TrustAnchor.class), any()))
-                        .willReturn(proven))) {
+        given(frame.getRemainingGas()).willReturn(Long.MAX_VALUE);
+        try (final var verifiers = mockConstruction(BesuQbftVerifier.class, (mock, context) -> {
+            given(mock.bundleWork(any(), any(BesuQbftVerifier.TrustAnchor.class)))
+                    .willReturn(new BesuQbftVerifier.BundleWork(1, 1));
+            given(mock.verifyBundle(any(), any(BesuQbftVerifier.TrustAnchor.class), any()))
+                    .willReturn(proven);
+        })) {
             final var subject = new BesuQBFTVerifyBundleCall(
                     mockEnhancement(),
                     gasCalculator,
                     new byte[] {1},
                     fullAnchor((byte) 0x11),
                     Bytes.wrap(CHANNEL_ID).append(Bytes.wrap(SERVICE_ADDR)).toByteArray());
-            return subject.execute(frame);
+            final var result = subject.execute(frame);
+            // The bundle was refused after verification, not for want of gas.
+            verify(verifiers.constructed().getFirst())
+                    .verifyBundle(any(), any(BesuQbftVerifier.TrustAnchor.class), any());
+            return result;
         }
     }
 

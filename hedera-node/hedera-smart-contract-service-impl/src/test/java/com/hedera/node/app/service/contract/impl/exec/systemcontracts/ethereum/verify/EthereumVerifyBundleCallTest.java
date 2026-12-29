@@ -3,10 +3,17 @@ package com.hedera.node.app.service.contract.impl.exec.systemcontracts.ethereum.
 
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_VERIFICATION_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.ethereum.verify.EthereumVerifierGas.BASE_GAS;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.ethereum.verify.EthereumVerifierGas.GAS_PER_AGGREGATE_SIGNATURE;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.ethereum.verify.EthereumVerifierGas.GAS_PER_NON_SIGNER;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.ethereum.verify.EthereumVerifierGas.GAS_PER_ROTATION;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import com.esaulpaugh.headlong.abi.Tuple;
@@ -19,14 +26,22 @@ import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi;
 import com.hedera.node.app.service.clpr.impl.verifier.ProofException;
 import com.hedera.node.app.service.clpr.impl.verifier.ProvenQueueMetadata;
 import com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumSyncCommitteeProofVerifier;
+import com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumSyncCommitteeProofVerifier.AnchorAgeLimit;
+import com.hedera.node.app.service.clpr.impl.verifier.ethereum.EthereumSyncCommitteeProofVerifier.BundleWork;
 import com.hedera.node.app.service.clpr.impl.verifier.ethereum.VerifiedBundle;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.Call.PricedResult;
+import com.hedera.node.app.service.contract.impl.exec.utils.FrameUtils;
 import com.hedera.node.app.service.contract.impl.test.exec.systemcontracts.common.CallTestBase;
+import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.math.BigInteger;
+import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Collections;
+import org.hyperledger.besu.evm.frame.BlockValues;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedConstruction;
@@ -48,6 +63,29 @@ class EthereumVerifyBundleCallTest extends CallTestBase {
     private static final long NEXT_MESSAGE_ID = 42L;
     /** The highest message the peer has seen acknowledged, unless a test sets another one. */
     private static final long ACKED_MESSAGE_ID = 16L;
+    /** The frame's consensus time, in seconds. */
+    private static final long CONSENSUS_SECONDS = 1_800_000_000L;
+    /** The default {@code clpr.ethereumTrustAnchorMaxAge}, in seconds. */
+    private static final long DEFAULT_MAX_ANCHOR_AGE_SECONDS =
+            Duration.ofDays(14).toSeconds();
+    /** The work of a bundle with no rotation and a full committee, unless a test prices it otherwise. */
+    private static final BundleWork NO_ROTATION = new BundleWork(0, 0);
+
+    /**
+     * Gives the frame enough gas for any bundle, a consensus time and the default configuration; tests that check the
+     * gas requirement override the remaining gas.
+     */
+    @BeforeEach
+    void setUp() {
+        lenient().when(frame.getRemainingGas()).thenReturn(Long.MAX_VALUE);
+        final var blockValues = mock(BlockValues.class);
+        lenient().when(blockValues.getTimestamp()).thenReturn(CONSENSUS_SECONDS);
+        lenient().when(frame.getBlockValues()).thenReturn(blockValues);
+        lenient().when(frame.getMessageFrameStack()).thenReturn(new ArrayDeque<>());
+        lenient()
+                .when(frame.getContextVariable(FrameUtils.CONFIG_CONTEXT_VARIABLE))
+                .thenReturn(HederaTestConfigBuilder.createConfig());
+    }
 
     @Test
     void allowsStaticFrame() {
@@ -424,8 +462,104 @@ class EthereumVerifyBundleCallTest extends CallTestBase {
         try (var verifiers = mockVerifier(verified(content(metadata(), Bytes.EMPTY, Bytes.EMPTY), null, null))) {
             subject().execute(frame);
 
-            verify(verifiers.constructed().getFirst()).verifyBundle(BUNDLE_PAYLOAD, TRUST_ANCHOR, CHANNEL_CONTEXT);
+            verify(verifiers.constructed().getFirst())
+                    .verifyBundle(
+                            BUNDLE_PAYLOAD,
+                            TRUST_ANCHOR,
+                            CHANNEL_CONTEXT,
+                            new AnchorAgeLimit(CONSENSUS_SECONDS, DEFAULT_MAX_ANCHOR_AGE_SECONDS));
         }
+    }
+
+    @Test
+    void revertsWithoutCheckingAnySignatureWhenTheFrameCannotPayTheGasRequirement() {
+        final var work = new BundleWork(2, 5);
+        final long required = expectedGas(2, 5);
+        given(frame.getRemainingGas()).willReturn(required - 1);
+
+        try (var verifiers = mockVerifierPricedAt(work)) {
+            final var result = subject().execute(frame);
+
+            assertFailed(result);
+            assertThat(result.fullResult().gasRequirement()).isEqualTo(required);
+            verify(verifiers.constructed().getFirst(), never()).verifyBundle(any(), any(), any(), any());
+        }
+    }
+
+    @Test
+    void verifiesWhenTheFrameCanPayExactlyTheGasRequirement() {
+        final long required = expectedGas(2, 5);
+        given(frame.getRemainingGas()).willReturn(required);
+
+        try (var verifiers = mockVerifierPricedAt(new BundleWork(2, 5))) {
+            final var result = subject().execute(frame);
+
+            // The mocked verifier returns nothing, so the call fails after verifying.
+            assertFailed(result);
+            assertThat(result.fullResult().gasRequirement()).isEqualTo(required);
+            verify(verifiers.constructed().getFirst()).verifyBundle(any(), any(), any(), any());
+        }
+    }
+
+    @Test
+    void theGasRequirementGrowsWithTheRotationsAndNonSigners() {
+        final long plain = requirementOf(NO_ROTATION);
+        final long withNonSigners = requirementOf(new BundleWork(0, 4));
+        final long withRotations = requirementOf(new BundleWork(3, 4));
+
+        assertThat(plain).isEqualTo(BASE_GAS + GAS_PER_AGGREGATE_SIGNATURE);
+        assertThat(withNonSigners).isEqualTo(plain + 4 * GAS_PER_NON_SIGNER);
+        assertThat(withRotations).isEqualTo(withNonSigners + 3 * (GAS_PER_AGGREGATE_SIGNATURE + GAS_PER_ROTATION));
+        assertThat(withRotations).isEqualTo(expectedGas(3, 4));
+    }
+
+    @Test
+    void revertsAtTheBaseGasWithoutVerifyingWhenTheBundleCannotBePriced() {
+        try (var verifiers = mockConstruction(
+                EthereumSyncCommitteeProofVerifier.class,
+                (mock, ctx) -> given(mock.bundleWork(any(), any()))
+                        .willThrow(new ProofException(VERIFIER_NAME, "too many rotations")))) {
+            final var result = subject().execute(frame);
+
+            assertFailed(result);
+            assertThat(result.fullResult().gasRequirement()).isEqualTo(BASE_GAS);
+            verify(verifiers.constructed().getFirst(), never()).verifyBundle(any(), any(), any(), any());
+        }
+    }
+
+    @Test
+    void revertsWhenTheVerifierRefusesAStaleTrustAnchor() {
+        try (final var ignored =
+                mockVerifierThrowing(new ProofException(VERIFIER_NAME, "trust anchor was last set too long ago"))) {
+            final var result = subject().execute(frame);
+
+            assertFailed(result);
+            assertThat(result.fullResult().gasRequirement()).isEqualTo(expectedGas(0, 0));
+        }
+    }
+
+    /** The gas requirement of the bundle the verifier prices at {@code work}, from a frame with ample gas. */
+    private long requirementOf(final BundleWork work) {
+        try (var ignored = mockVerifierPricedAt(work)) {
+            return subject().execute(frame).fullResult().gasRequirement();
+        }
+    }
+
+    private static long expectedGas(final int rotations, final int nonSigners) {
+        return BASE_GAS
+                + (rotations + 1L) * GAS_PER_AGGREGATE_SIGNATURE
+                + rotations * GAS_PER_ROTATION
+                + nonSigners * GAS_PER_NON_SIGNER;
+    }
+
+    /** A verifier that prices the bundle at {@code work} and then refuses it. */
+    private static MockedConstruction<EthereumSyncCommitteeProofVerifier> mockVerifierPricedAt(final BundleWork work) {
+        return mockConstruction(EthereumSyncCommitteeProofVerifier.class, (mock, ctx) -> {
+            given(mock.bundleWork(any(), any())).willReturn(work);
+            lenient()
+                    .when(mock.verifyBundle(any(), any(), any(), any()))
+                    .thenThrow(new ProofException(VERIFIER_NAME, "refused"));
+        });
     }
 
     @Test
@@ -477,16 +611,18 @@ class EthereumVerifyBundleCallTest extends CallTestBase {
     }
 
     private static MockedConstruction<EthereumSyncCommitteeProofVerifier> mockVerifier(final VerifiedBundle verified) {
-        return mockConstruction(
-                EthereumSyncCommitteeProofVerifier.class,
-                (mock, ctx) -> given(mock.verifyBundle(any(), any(), any())).willReturn(verified));
+        return mockConstruction(EthereumSyncCommitteeProofVerifier.class, (mock, ctx) -> {
+            given(mock.bundleWork(any(), any())).willReturn(NO_ROTATION);
+            given(mock.verifyBundle(any(), any(), any(), any())).willReturn(verified);
+        });
     }
 
     private static MockedConstruction<EthereumSyncCommitteeProofVerifier> mockVerifierThrowing(
             final RuntimeException toThrow) {
-        return mockConstruction(
-                EthereumSyncCommitteeProofVerifier.class,
-                (mock, ctx) -> given(mock.verifyBundle(any(), any(), any())).willThrow(toThrow));
+        return mockConstruction(EthereumSyncCommitteeProofVerifier.class, (mock, ctx) -> {
+            given(mock.bundleWork(any(), any())).willReturn(NO_ROTATION);
+            given(mock.verifyBundle(any(), any(), any(), any())).willThrow(toThrow);
+        });
     }
 
     /**

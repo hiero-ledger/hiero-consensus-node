@@ -30,6 +30,8 @@ import io.netty.handler.ssl.SslContextBuilder;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -44,9 +46,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * Verifies that {@link ClprEndpointClient} establishes a TLS channel against a peer's HAPI TLS listener without
- * verifying the peer's certificate: the test server presents a self-signed certificate whose subject does not match
- * the host it is dialed on, as an operator-provisioned HAPI TLS certificate may.
+ * Verifies that {@link ClprEndpointClient} establishes a TLS channel against a peer's HAPI TLS listener only when the
+ * peer presents exactly the certificate its manifest endpoint lists, whatever that certificate's subject: the test
+ * server presents a self-signed certificate whose subject does not match the host it is dialed on, as an
+ * operator-provisioned HAPI TLS certificate may, and a client pinned to another certificate is refused.
  *
  * <p>Tests spin up a real Netty gRPC server so a successful round-trip proves the TLS handshake actually works.
  */
@@ -65,6 +68,12 @@ class ClprEndpointClientTest {
 
     /** The server's self-signed HAPI TLS certificate; its subject deliberately does not match {@code 127.0.0.1}. */
     private static ClprTestTlsCert serverCert;
+
+    /** {@link #serverCert}, DER-encoded, as the server's manifest endpoint lists it. */
+    private static Bytes serverCertificate;
+
+    /** Another certificate with the same subject, which the server does not present. */
+    private static Bytes otherCertificate;
 
     /** A simple byte-array marshaller mirroring the one used by {@link ClprEndpointClient}. */
     private static final MethodDescriptor.Marshaller<byte[]> BYTE_MARSHALLER = new MethodDescriptor.Marshaller<>() {
@@ -88,6 +97,8 @@ class ClprEndpointClientTest {
     @BeforeAll
     static void generateTestCerts() throws Exception {
         serverCert = new ClprTestTlsCert("unrelated-host.example");
+        serverCertificate = Bytes.wrap(serverCert.der());
+        otherCertificate = Bytes.wrap(new ClprTestTlsCert("unrelated-host.example").der());
     }
 
     @AfterEach
@@ -111,8 +122,8 @@ class ClprEndpointClientTest {
             final var reply = buildStreamingSyncPayload(null, null);
             final int port = startStreamingServer(new ClprStreamingSyncPayload[] {reply}, new CopyOnWriteArrayList<>());
             final var deadline = deadline();
-            try (final var call =
-                    cache.clientFor("localhost", port, true, deadline).sync(deadline)) {
+            try (final var call = cache.clientFor("localhost", port, serverCertificate, deadline)
+                    .sync(deadline)) {
                 call.write(buildStreamingSyncPayload(8, null));
                 call.halfClose();
                 assertThat(call.read()).isEqualTo(reply);
@@ -234,12 +245,33 @@ class ClprEndpointClientTest {
         }
 
         @Test
+        @DisplayName("given a client pinned to another certificate, when the peer presents its own, then sync fails")
+        void givenClientPinnedToAnotherCertificate_whenPeerPresentsItsOwn_thenSyncFails() throws Exception {
+            final var received = new CopyOnWriteArrayList<ClprStreamingSyncPayload>();
+            final int port = startStreamingServer(
+                    new ClprStreamingSyncPayload[] {buildStreamingSyncPayload(null, null)}, received);
+
+            final var client = new ClprEndpointClientImpl(localAddress(port), otherCertificate);
+            try (final var call = client.sync(deadline())) {
+                // The handshake fails, which may surface on the write or on the read, depending on timing.
+                assertThatThrownBy(() -> {
+                            call.write(buildStreamingSyncPayload(8, null));
+                            call.read();
+                        })
+                        .isInstanceOf(ClprSyncException.class);
+            } finally {
+                client.shutdownChannel();
+            }
+            assertThat(received).isEmpty();
+        }
+
+        @Test
         @DisplayName("given a plaintext client, when the peer only serves TLS, then sync fails")
         void givenPlaintextClient_whenPeerOnlyServesTls_thenSyncFails() throws Exception {
             final var mockedResponseMessages = new ClprStreamingSyncPayload[] {buildStreamingSyncPayload(null, null)};
             final int port = startStreamingServer(mockedResponseMessages, new CopyOnWriteArrayList<>());
 
-            final var client = new ClprEndpointClientImpl(localAddress(port), false);
+            final var client = new ClprEndpointClientImpl(localAddress(port), Bytes.EMPTY);
             try (final var call = client.sync(deadline())) {
                 // The failure may surface on the write or on the read, depending on timing.
                 assertThatThrownBy(() -> {
@@ -364,20 +396,57 @@ class ClprEndpointClientTest {
     @DisplayName("given no TLS, then the client is constructed for plaintext")
     void givenNoTls_thenClientIsConstructedForPlaintext() {
         assertThatNoException()
-                .isThrownBy(() -> new ClprEndpointClientImpl(localAddress(50211), false).shutdownChannel());
+                .isThrownBy(() -> new ClprEndpointClientImpl(localAddress(50211), Bytes.EMPTY).shutdownChannel());
+    }
+
+    @Nested
+    @DisplayName("PinnedCertificateTrustManager")
+    class PinnedCertificate {
+        private final ClprEndpointClientImpl.PinnedCertificateTrustManager subject =
+                new ClprEndpointClientImpl.PinnedCertificateTrustManager(serverCertificate);
+
+        @Test
+        @DisplayName("trusts a server presenting exactly the pinned certificate")
+        void trustsThePinnedCertificate() {
+            assertThatNoException()
+                    .isThrownBy(() -> subject.checkServerTrusted(new X509Certificate[] {serverCert.cert()}, "ECDHE"));
+        }
+
+        @Test
+        @DisplayName("refuses another certificate, no certificate, and every client certificate")
+        void refusesEverythingElse() throws Exception {
+            final var other = new ClprTestTlsCert("unrelated-host.example").cert();
+
+            assertThatThrownBy(() -> subject.checkServerTrusted(new X509Certificate[] {other}, "ECDHE"))
+                    .isInstanceOf(CertificateException.class);
+            assertThatThrownBy(() -> subject.checkServerTrusted(new X509Certificate[0], "ECDHE"))
+                    .isInstanceOf(CertificateException.class);
+            assertThatThrownBy(() -> subject.checkClientTrusted(new X509Certificate[] {serverCert.cert()}, "ECDHE"))
+                    .isInstanceOf(CertificateException.class);
+            assertThat(subject.getAcceptedIssuers()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("cannot be built without a certificate to pin")
+        void requiresACertificate() {
+            assertThatThrownBy(() -> new ClprEndpointClientImpl.PinnedCertificateTrustManager(Bytes.EMPTY))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"localhost", "127.0.0.1", "10.0.0.1", "169.254.169.254", "::1", "fd00::1"})
     void stringConstructorRequiresPublicNumericAddress(final String host) {
-        assertThatThrownBy(() -> new ClprEndpointClientImpl(host, 50211, false)).isInstanceOf(ClientException.class);
+        assertThatThrownBy(() -> new ClprEndpointClientImpl(host, 50211, Bytes.EMPTY))
+                .isInstanceOf(ClientException.class);
     }
 
     @Test
     void resolvedTransportRejectsUnresolvedAddress() {
         final var unresolved = InetSocketAddress.createUnresolved("peer.example", 50211);
 
-        assertThatThrownBy(() -> new ClprEndpointClientImpl(unresolved, false)).isInstanceOf(ClientException.class);
+        assertThatThrownBy(() -> new ClprEndpointClientImpl(unresolved, Bytes.EMPTY))
+                .isInstanceOf(ClientException.class);
     }
 
     @Test
@@ -385,7 +454,8 @@ class ClprEndpointClientTest {
         final var address = localAddress(50211);
         final var zeroPort = new InetSocketAddress(address.getAddress(), 0);
 
-        assertThatThrownBy(() -> new ClprEndpointClientImpl(zeroPort, false)).isInstanceOf(ClientException.class);
+        assertThatThrownBy(() -> new ClprEndpointClientImpl(zeroPort, Bytes.EMPTY))
+                .isInstanceOf(ClientException.class);
     }
 
     /**
@@ -499,7 +569,7 @@ class ClprEndpointClientTest {
     }
 
     private static ClprEndpointClientImpl newTlsClient(final int port) {
-        return new ClprEndpointClientImpl(localAddress(port), true);
+        return new ClprEndpointClientImpl(localAddress(port), serverCertificate);
     }
 
     private static InetSocketAddress localAddress(final int port) {

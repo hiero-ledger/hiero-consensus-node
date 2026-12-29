@@ -232,6 +232,19 @@ class ClprDeleteChannelHandlerTest {
     }
 
     @Test
+    @DisplayName("should refuse recovery close of a DRAINED channel with an unacknowledged message")
+    void refusesRecoveryCloseWithUnacknowledgedReply() {
+        // A reply queued while CLOSING (id 3) has not reached the peer yet
+        putChannelWithMessageIds(ClprChannelStatus.DRAINED, 4, 2);
+        setupHandleContext(validTxn());
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_INVALID_CHANNEL_STATUS));
+        assertThat(channelStore.getChannel(CHANNEL_ID).status()).isEqualTo(ClprChannelStatus.DRAINED);
+    }
+
+    @Test
     @DisplayName("should transition ACTIVE channel (nothing sent) to DRAINED via fast path")
     void transitionsActiveWithNothingSentToDrained() {
         putChannelWithMessageIds(ClprChannelStatus.ACTIVE, 0L, 0L);

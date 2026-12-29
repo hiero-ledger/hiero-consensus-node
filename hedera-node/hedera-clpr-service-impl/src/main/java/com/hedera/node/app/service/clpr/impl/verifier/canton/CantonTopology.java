@@ -290,15 +290,15 @@ final class CantonTopology {
     }
 
     /**
-     * {@code DecentralizedNamespaceDefinition{1: decentralized_namespace, 2: threshold, 3: owners}}. Mirrors the
-     * reference {@code readDecentralizedNamespace}.
+     * {@code DecentralizedNamespaceDefinition{1: decentralized_namespace, 2: threshold, 3: owners}}, with a
+     * positive {@code int32} threshold. Mirrors the reference {@code readDecentralizedNamespace}.
      */
     @NonNull
     static DecentralizedNamespace readDecentralizedNamespace(@NonNull final byte[] b) {
         Objects.requireNonNull(b, "b");
         final Range r = CantonProto.whole(b);
         final byte[] namespace = namespaceOf(b, CantonProto.get(b, r, 1));
-        final long threshold = CantonProto.getVarint(b, r, 2);
+        final long threshold = positiveThreshold(b, r, 2);
         final List<Range> o = CantonProto.getAll(b, r, 3);
         final List<byte[]> owners = new ArrayList<>(o.size());
         for (final Range or : o) {
@@ -342,8 +342,8 @@ final class CantonTopology {
     }
 
     /**
-     * {@code MediatorSynchronizerState{1: synchronizer_id, 2: group, 3: threshold, 4: active, 5: observers}}.
-     * Mirrors the reference {@code readMediatorState}.
+     * {@code MediatorSynchronizerState{1: synchronizer_id, 2: group, 3: threshold, 4: active, 5: observers}}, with
+     * a positive {@code int32} threshold. Mirrors the reference {@code readMediatorState}.
      */
     @NonNull
     static MediatorState readMediatorState(@NonNull final byte[] b) {
@@ -351,7 +351,7 @@ final class CantonTopology {
         final Range r = CantonProto.whole(b);
         final Range synchronizerId = CantonProto.get(b, r, 1);
         final long group = CantonProto.getVarint(b, r, 2);
-        final long threshold = CantonProto.getVarint(b, r, 3);
+        final long threshold = positiveThreshold(b, r, 3);
         final List<Range> a = CantonProto.getAll(b, r, 4);
         final List<byte[]> active = new ArrayList<>(a.size());
         for (final Range ar : a) {
@@ -438,6 +438,19 @@ final class CantonTopology {
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
+
+    /**
+     * The threshold field {@code number} of {@code r}. Canton reads it as a 32-bit integer that must be positive,
+     * so a value below 1, or one that is not a non-negative {@code int32}, is malformed: a threshold read any other
+     * way than Canton reads it would hold the next topology changes to another number of signatures.
+     */
+    private static int positiveThreshold(final byte[] b, final Range r, final long number) {
+        final int threshold = CantonProto.getNonNegativeInt32(b, r, number);
+        if (threshold < 1) {
+            throw CantonProofException.cantonProtoMalformed("threshold " + threshold + " is not positive");
+        }
+        return threshold;
+    }
 
     private record Fingerprint(boolean ok, @NonNull byte[] value) {}
 

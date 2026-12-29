@@ -18,19 +18,32 @@ import com.hedera.node.config.data.ClprConfig;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.base.time.Time;
 import com.swirlds.common.utility.AutoCloseableWrapper;
+import com.swirlds.metrics.api.Counter;
+import com.swirlds.metrics.api.IntegerGauge;
+import com.swirlds.metrics.api.LongGauge;
+import com.swirlds.metrics.api.Metrics;
 import com.swirlds.state.State;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -44,14 +57,27 @@ import org.hiero.base.concurrent.throttle.RateLimitedLogger;
  * periodically scans channels for pending outbound messages and initiates
  * sync calls to peer endpoints.
  *
- * <p>Concurrency is bounded by {@code clpr.maxConcurrentSyncs}. At most one
- * outbound sync per Channel runs at a time (enforced via per-Channel locks).
+ * <p><b>Threads.</b> One timer thread fires every channel's sync tick and reads the channel index; it never runs a
+ * sync. Syncs run on a separate worker pool, so a sync blocked on a peer that never answers cannot delay any tick. Each
+ * channel's first tick comes after a random part of the sync interval, so the nodes of a network, which all activate a
+ * channel in the same round, do not all sync it at the same moment.
+ *
+ * <p><b>Slots.</b> At most one outbound sync per channel runs at a time, so a channel holds at most one slot. A sync
+ * takes one of {@code clpr.maxConcurrentSyncs} slots. Once it has run for {@code clpr.syncSlowThreshold}, it moves to
+ * one of {@code clpr.maxSlowSyncs} slots for slow syncs, if one is free, and gives its slot back. So peers that never
+ * answer hold the slow slots, until their syncs reach {@code clpr.syncTimeoutSeconds}, and other channels keep syncing.
+ * A tick that finds no free slot skips its channel, which syncs on a later tick.
  *
  * <p>State is read from the latest immutable state via the state accessor.
  * All writes happen through standard consensus (submitBundle HAPI transaction).
  *
  * <p>The registry of Channels to sync is in-memory; {@link #start()} rebuilds it from state, handlers then report
  * Channels that activate, and a sync tick drops a Channel once it sees it CLOSED.
+ *
+ * <p><b>Metrics.</b> In the {@code clpr} category: the outbound syncs running ({@code outboundSyncsRunning}), those of
+ * them on a slow slot ({@code outboundSyncsSlow}), the ticks that found no free slot
+ * ({@code outboundSyncsSkippedNoSlot}), and this ledger's messages waiting for their peers' acknowledgement, summed over
+ * the channels this node syncs as their last ticks read them ({@code outboundQueueDepth}).
  */
 @Singleton
 public class ClprChannelManager implements ClprChannelLifecycle {
@@ -66,14 +92,40 @@ public class ClprChannelManager implements ClprChannelLifecycle {
     /** How long to wait before retrying a channel index read that failed. */
     static final long INDEX_READ_RETRY_DELAY_MS = 1000L;
 
+    /** How long an idle worker thread waits for a sync before it exits. */
+    private static final long IDLE_WORKER_KEEP_ALIVE_SECONDS = 60L;
+
+    private static final String METRIC_CATEGORY = "clpr";
+
+    /** The longest delay the timer can take: in nanoseconds, it must fit in a long. */
+    private static final Duration MAX_SCHEDULABLE_DELAY = Duration.ofNanos(Long.MAX_VALUE);
+
     private final ConfigProvider configProvider;
     private final Supplier<AutoCloseableWrapper<State>> stateAccessor;
+    /** Fires the sync ticks and reads the channel index; runs no sync. */
     private final ScheduledExecutorService scheduler;
+    /** Runs the syncs, at most one per slot. */
+    private final ExecutorService workers;
+
     private final Semaphore syncSemaphore;
+    private final Semaphore slowSyncSemaphore;
+    private final int maxSlowSyncs;
+    private final AtomicInteger runningSyncs = new AtomicInteger();
     private final Set<String> ongoingChannelSyncs = ConcurrentHashMap.newKeySet();
     private final ClprSynchronizer synchronizer;
     private final ClprEndpointClientCache clientCache;
     private final ClprStateProofManager stateProofManager;
+
+    private final IntegerGauge syncsRunning;
+    private final IntegerGauge slowSyncsRunning;
+    private final Counter syncsSkippedNoSlot;
+    private final LongGauge outboundQueueDepth;
+
+    /** This ledger's messages waiting for each channel's peer, as the channel's last tick read them. */
+    private final Map<Bytes, Long> outboundQueueDepths = new ConcurrentHashMap<>();
+
+    /** The sum of {@link #outboundQueueDepths}. */
+    private final AtomicLong totalOutboundQueueDepth = new AtomicLong();
 
     private volatile boolean started = false;
 
@@ -107,19 +159,44 @@ public class ClprChannelManager implements ClprChannelLifecycle {
             @NonNull final Supplier<AutoCloseableWrapper<State>> stateAccessor,
             @NonNull final ClprSynchronizer synchronizer,
             @NonNull final ClprEndpointClientCache clientCache,
-            @NonNull final ClprStateProofManager stateProofManager) {
+            @NonNull final ClprStateProofManager stateProofManager,
+            @NonNull final Metrics metrics) {
         this.configProvider = requireNonNull(configProvider);
         this.stateAccessor = requireNonNull(stateAccessor);
         this.synchronizer = requireNonNull(synchronizer);
         this.clientCache = requireNonNull(clientCache);
         this.stateProofManager = requireNonNull(stateProofManager);
+        requireNonNull(metrics);
         final var clprConfig = configProvider.getConfiguration().getConfigData(ClprConfig.class);
         this.syncSemaphore = new Semaphore(clprConfig.maxConcurrentSyncs());
-        this.scheduler = Executors.newScheduledThreadPool(clprConfig.maxConcurrentSyncs(), r -> {
-            final var thread = new Thread(r, "clpr-sync");
-            thread.setDaemon(true);
-            return thread;
-        });
+        this.maxSlowSyncs = clprConfig.maxSlowSyncs();
+        this.slowSyncSemaphore = new Semaphore(maxSlowSyncs);
+        final var timer = new ScheduledThreadPoolExecutor(
+                1, Thread.ofPlatform().name("clpr-sync-timer").daemon(true).factory());
+        // A sync that ends before it is slow cancels its check, which then leaves the queue
+        timer.setRemoveOnCancelPolicy(true);
+        this.scheduler = timer;
+        // Every running sync holds a slot, so the pool never needs more threads than there are slots. A sync handed
+        // over just as another gives its slot back can wait in the queue for that thread to finish.
+        final int workerThreads = Math.max(1, clprConfig.maxConcurrentSyncs() + maxSlowSyncs);
+        final var workerPool = new ThreadPoolExecutor(
+                workerThreads,
+                workerThreads,
+                IDLE_WORKER_KEEP_ALIVE_SECONDS,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                Thread.ofPlatform().name("clpr-sync-worker-", 0).daemon(true).factory());
+        workerPool.allowCoreThreadTimeOut(true);
+        this.workers = workerPool;
+        syncsRunning = metrics.getOrCreate(new IntegerGauge.Config(METRIC_CATEGORY, "outboundSyncsRunning")
+                .withDescription("Outbound CLPR syncs running"));
+        slowSyncsRunning = metrics.getOrCreate(new IntegerGauge.Config(METRIC_CATEGORY, "outboundSyncsSlow")
+                .withDescription("Outbound CLPR syncs running past clpr.syncSlowThreshold, on a slot for slow syncs"));
+        syncsSkippedNoSlot = metrics.getOrCreate(new Counter.Config(METRIC_CATEGORY, "outboundSyncsSkippedNoSlot")
+                .withDescription("Outbound CLPR sync ticks skipped because every sync slot was taken"));
+        outboundQueueDepth = metrics.getOrCreate(new LongGauge.Config(METRIC_CATEGORY, "outboundQueueDepth")
+                .withDescription("This ledger's CLPR messages not yet acknowledged by their peers, summed over the "
+                        + "channels this node syncs, as their last sync ticks read them"));
     }
 
     /**
@@ -142,7 +219,10 @@ public class ClprChannelManager implements ClprChannelLifecycle {
         started = true;
         // Read the channel index on the sync scheduler, not on the platform status thread that calls start()
         scheduler.execute(this::registerIndexedChannels);
-        logger.info("CLPR sync orchestrator started (maxConcurrentSyncs={})", clprConfig.maxConcurrentSyncs());
+        logger.info(
+                "CLPR sync orchestrator started (maxConcurrentSyncs={}, maxSlowSyncs={})",
+                clprConfig.maxConcurrentSyncs(),
+                clprConfig.maxSlowSyncs());
     }
 
     /**
@@ -201,12 +281,17 @@ public class ClprChannelManager implements ClprChannelLifecycle {
         }
     }
 
-    /** Schedules a fixed-delay sync tick for a single channel at the given interval. */
+    /**
+     * Schedules a fixed-delay sync tick for a single channel at the default interval. The first tick comes after the
+     * interval plus a random part of it, so the nodes of a network, which activate a channel in the same round, spread
+     * their syncs of it over the interval instead of starting them together.
+     */
     private ScheduledFuture<?> scheduleTick(@NonNull final Bytes channelId) {
+        final long offsetMs = ThreadLocalRandom.current().nextLong(DEFAULT_SYNC_INTERVAL_MS);
         return scheduler.scheduleWithFixedDelay(
                 () -> syncChannel(channelId),
-                ClprChannelManager.DEFAULT_SYNC_INTERVAL_MS,
-                ClprChannelManager.DEFAULT_SYNC_INTERVAL_MS,
+                DEFAULT_SYNC_INTERVAL_MS + offsetMs,
+                DEFAULT_SYNC_INTERVAL_MS,
                 TimeUnit.MILLISECONDS);
     }
 
@@ -217,20 +302,26 @@ public class ClprChannelManager implements ClprChannelLifecycle {
         started = false;
         if (!configProvider.getConfiguration().getConfigData(ClprConfig.class).enabled()) {
             scheduler.shutdownNow();
+            workers.shutdownNow();
             clientCache.close();
             return;
         }
-        scheduler.shutdown();
+        shutdownGracefully(scheduler);
+        shutdownGracefully(workers);
+        clientCache.close();
+        logger.info("CLPR sync orchestrator stopped");
+    }
+
+    private static void shutdownGracefully(@NonNull final ExecutorService executor) {
+        executor.shutdown();
         try {
-            if (!scheduler.awaitTermination(5, TimeUnit.SECONDS)) {
-                scheduler.shutdownNow();
+            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+                executor.shutdownNow();
             }
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
-            scheduler.shutdownNow();
+            executor.shutdownNow();
         }
-        clientCache.close();
-        logger.info("CLPR sync orchestrator stopped");
     }
 
     /**
@@ -279,7 +370,8 @@ public class ClprChannelManager implements ClprChannelLifecycle {
      */
     public void initiateSync(@NonNull final ClprChannel channel) {
         requireNonNull(channel);
-        if (!configProvider.getConfiguration().getConfigData(ClprConfig.class).enabled()) {
+        final var clprConfig = configProvider.getConfiguration().getConfigData(ClprConfig.class);
+        if (!clprConfig.enabled()) {
             return;
         }
         final String channelId = channel.channelId().toHex();
@@ -290,6 +382,7 @@ public class ClprChannelManager implements ClprChannelLifecycle {
                     "[CLPR-SYNC-MANAGER] skipping ineligible channel conn={} status={}", channelId, channel.status());
             return;
         }
+        recordOutboundQueueDepth(channel);
 
         // Skip only when there is no pending outbound work. "Pending work" is either queued
         // messages, a closing handshake, OR a local manifest advance the peer has not yet observed. A moved endpoint
@@ -322,7 +415,7 @@ public class ClprChannelManager implements ClprChannelLifecycle {
             return;
         }
 
-        // Skip if already syncing this channel
+        // Skip if already syncing this channel: a channel holds at most one slot
         if (!ongoingChannelSyncs.add(channelId)) {
             logger.debug("[CLPR-SYNC-MANAGER] skipping already running sync conn={}", channelId);
             return;
@@ -333,24 +426,77 @@ public class ClprChannelManager implements ClprChannelLifecycle {
         if (!syncSemaphore.tryAcquire()) {
             // The channel is synced again on a later cycle
             logger.debug("Max concurrent sync reached, skipping sync for channel {}", channelId);
+            syncsSkippedNoSlot.increment();
             ongoingChannelSyncs.remove(channelId);
             return;
         }
 
         // Hand the dial targets to the synchronizer, along with the local ClprEndpointManifest.version()
         // so it can decide whether to embed a manifest proof in the outbound bundle (see #335).
-        scheduler.execute(() -> {
-            try {
-                final long localManifestVersion = readLocalManifestVersion();
-                this.synchronizer.synchronize(
-                        channel, providedEndpoints, localManifestVersion, peerObservedManifestVersion);
-            } catch (final Exception e) {
-                logger.error("Sync failed for channel {}", channelId, e);
-            } finally {
-                syncSemaphore.release();
-                ongoingChannelSyncs.remove(channelId);
+        final var run = new SyncRun();
+        syncsRunning.set(runningSyncs.incrementAndGet());
+        try {
+            workers.execute(() -> {
+                try {
+                    final long localManifestVersion = readLocalManifestVersion();
+                    this.synchronizer.synchronize(
+                            channel, providedEndpoints, localManifestVersion, peerObservedManifestVersion);
+                } catch (final Exception e) {
+                    logger.error("Sync failed for channel {}", channelId, e);
+                } finally {
+                    run.finish();
+                    ongoingChannelSyncs.remove(channelId);
+                }
+            });
+        } catch (final RejectedExecutionException e) {
+            // The manager is stopping
+            run.finish();
+            ongoingChannelSyncs.remove(channelId);
+            return;
+        }
+        scheduleSlowCheck(run, clprConfig.syncSlowThreshold());
+    }
+
+    /**
+     * Moves {@code run} to a slot for slow syncs once it has run for {@code threshold}, if it is still running then.
+     * A zero or negative threshold, or no slot for slow syncs, keeps every sync on its slot.
+     */
+    private void scheduleSlowCheck(@NonNull final SyncRun run, @NonNull final Duration threshold) {
+        if (!threshold.isPositive() || maxSlowSyncs == 0 || threshold.compareTo(MAX_SCHEDULABLE_DELAY) > 0) {
+            return;
+        }
+        try {
+            run.slowCheck = scheduler.schedule(run::moveToSlowSlot, threshold.toNanos(), TimeUnit.NANOSECONDS);
+            if (run.slot.get() == Slot.NONE) {
+                // The sync ended before its check was recorded
+                run.slowCheck.cancel(false);
             }
+        } catch (final RejectedExecutionException e) {
+            // The manager is stopping; the sync keeps its slot until it ends
+        }
+    }
+
+    /** Records {@code channel}'s messages that wait for the peer's acknowledgement, for {@code outboundQueueDepth}. */
+    private void recordOutboundQueueDepth(@NonNull final ClprChannel channel) {
+        final long depth = Math.max(0L, channel.nextMessageId() - 1 - channel.ackedMessageId());
+        outboundQueueDepths.compute(channel.channelId(), (ignored, previous) -> {
+            totalOutboundQueueDepth.addAndGet(depth - (previous == null ? 0L : previous));
+            return depth;
         });
+        outboundQueueDepth.set(totalOutboundQueueDepth.get());
+    }
+
+    /** Forgets {@code channelId}'s messages waiting for the peer, for {@code outboundQueueDepth}. */
+    private void forgetOutboundQueueDepth(@NonNull final Bytes channelId) {
+        outboundQueueDepths.computeIfPresent(channelId, (ignored, previous) -> {
+            totalOutboundQueueDepth.addAndGet(-previous);
+            return null;
+        });
+        outboundQueueDepth.set(totalOutboundQueueDepth.get());
+    }
+
+    private int slowSyncsRunningCount() {
+        return maxSlowSyncs - slowSyncSemaphore.availablePermits();
     }
 
     /**
@@ -426,6 +572,7 @@ public class ClprChannelManager implements ClprChannelLifecycle {
             future.cancel(false);
         }
         stateProofManager.forgetManifestOffer(channelId);
+        forgetOutboundQueueDepth(channelId);
         if (knownChannelIds.remove(channelId)) {
             peerObservedManifestVersions.remove(channelId);
             logger.debug("Removed channel {} from local registry", channelId.toHex());
@@ -470,5 +617,60 @@ public class ClprChannelManager implements ClprChannelLifecycle {
     @VisibleForTesting
     ScheduledFuture<?> syncTickFuture(@NonNull final Bytes channelId) {
         return channelSyncFutures.get(channelId);
+    }
+
+    /** The slot a running sync holds. */
+    private enum Slot {
+        /** One of {@code clpr.maxConcurrentSyncs}. */
+        REGULAR,
+        /** One of {@code clpr.maxSlowSyncs}. */
+        SLOW,
+        /** None; the sync has ended. */
+        NONE
+    }
+
+    /**
+     * One running sync and the slot it holds. The worker ends it, and the timer may move it to a slot for slow syncs
+     * first; whichever comes second sees the other's change, so each slot is given back exactly once.
+     */
+    private final class SyncRun {
+        private final AtomicReference<Slot> slot = new AtomicReference<>(Slot.REGULAR);
+
+        /** The timer's check that moves this sync to a slot for slow syncs, if one is scheduled. */
+        @Nullable
+        private volatile ScheduledFuture<?> slowCheck;
+
+        /** Runs on the timer: moves a sync still on its regular slot to a free slot for slow syncs. */
+        void moveToSlowSlot() {
+            if (!slowSyncSemaphore.tryAcquire()) {
+                return;
+            }
+            if (slot.compareAndSet(Slot.REGULAR, Slot.SLOW)) {
+                syncSemaphore.release();
+                slowSyncsRunning.set(slowSyncsRunningCount());
+            } else {
+                // The sync ended meanwhile
+                slowSyncSemaphore.release();
+            }
+        }
+
+        /** Runs once the sync ends: gives back the slot it holds, and cancels its check if it has not run. */
+        void finish() {
+            final var check = slowCheck;
+            if (check != null) {
+                check.cancel(false);
+            }
+            switch (slot.getAndSet(Slot.NONE)) {
+                case REGULAR -> syncSemaphore.release();
+                case SLOW -> {
+                    slowSyncSemaphore.release();
+                    slowSyncsRunning.set(slowSyncsRunningCount());
+                }
+                case NONE -> {
+                    // Already given back
+                }
+            }
+            syncsRunning.set(runningSyncs.decrementAndGet());
+        }
     }
 }

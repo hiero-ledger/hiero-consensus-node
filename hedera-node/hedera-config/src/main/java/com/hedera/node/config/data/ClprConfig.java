@@ -52,8 +52,10 @@ public record ClprConfig(
         @ConfigProperty(defaultValue = "2") @NetworkProperty int slashMultiplier,
         @ConfigProperty(defaultValue = "5") @NetworkProperty int slashBanThreshold,
 
-        @ConfigProperty(defaultValue = "5000000") @NetworkProperty
-        long endpointPayoutCapTinybars,
+        // Furthest a peer configuration's timestamp may be ahead of consensus time when a channel is created. Later
+        // configuration updates must carry a later timestamp, so one far in the future would block them all.
+        @ConfigProperty(defaultValue = "300s") @NetworkProperty
+        Duration maxPeerConfigFutureSkew,
 
         @ConfigProperty(defaultValue = "5000000") @NetworkProperty
         long endpointMisbehaviorPenaltyTinybars,
@@ -132,11 +134,32 @@ public record ClprConfig(
         @ConfigProperty(defaultValue = "10s") @ConstraintMethod("bundleSubmissionInFlightWindowIsInRange")
         Duration bundleSubmissionInFlightWindow,
         // The nodes take turns submitting a peer's bundle, so that normally one of them pays for it. The node of rank r
-        // for a bundle waits r x bundleSubmissionStaggerStep, at most bundleSubmissionStaggerMax, and then submits the
-        // bundle only if its effect has not landed yet. Ranks rotate with the bundle. A zero step or maximum turns the
-        // wait off.
+        // for a bundle waits r x bundleSubmissionStaggerStep, and then submits the bundle only if its effect has not
+        // landed yet. When the last ranks would wait past bundleSubmissionStaggerMax, the ranks that do share the last
+        // step before it evenly, so no two of them wait the same time. Ranks rotate with the bundle's channel and last
+        // message, not its bytes. A zero step or maximum turns the wait off.
         @ConfigProperty(defaultValue = "3s") Duration bundleSubmissionStaggerStep,
         @ConfigProperty(defaultValue = "9s") Duration bundleSubmissionStaggerMax,
+        // --- Outbound sync slots, submission bound and verification reserve ---
+        // An outbound sync still running after syncSlowThreshold stops counting against maxConcurrentSyncs and
+        // counts against maxSlowSyncs instead, so peers that never answer cannot hold every sync slot. Zero
+        // maxSlowSyncs keeps a slow sync on its slot.
+        @ConfigProperty(defaultValue = "2s") Duration syncSlowThreshold,
+        @ConfigProperty(defaultValue = "4") @Min(0) int maxSlowSyncs,
+        // Most ClprSubmitBundle transactions this node gossips within any bundleSubmissionInFlightWindow, and at
+        // least a second, across all channels; each one enters the platform's priority queue, which has no bound of its
+        // own. A bundle beyond it is not submitted on this sync. Zero submits none.
+        @ConfigProperty(defaultValue = "64") @Min(0) int bundleSubmissionMaxInFlight,
+        // Local verifier calls per second set aside for callers whose source address the channel's peer manifest
+        // lists, node-wide and per channel. They come on top of the inboundVerificationsPerSecond budgets, which every
+        // caller shares, and a listed caller uses them first.
+        @ConfigProperty(defaultValue = "2") @Min(0) int inboundVerificationsReservedPerSecond,
+        @ConfigProperty(defaultValue = "1") @Min(0) int inboundVerificationsReservedPerSecondPerChannel,
+        // After a bundle from a source address fails local verification, that address waits this long before
+        // the shared budgets verify another of its bundles, twice as long after each further failure, at most the
+        // maximum; a bundle that verifies ends the wait. Zero turns the wait off.
+        @ConfigProperty(defaultValue = "1s") Duration inboundVerificationFailureBackoff,
+        @ConfigProperty(defaultValue = "60s") Duration inboundVerificationFailureMaxBackoff,
         // --- Queue monopolization protection (CLPR-3.5) ---
         @ConfigProperty(defaultValue = "50") @NetworkProperty
         int connectorQueueQuotaPct,
@@ -146,6 +169,15 @@ public record ClprConfig(
         // This also covers Ethereum mainnet verifyConfig with two 512-key sync committees (~2.2M gas).
         @ConfigProperty(defaultValue = "8000000") @NetworkProperty
         long verifierGasLimit,
+
+        // --- Ethereum trust anchor age ---
+        // Longest an Ethereum channel's trust anchor may go without moving. The built-in Ethereum verifier refuses
+        // every bundle once its anchor was last set (at channel creation or by a rotation) longer ago than this, as
+        // the anchor's sync committees may have exited and sold their keys; the channel must then be configured
+        // again. An active channel moves its anchor at least every two sync-committee periods (about 55 hours on
+        // mainnet), so this must stay well above that; must be positive.
+        @ConfigProperty(defaultValue = "14d") @NetworkProperty @ConstraintMethod("ethereumTrustAnchorMaxAgeIsPositive")
+        Duration ethereumTrustAnchorMaxAge,
 
         // --- Node-submitted ClprSubmitBundle fee cap (tinybars) ---
         // Maximum fee the node will pay when submitting an inbound bundle for consensus.
@@ -224,6 +256,18 @@ public record ClprConfig(
         if (value.compareTo(MAX_IN_FLIGHT_WINDOW) > 0) {
             return new DefaultConfigViolation(
                     name, String.valueOf(value), true, name + " must be at most Long.MAX_VALUE nanoseconds");
+        }
+        return null;
+    }
+
+    /**
+     * A zero or negative age would refuse every Ethereum bundle.
+     */
+    public @Nullable ConfigViolation ethereumTrustAnchorMaxAgeIsPositive(@NonNull final Configuration configuration) {
+        final var name = "clpr.ethereumTrustAnchorMaxAge";
+        final var value = ethereumTrustAnchorMaxAge;
+        if (value == null || value.isZero() || value.isNegative()) {
+            return new DefaultConfigViolation(name, String.valueOf(value), true, name + " must be positive");
         }
         return null;
     }

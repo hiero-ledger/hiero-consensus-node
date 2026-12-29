@@ -30,8 +30,9 @@ import javax.inject.Singleton;
  *   <li>A Channel record exists for {@code channel_id} in ACTIVE or PAUSED status —
  *       transitions it to DRAINED (if fully acknowledged or nothing sent) or CLOSING (if unacked
  *       messages remain).</li>
- *   <li>A Channel record exists in DRAINED status — admin recovery path; transitions it to
- *       CLOSED. The sync tick observes committed closures.</li>
+ *   <li>A Channel record exists in DRAINED status and every outbound message has been
+ *       acknowledged — admin recovery path; transitions it to CLOSED. The sync tick observes
+ *       committed closures.</li>
  *   <li>No Channel record exists (PENDING state: only a {@code PENDING_COMMITMENTS} entry)
  *       and {@code ownership_commitment} is provided — deletes the pending commitment,
  *       cleaning up an abandoned registration.</li>
@@ -77,6 +78,11 @@ public final class ClprDeleteChannelHandler extends AbstractClprHandler {
 
             final ClprChannelStatus newStatus;
             if (status == ClprChannelStatus.DRAINED) {
+                // A channel closes only once the peer has acknowledged every message we sent, including the
+                // replies queued while CLOSING; otherwise replies the peer never received would be lost.
+                if (!queueFullyAcked(existingChannel)) {
+                    throw new HandleException(CLPR_INVALID_CHANNEL_STATUS);
+                }
                 newStatus = ClprChannelStatus.CLOSED;
             } else {
                 newStatus = queueFullyAcked(existingChannel) ? ClprChannelStatus.DRAINED : ClprChannelStatus.CLOSING;

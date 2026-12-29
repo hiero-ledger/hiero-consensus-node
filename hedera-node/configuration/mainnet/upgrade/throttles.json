@@ -16,6 +16,20 @@
     },
     {
       "burstPeriod": 0,
+      "burstPeriodMs": 10000,
+      "name": "ClprEndpointPublications",
+      "throttleGroups": [
+        {
+          "opsPerSec": 0,
+          "milliOpsPerSec": 10000,
+          "operations": [
+            "ClprEndpointPublication"
+          ]
+        }
+      ]
+    },
+    {
+      "burstPeriod": 0,
       "burstPeriodMs": 1000,
       "name": "ClprLimits",
       "throttleGroups": [

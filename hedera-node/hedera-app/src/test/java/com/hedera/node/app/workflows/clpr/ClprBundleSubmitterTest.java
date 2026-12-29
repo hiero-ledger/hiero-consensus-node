@@ -37,6 +37,7 @@ import com.hedera.node.config.testfixtures.HederaTestConfigBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.metrics.api.Counter;
+import com.swirlds.metrics.api.IntegerGauge;
 import com.swirlds.metrics.api.Metrics;
 import java.time.Duration;
 import java.time.Instant;
@@ -144,6 +145,7 @@ class ClprBundleSubmitterTest {
     private ScheduledExecutorService timer;
 
     private final Map<String, Counter> counters = new HashMap<>();
+    private final Map<String, IntegerGauge> gauges = new HashMap<>();
     private final List<Scheduled> scheduled = new ArrayList<>();
     private final AtomicReference<Instant> clock = new AtomicReference<>(Instant.parse("2026-01-01T00:00:00Z"));
     /** The monotonic clock the submitter measures its replay memory and in-flight window with. */
@@ -170,6 +172,7 @@ class ClprBundleSubmitterTest {
         lenient().when(clprConfig.bundleSubmissionInFlightWindow()).thenReturn(IN_FLIGHT_WINDOW);
         lenient().when(clprConfig.bundleSubmissionStaggerStep()).thenReturn(STAGGER_STEP);
         lenient().when(clprConfig.bundleSubmissionStaggerMax()).thenReturn(STAGGER_MAX);
+        lenient().when(clprConfig.bundleSubmissionMaxInFlight()).thenReturn(64);
         lenient().when(networkInfo.addressBook()).thenReturn(SELF_ONLY);
         lenient().when(prevalidator.currentChannel(CHANNEL_ID)).thenReturn(ACTIVE_CHANNEL);
         lenient().when(timer.schedule(any(Runnable.class), anyLong(), any())).thenAnswer(inv -> {
@@ -185,6 +188,10 @@ class ClprBundleSubmitterTest {
                 .when(metrics.getOrCreate(any(Counter.Config.class)))
                 .thenAnswer(inv -> counters.computeIfAbsent(
                         inv.<Counter.Config>getArgument(0).getName(), _ -> mock(Counter.class)));
+        lenient()
+                .when(metrics.getOrCreate(any(IntegerGauge.Config.class)))
+                .thenAnswer(inv -> gauges.computeIfAbsent(
+                        inv.<IntegerGauge.Config>getArgument(0).getName(), _ -> mock(IntegerGauge.class)));
         subject = new ClprBundleSubmitter(
                 appContext, configProvider, prevalidator, platformStatus, networkInfo, metrics, timer, nanos::get);
     }
@@ -910,6 +917,8 @@ class ClprBundleSubmitterTest {
 
     @Test
     void forgetsTheLeastRecentlyUsedChannelBeyondTheLimit() throws PreCheckException {
+        // Every channel gossips within one window, so the node-wide bound must not be what holds a bundle back.
+        when(clprConfig.bundleSubmissionMaxInFlight()).thenReturn(Integer.MAX_VALUE);
         for (int i = 0; i <= ClprBundleSubmitter.MAX_TRACKED_CHANNELS; i++) {
             assertThat(subject.submitBundle(payloadFor(channelId(i), BUNDLE_PAYLOAD)))
                     .isTrue();
@@ -999,6 +1008,107 @@ class ClprBundleSubmitterTest {
     }
 
     @Test
+    void twoEncodingsOfTheSameMessagesGetTheSameTurn() {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+        final var other = new ClprBundleSubmitter(
+                appContext, configProvider, prevalidator, platformStatus, networkInfo, metrics, timer, nanos::get);
+        final long waitingLast = lastMessageRanked(1, 1);
+
+        // Different bytes for the same messages: each submitter waits the same turn, however the bundle is encoded.
+        assertThat(subject.submitBundle(payloadDelivering(1, waitingLast))).isTrue();
+        assertThat(other.submitBundle(payloadDelivering(2, waitingLast))).isTrue();
+        assertThat(scheduled).extracting(Scheduled::delay).containsExactly(STAGGER_STEP, STAGGER_STEP);
+
+        // A bundle that goes on to a message this node goes first for is gossiped at once.
+        assertThat(subject.submitBundle(payloadDelivering(3, lastMessageRanked(0, waitingLast + 1))))
+                .isTrue();
+        verify(gossip).submit(any());
+    }
+
+    @Test
+    void gossipsAtMostTheConfiguredBundlesWithinTheInFlightWindow() throws PreCheckException {
+        when(clprConfig.bundleSubmissionMaxInFlight()).thenReturn(2);
+        final long start = nanos.get();
+        for (int i = 1; i <= 3; i++) {
+            final var beyondPrevious = payload(Bytes.wrap(new byte[] {(byte) i}));
+            when(prevalidator.validate(eq(beyondPrevious), any(), any())).thenReturn(delivering(i));
+            // Not submitted on this sync, which still counts as a success.
+            assertThat(subject.submitBundle(beyondPrevious)).isTrue();
+        }
+        verify(gossip, times(2)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_too_many_in_flight")).increment();
+        verify(gauge("bundleSubmissionsGossipedInFlight"), atLeastOnce()).set(2);
+
+        // The bundle held back neither is remembered nor holds back its channel, so the sender's next sync gets it out
+        // once the window has passed.
+        nanos.set(start + IN_FLIGHT_WINDOW.toNanos());
+        assertThat(subject.submitBundle(payload(Bytes.wrap(new byte[] {3})))).isTrue();
+        verify(gossip, times(3)).submit(any());
+        verify(prevalidator, times(2)).validate(eq(payload(Bytes.wrap(new byte[] {3}))), any(), any());
+    }
+
+    @Test
+    void aGossipThatFailsGivesItsPlaceBack() throws PreCheckException {
+        when(clprConfig.bundleSubmissionMaxInFlight()).thenReturn(1);
+        final var first = payload(Bytes.wrap(new byte[] {1}));
+        final var second = payload(Bytes.wrap(new byte[] {2}));
+        when(prevalidator.validate(eq(first), any(), any())).thenReturn(delivering(1));
+        when(prevalidator.validate(eq(second), any(), any())).thenReturn(delivering(2));
+        doThrow(new IllegalStateException("Platform not active"))
+                .doNothing()
+                .when(gossip)
+                .submit(any());
+
+        assertThat(subject.submitBundle(first)).isFalse();
+        assertThat(subject.submitBundle(second)).isTrue();
+
+        verify(gossip, times(2)).submit(any());
+        verify(counter("bundleSubmissionsSkipped_too_many_in_flight"), never()).increment();
+    }
+
+    @Test
+    void theBoundAlsoHoldsBackATurn() {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+        when(clprConfig.bundleSubmissionMaxInFlight()).thenReturn(1);
+        final long waitingLast = lastMessageRanked(1, 1);
+        assertThat(subject.submitBundle(payloadDelivering(1, waitingLast))).isTrue();
+        // Another channel's bundle, which this node goes first for, takes the only place meanwhile.
+        final var otherChannel = channelId(1);
+        final var atOnce = payloadFor(otherChannel, Bytes.wrap(new byte[] {2}));
+        try {
+            when(prevalidator.validate(eq(atOnce), any(), any()))
+                    .thenReturn(new Prevalidation(
+                            CHANNEL.copyBuilder().channelId(otherChannel).build(),
+                            delivering(firstLastMessageGoingFirst(otherChannel)).aligned()));
+        } catch (final PreCheckException e) {
+            throw new AssertionError(e);
+        }
+        assertThat(subject.submitBundle(atOnce)).isTrue();
+        verify(gossip).submit(any());
+
+        runNextTurn();
+
+        verify(gossip).submit(any());
+        verify(counter("bundleSubmissionsSkipped_too_many_in_flight")).increment();
+        verify(counter("bundleSubmissionsTakenOver"), never()).increment();
+        assertThat(subject.channelsWithSubmissionsInFlight()).isOne();
+    }
+
+    @Test
+    void reportsTheBundlesWaitingForATurn() {
+        when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+
+        assertThat(subject.submitBundle(payloadRanked(1, 1))).isTrue();
+        runNextTurn();
+
+        final var waiting = gauge("bundleSubmissionsWaitingForTurn");
+        final var order = inOrder(waiting);
+        order.verify(waiting).set(1);
+        order.verify(waiting).set(0);
+        verify(gauge("bundleSubmissionsGossipedInFlight")).set(1);
+    }
+
+    @Test
     void standsDownAtItsTurnOnceAnotherCopyHasLanded() throws PreCheckException {
         when(networkInfo.addressBook()).thenReturn(THREE_NODES);
         final var waiting = payloadRanked(1, 1);
@@ -1022,12 +1132,17 @@ class ClprBundleSubmitterTest {
     void anAcknowledgementOnlyBundleStandsDownOnlyOnceItsAcknowledgementLanded(final long ackedAtTurn)
             throws PreCheckException {
         when(networkInfo.addressBook()).thenReturn(THREE_NODES);
-        when(prevalidator.validate(any(), any(), any())).thenReturn(acknowledging(2L));
+        // The channel has received the messages through one this node has rank 1 for, so the bundle waits its turn.
+        final long receivedThrough = lastMessageRanked(1, 1);
+        when(prevalidator.validate(any(), any(), any())).thenReturn(acknowledging(receivedThrough, 2L));
         when(prevalidator.currentChannel(CHANNEL_ID))
-                .thenReturn(
-                        ACTIVE_CHANNEL.copyBuilder().ackedMessageId(ackedAtTurn).build());
+                .thenReturn(ACTIVE_CHANNEL
+                        .copyBuilder()
+                        .receivedMessageId(receivedThrough)
+                        .ackedMessageId(ackedAtTurn)
+                        .build());
 
-        assertThat(subject.submitBundle(payloadRanked(1, 1))).isTrue();
+        assertThat(subject.submitBundle(payload(Bytes.wrap(new byte[] {1})))).isTrue();
         runNextTurn();
 
         if (ackedAtTurn == 2L) {
@@ -1069,7 +1184,8 @@ class ClprBundleSubmitterTest {
     void standsDownAtItsTurnAndLetsALaterSyncSubmitTheBundle(final StandDown reason) throws PreCheckException {
         when(networkInfo.addressBook()).thenReturn(THREE_NODES);
         final var waiting = payloadRanked(1, 1);
-        final var sameProgress = payloadRanked(0, 2);
+        // Another encoding of the same messages, which gets the same turn
+        final var sameProgress = payloadRanked(1, 2);
         assertThat(subject.submitBundle(waiting)).isTrue();
         // While it waits, its submission in flight holds back bundles that do not go beyond it.
         assertThat(subject.submitBundle(sameProgress)).isTrue();
@@ -1108,8 +1224,11 @@ class ClprBundleSubmitterTest {
         when(clprConfig.enabled()).thenReturn(true);
         when(gossip.isAvailable()).thenReturn(true);
         when(platformStatus.get()).thenReturn(PlatformStatus.ACTIVE);
-        // The hold is released, so a bundle that goes no further is submitted at once.
+        doReturn(ACTIVE_CHANNEL).when(prevalidator).currentChannel(CHANNEL_ID);
+        // The hold is released, so a bundle that goes no further is not held back: it waits for its turn, and goes out.
         assertThat(subject.submitBundle(sameProgress)).isTrue();
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+        runNextTurn();
         verify(counter("bundleSubmissions")).increment();
         // The digest is forgotten, so the same bytes are verified again.
         assertThat(subject.submitBundle(waiting)).isTrue();
@@ -1135,9 +1254,7 @@ class ClprBundleSubmitterTest {
     void standsDownAtItsTurnWhenASubmissionGossipedMeanwhileCarriesTheBundle() throws PreCheckException {
         when(networkInfo.addressBook()).thenReturn(THREE_NODES);
         final var waiting = payloadRanked(2, 1);
-        final var beyond = payloadRanked(0, 2);
-        when(prevalidator.validate(eq(waiting), any(), any())).thenReturn(delivering(3));
-        when(prevalidator.validate(eq(beyond), any(), any())).thenReturn(delivering(5));
+        final var beyond = payloadRanked(0, 2, lastMessageRanked(2, 1) + 1);
 
         assertThat(subject.submitBundle(waiting)).isTrue();
         assertThat(subject.submitBundle(beyond)).isTrue();
@@ -1152,9 +1269,7 @@ class ClprBundleSubmitterTest {
     void aWaitingSubmissionDoesNotHoldBackAnotherWhenItsTurnComes() throws PreCheckException {
         when(networkInfo.addressBook()).thenReturn(THREE_NODES);
         final var first = payloadRanked(1, 1);
-        final var beyond = payloadRanked(2, 2);
-        when(prevalidator.validate(eq(first), any(), any())).thenReturn(delivering(3));
-        when(prevalidator.validate(eq(beyond), any(), any())).thenReturn(delivering(5));
+        final var beyond = payloadRanked(2, 2, lastMessageRanked(1, 1) + 1);
 
         assertThat(subject.submitBundle(first)).isTrue();
         assertThat(subject.submitBundle(beyond)).isTrue();
@@ -1173,9 +1288,7 @@ class ClprBundleSubmitterTest {
     void eachTurnGoesOutWhenItGoesBeyondTheOnesBeforeIt() throws PreCheckException {
         when(networkInfo.addressBook()).thenReturn(THREE_NODES);
         final var first = payloadRanked(1, 1);
-        final var beyond = payloadRanked(2, 2);
-        when(prevalidator.validate(eq(first), any(), any())).thenReturn(delivering(3));
-        when(prevalidator.validate(eq(beyond), any(), any())).thenReturn(delivering(5));
+        final var beyond = payloadRanked(2, 2, lastMessageRanked(1, 1) + 1);
 
         assertThat(subject.submitBundle(first)).isTrue();
         assertThat(subject.submitBundle(beyond)).isTrue();
@@ -1196,13 +1309,16 @@ class ClprBundleSubmitterTest {
         runNextTurn();
         verify(gossip, times(1)).submit(any());
 
+        // Other encodings of the same messages
         nanos.set(start + STAGGER_STEP.toNanos() + IN_FLIGHT_WINDOW.toNanos() - 1);
-        assertThat(subject.submitBundle(payloadRanked(0, 2))).isTrue();
+        assertThat(subject.submitBundle(payloadRanked(1, 2))).isTrue();
         verify(gossip, times(1)).submit(any());
         verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
 
         nanos.set(start + STAGGER_STEP.toNanos() + IN_FLIGHT_WINDOW.toNanos());
-        assertThat(subject.submitBundle(payloadRanked(0, 3))).isTrue();
+        assertThat(subject.submitBundle(payloadRanked(1, 3))).isTrue();
+        verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
+        runNextTurn();
         verify(gossip, times(2)).submit(any());
     }
 
@@ -1213,7 +1329,7 @@ class ClprBundleSubmitterTest {
         when(clprConfig.bundleSubmissionInFlightWindow()).thenReturn(Duration.ofNanos(Long.MAX_VALUE));
 
         assertThat(subject.submitBundle(payloadRanked(1, 1))).isTrue();
-        assertThat(subject.submitBundle(payloadRanked(0, 1))).isTrue();
+        assertThat(subject.submitBundle(payloadRanked(1, 2))).isTrue();
 
         verify(gossip, never()).submit(any());
         verify(counter("bundleSubmissionsSkipped_in_flight")).increment();
@@ -1222,14 +1338,14 @@ class ClprBundleSubmitterTest {
     @Test
     void capsTheBundlesWaitingForATurn() throws PreCheckException {
         when(networkInfo.addressBook()).thenReturn(THREE_NODES);
+        // Each goes beyond the one before it, and waits for this node's turn
+        long last = 0L;
         for (int i = 1; i <= ClprBundleSubmitter.MAX_DEFERRED; i++) {
-            final var beyondPrevious = payloadRanked(1 + i % 2, i);
-            when(prevalidator.validate(eq(beyondPrevious), any(), any())).thenReturn(delivering(i));
-            assertThat(subject.submitBundle(beyondPrevious)).isTrue();
+            last = lastMessageWaiting(last + 1);
+            assertThat(subject.submitBundle(payloadDelivering(i, last))).isTrue();
         }
-        final var overCap = payloadRanked(1, ClprBundleSubmitter.MAX_DEFERRED + 1);
-        when(prevalidator.validate(eq(overCap), any(), any()))
-                .thenReturn(delivering(ClprBundleSubmitter.MAX_DEFERRED + 1));
+        last = lastMessageWaiting(last + 1);
+        final var overCap = payloadDelivering(ClprBundleSubmitter.MAX_DEFERRED + 1, last);
 
         // Not submitted on this sync, and not at once either.
         assertThat(subject.submitBundle(overCap)).isTrue();
@@ -1243,9 +1359,7 @@ class ClprBundleSubmitterTest {
         assertThat(subject.submitBundle(overCap)).isTrue();
         assertThat(scheduled).hasSize(ClprBundleSubmitter.MAX_DEFERRED);
 
-        final var overCapAgain = payloadRanked(1, ClprBundleSubmitter.MAX_DEFERRED + 2);
-        when(prevalidator.validate(eq(overCapAgain), any(), any()))
-                .thenReturn(delivering(ClprBundleSubmitter.MAX_DEFERRED + 2));
+        final var overCapAgain = payloadDelivering(ClprBundleSubmitter.MAX_DEFERRED + 2, lastMessageWaiting(last + 1));
         assertThat(subject.submitBundle(overCapAgain)).isTrue();
         verify(counter("bundleSubmissionsSkipped_too_many_deferred"), times(2)).increment();
 
@@ -1261,7 +1375,6 @@ class ClprBundleSubmitterTest {
     void aBundleHeldBackBeforeItsWaitTakesNoPlaceAmongTheWaitingOnes() throws PreCheckException {
         when(networkInfo.addressBook()).thenReturn(THREE_NODES);
         final var inFlight = payloadRanked(0, 1);
-        when(prevalidator.validate(eq(inFlight), any(), any())).thenReturn(delivering(5));
         assertThat(subject.submitBundle(inFlight)).isTrue();
         verify(gossip).submit(any());
 
@@ -1273,8 +1386,7 @@ class ClprBundleSubmitterTest {
         verify(counter("bundleSubmissionsSkipped_in_flight"), times(heldBack)).increment();
         assertThat(scheduled).isEmpty();
 
-        final var beyond = payloadRanked(1, 2 + heldBack);
-        when(prevalidator.validate(eq(beyond), any(), any())).thenReturn(delivering(6));
+        final var beyond = payloadRanked(1, 2 + heldBack, lastMessageRanked(0, 1) + 1);
         assertThat(subject.submitBundle(beyond)).isTrue();
         assertThat(scheduled).hasSize(1);
         verify(counter("bundleSubmissionsSkipped_too_many_deferred"), never()).increment();
@@ -1301,14 +1413,13 @@ class ClprBundleSubmitterTest {
         when(clprConfig.bundleSubmissionInFlightWindow()).thenReturn(Duration.ofSeconds(1));
         final long start = nanos.get();
         final var waiting = payloadRanked(1, 1);
-        when(prevalidator.validate(eq(waiting), any(), any())).thenReturn(delivering(1));
         assertThat(subject.submitBundle(waiting)).isTrue();
-        // Each goes further than the one before it; together they push the waiting submission out of the channel's
-        // entry.
+        // Each goes further than the one before it, at once; together they push the waiting submission out of the
+        // channel's entry.
+        long last = lastMessageRanked(1, 1);
         for (int i = 2; i <= ClprBundleSubmitter.MAX_IN_FLIGHT_PER_CHANNEL + 1; i++) {
-            final var beyondPrevious = payloadRanked(0, i);
-            when(prevalidator.validate(eq(beyondPrevious), any(), any())).thenReturn(delivering(i));
-            assertThat(subject.submitBundle(beyondPrevious)).isTrue();
+            last = lastMessageRanked(0, last + 1);
+            assertThat(subject.submitBundle(payloadDelivering(i, last))).isTrue();
         }
         verify(gossip, times(ClprBundleSubmitter.MAX_IN_FLIGHT_PER_CHANNEL)).submit(any());
 
@@ -1344,6 +1455,22 @@ class ClprBundleSubmitterTest {
 
     private Counter counter(final String name) {
         return counters.get(name);
+    }
+
+    private IntegerGauge gauge(final String name) {
+        assertThat(gauges).containsKey(name);
+        return gauges.get(name);
+    }
+
+    /** The first last-message id from {@code 1} for which this node goes first among THREE_NODES on {@code channel}. */
+    private static long firstLastMessageGoingFirst(final Bytes channel) {
+        for (long id = 1; id < 1_000; id++) {
+            if (ClprSubmissionStagger.rank(SELF_NODE_ID, THREE_NODES, ClprSubmissionStagger.turnKey(channel, id))
+                    == 0) {
+                return id;
+            }
+        }
+        throw new AssertionError("No last message gives this node rank 0");
     }
 
     private static ClprSyncPayload payload(final Bytes bundle) {
@@ -1595,6 +1722,22 @@ class ClprBundleSubmitterTest {
         throw new AssertionError("the test stream was not admitted");
     }
 
+    /**
+     * A bundle with no new messages, checked against a channel that has received the peer's messages through
+     * {@code receivedThrough}, that acknowledges this ledger's messages through {@code ackedThrough}.
+     */
+    private static Prevalidation acknowledging(final long receivedThrough, final long ackedThrough) {
+        final var content = ClprBundleContent.newBuilder()
+                .metadata(ClprQueueMetadata.newBuilder()
+                        .nextMessageId(receivedThrough + 1)
+                        .receivedMessageId(ackedThrough)
+                        .build())
+                .build();
+        return new Prevalidation(
+                CHANNEL.copyBuilder().receivedMessageId(receivedThrough).build(),
+                new ValidatedBundle(content, List.of(), Bytes.EMPTY, false, false));
+    }
+
     /** A bundle with no new messages that acknowledges this ledger's messages through {@code ackedThrough}. */
     private static Prevalidation acknowledging(final long ackedThrough) {
         final var content = ClprBundleContent.newBuilder()
@@ -1613,18 +1756,59 @@ class ClprBundleSubmitterTest {
     }
 
     /**
-     * A payload for {@link #CHANNEL_ID} for which this node has rank {@code rank} among {@link #THREE_NODES}; payloads
-     * with different tags differ.
+     * A payload for {@link #CHANNEL_ID}, distinct for each tag, whose bundle delivers the messages through the first id
+     * from {@code 1} for which this node has rank {@code rank} among {@link #THREE_NODES}. Payloads of the same rank
+     * deliver the same messages, as different encodings of them.
      */
-    private static ClprSyncPayload payloadRanked(final int rank, final int tag) {
-        for (int i = 0; i < 256; i++) {
-            final var candidate = payload(Bytes.wrap(new byte[] {(byte) tag, (byte) (tag >> 8), (byte) i}));
-            final var digest = ClprBundleReplayCache.digestOf(candidate);
-            if (ClprSubmissionStagger.rank(SELF_NODE_ID, THREE_NODES, digest) == rank) {
-                return candidate;
+    private ClprSyncPayload payloadRanked(final int rank, final int tag) {
+        return payloadRanked(rank, tag, 1L);
+    }
+
+    /** As {@link #payloadRanked(int, int)}, delivering the messages through an id from {@code atLeast}. */
+    private ClprSyncPayload payloadRanked(final int rank, final int tag, final long atLeast) {
+        return payloadDelivering(tag, lastMessageRanked(rank, atLeast));
+    }
+
+    /**
+     * A payload for {@link #CHANNEL_ID}, distinct for each tag, whose bundle delivers the messages through
+     * {@code lastMessageId}; a test may stub its prevalidation again.
+     */
+    private ClprSyncPayload payloadDelivering(final int tag, final long lastMessageId) {
+        final var payload = payload(Bytes.wrap(new byte[] {(byte) tag, (byte) (tag >> 8), (byte) (tag >> 16)}));
+        try {
+            lenient().when(prevalidator.validate(eq(payload), any(), any())).thenReturn(delivering(lastMessageId));
+        } catch (final PreCheckException e) {
+            throw new AssertionError(e);
+        }
+        return payload;
+    }
+
+    /**
+     * The first last-message id from {@code atLeast} for which this node has rank {@code rank} among
+     * {@link #THREE_NODES}: the nodes take turns by a bundle's channel and last message, not by its bytes.
+     */
+    private static long lastMessageRanked(final int rank, final long atLeast) {
+        for (long id = atLeast; id < atLeast + 1_000; id++) {
+            if (rankFor(id) == rank) {
+                return id;
             }
         }
-        throw new AssertionError("No payload with tag " + tag + " gives this node rank " + rank);
+        throw new AssertionError("No last message from " + atLeast + " gives this node rank " + rank);
+    }
+
+    /** The first last-message id from {@code atLeast} for which this node waits for its turn among THREE_NODES. */
+    private static long lastMessageWaiting(final long atLeast) {
+        for (long id = atLeast; id < atLeast + 1_000; id++) {
+            if (rankFor(id) > 0) {
+                return id;
+            }
+        }
+        throw new AssertionError("No last message from " + atLeast + " makes this node wait");
+    }
+
+    private static int rankFor(final long lastMessageId) {
+        return ClprSubmissionStagger.rank(
+                SELF_NODE_ID, THREE_NODES, ClprSubmissionStagger.turnKey(CHANNEL_ID, lastMessageId));
     }
 
     private static List<NodeInfo> roster(final Long... nodeIds) {

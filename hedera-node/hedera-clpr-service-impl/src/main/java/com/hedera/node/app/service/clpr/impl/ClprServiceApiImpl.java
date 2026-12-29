@@ -158,23 +158,24 @@ public class ClprServiceApiImpl implements ClprServiceApi {
             throw new HandleException(CLPR_QUEUE_FULL);
         }
 
-        // Reuse the existing connector-quota scan for peer credit, after the local depth check
-        // bounds its work. Each send rereads current state after upstream connector authorization,
+        // Peer credit counts only DATA that still needs a terminal reply. The channel keeps that count, so the cost of
+        // a send does not grow with the queue. Each send rereads current state after upstream connector authorization,
         // including queue changes made by nested sends or terminal-reply callbacks.
-        final var queuedData = countQueuedData(channelId, ackedMessageId, nextMessageId, connector.connectorId());
-        if (peerMaxQueueDepth > 0 && queuedData.total() >= peerMaxQueueDepth) {
+        final long queuedData = channel.queuedDataMessageCount();
+        if (peerMaxQueueDepth > 0 && queuedData >= peerMaxQueueDepth) {
             log.debug(
                     "[CLPR-SEND] peer DATA credit exhausted conn={} outstandingData={} peerMaxQueueDepth={}",
                     channelId,
-                    queuedData.total(),
+                    queuedData,
                     peerMaxQueueDepth);
             throw new HandleException(CLPR_QUEUE_FULL);
         }
 
         // Step 7: Per-Connector queue quota check (CLPR-3.5)
+        // A connector's in-flight count is its DATA still waiting for a terminal reply on this channel.
         final var clprConfig = configuration.getConfigData(ClprConfig.class);
         final var connectorQuota = (long) maxQueueDepth * clprConfig.connectorQueueQuotaPct() / 100;
-        final var connectorMessageCount = queuedData.forConnector();
+        final var connectorMessageCount = connector.inFlightMessageCount();
         log.debug(
                 "[CLPR-SEND] connector quota conn={} connectorId={} queuedForConnector={} "
                         + "connectorQuota={} inFlightBefore={}",
@@ -255,6 +256,7 @@ public class ClprServiceApiImpl implements ClprServiceApi {
                 .nextMessageId(assignedMessageId + 1)
                 .sentRunningHash(newRunningHash)
                 .lastConfigTimestamp(updatedLastConfigTimestamp)
+                .queuedDataMessageCount(queuedData + 1)
                 .build();
         channelWriteStore.put(updatedChannel);
 
@@ -288,50 +290,6 @@ public class ClprServiceApiImpl implements ClprServiceApi {
         return ClprHashUtils.computeRunningHash(previousHash, payload);
     }
 
-    private record QueuedData(long total, long forConnector) {}
-
-    /**
-     * Counts outstanding DATA once for both peer credit and the specified connector's quota.
-     * Control/reply slots require no reply credit. A DATA slot removed by an accepted terminal
-     * reply no longer consumes credit, even before the handler publishes its final ACK frontier.
-     */
-    private QueuedData countQueuedData(
-            @NonNull final Bytes channelId,
-            final long ackedMessageId,
-            final long nextMessageId,
-            @NonNull final Bytes connectorId) {
-        long total = 0;
-        long forConnector = 0;
-        for (long id = ackedMessageId + 1; id < nextMessageId; id++) {
-            final var value = messageQueueStore.getMessage(channelId, id);
-            if (log.isDebugEnabled()) {
-                final var payload = value != null && value.hasPayload() ? value.payload() : null;
-                log.debug(
-                        "[CLPR-QUEUE-READ] DATA credit/quota scan conn={} messageId={} present={} kind={}",
-                        channelId,
-                        id,
-                        value != null,
-                        payloadKind(payload));
-            }
-            if (value != null && value.payload() != null && value.payload().hasMessage()) {
-                total++;
-                if (connectorId.equals(value.payload().messageOrThrow().connectorId())) {
-                    forConnector++;
-                }
-            }
-        }
-        log.debug(
-                "[CLPR-QUEUE-READ] DATA credit/quota scan complete conn={} connectorId={} "
-                        + "rangeStart={} rangeEndExclusive={} total={} forConnector={}",
-                channelId,
-                connectorId,
-                ackedMessageId + 1,
-                nextMessageId,
-                total,
-                forConnector);
-        return new QueuedData(total, forConnector);
-    }
-
     /**
      * Checks whether timestamp a is strictly before timestamp b.
      */
@@ -339,20 +297,6 @@ public class ClprServiceApiImpl implements ClprServiceApi {
         if (a == null || b == null) return a == null && b != null;
         if (a.seconds() != b.seconds()) return a.seconds() < b.seconds();
         return a.nanos() < b.nanos();
-    }
-
-    private static String payloadKind(@Nullable final ClprMessagePayload payload) {
-        if (payload == null) {
-            return "<none>";
-        } else if (payload.hasMessage()) {
-            return "DATA";
-        } else if (payload.hasMessageReply()) {
-            return "MESSAGE_REPLY";
-        } else if (payload.hasControl()) {
-            return "CONTROL";
-        } else {
-            return "EMPTY";
-        }
     }
 
     private static String shortHex(@Nullable final Bytes bytes) {

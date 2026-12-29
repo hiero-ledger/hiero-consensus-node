@@ -25,7 +25,8 @@ import org.apache.logging.log4j.Logger;
  * ({@link NettyConfig#tlsCrtPath()}).
  *
  * <p>CLPR {@code sync} is served on the HAPI ports. A non-empty {@link #certificateDer()} is what tells peers to dial
- * this node's HAPI TLS port over TLS; peers do not verify the certificate itself. When the HAPI TLS certificate or
+ * this node's HAPI TLS port over TLS, and peers accept only that certificate from it, so it must be the one the HAPI
+ * TLS listener presents. When the HAPI TLS certificate or
  * key file is missing — the same condition under which {@code NettyGrpcServerManager} starts without its TLS
  * listener — or the certificate cannot be parsed, {@link #certificateDer()} is empty, and this node advertises its
  * plain HAPI port instead. That is the expected behavior for local development and most test networks.

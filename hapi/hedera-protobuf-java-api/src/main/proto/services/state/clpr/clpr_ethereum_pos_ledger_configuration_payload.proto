@@ -249,4 +249,15 @@ message EthereumPosTrustAnchor {
      * This MUST be exactly 32 bytes. Every account proof MUST carry it.
      */
     bytes code_hash = 7;
+
+    /**
+     * The consensus time, in whole seconds since the epoch, at which this
+     * ledger last set the anchor: when the channel was created from the
+     * peer's configuration, or when a bundle's rotations moved it.<br/>
+     * The verifier MUST refuse a bundle when this is zero, or older than
+     * `clpr.ethereumTrustAnchorMaxAge` at the bundle's consensus time: the
+     * committees of an anchor that has not moved for that long may have
+     * exited, and their keys could then sign a forged rotation or delivery.
+     */
+    uint64 updated_at_seconds = 8;
 }

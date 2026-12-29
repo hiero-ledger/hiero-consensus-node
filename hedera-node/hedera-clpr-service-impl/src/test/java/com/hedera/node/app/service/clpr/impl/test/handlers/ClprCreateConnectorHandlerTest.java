@@ -7,6 +7,7 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INSUFFICIENT_STAKE
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INVALID_CONNECTOR_CONTRACT;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_NOT_ENABLED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INSUFFICIENT_ACCOUNT_BALANCE;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_SIGNATURE;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BODY;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CHANNELS_STATE_ID;
 import static com.hedera.node.app.service.clpr.impl.schemas.V0780ClprSchema.CONNECTORS_STATE_ID;
@@ -15,8 +16,11 @@ import static com.hedera.node.app.service.clpr.impl.test.handlers.ChannelIndexSt
 import static com.hedera.node.app.spi.fixtures.workflows.ExceptionConditions.responseCode;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -44,6 +48,8 @@ import com.hedera.node.app.service.entityid.WritableEntityCounters;
 import com.hedera.node.app.service.entityid.impl.AppEntityIdFactory;
 import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.service.token.api.TokenServiceApi;
+import com.hedera.node.app.spi.key.KeyVerifier;
+import com.hedera.node.app.spi.signatures.SignatureVerification;
 import com.hedera.node.app.spi.store.StoreFactory;
 import com.hedera.node.app.spi.workflows.HandleContext;
 import com.hedera.node.app.spi.workflows.HandleException;
@@ -76,6 +82,11 @@ class ClprCreateConnectorHandlerTest {
             AccountID.newBuilder().shardNum(0).realmNum(0).accountNum(2001).build();
     private static final Key ADMIN_KEY =
             Key.newBuilder().ed25519(Bytes.wrap(new byte[32])).build();
+    private static final Key CONTRACT_KEY = Key.newBuilder()
+            .ed25519(Bytes.wrap(new byte[] {
+                7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7
+            }))
+            .build();
     private static final long MIN_LOCKED_STAKE = 100_000_000L;
     private static final long VALID_STAKE = 200_000_000L;
 
@@ -116,6 +127,12 @@ class ClprCreateConnectorHandlerTest {
 
     @Mock
     private TokenServiceApi tokenServiceApi;
+
+    @Mock
+    private KeyVerifier keyVerifier;
+
+    @Mock
+    private SignatureVerification contractKeyVerification;
 
     private ClprCreateConnectorHandler subject;
     private WritableConnectorStore connectorStore;
@@ -276,8 +293,62 @@ class ClprCreateConnectorHandlerTest {
     void requiresIdentityKeyToSignRegistration() throws PreCheckException {
         final var preHandle = mock(PreHandleContext.class);
         when(preHandle.body()).thenReturn(validTxn());
+        when(preHandle.createStore(ReadableAccountStore.class)).thenReturn(accountStore);
         subject.preHandle(preHandle);
         verify(preHandle).requireKeyOrThrow(identityKey, INVALID_TRANSACTION_BODY);
+    }
+
+    @Test
+    @DisplayName("preHandle requires the connector contract's key so the contract consents to the connector")
+    void requiresConnectorContractKeyToSignRegistration() throws PreCheckException {
+        final var preHandle = mock(PreHandleContext.class);
+        when(preHandle.body()).thenReturn(validTxn());
+        when(preHandle.createStore(ReadableAccountStore.class)).thenReturn(accountStore);
+        setupSmartContractMock();
+        subject.preHandle(preHandle);
+        verify(preHandle).requireKeyOrThrow(CONTRACT_ID, CLPR_INVALID_CONNECTOR_CONTRACT);
+    }
+
+    @Test
+    @DisplayName("preHandle leaves a missing connector contract for handle to reject")
+    void doesNotRequireKeyOfMissingConnectorContract() throws PreCheckException {
+        final var preHandle = mock(PreHandleContext.class);
+        when(preHandle.body()).thenReturn(validTxn());
+        when(preHandle.createStore(ReadableAccountStore.class)).thenReturn(accountStore);
+        subject.preHandle(preHandle);
+        verify(preHandle, never()).requireKeyOrThrow(eq(CONTRACT_ID), any());
+    }
+
+    @Test
+    @DisplayName("should reject when the connector contract's key did not sign, without taking the stake")
+    void rejectsWhenConnectorContractDidNotSign() {
+        setupSmartContractMock();
+        setupHandleContext(validTxn(), true);
+        when(contractKeyVerification.passed()).thenReturn(false);
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(INVALID_SIGNATURE));
+        assertThat(connectorStore.getConnector(new ClprConnectorKey(CHANNEL_ID, ECDSA_CONNECTOR_ID)))
+                .isNull();
+        verifyNoInteractions(tokenServiceApi);
+    }
+
+    @Test
+    @DisplayName("should reject a connector contract that has no key to sign with")
+    void rejectsConnectorContractWithoutKey() {
+        lenient()
+                .when(accountStore.getContractById(CONTRACT_ID))
+                .thenReturn(Account.newBuilder()
+                        .accountId(CONTRACT_ACCOUNT_ID)
+                        .smartContract(true)
+                        .build());
+        setupHandleContext(validTxn(), true);
+
+        assertThatThrownBy(() -> subject.handle(handleContext))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(INVALID_SIGNATURE));
+        verifyNoInteractions(tokenServiceApi);
     }
 
     @Test
@@ -514,12 +585,16 @@ class ClprCreateConnectorHandlerTest {
         lenient()
                 .when(storeFactory.readableStore(com.hedera.node.app.service.clpr.ReadableChannelStore.class))
                 .thenReturn(channelStore);
+        lenient().when(handleContext.keyVerifier()).thenReturn(keyVerifier);
+        lenient().when(keyVerifier.verificationFor(CONTRACT_KEY)).thenReturn(contractKeyVerification);
+        lenient().when(contractKeyVerification.passed()).thenReturn(true);
     }
 
     private void setupSmartContractMock() {
         final var smartContract = Account.newBuilder()
                 .accountId(CONTRACT_ACCOUNT_ID)
                 .smartContract(true)
+                .key(CONTRACT_KEY)
                 .build();
         lenient().when(accountStore.getContractById(CONTRACT_ID)).thenReturn(smartContract);
     }

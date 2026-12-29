@@ -4,6 +4,8 @@ package com.hedera.node.app.workflows.clpr;
 import static java.util.Objects.requireNonNull;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.net.InetAddresses;
+import com.hedera.hapi.node.state.clpr.ClprChannel;
 import com.hedera.node.app.hapi.utils.throttles.DeterministicThrottle;
 import com.hedera.node.config.ConfigProvider;
 import com.hedera.node.config.data.ClprConfig;
@@ -46,6 +48,17 @@ import org.hiero.base.concurrent.throttle.RateLimitedLogger;
  * <p>A verifier call is charged in full, never refunded by the gas it reports, since reported gas does not track the
  * CPU that system contracts cost.
  *
+ * <p><b>Listed peers.</b> A caller whose source address the channel's peer manifest lists, as a numeric address, has
+ * verifications set aside for it: {@code clpr.inboundVerificationsReservedPerSecond} node-wide and
+ * {@code ...ReservedPerSecondPerChannel}, which it uses before the shared budgets, and which no other caller can use.
+ * So callers that are not listed cannot use up every verification a channel's peers need. A loopback caller counts as
+ * listed. A manifest entry with a DNS name is not resolved here, so it lists no address.
+ *
+ * <p><b>Failing callers.</b> When a bundle from a source address fails verification, that address waits
+ * {@code clpr.inboundVerificationFailureBackoff} before the shared budgets verify another of its bundles, twice as long
+ * after each further failure, at most {@code clpr.inboundVerificationFailureMaxBackoff}; a bundle that verifies ends
+ * the wait. The share set aside for listed peers is not held back this way.
+ *
  * <p>A source address is the caller's IPv4 address or IPv6 /64 as the transport reports it ({@link #sourceAddressOf}),
  * so callers behind one proxy or NAT share one. No header a caller sends is used in its place. Per-source-address
  * limits skip loopback callers, which share this host's trust boundary, and on which a local test network runs all of
@@ -68,6 +81,9 @@ public final class ClprInboundSyncLimits {
 
     /** The source address of callers the transport reports no IP address for. */
     public static final String UNKNOWN_SOURCE_ADDRESS = "unknown";
+
+    /** The longest wait after failed verifications, whatever the configuration says: about 73 years. */
+    private static final Duration MAX_BACKOFF = Duration.ofNanos(Long.MAX_VALUE / 4);
 
     /**
      * Most channels, and most source addresses, whose budgets are tracked; the least recently used are dropped beyond
@@ -109,7 +125,9 @@ public final class ClprInboundSyncLimits {
     private int openStreams;
     private final Map<String, Integer> openStreamsBySourceAddress = new HashMap<>();
     private final Budgets verificationBudgets = new Budgets();
+    private final Budgets reservedVerificationBudgets = new Budgets();
     private final Budgets bundleBuildBudgets = new Budgets();
+    private final LinkedHashMap<String, Backoff> verificationBackoffs = lruMap();
 
     private final IntegerGauge streamsOpen;
     private final Counter streamsRejected;
@@ -118,6 +136,9 @@ public final class ClprInboundSyncLimits {
     private final RateLimitedLogger sourceAddressRejectionLog = summaryLog();
     private final Counter verificationsStarted;
     private final Counter verificationsDenied;
+    private final Counter verificationsReserved;
+    private final Counter verificationsDeniedAfterFailures;
+    private final Counter verificationFailures;
     private final Counter bundleBuildsStarted;
     private final Counter bundleBuildsDenied;
     private final RateLimitedLogger verificationDenialLog = summaryLog();
@@ -153,6 +174,15 @@ public final class ClprInboundSyncLimits {
                 .withDescription("Local verifier calls for bundles received on inbound CLPR sync streams"));
         verificationsDenied = metrics.getOrCreate(new Counter.Config("clpr", "inboundVerificationsDenied")
                 .withDescription("Inbound CLPR bundles not verified because a verification budget was exhausted"));
+        verificationsReserved = metrics.getOrCreate(new Counter.Config("clpr", "inboundVerificationsReserved")
+                .withDescription("Local verifier calls charged to the share set aside for callers that a channel's "
+                        + "peer manifest lists"));
+        verificationsDeniedAfterFailures = metrics.getOrCreate(new Counter.Config(
+                        "clpr", "inboundVerificationsDeniedAfterFailures")
+                .withDescription("Inbound CLPR bundles not verified because their source address is waiting after "
+                        + "bundles that failed verification"));
+        verificationFailures = metrics.getOrCreate(new Counter.Config("clpr", "inboundVerificationFailures")
+                .withDescription("Inbound CLPR bundles that failed local verification"));
         bundleBuildsStarted = metrics.getOrCreate(new Counter.Config("clpr", "inboundBundleBuilds")
                 .withDescription("Bundles built in reply to inbound CLPR sync streams"));
         bundleBuildsDenied = metrics.getOrCreate(new Counter.Config("clpr", "inboundBundleBuildsDenied")
@@ -258,21 +288,86 @@ public final class ClprInboundSyncLimits {
         streamsOpen.set(openStreams);
     }
 
-    private boolean tryStartVerification(@NonNull final Bytes channelId, @Nullable final String sourceAddress) {
+    /**
+     * Returns whether {@code channel}'s peer manifest lists {@code sourceAddress}: one of its endpoints has a numeric
+     * address whose source address, as {@link #sourceAddressOf} reports it, is this one. A loopback caller, with no
+     * source address, counts as listed.
+     *
+     * @param sourceAddress the caller's source address, or {@code null} for a loopback caller
+     * @param channel the channel whose peer manifest to search
+     * @return whether the caller counts as one of the channel's listed peers
+     */
+    public static boolean isListedPeer(@Nullable final String sourceAddress, @NonNull final ClprChannel channel) {
+        requireNonNull(channel);
+        if (sourceAddress == null) {
+            return true;
+        }
+        if (UNKNOWN_SOURCE_ADDRESS.equals(sourceAddress) || !channel.hasEndpointManifest()) {
+            return false;
+        }
+        for (final var endpoint : channel.endpointManifestOrThrow().endpoints()) {
+            final var serviceEndpoint = endpoint.serviceEndpoint();
+            if (serviceEndpoint == null || !InetAddresses.isInetAddress(serviceEndpoint.ipAddress())) {
+                continue;
+            }
+            final var address = InetAddresses.forString(serviceEndpoint.ipAddress());
+            if (sourceAddress.equals(sourceAddressOf(new InetSocketAddress(address, 0)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean tryStartVerification(
+            @NonNull final Bytes channelId, @Nullable final String sourceAddress, final boolean listed) {
         final var config = clprConfig();
         final boolean allowed;
+        boolean reserved = false;
+        boolean backingOff = false;
         synchronized (this) {
-            allowed = verificationBudgets.tryCharge(
-                    channelId,
-                    sourceAddress,
-                    config.inboundVerificationsPerSecond(),
-                    config.inboundVerificationsPerSecondPerChannel(),
-                    config.inboundVerificationsPerSecondPerSourceAddress(),
-                    nanoClock.getAsLong());
+            final long now = nanoClock.getAsLong();
+            if (listed
+                    && reservedVerificationBudgets.tryCharge(
+                            channelId,
+                            null,
+                            config.inboundVerificationsReservedPerSecond(),
+                            config.inboundVerificationsReservedPerSecondPerChannel(),
+                            0,
+                            now)) {
+                allowed = true;
+                reserved = true;
+            } else if (sourceAddress != null && isBackingOff(sourceAddress, now)) {
+                allowed = false;
+                backingOff = true;
+            } else {
+                allowed = verificationBudgets.tryCharge(
+                        channelId,
+                        sourceAddress,
+                        config.inboundVerificationsPerSecond(),
+                        config.inboundVerificationsPerSecondPerChannel(),
+                        config.inboundVerificationsPerSecondPerSourceAddress(),
+                        now);
+            }
         }
         // The charge is decided; counting and logging it need not hold the lock.
         if (allowed) {
             verificationsStarted.increment();
+            if (reserved) {
+                verificationsReserved.increment();
+            }
+        } else if (backingOff) {
+            verificationsDenied.increment();
+            verificationsDeniedAfterFailures.increment();
+            logger.debug(
+                    "[CLPR-SUBMIT] source address waiting after failed verifications channel={} sourceAddress={}",
+                    channelId,
+                    sourceAddress);
+            verificationDenialLog.info(
+                    CLPR,
+                    "Skipped verifying inbound CLPR bundles: their source address is waiting after bundles that "
+                            + "failed verification (latest channel {}, source address {})",
+                    channelId,
+                    sourceAddress);
         } else {
             verificationsDenied.increment();
             logger.debug(
@@ -287,6 +382,63 @@ public final class ClprInboundSyncLimits {
                     sourceAddress);
         }
         return allowed;
+    }
+
+    /** Whether {@code sourceAddress} still waits after bundles that failed verification. Called under the lock. */
+    private boolean isBackingOff(@NonNull final String sourceAddress, final long nowNanos) {
+        final var backoff = verificationBackoffs.get(sourceAddress);
+        return backoff != null && backoff.untilNanos() - nowNanos > 0;
+    }
+
+    /**
+     * Makes {@code sourceAddress} wait before the shared budgets verify another of its bundles: the configured backoff
+     * after its first failure since its last bundle that verified, twice as long after each further one, at most the
+     * configured maximum.
+     */
+    private void recordVerificationFailure(@Nullable final String sourceAddress) {
+        verificationFailures.increment();
+        if (sourceAddress == null) {
+            return;
+        }
+        final var config = clprConfig();
+        final var base = config.inboundVerificationFailureBackoff();
+        final var max = config.inboundVerificationFailureMaxBackoff();
+        synchronized (this) {
+            if (base == null || !base.isPositive() || max == null || !max.isPositive()) {
+                verificationBackoffs.remove(sourceAddress);
+                return;
+            }
+            final var previous = verificationBackoffs.get(sourceAddress);
+            final int failures = previous == null ? 1 : Math.min(previous.failures() + 1, Integer.MAX_VALUE - 1);
+            final long now = nanoClock.getAsLong();
+            verificationBackoffs.put(sourceAddress, new Backoff(failures, now + backoffNanos(base, max, failures)));
+        }
+    }
+
+    /** Ends {@code sourceAddress}'s wait after a bundle of it verified. */
+    private synchronized void recordVerificationSuccess(@Nullable final String sourceAddress) {
+        if (sourceAddress != null) {
+            verificationBackoffs.remove(sourceAddress);
+        }
+    }
+
+    /**
+     * {@code base} doubled for each failure after the first, at most {@code max}, in nanoseconds; never more than a
+     * quarter of {@code Long.MAX_VALUE}, so the difference between the end of a wait and a reading of the monotonic
+     * clock stays exact.
+     */
+    @VisibleForTesting
+    static long backoffNanos(@NonNull final Duration base, @NonNull final Duration max, final int failures) {
+        final var cap = min(max, MAX_BACKOFF);
+        var delay = min(base, cap);
+        for (int i = 1; i < failures && delay.compareTo(cap) < 0; i++) {
+            delay = min(delay.multipliedBy(2), cap);
+        }
+        return delay.toNanos();
+    }
+
+    private static Duration min(@NonNull final Duration a, @NonNull final Duration b) {
+        return a.compareTo(b) <= 0 ? a : b;
     }
 
     private boolean tryStartBundleBuild(@NonNull final Bytes channelId, @Nullable final String sourceAddress) {
@@ -343,14 +495,41 @@ public final class ClprInboundSyncLimits {
         }
 
         /**
-         * Charges one local verifier call on {@code channelId}.
+         * Charges one local verifier call on {@code channelId} to the budgets every caller shares.
          *
          * @param channelId the channel whose verifier would be called
          * @return whether the call may run; if not, the bundle must not be verified
          */
         public boolean tryStartVerification(@NonNull final Bytes channelId) {
             requireNonNull(channelId);
-            return ClprInboundSyncLimits.this.tryStartVerification(channelId, sourceAddress);
+            return ClprInboundSyncLimits.this.tryStartVerification(channelId, sourceAddress, false);
+        }
+
+        /**
+         * Charges one local verifier call on {@code channel}: first to the share set aside for the channel's listed
+         * peers, if {@link #isListedPeer its peer manifest lists} this stream's source address and the share has room,
+         * otherwise to the budgets every caller shares.
+         *
+         * @param channel the channel whose verifier would be called
+         * @return whether the call may run; if not, the bundle must not be verified
+         */
+        public boolean tryStartVerification(@NonNull final ClprChannel channel) {
+            requireNonNull(channel);
+            return ClprInboundSyncLimits.this.tryStartVerification(
+                    channel.channelId(), sourceAddress, isListedPeer(sourceAddress, channel));
+        }
+
+        /**
+         * Reports that a bundle this stream's verification was charged for failed verification, so its source address
+         * waits before the shared budgets verify another of its bundles.
+         */
+        public void recordVerificationFailure() {
+            ClprInboundSyncLimits.this.recordVerificationFailure(sourceAddress);
+        }
+
+        /** Reports that a bundle this stream's verification was charged for verified, which ends any wait. */
+        public void recordVerificationSuccess() {
+            ClprInboundSyncLimits.this.recordVerificationSuccess(sourceAddress);
         }
 
         /**
@@ -471,16 +650,24 @@ public final class ClprInboundSyncLimits {
     }
 
     /**
-     * Returns a map that keeps at most {@link #MAX_TRACKED_KEYS} buckets and drops the least recently used beyond that.
+     * How long a source address waits after bundles that failed verification.
+     *
+     * @param failures its failures since its last bundle that verified
+     * @param untilNanos the monotonic clock's reading at which the wait ends
+     */
+    private record Backoff(int failures, long untilNanos) {}
+
+    /**
+     * Returns a map that keeps at most {@link #MAX_TRACKED_KEYS} entries and drops the least recently used beyond that.
      */
     @NonNull
-    private static <K> LinkedHashMap<K, Bucket> lruMap() {
+    private static <K, V> LinkedHashMap<K, V> lruMap() {
         // 16 and 0.75 are LinkedHashMap's usual initial capacity and load factor. They are passed only to reach the
         // constructor whose third argument, true, orders entries by access, so the least recently used entry is the
         // eldest one removeEldestEntry drops. MAX_TRACKED_KEYS, not the initial capacity, bounds the map.
         return new LinkedHashMap<>(16, 0.75f, true) {
             @Override
-            protected boolean removeEldestEntry(final Map.Entry<K, Bucket> eldest) {
+            protected boolean removeEldestEntry(final Map.Entry<K, V> eldest) {
                 return size() > MAX_TRACKED_KEYS;
             }
         };

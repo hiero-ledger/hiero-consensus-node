@@ -101,6 +101,9 @@ class ClprServiceApiImplTest {
 
     private ClprServiceApiImpl subject;
 
+    /** The connector that {@link #useLiveQueue} serves, so tests can model a reply lowering its in-flight count. */
+    private AtomicReference<ClprConnector> liveConnector;
+
     private static final ClprConfig DEFAULT_CLPR_CONFIG = ClprConfigBuilder.newBuilder()
             .enabled(true)
             .slashBasePenalty(1_000_000L)
@@ -386,15 +389,13 @@ class ClprServiceApiImplTest {
         final var channel = createChannelWithQueue(ClprChannelStatus.ACTIVE, 16, 5)
                 .copyBuilder()
                 .peerThrottles(DEFAULT_THROTTLES.copyBuilder().maxQueueDepth(10).build())
+                .queuedDataMessageCount(10)
                 .build();
         given(channelReadStore.getChannel(CHANNEL_ID)).willReturn(channel);
         given(configStore.getConfiguration()).willReturn(createLedgerConfig(CONFIG_TIMESTAMP, 1024, 100));
         given(connectorStore.getConnector(new ClprConnectorKey(CHANNEL_ID, CONNECTOR_CONTRACT)))
                 .willReturn(createConnector());
 
-        for (long id = 6; id < 16; id++) {
-            given(messageQueueStore.getMessage(CHANNEL_ID, id)).willReturn(queuedData(SOURCE_CONNECTOR_ADDRESS));
-        }
         assertThatThrownBy(() -> subject.sendMessage(CHANNEL_ID, CONNECTOR_CONTRACT, TARGET_APP, SENDER, MESSAGE_DATA))
                 .isInstanceOf(HandleException.class)
                 .has(responseCode(CLPR_QUEUE_FULL));
@@ -424,6 +425,7 @@ class ClprServiceApiImplTest {
         verify(channelWriteStore).put(channelCaptor.capture());
         final var updated = channelCaptor.getValue();
         assertThat(updated.nextMessageId()).isEqualTo(6L);
+        assertThat(updated.queuedDataMessageCount()).isEqualTo(1L);
         assertThat(updated.sentRunningHash()).isNotEqualTo(INITIAL_RUNNING_HASH);
         assertThat(updated.sentRunningHash().length()).isEqualTo(32); // SHA-256 output
     }
@@ -735,10 +737,39 @@ class ClprServiceApiImplTest {
 
         // Once the peer returns a terminal reply, the next send needs only one ordinary slot.
         queue.clear();
-        liveChannel.set(liveChannel.get().copyBuilder().ackedMessageId(2).build());
+        liveChannel.set(liveChannel
+                .get()
+                .copyBuilder()
+                .ackedMessageId(2)
+                .queuedDataMessageCount(0)
+                .build());
+        liveConnector.set(
+                liveConnector.get().copyBuilder().inFlightMessageCount(0).build());
         assertThat(subject.sendMessage(CHANNEL_ID, CONNECTOR_CONTRACT, TARGET_APP, SENDER, MESSAGE_DATA))
                 .isEqualTo(3);
         assertThat(queue).containsOnlyKeys(3L);
+    }
+
+    @Test
+    @DisplayName("peer credit comes from the channel's queued DATA count, not from scanning the queue")
+    void peerCreditUsesChannelQueuedDataCount() {
+        final var channel = createChannelWithQueue(ClprChannelStatus.ACTIVE, 1_001, 0)
+                .copyBuilder()
+                .peerThrottles(DEFAULT_THROTTLES.copyBuilder().maxQueueDepth(3).build())
+                .queuedDataMessageCount(2)
+                .build();
+        final Map<Long, ClprMessageValue> queue = new HashMap<>();
+        final var liveChannel = useLiveQueue(channel, queue);
+        given(configStore.getConfiguration()).willReturn(createLedgerConfig(CONFIG_TIMESTAMP, 1024, 10_000));
+
+        assertThat(subject.sendMessage(CHANNEL_ID, CONNECTOR_CONTRACT, TARGET_APP, SENDER, MESSAGE_DATA))
+                .isEqualTo(1_001);
+        assertThat(liveChannel.get().queuedDataMessageCount()).isEqualTo(3);
+        assertThatThrownBy(() -> subject.sendMessage(CHANNEL_ID, CONNECTOR_CONTRACT, TARGET_APP, SENDER, MESSAGE_DATA))
+                .isInstanceOf(HandleException.class)
+                .has(responseCode(CLPR_QUEUE_FULL));
+        // Sending never walks the 1,000 outstanding slots.
+        verify(messageQueueStore, never()).getMessage(any(), anyLong());
     }
 
     @Test
@@ -769,9 +800,14 @@ class ClprServiceApiImplTest {
         assertThat(queue).hasSize(2);
         assertThat(liveChannel.get().nextMessageId()).isEqualTo(3);
 
-        // submitBundle deletes the terminal DATA before invoking its response callback, and publishes
-        // the final ACK later. That nested callback can reuse credit even while the control is queued.
+        // submitBundle deletes the terminal DATA and lowers the channel and connector DATA counts before invoking
+        // its response callback, and publishes the final ACK later. That nested callback can reuse credit even
+        // while the control is queued.
         queue.remove(2L);
+        liveChannel.set(
+                liveChannel.get().copyBuilder().queuedDataMessageCount(0).build());
+        liveConnector.set(
+                liveConnector.get().copyBuilder().inFlightMessageCount(0).build());
         assertThat(subject.sendMessage(CHANNEL_ID, CONNECTOR_CONTRACT, TARGET_APP, SENDER, MESSAGE_DATA))
                 .isEqualTo(3);
         assertThat(queue.keySet()).containsExactlyInAnyOrder(1L, 3L);
@@ -783,6 +819,7 @@ class ClprServiceApiImplTest {
         final var initial = createChannelWithQueue(ClprChannelStatus.ACTIVE, 6, 0)
                 .copyBuilder()
                 .peerThrottles(DEFAULT_THROTTLES.copyBuilder().maxQueueDepth(2))
+                .queuedDataMessageCount(1)
                 .build();
         final Map<Long, ClprMessageValue> queue = new HashMap<>(Map.of(
                 1L,
@@ -821,15 +858,16 @@ class ClprServiceApiImplTest {
     }
 
     @Test
-    void sharedDataScanPreservesConnectorQuota() {
+    void connectorQuotaUsesInFlightCountWithoutScanningTheQueue() {
         final var initial = createChannelWithQueue(ClprChannelStatus.ACTIVE, 4, 0)
                 .copyBuilder()
                 .peerThrottles(DEFAULT_THROTTLES.copyBuilder().maxQueueDepth(10))
+                .queuedDataMessageCount(1)
                 .build();
-        useLiveQueue(
-                initial,
-                new HashMap<>(
-                        Map.of(1L, queuedControl(), 2L, queuedData(SOURCE_CONNECTOR_ADDRESS), 3L, queuedReply())));
+        given(channelReadStore.getChannel(CHANNEL_ID)).willReturn(initial);
+        given(connectorStore.getConnector(new ClprConnectorKey(CHANNEL_ID, CONNECTOR_CONTRACT)))
+                .willReturn(
+                        createConnector().copyBuilder().inFlightMessageCount(1).build());
         given(configStore.getConfiguration()).willReturn(createLedgerConfig(CONFIG_TIMESTAMP, 1024, 10));
         given(configuration.getConfigData(ClprConfig.class))
                 .willReturn(ClprConfigBuilder.newBuilder()
@@ -841,9 +879,7 @@ class ClprServiceApiImplTest {
                 .isInstanceOf(HandleException.class)
                 .has(responseCode(CLPR_QUEUE_QUOTA_EXCEEDED));
 
-        for (long id = 1; id < 4; id++) {
-            verify(messageQueueStore).getMessage(CHANNEL_ID, id);
-        }
+        verify(messageQueueStore, never()).getMessage(any(), anyLong());
         assertNoStateWrites();
     }
 
@@ -997,6 +1033,7 @@ class ClprServiceApiImplTest {
             final ClprChannel initial, final Map<Long, ClprMessageValue> queue) {
         final var channel = new AtomicReference<>(initial);
         final var connector = new AtomicReference<>(createConnector());
+        liveConnector = connector;
         given(channelReadStore.getChannel(CHANNEL_ID)).willAnswer(ignored -> channel.get());
         given(connectorStore.getConnector(new ClprConnectorKey(CHANNEL_ID, CONNECTOR_CONTRACT)))
                 .willAnswer(ignored -> connector.get());

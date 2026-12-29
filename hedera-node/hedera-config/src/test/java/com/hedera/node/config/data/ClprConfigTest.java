@@ -322,4 +322,22 @@ class ClprConfigTest {
                 .getConfigData(ClprConfig.class);
         assertThat(config.bundleSubmissionInFlightWindow().toNanos()).isEqualTo(Long.MAX_VALUE);
     }
+
+    @Test
+    void ethereumTrustAnchorMaxAgeDefaultsToFourteenDays() {
+        final var config = HederaTestConfigBuilder.createConfig().getConfigData(ClprConfig.class);
+        assertThat(config.ethereumTrustAnchorMaxAge()).isEqualTo(Duration.ofDays(14));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0s", "PT-1S"})
+    void nonPositiveEthereumTrustAnchorMaxAgeIsRejected(final String value) {
+        // Zero or a negative age would refuse every Ethereum bundle
+        final var builder = HederaTestConfigBuilder.create().withValue("clpr.ethereumTrustAnchorMaxAge", value);
+        assertThatThrownBy(builder::getOrCreateConfig)
+                .isInstanceOf(ConfigViolationException.class)
+                .satisfies(e -> assertThat(((ConfigViolationException) e).getViolations())
+                        .extracting(ConfigViolation::getPropertyName)
+                        .containsExactly("clpr.ethereumTrustAnchorMaxAge"));
+    }
 }

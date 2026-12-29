@@ -987,8 +987,12 @@ class VerifyBundleCallTest {
         return StateProof.PROTOBUF.toBytes(proof).toByteArray();
     }
 
-    /** Gives the frame a default config, since {@link VerifyBundleCall} reads the block digest type from it. */
+    /**
+     * Gives the frame a default config, since {@link VerifyBundleCall} reads the block digest type from it, and enough
+     * gas for any proof, since it checks the remaining gas before verifying.
+     */
     private static void givenDefaultConfig(@NonNull final MessageFrame frame) {
+        lenient().when(frame.getRemainingGas()).thenReturn(Long.MAX_VALUE);
         lenient().when(frame.getMessageFrameStack()).thenReturn(new ArrayDeque<>());
         lenient()
                 .when(frame.getContextVariable(FrameUtils.CONFIG_CONTEXT_VARIABLE))

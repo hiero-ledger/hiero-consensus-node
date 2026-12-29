@@ -206,4 +206,11 @@ message ClprChannel {
 
     /** The 32-byte salt used to derive a channel opened with ClprCreateChannel. */
     bytes salt = 23;
+
+    /**
+     * Number of outbound DATA messages still in the queue, waiting for their
+     * reply. Incremented when a DATA message is enqueued and decremented when
+     * its reply is handled, so sending and closing need not scan the queue.
+     */
+    uint64 queued_data_message_count = 24;
 }

@@ -944,6 +944,206 @@ class EthereumSyncCommitteeProofVerifierTest {
     }
 
     @Nested
+    @DisplayName("verifyBundle: trust anchor age")
+    class AnchorAge {
+
+        private static final long NOW = 1_800_000_000L;
+        private static final long MAX_AGE = 14 * 24 * 60 * 60L;
+
+        /** {@link #TRUST_ANCHOR}, set by this ledger at consensus second {@code updatedAt}. */
+        private static byte[] anchorSetAt(final long updatedAt) {
+            return TrustAnchor.decode(TRUST_ANCHOR).withUpdatedAt(updatedAt).encode();
+        }
+
+        private VerifiedBundle verifyAt(final byte[] bundlePayload, final byte[] trustAnchor) {
+            return verifier.verifyBundle(
+                    bundlePayload,
+                    trustAnchor,
+                    CHANNEL_CONTEXT,
+                    new EthereumSyncCommitteeProofVerifier.AnchorAgeLimit(NOW, MAX_AGE));
+        }
+
+        @Test
+        @DisplayName("given an anchor set exactly the maximum age ago, then verifyBundle accepts the bundle")
+        void givenAnchorAtTheMaximumAge_thenVerifies() {
+            final VerifiedBundle verified = verifyAt(bundle(delivery().build()), anchorSetAt(NOW - MAX_AGE));
+
+            assertThat(verified.nextTrustAnchor()).isNull();
+        }
+
+        @Test
+        @DisplayName("given an anchor set more than the maximum age ago, then verifyBundle refuses the bundle before"
+                + " checking any signature")
+        void givenAnchorOlderThanTheMaximumAge_thenThrowsBeforeAnySignatureCheck() {
+            final byte[] staleAnchor = anchorSetAt(NOW - MAX_AGE - 1);
+
+            assertThatThrownBy(() -> verifyAt(bundle(delivery().build()), staleAnchor))
+                    .isInstanceOf(ProofException.class)
+                    .hasMessageContaining("trust anchor of period " + ANCHOR_PERIOD + " was last set at consensus"
+                            + " second " + (NOW - MAX_AGE - 1) + ", more than " + MAX_AGE + " seconds before " + NOW);
+            assertThat(bls.lastSignature).isNull();
+            assertThat(bls.validatedPubkeys).isEmpty();
+        }
+
+        @Test
+        @DisplayName("given a stale anchor and a bundle that rotates it, then verifyBundle still refuses the bundle")
+        void givenStaleAnchorAndRotation_thenThrows() {
+            final byte[] payload = bundle(
+                    List.of(new RotationBuilder(MAINNET, ANCHOR_PERIOD + 1, NEXT_COMMITTEE, COMMITTEE_AFTER_NEXT)
+                            .build()),
+                    new DeliveryBuilder(MAINNET, ANCHOR_PERIOD + 2, COMMITTEE_AFTER_NEXT).build());
+
+            assertThatThrownBy(() -> verifyAt(payload, anchorSetAt(NOW - MAX_AGE - 1)))
+                    .isInstanceOf(ProofException.class)
+                    .hasMessageContaining("the channel must be configured again from a recent bootstrap");
+            assertThat(bls.lastSignature).isNull();
+        }
+
+        @Test
+        @DisplayName("given an anchor that records no update time, then verifyBundle refuses the bundle")
+        void givenAnchorWithoutUpdateTime_thenThrows() {
+            assertThatThrownBy(() -> verifyAt(bundle(delivery().build()), TRUST_ANCHOR))
+                    .isInstanceOf(ProofException.class)
+                    .hasMessageContaining("trust anchor of period " + ANCHOR_PERIOD
+                            + " records no update time; the channel must be configured again");
+            assertThat(bls.lastSignature).isNull();
+        }
+
+        @Test
+        @DisplayName("given a recent anchor and a rotation, then the successor anchor records the consensus time")
+        void givenRotation_thenSuccessorAnchorRecordsTheConsensusTime() {
+            final byte[] payload = bundle(
+                    List.of(new RotationBuilder(MAINNET, ANCHOR_PERIOD + 1, NEXT_COMMITTEE, COMMITTEE_AFTER_NEXT)
+                            .build()),
+                    new DeliveryBuilder(MAINNET, ANCHOR_PERIOD + 2, COMMITTEE_AFTER_NEXT).build());
+            final byte[] successor = anchor(MAINNET, ANCHOR_PERIOD + 1, NEXT_COMMITTEE, COMMITTEE_AFTER_NEXT);
+
+            final VerifiedBundle verified = verifyAt(payload, anchorSetAt(NOW - 100));
+
+            assertThat(verified.nextTrustAnchor())
+                    .isEqualTo(TrustAnchor.decode(successor).withUpdatedAt(NOW).encode());
+            assertThat(verified.nextTrustAnchorId())
+                    .isEqualTo(ByteBuffer.allocate(8).putLong(ANCHOR_PERIOD + 1).array());
+            // A relay cannot know the consensus time, so its claim of the successor without it still names it.
+            assertThat(EthereumSyncCommitteeProofVerifier.claimsAnchor(successor, verified.nextTrustAnchor()))
+                    .isTrue();
+            assertThat(EthereumSyncCommitteeProofVerifier.claimsAnchor(
+                            verified.nextTrustAnchor(), verified.nextTrustAnchor()))
+                    .isTrue();
+        }
+
+        @Test
+        @DisplayName("given another anchor or unparseable bytes, then claimsAnchor does not match them")
+        void givenAnotherAnchor_thenClaimsAnchorIsFalse() {
+            final byte[] proven = TrustAnchor.decode(
+                            anchor(MAINNET, ANCHOR_PERIOD + 1, NEXT_COMMITTEE, COMMITTEE_AFTER_NEXT))
+                    .withUpdatedAt(NOW)
+                    .encode();
+
+            assertThat(EthereumSyncCommitteeProofVerifier.claimsAnchor(TRUST_ANCHOR, proven))
+                    .isFalse();
+            assertThat(EthereumSyncCommitteeProofVerifier.claimsAnchor(
+                            TrustAnchor.decode(proven).withUpdatedAt(NOW - 1).encode(), proven))
+                    .isFalse();
+            assertThat(EthereumSyncCommitteeProofVerifier.claimsAnchor(new byte[] {1}, new byte[] {(byte) 0xFF}))
+                    .isFalse();
+        }
+
+        @Test
+        @DisplayName("given a consensus time, then verifyConfigPayload records it in the initial trust anchor")
+        void givenConsensusTime_thenConfigAnchorRecordsIt() {
+            final ConfigBuilder builder = new ConfigBuilder(MAINNET, ANCHOR_PERIOD, COMMITTEE, NEXT_COMMITTEE);
+
+            final VerifiedConfig verified = verifier.verifyConfigPayload(builder.serialize(), new byte[0], NOW);
+
+            final byte[] initialAnchor =
+                    verified.ledgerConfiguration().initialTrustAnchor().toByteArray();
+            assertThat(TrustAnchor.decode(initialAnchor).updatedAtSeconds()).isEqualTo(NOW);
+            assertThat(initialAnchor).isEqualTo(anchorSetAt(NOW));
+            assertThat(verified.ledgerConfiguration().initialTrustAnchorId().toByteArray())
+                    .isEqualTo(ByteBuffer.allocate(8).putLong(ANCHOR_PERIOD).array());
+            // The fresh anchor verifies a bundle right away.
+            assertThat(verifyAt(bundle(delivery().build()), initialAnchor).nextTrustAnchor())
+                    .isNull();
+        }
+    }
+
+    @Nested
+    @DisplayName("bundleWork(...)")
+    class BundleWorkCount {
+
+        /** The rotation of period ANCHOR_PERIOD + 1: one non-signer by default. */
+        private static RotationBuilder rotation(final long period, final Committee signer, final Committee next) {
+            return new RotationBuilder(MAINNET, period, signer, next);
+        }
+
+        @Test
+        @DisplayName("given a delivery only, then bundleWork counts no rotation and the delivery's non-signers")
+        void givenDeliveryOnly_thenCountsItsNonSigners() {
+            assertThat(verifier.bundleWork(bundle(delivery().build()), TRUST_ANCHOR))
+                    .isEqualTo(new EthereumSyncCommitteeProofVerifier.BundleWork(0, 2));
+        }
+
+        @Test
+        @DisplayName("given two rotations, then bundleWork counts them and every non-signer, without checking any"
+                + " signature")
+        void givenRotations_thenCountsThemAndEveryNonSignerWithoutCheckingSignatures() {
+            final byte[] payload = bundle(
+                    List.of(
+                            rotation(ANCHOR_PERIOD + 1, NEXT_COMMITTEE, COMMITTEE_AFTER_NEXT)
+                                    .build(),
+                            rotation(ANCHOR_PERIOD + 2, COMMITTEE_AFTER_NEXT, FOURTH_COMMITTEE)
+                                    .build()),
+                    new DeliveryBuilder(MAINNET, ANCHOR_PERIOD + 3, FOURTH_COMMITTEE).build());
+
+            assertThat(verifier.bundleWork(payload, TRUST_ANCHOR))
+                    .isEqualTo(new EthereumSyncCommitteeProofVerifier.BundleWork(2, 4));
+            assertThat(bls.lastSignature).isNull();
+            assertThat(bls.validatedPubkeys).isEmpty();
+        }
+
+        @Test
+        @DisplayName("given full participation, then bundleWork counts no non-signer")
+        void givenFullParticipation_thenCountsNoNonSigner() {
+            final DeliveryBuilder builder = delivery();
+            builder.bits = bitsWithout(MAINNET);
+
+            assertThat(verifier.bundleWork(bundle(builder.build()), TRUST_ANCHOR))
+                    .isEqualTo(new EthereumSyncCommitteeProofVerifier.BundleWork(0, 0));
+        }
+
+        @Test
+        @DisplayName("given more rotations than the cap, then bundleWork and verifyBundle both refuse the bundle")
+        void givenTooManyRotations_thenThrows() {
+            final byte[] oneRotation = rotation(ANCHOR_PERIOD + 1, NEXT_COMMITTEE, COMMITTEE_AFTER_NEXT)
+                    .build();
+            final List<byte[]> rotations = new ArrayList<>();
+            for (int i = 0; i <= PayloadDecoder.MAX_ROTATIONS; i++) {
+                rotations.add(oneRotation);
+            }
+            final byte[] payload = bundle(rotations, delivery().build());
+            final String expected = "bundle carries " + (PayloadDecoder.MAX_ROTATIONS + 1) + " rotations; at most "
+                    + PayloadDecoder.MAX_ROTATIONS + " are accepted";
+
+            assertThatThrownBy(() -> verifier.bundleWork(payload, TRUST_ANCHOR))
+                    .isInstanceOf(ProofException.class)
+                    .hasMessageContaining(expected);
+            assertThatThrownBy(() -> verify(payload))
+                    .isInstanceOf(ProofException.class)
+                    .hasMessageContaining(expected);
+            assertThat(bls.lastSignature).isNull();
+        }
+
+        @Test
+        @DisplayName("given a malformed anchor, then bundleWork refuses it")
+        void givenMalformedAnchor_thenThrows() {
+            assertThatThrownBy(() -> verifier.bundleWork(bundle(delivery().build()), new byte[] {(byte) 0xFF}))
+                    .isInstanceOf(ProofException.class)
+                    .hasMessageContaining("trustAnchor is not a valid EthereumPosTrustAnchor");
+        }
+    }
+
+    @Nested
     @DisplayName("verifyBundle: endpoint manifest (spec §4.9)")
     class EndpointManifest {
 

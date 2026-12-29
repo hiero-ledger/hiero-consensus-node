@@ -59,9 +59,11 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
+import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -104,7 +106,7 @@ class ClprChannelManagerTest {
         given(versionedConfig.getConfigData(ClprConfig.class))
                 .willReturn(defaultClprConfig().build());
         Mockito.reset(synchronizer);
-        subject = new ClprChannelManager(configProvider, stateAccessor, synchronizer, clientCache, stateProofManager);
+        subject = newManager();
     }
 
     @AfterEach
@@ -209,6 +211,26 @@ class ClprChannelManagerTest {
             subject.onChannelActivated(CHANNEL_ID_1);
 
             assertNotNull(subject.syncTickFuture(CHANNEL_ID_1), "Expected a per-channel tick to be scheduled");
+        }
+
+        @Test
+        @DisplayName("first ticks come after the interval plus a random part of it, so nodes spread their syncs")
+        void firstTicksAreSpreadOverTheInterval() {
+            subject.start();
+            final var channelIds = IntStream.range(0, 20)
+                    .mapToObj(i -> Bytes.wrap("jitter_channel_" + i))
+                    .toList();
+
+            channelIds.forEach(subject::onChannelActivated);
+
+            final var delaysMs = channelIds.stream()
+                    .map(id -> subject.syncTickFuture(id).getDelay(TimeUnit.MILLISECONDS))
+                    .toList();
+            // At most the interval plus all of it, and not all at the same moment.
+            assertThat(delaysMs).allSatisfy(delay -> assertThat(delay).isBetween(0L, 2_000L));
+            assertThat(delaysMs.stream().mapToLong(Long::longValue).max().orElseThrow()
+                            - delaysMs.stream().mapToLong(Long::longValue).min().orElseThrow())
+                    .isGreaterThan(100L);
         }
 
         @Test
@@ -370,8 +392,8 @@ class ClprChannelManagerTest {
                     .willReturn(defaultClprConfig()
                             .maxConcurrentSyncs(maxConcurrentSyncs)
                             .build());
-            subject =
-                    new ClprChannelManager(configProvider, stateAccessor, synchronizer, clientCache, stateProofManager);
+            subject.stop();
+            subject = newManager();
 
             final List<ClprChannel> channels = IntStream.range(0, maxConcurrentSyncs + 1)
                     .mapToObj((id) -> makeActiveChannelWithPendingMessages(Bytes.wrap("channel_" + id)))
@@ -398,6 +420,81 @@ class ClprChannelManagerTest {
                 assertThat(syncCallsCount.get()).isEqualTo(maxConcurrentSyncs);
                 verify(synchronizer, times(maxConcurrentSyncs)).synchronize(any(), any(), anyLong(), anyLong());
             }
+        }
+
+        @Test
+        @DisplayName("with four peers that never answer, a fifth channel still syncs within a few seconds")
+        void silentPeersDoNotHoldEverySyncSlot() {
+            final var healthy = makeActiveChannelWithPendingMessages(Bytes.wrap("healthy_channel"));
+            final var silentPeers = new CountDownLatch(1);
+            final var healthySynced = new CountDownLatch(1);
+            withSilentPeersAndHealthyChannel(healthy, silentPeers, healthySynced, 4, Duration.ofMillis(200));
+            try {
+                // The healthy channel's ticks, one every 50 ms: refused while the silent syncs hold every slot, then
+                // run once those syncs have moved to slots for slow syncs.
+                await().atMost(Duration.ofSeconds(3))
+                        .pollInterval(Duration.ofMillis(50))
+                        .until(() -> {
+                            subject.initiateSync(healthy);
+                            return healthySynced.getCount() == 0;
+                        });
+            } finally {
+                silentPeers.countDown();
+            }
+        }
+
+        @Test
+        @DisplayName("without slots for slow syncs, four peers that never answer hold every sync slot")
+        void withoutSlowSlotsSilentPeersHoldEverySyncSlot() {
+            final var healthy = makeActiveChannelWithPendingMessages(Bytes.wrap("healthy_channel"));
+            final var silentPeers = new CountDownLatch(1);
+            final var healthySynced = new CountDownLatch(1);
+            withSilentPeersAndHealthyChannel(healthy, silentPeers, healthySynced, 0, Duration.ofMillis(100));
+            try {
+                for (int i = 0; i < 6; i++) {
+                    subject.initiateSync(healthy);
+                    verify(synchronizer, after(50).never()).synchronize(eq(healthy), any(), anyLong(), anyLong());
+                }
+            } finally {
+                silentPeers.countDown();
+            }
+        }
+
+        /**
+         * Builds a manager with four regular sync slots, starts syncs of four channels whose peers never answer until
+         * {@code silentPeers} opens, and waits until all four run.
+         */
+        private void withSilentPeersAndHealthyChannel(
+                final ClprChannel healthy,
+                final CountDownLatch silentPeers,
+                final CountDownLatch healthySynced,
+                final int maxSlowSyncs,
+                final Duration slowThreshold) {
+            given(versionedConfig.getConfigData(ClprConfig.class))
+                    .willReturn(defaultClprConfig()
+                            .maxConcurrentSyncs(4)
+                            .maxSlowSyncs(maxSlowSyncs)
+                            .syncSlowThreshold(slowThreshold)
+                            .build());
+            subject.stop();
+            subject = newManager();
+            final var silentSyncs = new AtomicInteger();
+            willAnswer(invocation -> {
+                        final ClprChannel channel = invocation.getArgument(0);
+                        if (channel.channelId().equals(healthy.channelId())) {
+                            healthySynced.countDown();
+                        } else {
+                            silentSyncs.incrementAndGet();
+                            silentPeers.await();
+                        }
+                        return null;
+                    })
+                    .given(synchronizer)
+                    .synchronize(any(), any(), anyLong(), anyLong());
+            IntStream.range(0, 4)
+                    .mapToObj(i -> makeActiveChannelWithPendingMessages(Bytes.wrap("silent_channel_" + i)))
+                    .forEach(subject::initiateSync);
+            await().atMost(Duration.ofSeconds(1)).until(() -> silentSyncs.get() == 4);
         }
 
         @Test
@@ -501,6 +598,11 @@ class ClprChannelManagerTest {
 
             await().atMost(Duration.ofSeconds(3)).until(() -> subject.syncTickFuture(CHANNEL_ID_1) != null);
         }
+    }
+
+    private ClprChannelManager newManager() {
+        return new ClprChannelManager(
+                configProvider, stateAccessor, synchronizer, clientCache, stateProofManager, new NoOpMetrics());
     }
 
     private ClprConfigBuilder defaultClprConfig() {

@@ -525,6 +525,9 @@ public class ClprApplicationOutcomeEmbeddedTest {
                                     .verifierContract(
                                             protoToPbj(spec.registry().getContractId(VERIFIER), ContractID.class))
                                     .nextMessageId(sent.size() + 1L)
+                                    .queuedDataMessageCount(sent.stream()
+                                            .filter(payload -> payload.hasMessage())
+                                            .count())
                                     .sentRunningHash(Bytes.wrap(runningHashAfter(ZERO_HASH, sent)))
                                     .lastConfigTimestamp(config.timestamp())
                                     .peerThrottles(protoToPbj(

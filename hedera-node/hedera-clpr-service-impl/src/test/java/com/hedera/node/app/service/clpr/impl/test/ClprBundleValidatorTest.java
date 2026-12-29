@@ -49,6 +49,9 @@ class ClprBundleValidatorTest {
     private static final Bytes ZERO_HASH = Bytes.wrap(new byte[32]);
     private static final Bytes ANCHOR = Bytes.wrap(new byte[] {1});
     private static final Bytes ANCHOR_ID = Bytes.wrap(new byte[] {2});
+    /** The id of a trust anchor that differs from the channel's installed one. */
+    private static final Bytes NEW_ANCHOR_ID = Bytes.wrap(new byte[] {4});
+
     private static final Timestamp PEER_TIMESTAMP = timestamp(10, 0);
     private static final ClprThrottles THROTTLES = ClprThrottles.newBuilder()
             .maxSyncBytes(1024)
@@ -222,6 +225,56 @@ class ClprBundleValidatorTest {
     }
 
     @Test
+    void rejectsMetadataLessBundleRepeatingInstalledTrustAnchor() {
+        // Progress criterion 2: the anchor id must differ from the stored one
+        final var repeated = ClprBundleContent.newBuilder()
+                .newTrustAnchor(ANCHOR)
+                .newTrustAnchorId(ANCHOR_ID)
+                .build();
+
+        assertRejected(CHANNEL, repeated, CLPR_NO_PROGRESS);
+        assertPrevalidationRejected(CHANNEL, repeated, CLPR_NO_PROGRESS);
+    }
+
+    @Test
+    void rejectsBundleOvertakenByLongerOneAsNoProgress() {
+        // A longer bundle landed first, so the channel has received past this bundle's last message. The bundle was
+        // valid against the earlier channel, so it is not misbehavior.
+        final var shorter = bundle(CHANNEL, List.of(dataPayload(1)));
+        final var overtaken = CHANNEL.copyBuilder().receivedMessageId(3).build();
+
+        assertRejected(overtaken, shorter, CLPR_NO_PROGRESS);
+        assertPrevalidationRejected(overtaken, shorter, CLPR_NO_PROGRESS);
+    }
+
+    @Test
+    void closingChannelCountsOnlyBundlesThatCompleteTheDrain() throws PreCheckException {
+        // One DATA message is still waiting for its reply, so a bundle that answers nothing does not complete the drain
+        final var closing = CHANNEL.copyBuilder()
+                .status(ClprChannelStatus.CLOSING)
+                .nextMessageId(2)
+                .queuedDataMessageCount(1)
+                .build();
+        final var nothingNew = withStatus(bundle(closing, List.of()), ClprChannelStatus.CLOSING);
+
+        assertRejected(closing, nothingNew, CLPR_NO_PROGRESS);
+        assertPrevalidationRejected(closing, nothingNew, CLPR_NO_PROGRESS);
+        assertThat(ClprBundleValidator.completesDrain(closing, List.of())).isFalse();
+
+        // A reply to the last DATA message completes it
+        assertThat(ClprBundleValidator.completesDrain(closing, List.of(replyPayload(1))))
+                .isTrue();
+        // With no DATA left waiting, any bundle completes it
+        final var drained = closing.copyBuilder().queuedDataMessageCount(0).build();
+        assertThat(subject.validate(
+                                drained,
+                                withStatus(bundle(drained, List.of()), ClprChannelStatus.CLOSING),
+                                LEDGER_CONFIG)
+                        .hasProgressOtherThanAck())
+                .isTrue();
+    }
+
+    @Test
     void acceptsMoreMessagesThanMaxMessagesPerBundle() throws PreCheckException {
         // A peer that has not yet received a lowered limit can send more messages than it allows
         final var messages = List.of(dataPayload(1), dataPayload(1), dataPayload(1));
@@ -330,7 +383,7 @@ class ClprBundleValidatorTest {
     }
 
     @Test
-    void rejectsReplayGapAndBundleBehindReceivedMessageId() {
+    void rejectsGapButTreatsBundleBehindReceivedMessageIdAsNoProgress() {
         final var content = bundle(CHANNEL, List.of(dataPayload(1)));
         assertRejected(
                 CHANNEL,
@@ -338,7 +391,8 @@ class ClprBundleValidatorTest {
                         .metadata(content.metadataOrThrow().copyBuilder().nextMessageId(3))
                         .build(),
                 CLPR_BUNDLE_VERIFICATION_FAILED);
-        assertRejected(CHANNEL.copyBuilder().receivedMessageId(2).build(), content, CLPR_BUNDLE_VERIFICATION_FAILED);
+        // A bundle entirely behind the received frontier may be an honest bundle that a longer one overtook.
+        assertRejected(CHANNEL.copyBuilder().receivedMessageId(2).build(), content, CLPR_NO_PROGRESS);
         assertRejected(
                 CHANNEL,
                 content.copyBuilder()
@@ -867,8 +921,7 @@ class ClprBundleValidatorTest {
 
     @Test
     void prevalidationRejectsBundleOfAlreadyReceivedMessagesOnly() {
-        assertPrevalidationRejected(
-                RECEIVED_TWO, bundle(CHANNEL, List.of(dataPayload(1))), CLPR_BUNDLE_VERIFICATION_FAILED);
+        assertPrevalidationRejected(RECEIVED_TWO, bundle(CHANNEL, List.of(dataPayload(1))), CLPR_NO_PROGRESS);
     }
 
     @Test
@@ -1077,7 +1130,7 @@ class ClprBundleValidatorTest {
     private static ClprBundleContent anchorBundle(final boolean hasAnchor, final boolean hasId) {
         return ClprBundleContent.newBuilder()
                 .newTrustAnchor(hasAnchor ? ANCHOR : Bytes.EMPTY)
-                .newTrustAnchorId(hasId ? ANCHOR_ID : Bytes.EMPTY)
+                .newTrustAnchorId(hasId ? NEW_ANCHOR_ID : Bytes.EMPTY)
                 .build();
     }
 
@@ -1093,6 +1146,12 @@ class ClprBundleValidatorTest {
                         .sentRunningHash(hash)
                         .status(ClprChannelStatus.ACTIVE))
                 .messages(newMessages)
+                .build();
+    }
+
+    private static ClprBundleContent withStatus(final ClprBundleContent content, final ClprChannelStatus status) {
+        return content.copyBuilder()
+                .metadata(content.metadataOrThrow().copyBuilder().status(status))
                 .build();
     }
 

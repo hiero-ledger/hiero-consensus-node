@@ -30,6 +30,7 @@ import static java.util.Objects.requireNonNull;
 import com.esaulpaugh.headlong.abi.Function;
 import com.esaulpaugh.headlong.abi.TupleType;
 import com.hedera.hapi.node.base.AccountID;
+import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.Timestamp;
 import com.hedera.hapi.node.contract.ContractCallTransactionBody;
 import com.hedera.hapi.node.state.clpr.ClprChannel;
@@ -486,7 +487,6 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                             configuration, channel, throttles, peerThrottles, validated.newMessages()));
         }
         var receivedMessageId = channel.receivedMessageId();
-        boolean bundleDecodeFailure = false;
         // Each message's callback can create as many records as a standalone contract call: its own record and the
         // following records of any transaction. Rather than fail a message because this transaction is running out
         // of records, stop before its callback so the next bundle resumes from it.
@@ -860,14 +860,19 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                                     responseData = Bytes.EMPTY;
                                     replyStatus = ClprMessageReplyStatus.APPLICATION_ERROR;
                                 }
-                            } else if (result.status() == SUCCESS) {
+                            } else if (result.status() == SUCCESS && !isLiveContract(accountStore, appContractId)) {
+                                // A call to an address without contract code succeeds without running an
+                                // application, so it is not a delivery.
                                 log.debug(
-                                        "[ClprSubmitBundle] successful onClprMessage returned no ABI-encoded bytes conn={} receivedMsgId={} target={}",
+                                        "[ClprSubmitBundle] onClprMessage target is not a contract conn={} "
+                                                + "receivedMsgId={} target={}",
                                         channelId,
                                         receivedMessageId,
                                         appContractId);
                                 replyStatus = ClprMessageReplyStatus.APPLICATION_ERROR;
                             }
+                            // Otherwise an application that returns no data succeeded with an empty reply, as on a
+                            // ledger that follows the spec; responseData stays empty.
                             // The child has committed into this parent savepoint. Keep successful
                             // application effects only if their response can be delivered; otherwise
                             // revert the whole child subtree, including nested CLPR sends. Failed
@@ -1015,6 +1020,29 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                     }
                     // The reply completes this DATA slot. Acknowledged one-way slots are deleted after Step 10.
                     messageQueueStore.remove(channelId, replyTargetId);
+                    // Publish the lower DATA count before any callback, which may send on this channel.
+                    final var beforeReply = requireNonNull(channelStore.getChannel(channelId));
+                    channelStore.put(beforeReply
+                            .copyBuilder()
+                            .queuedDataMessageCount(Math.max(0, beforeReply.queuedDataMessageCount() - 1))
+                            .build());
+                    // Likewise release the source connector's in-flight slot, which its send quota counts.
+                    final var sourceConnectorKey = new ClprConnectorKey(channelId, origDataMsg.connectorId());
+                    final var repliedConnector = connectorStore.getConnector(sourceConnectorKey);
+                    if (repliedConnector != null && repliedConnector.inFlightMessageCount() > 0) {
+                        final long current = repliedConnector.inFlightMessageCount();
+                        connectorStore.put(repliedConnector
+                                .copyBuilder()
+                                .inFlightMessageCount(current - 1)
+                                .build());
+                        log.debug(
+                                "[ClprSubmitBundle] step10 MESSAGE_REPLY decremented source connector in-flight "
+                                        + "conn={} connectorId={} {}->{}",
+                                channelId,
+                                origDataMsg.connectorId(),
+                                current,
+                                current - 1);
+                    }
                     if (dispatchesCallback) {
                         // An old application may not implement the unavailable-result hook. Its
                         // failure is best-effort; never retry the ordinary callback with a false
@@ -1113,26 +1141,8 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                     // Source-side slashing on failure responses. That is, if we sent a message to the remote ledger
                     // and it replied indicating the connector on our side was at fault, then we will punish the
                     // connector on our side accordingly.
-                    final var sourceConnectorKey = new ClprConnectorKey(channelId, origDataMsg.connectorId());
-                    var sourceConnector = connectorStore.getConnector(sourceConnectorKey);
+                    final var sourceConnector = connectorStore.getConnector(sourceConnectorKey);
                     if (sourceConnector != null) {
-                        // Decrement in-flight counter — this reply is a terminal event for the DATA message.
-                        final long current = sourceConnector.inFlightMessageCount();
-                        if (current > 0) {
-                            sourceConnector = sourceConnector
-                                    .copyBuilder()
-                                    .inFlightMessageCount(current - 1)
-                                    .build();
-                            connectorStore.put(sourceConnector);
-                            log.debug(
-                                    "[ClprSubmitBundle] step10 MESSAGE_REPLY decremented source connector in-flight "
-                                            + "conn={} connectorId={} {}->{}",
-                                    channelId,
-                                    origDataMsg.connectorId(),
-                                    current,
-                                    current - 1);
-                        }
-
                         // The authenticated peer status determines connector fault even when the local
                         // payload limit requires sanitizing the application callback.
                         if (reply.status() == ClprMessageReplyStatus.CONNECTOR_NOT_FOUND
@@ -1183,9 +1193,9 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             } catch (final RuntimeException e) {
                 // A RuntimeException here means either the PBJ decode of a field in this payload threw, or some
                 // unexpected state corruption was encountered. Because the verifier already attested to the bundle
-                // contents, reaching this branch means the verifier signed off on malformed data. We PAUSE the
-                // channel and stop processing remaining messages; the partial state (up to the failed slot)
-                // is persisted below before re-throwing as CLPR_BUNDLE_DECODE_FAILED.
+                // contents, reaching this branch means the verifier signed off on malformed data. The transaction
+                // fails with CLPR_BUNDLE_DECODE_FAILED, and the dispatcher rolls back every change this bundle made,
+                // so the channel stays as it was before the bundle.
                 log.warn(
                         "[ClprSubmitBundle] step10 RuntimeException while processing slot conn={} newIndex={} "
                                 + "receivedMsgId={} kind={} currentStatus={} reason={}: {}",
@@ -1197,11 +1207,7 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
                         e.getClass().getSimpleName(),
                         e.getMessage(),
                         e);
-                bundleDecodeFailure = true;
-                if (currentStatus == ClprChannelStatus.ACTIVE) {
-                    currentStatus = ClprChannelStatus.PAUSED;
-                }
-                break;
+                throw new HandleException(CLPR_BUNDLE_DECODE_FAILED);
             }
         }
 
@@ -1239,38 +1245,6 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             if (payload != null && (payload.hasControl() || payload.hasMessageReply())) {
                 messageQueueStore.remove(channelId, id);
             }
-        }
-
-        if (bundleDecodeFailure) {
-            // Persist partial state accumulated before the decode failure so that any replies or ack
-            // advances that succeeded prior to the failed slot are not lost. The trust anchor was
-            // already applied atomically before message dispatch (spec §4.2 Step 1b), so it stays
-            // installed on the partial write. Base on the latest channel in the store so any
-            // precompile-side bumps from a nested dispatch (e.g. nextMessageId/sentRunningHash)
-            // are not overwritten by the original snapshot.
-            final var latest = channelStore.getChannel(channelId);
-            final var partialBuilder = (latest != null ? latest : channel)
-                    .copyBuilder()
-                    .peerConfigTimestamp(peerConfigTimestamp)
-                    .peerThrottles(peerThrottles)
-                    .status(currentStatus)
-                    .ackedMessageId(newAckedMessageId)
-                    .receivedMessageId(receivedMessageId)
-                    .receivedRunningHash(computedHash)
-                    .lastConfigTimestamp(lastConfigTimestamp);
-            final var partialChannel = partialBuilder.build();
-            log.warn(
-                    "[ClprSubmitBundle] persisting partial state after decode failure conn={} status={} "
-                            + "ackedMsgId={} receivedMsgId={} nextMsgId={} receivedRH={} sentRH={}",
-                    channelId,
-                    partialChannel.status(),
-                    partialChannel.ackedMessageId(),
-                    partialChannel.receivedMessageId(),
-                    partialChannel.nextMessageId(),
-                    shortHex(partialChannel.receivedRunningHash()),
-                    shortHex(partialChannel.sentRunningHash()));
-            channelStore.put(partialChannel);
-            throw new HandleException(CLPR_BUNDLE_DECODE_FAILED);
         }
 
         // --- Step 11: Update Channel state ---
@@ -1370,6 +1344,19 @@ public class ClprSubmitBundleHandler extends AbstractClprHandler {
             hash = ClprHashUtils.computeRunningHash(hash, message);
         }
         return hash;
+    }
+
+    /**
+     * Returns whether {@code contractId} names an existing, undeleted smart contract.
+     *
+     * @param accountStore the account store
+     * @param contractId the contract to look up
+     * @return whether it is a live contract
+     */
+    private static boolean isLiveContract(
+            @NonNull final ReadableAccountStore accountStore, @NonNull final ContractID contractId) {
+        final var account = accountStore.getContractById(contractId);
+        return account != null && account.smartContract() && !account.deleted();
     }
 
     /**

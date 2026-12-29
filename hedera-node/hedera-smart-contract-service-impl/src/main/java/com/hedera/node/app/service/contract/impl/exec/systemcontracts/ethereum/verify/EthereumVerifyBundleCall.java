@@ -10,6 +10,9 @@ import static com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi.met
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.ordinalRevertResult;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.successResult;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.Call.PricedResult.gasOnly;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.ethereum.verify.EthereumVerifierGas.BASE_GAS;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.ethereum.verify.EthereumVerifierGas.gasRequirement;
+import static com.hedera.node.app.service.contract.impl.exec.utils.FrameUtils.configOf;
 import static java.util.Objects.requireNonNull;
 
 import com.esaulpaugh.headlong.abi.Tuple;
@@ -26,6 +29,7 @@ import com.hedera.node.app.service.clpr.impl.verifier.ethereum.VerifiedBundle;
 import com.hedera.node.app.service.contract.impl.exec.gas.SystemContractGasCalculator;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.AbstractCall;
 import com.hedera.node.app.service.contract.impl.hevm.HederaWorldUpdater;
+import com.hedera.node.config.data.ClprConfig;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
@@ -41,7 +45,8 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
  * {@code trustAnchor} is the verifier's anchor (the trusted committee and its period), and the
  * {@code channelContext} is the channel's {@code channelId ‖ serviceAddress}, which the CLPR service stored when the
  * channel was completed; all three are passed to
- * {@link EthereumSyncCommitteeProofVerifier#verifyBundle(byte[], byte[], byte[])}.
+ * {@link EthereumSyncCommitteeProofVerifier#verifyBundle(byte[], byte[], byte[],
+ * EthereumSyncCommitteeProofVerifier.AnchorAgeLimit)}.
  * <p>
  * The Ethereum verifier proves the queue metadata via execution-layer storage proofs and computes any trust-anchor
  * rotation itself, so this call enforces two service-level invariants before returning:
@@ -52,11 +57,16 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
  *   <li>{@code new_trust_anchor} is set iff the payload carried a verified sync-committee rotation,
  *       and is always the verifier-computed successor anchor (never the relay's claim).</li>
  * </ul>
+ *
+ * <p>The gas requirement grows with the rotations and non-signer proofs the payload carries
+ * ({@link EthereumVerifierGas}). It is counted with {@link EthereumSyncCommitteeProofVerifier#bundleWork}, which also
+ * refuses a payload with too many rotations, and checked against the frame's remaining gas before any signature is
+ * checked. The verifier then refuses a trust anchor that has not moved within {@code clpr.ethereumTrustAnchorMaxAge}
+ * of the frame's consensus time, and records that time in a successor anchor.
  */
 public class EthereumVerifyBundleCall extends AbstractCall {
 
     private static final Logger log = LogManager.getLogger(EthereumVerifyBundleCall.class);
-    private static final long GAS_REQUIREMENT = 100_000L;
 
     private final byte[] bundlePayload;
     private final byte[] trustAnchor;
@@ -86,9 +96,37 @@ public class EthereumVerifyBundleCall extends AbstractCall {
                 bundlePayload.length,
                 trustAnchor.length);
 
-        final VerifiedBundle verified = runVerifier();
+        final var verifier = new EthereumSyncCommitteeProofVerifier(NativeBlsSignatureVerifier.INSTANCE);
+        // Price the bundle by its rotations and non-signers before checking any signature. The enclosing system
+        // contract only compares remaining gas to the requirement after execute() returns; checking first means an
+        // underfunded frame fails with INSUFFICIENT_GAS before any signature is checked.
+        final long gasRequirement;
+        try {
+            gasRequirement = gasRequirement(verifier.bundleWork(bundlePayload, trustAnchor));
+        } catch (final ProofException e) {
+            log.info("[EthereumVerifier] verifyBundle: bundle cannot be priced: {}", e.getMessage());
+            return fail(BASE_GAS);
+        } catch (final Exception e) {
+            log.warn("[EthereumVerifier] verifyBundle: unexpected error pricing the bundle", e);
+            return fail(BASE_GAS);
+        }
+        if (frame.getRemainingGas() < gasRequirement) {
+            log.debug(
+                    "[EthereumVerifier] verifyBundle: insufficient gas, remaining={} required={}",
+                    frame.getRemainingGas(),
+                    gasRequirement);
+            return fail(gasRequirement);
+        }
+
+        final var ageLimit = new EthereumSyncCommitteeProofVerifier.AnchorAgeLimit(
+                frame.getBlockValues().getTimestamp(),
+                configOf(frame)
+                        .getConfigData(ClprConfig.class)
+                        .ethereumTrustAnchorMaxAge()
+                        .toSeconds());
+        final VerifiedBundle verified = runVerifier(verifier, ageLimit);
         if (verified == null) {
-            return fail();
+            return fail(gasRequirement);
         }
 
         // Manifest-only recovery bundle (spec §8.1.4): the verifier proved an endpoint manifest with empty
@@ -97,32 +135,32 @@ public class EthereumVerifyBundleCall extends AbstractCall {
         // content, and an empty-content bundle without a proven manifest falls through to the existing
         // missing-metadata failure path below.
         if (verified.bundleContentBytes().length == 0 && verified.newEndpointManifest() != null) {
-            return manifestOnlySuccess(verified);
+            return manifestOnlySuccess(verified, gasRequirement);
         }
 
         final ClprBundleContent content = parseBundleContent(verified);
         if (content == null) {
-            return fail();
+            return fail(gasRequirement);
         }
 
         if (!relayedMetadataMatchesProven(content, verified.queueMetadata())) {
-            return fail();
+            return fail(gasRequirement);
         }
 
         if (!startsAfterAckedMessage(content, verified.queueMetadata())) {
-            return fail();
+            return fail(gasRequirement);
         }
 
         final ClprBundleContent scopedContent = scopeToLastMessage(content, verified.queueMetadata());
 
         final ClprBundleContent outContent = reconcileTrustAnchorRotation(scopedContent, verified);
         if (outContent == null) {
-            return fail();
+            return fail(gasRequirement);
         }
 
         // Surface the proof-verified endpoint manifest as a trailing return member.
         final ClprBundleContent finalContent = reconcileEndpointManifest(outContent, verified);
-        return bundleSuccess(verified, finalContent);
+        return bundleSuccess(verified, finalContent, gasRequirement);
     }
 
     @VisibleForTesting
@@ -170,15 +208,16 @@ public class EthereumVerifyBundleCall extends AbstractCall {
     }
 
     /**
-     * Runs the proof verifier. Returns the verified bundle, or {@code null} when the proof is rejected
-     * or the verifier errors unexpectedly.
+     * Runs the proof verifier under {@code ageLimit}. Returns the verified bundle, or {@code null} when the proof is
+     * rejected or the verifier errors unexpectedly.
      */
     @Nullable
-    private VerifiedBundle runVerifier() {
-        final var verifier = new EthereumSyncCommitteeProofVerifier(NativeBlsSignatureVerifier.INSTANCE);
+    private VerifiedBundle runVerifier(
+            @NonNull final EthereumSyncCommitteeProofVerifier verifier,
+            @NonNull final EthereumSyncCommitteeProofVerifier.AnchorAgeLimit ageLimit) {
         final VerifiedBundle verified;
         try {
-            verified = verifier.verifyBundle(bundlePayload, trustAnchor, channelContext);
+            verified = verifier.verifyBundle(bundlePayload, trustAnchor, channelContext, ageLimit);
         } catch (final ProofException e) {
             log.info("[EthereumVerifier] verifyBundle: proof rejected: {}", e.getMessage());
             return null;
@@ -321,9 +360,10 @@ public class EthereumVerifyBundleCall extends AbstractCall {
      * Reconciles the trust anchor rotation provided by the verified bundle with the current bundle content.
      *
      * <p>When {@code verified.nextTrustAnchor()} is non-null the verifier has already confirmed both the
-     * cryptographic proof and that the period has advanced; the content's claimed anchor (if any) must exactly match
-     * the proven successor. When it is {@code null} (no proof, or the period has not yet advanced) the content must
-     * not claim a rotation.
+     * cryptographic proof and that the period has advanced; the content's claimed anchor (if any) must be the proven
+     * successor, with or without the update time the verifier recorded in it, which a relay cannot know
+     * ({@link EthereumSyncCommitteeProofVerifier#claimsAnchor}). When it is {@code null} (no proof, or the period has
+     * not yet advanced) the content must not claim a rotation.
      */
     @Nullable
     private ClprBundleContent reconcileTrustAnchorRotation(
@@ -341,7 +381,9 @@ public class EthereumVerifyBundleCall extends AbstractCall {
         // Verifier confirmed the rotation — activate the proven successor anchor.
         final var provenAnchor = Bytes.wrap(nextAnchor);
         final var provenAnchorId = Bytes.wrap(nextAnchorId);
-        if (content.newTrustAnchor().length() != 0 && !content.newTrustAnchor().equals(provenAnchor)) {
+        if (content.newTrustAnchor().length() != 0
+                && !EthereumSyncCommitteeProofVerifier.claimsAnchor(
+                        content.newTrustAnchor().toByteArray(), nextAnchor)) {
             log.warn(
                     "[EthereumVerifier] verifyBundle: content new_trust_anchor differs from proven successor:"
                             + " claimed={} bytes, proven={} bytes",
@@ -365,7 +407,9 @@ public class EthereumVerifyBundleCall extends AbstractCall {
 
     @NonNull
     private PricedResult bundleSuccess(
-            @NonNull final VerifiedBundle verified, @NonNull final ClprBundleContent outContent) {
+            @NonNull final VerifiedBundle verified,
+            @NonNull final ClprBundleContent outContent,
+            final long gasRequirement) {
         final ClprQueueMetadata meta = outContent.metadataOrElse(ClprQueueMetadata.DEFAULT);
         // Source endpointManifestVersion from the PROVEN Channel slot (offset 15), never the relayed content:
         // a relay could otherwise inflate it to make the peer look up-to-date and suppress our manifest
@@ -373,7 +417,7 @@ public class EthereumVerifyBundleCall extends AbstractCall {
         final Tuple metaTuple = metadataTuple(meta, verified.queueMetadata().endpointManifestVersion());
         if (metaTuple == null) {
             log.warn("[EthereumVerifier] verifyBundle: queue metadata is not ABI-encodable");
-            return fail();
+            return fail(gasRequirement);
         }
         final byte[][] messageBytes = outContent.messages().stream()
                 .map(msg -> ClprMessagePayload.PROTOBUF.toBytes(msg).toByteArray())
@@ -394,7 +438,7 @@ public class EthereumVerifyBundleCall extends AbstractCall {
                 successResult(
                         VERIFY_BUNDLE_RETURN.encode(
                                 Tuple.of(metaTuple, messageBytes, newTrustAnchor, newTrustAnchorId, manifestTuple)),
-                        GAS_REQUIREMENT),
+                        gasRequirement),
                 SUCCESS,
                 false);
     }
@@ -410,7 +454,7 @@ public class EthereumVerifyBundleCall extends AbstractCall {
      * anchor).
      */
     @NonNull
-    private PricedResult manifestOnlySuccess(@NonNull final VerifiedBundle verified) {
+    private PricedResult manifestOnlySuccess(@NonNull final VerifiedBundle verified, final long gasRequirement) {
         final ClprEndpointManifest manifest = requireNonNull(verified.newEndpointManifest());
         final byte[] nextAnchor = verified.nextTrustAnchor();
         final byte[] nextAnchorId = verified.nextTrustAnchorId();
@@ -431,15 +475,15 @@ public class EthereumVerifyBundleCall extends AbstractCall {
                                 rotated ? nextAnchor : new byte[0],
                                 rotated ? nextAnchorId : new byte[0],
                                 manifestStructTuple(manifest))),
-                        GAS_REQUIREMENT),
+                        gasRequirement),
                 SUCCESS,
                 false);
     }
 
     @NonNull
-    private PricedResult fail() {
+    private PricedResult fail(final long gasRequirement) {
         return gasOnly(
-                ordinalRevertResult(CLPR_BUNDLE_VERIFICATION_FAILED, GAS_REQUIREMENT),
+                ordinalRevertResult(CLPR_BUNDLE_VERIFICATION_FAILED, gasRequirement),
                 CLPR_BUNDLE_VERIFICATION_FAILED,
                 false);
     }

@@ -17,6 +17,7 @@ import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.IntStream;
@@ -1957,6 +1958,45 @@ class BesuQbftVerifierTest {
                             CHANNEL_ID))
                     .isInstanceOf(ProofException.class)
                     .hasMessageContaining("twice");
+        }
+
+        @Test
+        void bundleWorkCountsEveryHeaderAndItsSeals() {
+            // One hop sealed by four validators, and a current header sealed by four more.
+            final byte[] addE = hop(30_000L, set(0, 1, 2, 3, 4), 0, 1, 2, 4);
+            final var anchor = new BesuQbftVerifier.TrustAnchor(trusted(0, 1, 2, 3), SERVICE_ADDR, new byte[32], 0L);
+
+            final var work = BUNDLE_SUBJECT.bundleWork(bundle(List.of(addE), set(0, 1, 2, 3, 4), 0, 1, 2, 3), anchor);
+
+            assertThat(work).isEqualTo(new BesuQbftVerifier.BundleWork(2, 8));
+        }
+
+        @Test
+        void bundleWorkCountsSealsThatVerificationWouldReject() {
+            // Five seals on a header listing four validators: verification rejects it before recovering any, but
+            // the seals still count towards the price.
+            final var anchor = new BesuQbftVerifier.TrustAnchor(trusted(0, 1, 2, 3), SERVICE_ADDR, new byte[32], 0L);
+
+            final var work = BUNDLE_SUBJECT.bundleWork(bundle(List.of(), set(0, 1, 2, 3), 0, 1, 2, 3, 4), anchor);
+
+            assertThat(work).isEqualTo(new BesuQbftVerifier.BundleWork(1, 5));
+        }
+
+        @Test
+        void headerModeBundleOverTheHopCapIsRejected() {
+            final byte[] addE = hop(30_000L, set(0, 1, 2, 3, 4), 0, 1, 2, 4);
+            final byte[] payload =
+                    bundle(Collections.nCopies(BesuQbftVerifier.MAX_HOPS + 1, addE), set(0, 1, 2, 3, 4), 0, 1, 2, 3);
+            final var anchor = new BesuQbftVerifier.TrustAnchor(trusted(0, 1, 2, 3), SERVICE_ADDR, new byte[32], 0L);
+            final String expected = "bundle crosses " + (BesuQbftVerifier.MAX_HOPS + 1) + " hops; at most "
+                    + BesuQbftVerifier.MAX_HOPS + " are accepted";
+
+            assertThatThrownBy(() -> BUNDLE_SUBJECT.bundleWork(payload, anchor))
+                    .isInstanceOf(ProofException.class)
+                    .hasMessageContaining(expected);
+            assertThatThrownBy(() -> BUNDLE_SUBJECT.verifyBundle(payload, anchor, CHANNEL_ID))
+                    .isInstanceOf(ProofException.class)
+                    .hasMessageContaining(expected);
         }
 
         @Test

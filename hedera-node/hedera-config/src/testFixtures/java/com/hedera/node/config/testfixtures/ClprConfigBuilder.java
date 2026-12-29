@@ -21,7 +21,7 @@ public final class ClprConfigBuilder {
     private long slashBasePenalty = 10_000_000L;
     private int slashMultiplier = 2;
     private int slashBanThreshold = 5;
-    private long endpointPayoutCapTinybars = 5_000_000L;
+    private Duration maxPeerConfigFutureSkew = Duration.ofSeconds(300);
     private long endpointMisbehaviorPenaltyTinybars = 5_000_000L;
     private long messageExecutionCost = 1_000_000L;
     private int endpointMarginPercent = 10;
@@ -50,8 +50,17 @@ public final class ClprConfigBuilder {
     private Duration bundleSubmissionInFlightWindow = Duration.ofSeconds(10);
     private Duration bundleSubmissionStaggerStep = Duration.ofSeconds(3);
     private Duration bundleSubmissionStaggerMax = Duration.ofSeconds(9);
+    // Outbound sync slots, submission bound and verification reserve
+    private Duration syncSlowThreshold = Duration.ofSeconds(2);
+    private int maxSlowSyncs = 4;
+    private int bundleSubmissionMaxInFlight = 64;
+    private int inboundVerificationsReservedPerSecond = 2;
+    private int inboundVerificationsReservedPerSecondPerChannel = 1;
+    private Duration inboundVerificationFailureBackoff = Duration.ofSeconds(1);
+    private Duration inboundVerificationFailureMaxBackoff = Duration.ofSeconds(60);
     private int connectorQueueQuotaPct = 50;
     private long verifierGasLimit = 300_000L;
+    private Duration ethereumTrustAnchorMaxAge = Duration.ofDays(14);
     private boolean verifyProofsAtSender = true;
     private long nodeSubmitBundleMaxFee = 1_000_000_000L;
     private Duration manifestGracePeriod = Duration.ofSeconds(300);
@@ -117,8 +126,8 @@ public final class ClprConfigBuilder {
         return this;
     }
 
-    public ClprConfigBuilder endpointPayoutCapTinybars(final long endpointPayoutCapTinybars) {
-        this.endpointPayoutCapTinybars = endpointPayoutCapTinybars;
+    public ClprConfigBuilder maxPeerConfigFutureSkew(final Duration maxPeerConfigFutureSkew) {
+        this.maxPeerConfigFutureSkew = maxPeerConfigFutureSkew;
         return this;
     }
 
@@ -270,8 +279,49 @@ public final class ClprConfigBuilder {
         return this;
     }
 
+    public ClprConfigBuilder syncSlowThreshold(final Duration syncSlowThreshold) {
+        this.syncSlowThreshold = syncSlowThreshold;
+        return this;
+    }
+
+    public ClprConfigBuilder maxSlowSyncs(final int maxSlowSyncs) {
+        this.maxSlowSyncs = maxSlowSyncs;
+        return this;
+    }
+
+    public ClprConfigBuilder bundleSubmissionMaxInFlight(final int bundleSubmissionMaxInFlight) {
+        this.bundleSubmissionMaxInFlight = bundleSubmissionMaxInFlight;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundVerificationsReservedPerSecond(final int inboundVerificationsReservedPerSecond) {
+        this.inboundVerificationsReservedPerSecond = inboundVerificationsReservedPerSecond;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundVerificationsReservedPerSecondPerChannel(
+            final int inboundVerificationsReservedPerSecondPerChannel) {
+        this.inboundVerificationsReservedPerSecondPerChannel = inboundVerificationsReservedPerSecondPerChannel;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundVerificationFailureBackoff(final Duration inboundVerificationFailureBackoff) {
+        this.inboundVerificationFailureBackoff = inboundVerificationFailureBackoff;
+        return this;
+    }
+
+    public ClprConfigBuilder inboundVerificationFailureMaxBackoff(final Duration inboundVerificationFailureMaxBackoff) {
+        this.inboundVerificationFailureMaxBackoff = inboundVerificationFailureMaxBackoff;
+        return this;
+    }
+
     public ClprConfigBuilder verifierGasLimit(final long verifierGasLimit) {
         this.verifierGasLimit = verifierGasLimit;
+        return this;
+    }
+
+    public ClprConfigBuilder ethereumTrustAnchorMaxAge(final Duration ethereumTrustAnchorMaxAge) {
+        this.ethereumTrustAnchorMaxAge = ethereumTrustAnchorMaxAge;
         return this;
     }
 
@@ -327,7 +377,7 @@ public final class ClprConfigBuilder {
                 slashBasePenalty,
                 slashMultiplier,
                 slashBanThreshold,
-                endpointPayoutCapTinybars,
+                maxPeerConfigFutureSkew,
                 endpointMisbehaviorPenaltyTinybars,
                 messageExecutionCost,
                 endpointMarginPercent,
@@ -356,8 +406,16 @@ public final class ClprConfigBuilder {
                 bundleSubmissionInFlightWindow,
                 bundleSubmissionStaggerStep,
                 bundleSubmissionStaggerMax,
+                syncSlowThreshold,
+                maxSlowSyncs,
+                bundleSubmissionMaxInFlight,
+                inboundVerificationsReservedPerSecond,
+                inboundVerificationsReservedPerSecondPerChannel,
+                inboundVerificationFailureBackoff,
+                inboundVerificationFailureMaxBackoff,
                 connectorQueueQuotaPct,
                 verifierGasLimit,
+                ethereumTrustAnchorMaxAge,
                 nodeSubmitBundleMaxFee,
                 verifyProofsAtSender,
                 manifestGracePeriod,

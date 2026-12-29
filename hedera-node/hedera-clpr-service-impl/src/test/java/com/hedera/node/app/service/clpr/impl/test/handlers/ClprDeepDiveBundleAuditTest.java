@@ -343,8 +343,8 @@ class ClprDeepDiveBundleAuditTest {
     }
 
     @Test
-    @DisplayName("rejects replay — wrong first message ID")
-    void rejectsReplay() {
+    @DisplayName("rejects a bundle entirely behind the received frontier as no progress")
+    void rejectsBundleBehindReceivedFrontierAsNoProgress() {
         // Channel has receivedMessageId=5, so expects first ID=6
         // But bundle metadata says next_message_id=2 (implying messages 1..1)
         putChannel(ClprChannelStatus.ACTIVE, 0, 0, 5, ZERO_HASH);
@@ -361,7 +361,7 @@ class ClprDeepDiveBundleAuditTest {
         setupHandleContext(bundleTxn(bundle), true);
         assertThatThrownBy(() -> subject.handle(handleContext))
                 .isInstanceOf(HandleException.class)
-                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+                .has(responseCode(CLPR_NO_PROGRESS));
     }
 
     @Test
@@ -2371,15 +2371,15 @@ class ClprDeepDiveBundleAuditTest {
         assertThat(messageQueueStore.getMessage(CHANNEL_ID, 2)).isNotNull();
     }
 
-    // ========== C?-11: Per-message decode failure → PAUSED ==========
+    // ========== C?-11: Per-message decode failure fails the whole bundle ==========
 
     @Test
-    @DisplayName("runtime exception during per-message dispatch pauses channel with CLPR_BUNDLE_DECODE_FAILED")
-    void runtimeExceptionInDispatchLoopPausesChannel() {
+    @DisplayName("runtime exception during per-message dispatch fails the bundle without a partial write")
+    void runtimeExceptionInDispatchLoopFailsBundleWithoutPartialWrite() {
         // Simulate a RuntimeException thrown inside the per-message dispatch loop by making
         // the tokenServiceApi.transferFromTo throw unexpectedly on the first call.
-        // The handler wraps the whole per-message processing in try/catch(RuntimeException),
-        // so a throw there should PAUSE the channel and propagate CLPR_BUNDLE_DECODE_FAILED.
+        // The handler fails with CLPR_BUNDLE_DECODE_FAILED, and the dispatcher rolls back every change
+        // the bundle made, so the handler must not write a paused or partially advanced channel.
         putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
         putConnector();
 
@@ -2396,15 +2396,17 @@ class ClprDeepDiveBundleAuditTest {
                 .isInstanceOf(HandleException.class)
                 .has(responseCode(CLPR_BUNDLE_DECODE_FAILED));
 
-        // Channel should be PAUSED in persisted state
-        assertThat(channelStore.getChannel(CHANNEL_ID).status()).isEqualTo(ClprChannelStatus.PAUSED);
+        final var after = channelStore.getChannel(CHANNEL_ID);
+        assertThat(after.status()).isEqualTo(ClprChannelStatus.ACTIVE);
+        assertThat(after.receivedMessageId()).isZero();
+        assertThat(after.receivedRunningHash()).isEqualTo(ZERO_HASH);
     }
 
     @Test
     @DisplayName("runtime exception stops processing remaining messages in bundle")
     void runtimeExceptionStopsRemainingMessages() {
         // Two data messages in bundle; the first triggers a RuntimeException.
-        // Only the channel should be PAUSED — the second message should NOT be processed.
+        // The bundle fails at once: the second message is not processed and nothing is recorded as received.
         putChannel(ClprChannelStatus.ACTIVE, 0, 0, ZERO_HASH);
         putConnector();
 
@@ -2423,7 +2425,9 @@ class ClprDeepDiveBundleAuditTest {
 
         // No reply messages enqueued for either message (stopped at first exception)
         // dispatch was called at most once (for the first message before the exception)
-        assertThat(channelStore.getChannel(CHANNEL_ID).status()).isEqualTo(ClprChannelStatus.PAUSED);
+        final var after = channelStore.getChannel(CHANNEL_ID);
+        assertThat(after.status()).isEqualTo(ClprChannelStatus.ACTIVE);
+        assertThat(after.receivedMessageId()).isZero();
     }
 
     // ========== Section 7 / bundle-level limit tests ==========

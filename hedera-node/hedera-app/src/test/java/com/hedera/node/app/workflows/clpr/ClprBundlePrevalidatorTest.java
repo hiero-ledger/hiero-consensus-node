@@ -55,6 +55,7 @@ import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprMessageReply;
 import com.hedera.hapi.node.state.clpr.ClprMessageValue;
 import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
+import com.hedera.hapi.node.state.clpr.ClprServiceEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprSyncPayload;
 import com.hedera.hapi.node.state.clpr.ClprThrottles;
 import com.hedera.hapi.node.state.primitives.ProtoBytes;
@@ -620,6 +621,53 @@ class ClprBundlePrevalidatorTest {
     }
 
     @Test
+    void aBundleThatFailsVerificationMakesItsSourceAddressWait() {
+        final var permit = permitFrom(
+                "192.0.2.1",
+                "clpr.inboundVerificationsPerSecond",
+                "100",
+                "clpr.inboundVerificationFailureBackoff",
+                "60s",
+                "clpr.inboundVerificationFailureMaxBackoff",
+                "60s");
+        when(localHandler.findResponse(any(), any())).thenReturn(localResponse(CONTRACT_REVERT_EXECUTED, Bytes.EMPTY));
+
+        assertThatThrownBy(() -> subject.validate(PAYLOAD, configuration, permit))
+                .isInstanceOf(PreCheckException.class)
+                .has(responseCode(CLPR_BUNDLE_VERIFICATION_FAILED));
+        // The budgets have room, but the address waits after its failure, so its next bundle is not verified.
+        assertThatThrownBy(() -> subject.validate(PAYLOAD, configuration, permit))
+                .isInstanceOf(PreCheckException.class)
+                .has(responseCode(BUSY));
+
+        verify(localHandler, times(1)).findResponse(any(), any());
+    }
+
+    @Test
+    void aListedPeersBundleIsVerifiedFromItsShareWhileTheSharedBudgetIsSpent() throws PreCheckException {
+        when(channels.get(new ProtoBytes(CHANNEL_ID)))
+                .thenReturn(CHANNEL.copyBuilder()
+                        .endpointManifest(ClprEndpointManifest.newBuilder()
+                                .version(1)
+                                .endpoints(ClprEndpoint.newBuilder()
+                                        .serviceEndpoint(ClprServiceEndpoint.newBuilder()
+                                                .ipAddress("192.0.2.1")
+                                                .port(50211))
+                                        .build()))
+                        .build());
+        givenLocalReturn(bundle(List.of(dataPayload())));
+        final var peer = permitFrom("192.0.2.1", "clpr.inboundVerificationsPerSecond", "0");
+        final var stranger = permitFrom("192.0.2.2", "clpr.inboundVerificationsPerSecond", "0");
+
+        assertThatThrownBy(() -> subject.validate(PAYLOAD, configuration, stranger))
+                .isInstanceOf(PreCheckException.class)
+                .has(responseCode(BUSY));
+        subject.validate(PAYLOAD, configuration, peer);
+
+        verify(localHandler, times(1)).findResponse(any(), any());
+    }
+
+    @Test
     void readsTheCurrentChannelFromTheWorkingStateAndReleasesIt() {
         assertThat(subject.currentChannel(CHANNEL_ID)).isEqualTo(CHANNEL);
 
@@ -828,6 +876,20 @@ class ClprBundlePrevalidatorTest {
                         .throttles(
                                 LEDGER_CONFIG.throttlesOrThrow().copyBuilder().maxQueueDepth(maxQueueDepth))
                         .build());
+    }
+
+    /** A permit for a stream from {@code sourceAddress}, with the given configuration. */
+    private static ClprInboundSyncLimits.Permit permitFrom(final String sourceAddress, final String... keysAndValues) {
+        var builder = HederaTestConfigBuilder.create();
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            builder = builder.withValue(keysAndValues[i], keysAndValues[i + 1]);
+        }
+        final var config = new VersionedConfigImpl(builder.getOrCreateConfig(), 1);
+        if (new ClprInboundSyncLimits(() -> config, new NoOpMetrics()).tryAdmit(sourceAddress)
+                instanceof ClprInboundSyncLimits.Admitted admitted) {
+            return admitted.permit();
+        }
+        throw new AssertionError("the test stream was not admitted");
     }
 
     private static ClprInboundSyncLimits.Permit permit(final String key, final String value) {

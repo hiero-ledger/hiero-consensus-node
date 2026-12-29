@@ -50,6 +50,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
+import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -92,7 +93,8 @@ class ClprDeepDiveSyncAuditTest {
         given(versionedConfig.getConfigData(ClprConfig.class))
                 .willReturn(defaultClprConfig().build());
         Mockito.reset(synchronizer);
-        subject = new ClprChannelManager(configProvider, stateAccessor, synchronizer, clientCache, stateProofManager);
+        subject = new ClprChannelManager(
+                configProvider, stateAccessor, synchronizer, clientCache, stateProofManager, new NoOpMetrics());
     }
 
     @AfterEach
@@ -342,8 +344,8 @@ class ClprDeepDiveSyncAuditTest {
                     .willReturn(defaultClprConfig()
                             .maxConcurrentSyncs(maxConcurrentSyncs)
                             .build());
-            subject =
-                    new ClprChannelManager(configProvider, stateAccessor, synchronizer, clientCache, stateProofManager);
+            subject = new ClprChannelManager(
+                    configProvider, stateAccessor, synchronizer, clientCache, stateProofManager, new NoOpMetrics());
 
             final List<ClprChannel> channels = IntStream.range(0, maxConcurrentSyncs + 1)
                     .mapToObj((id) -> makeActiveChannelWithPendingMessages(Bytes.wrap("channel_" + id)))

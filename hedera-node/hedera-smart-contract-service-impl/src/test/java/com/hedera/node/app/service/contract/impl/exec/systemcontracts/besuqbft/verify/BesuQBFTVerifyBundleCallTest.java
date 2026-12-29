@@ -3,11 +3,17 @@ package com.hedera.node.app.service.contract.impl.exec.systemcontracts.besuqbft.
 
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_BUNDLE_VERIFICATION_FAILED;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.besuqbft.verify.BesuQBFTVerifierGas.BASE_GAS;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.besuqbft.verify.BesuQBFTVerifierGas.GAS_PER_HEADER;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.besuqbft.verify.BesuQBFTVerifierGas.GAS_PER_SEAL;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import com.esaulpaugh.headlong.abi.Tuple;
 import com.hedera.hapi.node.state.clpr.ClprBundleContent;
@@ -18,6 +24,7 @@ import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
 import com.hedera.node.app.hapi.utils.MiscCryptoUtils;
 import com.hedera.node.app.service.clpr.impl.verifier.BesuQbftVerifier;
 import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi;
+import com.hedera.node.app.service.clpr.impl.verifier.ProofException;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.Call;
 import com.hedera.node.app.service.contract.impl.test.exec.systemcontracts.common.CallTestBase;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
@@ -26,6 +33,8 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.UnaryOperator;
+import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedConstruction;
 
@@ -49,6 +58,14 @@ class BesuQBFTVerifyBundleCallTest extends CallTestBase {
 
     private static final long ANCHOR_BLOCK = 100L;
     private static final long PROVEN_BLOCK = 200L;
+
+    /** The work of a bundle with no hops whose current block carries one seal, unless a test sets another. */
+    private static final BesuQbftVerifier.BundleWork ONE_SEAL = new BesuQbftVerifier.BundleWork(1, 1);
+
+    @BeforeEach
+    void setUp() {
+        lenient().when(frame.getRemainingGas()).thenReturn(Long.MAX_VALUE);
+    }
 
     private static byte[] buildTrustAnchorRlp() {
         return fullTrustAnchor(VALIDATOR_ADDR, ANCHOR_BLOCK);
@@ -460,6 +477,84 @@ class BesuQBFTVerifyBundleCallTest extends CallTestBase {
     }
 
     @Test
+    void revertsWithoutRecoveringAnySealWhenTheFrameCannotPayTheGasRequirement() {
+        final var work = new BesuQbftVerifier.BundleWork(3, 7);
+        final long required = BASE_GAS + 3 * GAS_PER_HEADER + 7 * GAS_PER_SEAL;
+        given(frame.getRemainingGas()).willReturn(required - 1);
+
+        try (final MockedConstruction<BesuQbftVerifier> verifiers = mockVerifierPricedAt(work)) {
+            final var result = new BesuQBFTVerifyBundleCall(
+                            mockEnhancement(),
+                            gasCalculator,
+                            new byte[] {1, 2, 3},
+                            buildTrustAnchorRlp(),
+                            channelContext(CHANNEL_ID, SERVICE_ADDR))
+                    .execute(frame);
+
+            assertThat(result.responseCode()).isEqualTo(CLPR_BUNDLE_VERIFICATION_FAILED);
+            assertThat(result.fullResult().result().state()).isEqualTo(MessageFrame.State.REVERT);
+            assertThat(result.fullResult().gasRequirement()).isEqualTo(required);
+            verify(verifiers.constructed().getFirst(), never()).verifyBundle(any(), any(), any());
+        }
+    }
+
+    @Test
+    void theGasRequirementGrowsWithTheHeadersAndSeals() {
+        final var content = contentBytes(relayedMetadata(filled(32, 0x02)));
+
+        final long oneSeal =
+                executeWith(verifiedBundle(content, new byte[0])).fullResult().gasRequirement();
+        final long manySeals;
+        try (final MockedConstruction<BesuQbftVerifier> ignored =
+                mockConstruction(BesuQbftVerifier.class, (mock, ctx) -> {
+                    given(mock.bundleWork(any(), any(BesuQbftVerifier.TrustAnchor.class)))
+                            .willReturn(new BesuQbftVerifier.BundleWork(3, 9));
+                    given(mock.verifyBundle(any(), any(BesuQbftVerifier.TrustAnchor.class), aryEq(CHANNEL_ID)))
+                            .willReturn(verifiedBundle(content, new byte[0]));
+                })) {
+            final var result = new BesuQBFTVerifyBundleCall(
+                            mockEnhancement(),
+                            gasCalculator,
+                            new byte[] {1, 2, 3},
+                            buildTrustAnchorRlp(),
+                            channelContext(CHANNEL_ID, SERVICE_ADDR))
+                    .execute(frame);
+            assertThat(result.responseCode()).isEqualTo(SUCCESS);
+            manySeals = result.fullResult().gasRequirement();
+        }
+
+        assertThat(oneSeal).isEqualTo(BASE_GAS + GAS_PER_HEADER + GAS_PER_SEAL);
+        assertThat(manySeals).isEqualTo(BASE_GAS + 3 * GAS_PER_HEADER + 9 * GAS_PER_SEAL);
+    }
+
+    @Test
+    void revertsAtTheBaseGasWithoutVerifyingWhenTheBundleCannotBePriced() {
+        try (final MockedConstruction<BesuQbftVerifier> verifiers = mockConstruction(
+                BesuQbftVerifier.class,
+                (mock, ctx) -> given(mock.bundleWork(any(), any(BesuQbftVerifier.TrustAnchor.class)))
+                        .willThrow(ProofException.besuQbft("bundle crosses 33 hops; at most 32 are accepted")))) {
+            final var result = new BesuQBFTVerifyBundleCall(
+                            mockEnhancement(),
+                            gasCalculator,
+                            new byte[] {1, 2, 3},
+                            buildTrustAnchorRlp(),
+                            channelContext(CHANNEL_ID, SERVICE_ADDR))
+                    .execute(frame);
+
+            assertThat(result.responseCode()).isEqualTo(CLPR_BUNDLE_VERIFICATION_FAILED);
+            assertThat(result.fullResult().gasRequirement()).isEqualTo(BASE_GAS);
+            verify(verifiers.constructed().getFirst(), never()).verifyBundle(any(), any(), any());
+        }
+    }
+
+    private static MockedConstruction<BesuQbftVerifier> mockVerifierPricedAt(final BesuQbftVerifier.BundleWork work) {
+        return mockConstruction(
+                BesuQbftVerifier.class,
+                (mock, ctx) -> given(mock.bundleWork(any(), any(BesuQbftVerifier.TrustAnchor.class)))
+                        .willReturn(work));
+    }
+
+    @Test
     void rejectsEmptyBundleWithoutEndpointManifestOrRotation() {
         final var result = executeWith(verifiedBundle(new byte[0], new byte[0]));
 
@@ -480,11 +575,14 @@ class BesuQBFTVerifyBundleCallTest extends CallTestBase {
 
     private Call.PricedResult executeWith(
             final BesuQbftVerifier.VerifiedBundle verified, final byte[] channelContext, final byte[] trustAnchor) {
-        try (final MockedConstruction<BesuQbftVerifier> ignored = mockConstruction(
-                BesuQbftVerifier.class,
-                (mock, ctx) -> given(
-                                mock.verifyBundle(any(), any(BesuQbftVerifier.TrustAnchor.class), aryEq(CHANNEL_ID)))
-                        .willReturn(verified))) {
+        try (final MockedConstruction<BesuQbftVerifier> ignored =
+                mockConstruction(BesuQbftVerifier.class, (mock, ctx) -> {
+                    lenient()
+                            .when(mock.bundleWork(any(), any(BesuQbftVerifier.TrustAnchor.class)))
+                            .thenReturn(ONE_SEAL);
+                    given(mock.verifyBundle(any(), any(BesuQbftVerifier.TrustAnchor.class), aryEq(CHANNEL_ID)))
+                            .willReturn(verified);
+                })) {
             return new BesuQBFTVerifyBundleCall(
                             mockEnhancement(), gasCalculator, new byte[] {1, 2, 3}, trustAnchor, channelContext)
                     .execute(frame);

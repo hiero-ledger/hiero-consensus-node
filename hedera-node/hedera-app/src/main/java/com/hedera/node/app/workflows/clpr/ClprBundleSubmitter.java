@@ -31,6 +31,7 @@ import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.base.time.Time;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.metrics.api.Counter;
+import com.swirlds.metrics.api.IntegerGauge;
 import com.swirlds.metrics.api.Metrics;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
@@ -95,9 +96,11 @@ import org.hiero.consensus.model.status.PlatformStatus;
  *   <li>Nothing is submitted while the platform is {@code FREEZING}. Gossip stays available then, for the node
  *   transactions a freeze depends on; a bundle is not one of them. The status is checked again after verification,
  *   since a freeze can begin meanwhile.</li>
- *   <li>The nodes of the network take turns submitting a bundle ({@link ClprSubmissionStagger}). The node of rank
- *   {@code r} for the bundle waits {@code r x clpr.bundleSubmissionStaggerStep}, at most
- *   {@code clpr.bundleSubmissionStaggerMax}; rank {@code 0} does not wait. The checks above run before the wait, on
+ *   <li>The nodes of the network take turns submitting a bundle ({@link ClprSubmissionStagger}), ranked by the
+ *   bundle's channel and the last message it delivers, so every encoding of the same messages gets the same turns. The
+ *   node of rank {@code r} for the bundle waits {@code r x clpr.bundleSubmissionStaggerStep}, at most
+ *   {@code clpr.bundleSubmissionStaggerMax}, with the ranks that would wait longer sharing the last step before it;
+ *   rank {@code 0} does not wait. The checks above run before the wait, on
  *   the caller's thread, and the bundle's submission in flight starts holding back its channel then. Only the gossip
  *   waits, on a timer. When this node's turn comes, the bundle is submitted only if the channel, read again from the
  *   working state, does not show its effect yet, and it still goes beyond every submission for the channel this node
@@ -105,6 +108,10 @@ import org.hiero.consensus.model.status.PlatformStatus;
  *   are repeated too. So normally one node pays for each bundle, and the next node takes over when the copy of the
  *   one before it has not landed by its turn. At most {@link #MAX_DEFERRED} bundles wait at once; a bundle beyond
  *   that is not submitted on this sync.</li>
+ *   <li>This node gossips at most {@code clpr.bundleSubmissionMaxInFlight} bundles within any
+ *   {@code clpr.bundleSubmissionInFlightWindow}, at least a second, across all channels, since each enters the
+ *   platform's priority queue, which has no bound of its own. A bundle beyond that, at once or at its turn, is not
+ *   submitted on this sync. A gossip that fails gives its place back.</li>
  * </ol>
  *
  * <p>The replay memory, the in-flight window and the wait for a turn are measured on a monotonic clock, so a step of
@@ -151,8 +158,13 @@ public class ClprBundleSubmitter {
         /** While this node waited for its turn, committed state came to show everything the bundle applies. */
         SUPERSEDED,
         /** The bundle should wait for this node's turn, but {@link #MAX_DEFERRED} bundles are waiting already. */
-        TOO_MANY_DEFERRED
+        TOO_MANY_DEFERRED,
+        /** This node gossiped {@code clpr.bundleSubmissionMaxInFlight} bundles within the in-flight window already. */
+        TOO_MANY_IN_FLIGHT
     }
+
+    /** The shortest span {@code clpr.bundleSubmissionMaxInFlight} is counted over, whatever the in-flight window. */
+    private static final Duration MIN_GOSSIP_SPAN = Duration.ofSeconds(1);
 
     private final AppContext appContext;
     private final ConfigProvider configProvider;
@@ -167,6 +179,12 @@ public class ClprBundleSubmitter {
 
     /** Room for bundles waiting for this node's turn. */
     private final Semaphore deferrals = new Semaphore(MAX_DEFERRED);
+
+    /**
+     * The bundles this node gossiped that still count against {@code clpr.bundleSubmissionMaxInFlight}, each until its
+     * reading of the monotonic clock; guarded by itself. Removed by identity when its gossip fails.
+     */
+    private final ArrayDeque<GossipSlot> gossipSlots = new ArrayDeque<>();
 
     /**
      * The submissions in flight still waiting for this node's turn, by identity; guarded by {@link #inFlight}. They
@@ -194,6 +212,8 @@ public class ClprBundleSubmitter {
     private final Counter submissions;
     private final Counter deferredSubmissions;
     private final Counter takeovers;
+    private final IntegerGauge waitingForTurn;
+    private final IntegerGauge gossipedInFlight;
     private final Map<Skip, Counter> skips = new EnumMap<>(Skip.class);
     private final RateLimitedLogger unavailableLog = summaryLog();
     private final RateLimitedLogger rejectionLog = summaryLog();
@@ -202,6 +222,7 @@ public class ClprBundleSubmitter {
     private final RateLimitedLogger supersededLog = summaryLog();
     private final RateLimitedLogger takeoverLog = summaryLog();
     private final RateLimitedLogger turnFailureLog = summaryLog();
+    private final RateLimitedLogger tooManyInFlightLog = summaryLog();
 
     /**
      * Creates the submitter with its own timer for bundles waiting for this node's turn, whose one thread is a daemon
@@ -258,6 +279,11 @@ public class ClprBundleSubmitter {
         takeovers = metrics.getOrCreate(new Counter.Config("clpr", "bundleSubmissionsTakenOver")
                 .withDescription("ClprSubmitBundle transactions this node submitted after waiting for its turn, as "
                         + "no copy of the bundle had landed"));
+        waitingForTurn = metrics.getOrCreate(new IntegerGauge.Config("clpr", "bundleSubmissionsWaitingForTurn")
+                .withDescription("Received CLPR bundles waiting for this node's turn to submit them"));
+        gossipedInFlight = metrics.getOrCreate(new IntegerGauge.Config("clpr", "bundleSubmissionsGossipedInFlight")
+                .withDescription("ClprSubmitBundle transactions this node gossiped that count against "
+                        + "clpr.bundleSubmissionMaxInFlight"));
         for (final var skip : Skip.values()) {
             skips.put(
                     skip,
@@ -421,9 +447,9 @@ public class ClprBundleSubmitter {
             skip(Skip.FREEZING, payload);
             return new Outcome(true, false);
         }
-        final var delay = turnDelay(digest, clprConfig);
+        final var delay = turnDelay(turnKey(payload.channelId(), result, digest), clprConfig);
         final boolean waits = delay.isPositive();
-        if (waits && !deferrals.tryAcquire()) {
+        if (waits && !tryDefer()) {
             // Not repeatable: a later sync may find room. Submitting at once instead would defeat the stagger.
             skip(Skip.TOO_MANY_DEFERRED, payload);
             return new Outcome(true, false);
@@ -432,7 +458,7 @@ public class ClprBundleSubmitter {
                 reserveInFlight(payload.channelId(), Progress.of(result), result.channel(), now, delay, clprConfig);
         if (submission == null) {
             if (waits) {
-                deferrals.release();
+                endDeferral();
             }
             // Not repeatable: if a submission in flight fails, the same bytes may be needed.
             skip(Skip.IN_FLIGHT, payload);
@@ -442,11 +468,23 @@ public class ClprBundleSubmitter {
             // Repeatable while the bundle waits: the same bytes neither wait again nor are verified again.
             return new Outcome(true, true, new Turn(payload, digest, submission, delay));
         }
-        final var submitted = gossip(payload, configuration, clprConfig);
-        if (!submitted) {
+        final var submitted = gossipWithinBound(payload, configuration, clprConfig, now);
+        if (submitted != Boolean.TRUE) {
             cancelInFlight(payload.channelId(), submission);
         }
-        return new Outcome(submitted, submitted);
+        // Not repeatable when the bound held the bundle back: a later sync may find room.
+        return submitted == null ? new Outcome(true, false) : new Outcome(submitted, submitted);
+    }
+
+    /**
+     * The key the nodes' turns to submit a bundle rotate with: its channel and the last message it delivers when it
+     * carries queue metadata, so every encoding of the same messages gets the same turns; otherwise its digest.
+     */
+    @NonNull
+    private static Bytes turnKey(
+            @NonNull final Bytes channelId, @NonNull final Prevalidation result, @NonNull final Bytes digest) {
+        final var metadata = requireNonNull(result.aligned()).content().metadata();
+        return metadata == null ? digest : ClprSubmissionStagger.turnKey(channelId, metadata.nextMessageId() - 1);
     }
 
     /** Reports a bundle that validation rejected, and whether the exchange still counts as a success. */
@@ -483,16 +521,16 @@ public class ClprBundleSubmitter {
         };
     }
 
-    /** How long this node waits for its turn to submit the bundle with digest {@code digest}. */
+    /** How long this node waits for its turn to submit the bundle with turn key {@code key}. */
     @NonNull
-    private Duration turnDelay(@NonNull final Bytes digest, @NonNull final ClprConfig clprConfig) {
+    private Duration turnDelay(@NonNull final Bytes key, @NonNull final ClprConfig clprConfig) {
         final var step = clprConfig.bundleSubmissionStaggerStep();
         final var max = clprConfig.bundleSubmissionStaggerMax();
         if (!step.isPositive() || !max.isPositive()) {
             return Duration.ZERO;
         }
         final long selfNodeId = appContext.selfNodeInfoSupplier().get().nodeId();
-        return ClprSubmissionStagger.delay(selfNodeId, networkInfo.addressBook(), digest, step, max);
+        return ClprSubmissionStagger.delay(selfNodeId, networkInfo.addressBook(), key, step, max);
     }
 
     /** Schedules {@code turn} on the timer, or stands it down if the timer refuses it. */
@@ -572,7 +610,8 @@ public class ClprBundleSubmitter {
                 skip(Skip.IN_FLIGHT, payload);
                 return;
             }
-            submitted = gossip(payload, configuration, clprConfig);
+            final var gossiped = gossipWithinBound(payload, configuration, clprConfig, now);
+            submitted = gossiped == Boolean.TRUE;
             if (submitted) {
                 takeovers.increment();
                 takeoverLog.info(
@@ -590,7 +629,7 @@ public class ClprBundleSubmitter {
                     e);
         } finally {
             if (submitted) {
-                deferrals.release();
+                endDeferral();
             } else {
                 standDown(turn, repeatable);
             }
@@ -608,9 +647,90 @@ public class ClprBundleSubmitter {
                 replayCache.forget(turn.digest());
             }
         } finally {
-            deferrals.release();
+            endDeferral();
         }
     }
+
+    /** Takes room for a bundle to wait for this node's turn, if there is any. */
+    private boolean tryDefer() {
+        final boolean deferred = deferrals.tryAcquire();
+        if (deferred) {
+            waitingForTurn.set(MAX_DEFERRED - deferrals.availablePermits());
+        }
+        return deferred;
+    }
+
+    /** Gives back the room a bundle waiting for this node's turn took. */
+    private void endDeferral() {
+        deferrals.release();
+        waitingForTurn.set(MAX_DEFERRED - deferrals.availablePermits());
+    }
+
+    /**
+     * Gossips {@code payload} if this node has gossiped fewer than {@code clpr.bundleSubmissionMaxInFlight} bundles
+     * within the in-flight window, at least {@link #MIN_GOSSIP_SPAN}; a gossip that fails gives its place back.
+     *
+     * @param now the monotonic clock's reading, in nanoseconds
+     * @return whether the gossip succeeded, or {@code null} if the bound held the bundle back
+     */
+    @Nullable
+    private Boolean gossipWithinBound(
+            @NonNull final ClprSyncPayload payload,
+            @NonNull final Configuration configuration,
+            @NonNull final ClprConfig clprConfig,
+            final long now) {
+        final var slot = tryTakeGossipSlot(clprConfig, now);
+        if (slot == null) {
+            skip(Skip.TOO_MANY_IN_FLIGHT, payload);
+            tooManyInFlightLog.warn(
+                    CLPR,
+                    "Did not submit CLPR bundles: this node gossiped clpr.bundleSubmissionMaxInFlight={} within the "
+                            + "in-flight window already (latest conn={})",
+                    clprConfig.bundleSubmissionMaxInFlight(),
+                    payload.channelId());
+            return null;
+        }
+        final boolean submitted = gossip(payload, configuration, clprConfig);
+        if (!submitted) {
+            releaseGossipSlot(slot);
+        }
+        return submitted;
+    }
+
+    /** Takes a place among the bundles this node gossiped recently, or returns {@code null} if none is free. */
+    @Nullable
+    private GossipSlot tryTakeGossipSlot(@NonNull final ClprConfig clprConfig, final long now) {
+        final var window = clprConfig.bundleSubmissionInFlightWindow();
+        final long spanNanos = window.compareTo(MIN_GOSSIP_SPAN) < 0 ? MIN_GOSSIP_SPAN.toNanos() : window.toNanos();
+        synchronized (gossipSlots) {
+            gossipSlots.removeIf(slot -> now - slot.until() >= 0);
+            if (gossipSlots.size() >= clprConfig.bundleSubmissionMaxInFlight()) {
+                gossipedInFlight.set(gossipSlots.size());
+                return null;
+            }
+            // Readings are compared only by their difference, so a sum that wraps still compares correctly.
+            final var slot = new GossipSlot(now + spanNanos);
+            gossipSlots.addLast(slot);
+            gossipedInFlight.set(gossipSlots.size());
+            return slot;
+        }
+    }
+
+    /** Gives back the place a bundle whose gossip failed took. */
+    private void releaseGossipSlot(@NonNull final GossipSlot slot) {
+        synchronized (gossipSlots) {
+            // By identity: two places can end at the same reading.
+            gossipSlots.removeIf(s -> s == slot);
+            gossipedInFlight.set(gossipSlots.size());
+        }
+    }
+
+    /**
+     * A place among the bundles this node gossiped recently.
+     *
+     * @param until the monotonic clock's reading, in nanoseconds, at which it stops counting
+     */
+    private record GossipSlot(long until) {}
 
     /** Builds this node's {@code ClprSubmitBundle} transaction for {@code payload} and gossips it. */
     private boolean gossip(
@@ -896,7 +1016,9 @@ public class ClprBundleSubmitter {
             final var status = channel.status();
             final boolean resumes = status == ClprChannelStatus.PAUSED;
             final var closesFrom =
-                    ClprBundleValidator.isStateTransitionProgress(metadata.status(), status) ? status : null;
+                    ClprBundleValidator.isStateTransitionProgress(metadata.status(), channel, aligned.newMessages())
+                            ? status
+                            : null;
             final var configTimestamp = result.pendingConfigTimestamp();
             return new Progress(
                     metadata.nextMessageId() - 1,

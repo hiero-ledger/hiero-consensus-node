@@ -61,6 +61,7 @@ class CantonProtoTest {
             final byte[] contract = Pb.lenField(1, blob);
             final Contract c = CantonProto.parseContract(contract, new ContractRange(0, contract.length));
 
+            assertFalse(c.rolledBack());
             assertEquals(1, c.signatories().size());
             assertThat(new String(sub(contract, c.signatories().getFirst()), StandardCharsets.UTF_8))
                     .startsWith("app_provider_localnet-localparty-1::1220");
@@ -79,6 +80,41 @@ class CantonProtoTest {
                             sub(contract, CantonProto.stringValue(contract, fields.get(0), CantonProto.VALUE_PARTY)),
                             StandardCharsets.UTF_8))
                     .startsWith("DSO::1220");
+        }
+    }
+
+    @Nested
+    class CreatedContracts {
+        @Test
+        void parseContractReportsACreationThatWasRolledBack() {
+            // CreatedContract{1: the real contract, 3: rolled_back = true}.
+            final byte[] created = new Pb()
+                    .field(1, CantonFixtures.createdEventBlob())
+                    .varint(3, 1)
+                    .build();
+            assertTrue(CantonProto.parseContract(created, new ContractRange(0, created.length))
+                    .rolledBack());
+        }
+
+        @Test
+        void parseContractReadsAnUnsetRollbackMarkerAsNotRolledBack() {
+            final byte[] created = new Pb()
+                    .field(1, CantonFixtures.createdEventBlob())
+                    .varint(3, 0)
+                    .build();
+            assertFalse(CantonProto.parseContract(created, new ContractRange(0, created.length))
+                    .rolledBack());
+        }
+
+        @Test
+        void parseContractRejectsARollbackMarkerOfTheWrongWireTypeOrTwice() {
+            final byte[] blob = CantonFixtures.createdEventBlob();
+            final byte[] asLen =
+                    new Pb().field(1, blob).field(3, new byte[] {1}).build();
+            assertMalformed(() -> CantonProto.parseContract(asLen, new ContractRange(0, asLen.length)));
+            final byte[] twice =
+                    new Pb().field(1, blob).varint(3, 0).varint(3, 1).build();
+            assertMalformed(() -> CantonProto.parseContract(twice, new ContractRange(0, twice.length)));
         }
     }
 
@@ -245,25 +281,71 @@ class CantonProtoTest {
         }
 
         @Test
-        void isRequiredConfirmerDoesNotWrapWhenOtherWeightsSumPastUint64() {
-            // The reference accumulates uint64 weights in a uint256, so two weights of 2^63 sum to 2^64 (not 0) and
-            // the others already meet the threshold: app is NOT required. A 64-bit accumulator wraps to 0 < 1.
+        void isRequiredConfirmerReadsTheLargestInt32ThresholdAndWeight() {
             final byte[] app = "app-party".getBytes(StandardCharsets.UTF_8);
             final byte[] other = "other-party".getBytes(StandardCharsets.UTF_8);
-            final byte[] third = "third-party".getBytes(StandardCharsets.UTF_8);
-            final byte[] quorum = new Pb()
-                    .field(1, entry(0, 1))
-                    .field(1, entry(1, Long.MIN_VALUE))
-                    .field(1, entry(2, Long.MIN_VALUE))
-                    .varint(2, 1)
-                    .build();
-            final byte[] vcd = new Pb()
-                    .field(2, app)
-                    .field(2, other)
-                    .field(2, third)
-                    .field(3, quorum)
-                    .build();
-            assertFalse(CantonProto.isRequiredConfirmer(vcd, app));
+            for (final long otherWeight : new long[] {1, Integer.MAX_VALUE}) {
+                final byte[] quorum = new Pb()
+                        .field(1, entry(0, 1))
+                        .field(1, entry(1, otherWeight))
+                        .varint(2, Integer.MAX_VALUE)
+                        .build();
+                final byte[] vcd =
+                        new Pb().field(2, app).field(2, other).field(3, quorum).build();
+                // Required unless the other alone weighs the whole threshold.
+                assertEquals(otherWeight < Integer.MAX_VALUE, CantonProto.isRequiredConfirmer(vcd, app));
+            }
+        }
+
+        @Test
+        void isRequiredConfirmerRejectsAThresholdThatIsNotANonNegativeInt32() {
+            // Canton reads the threshold as an int32, keeping its low 32 bits. 2^32 + 1 is threshold 1 to Canton, which
+            // the other's weight meets without the app; read as 64 bits it would make the app look required.
+            final byte[] app = "app-party".getBytes(StandardCharsets.UTF_8);
+            final byte[] other = "other-party".getBytes(StandardCharsets.UTF_8);
+            for (final long threshold : new long[] {1L << 31, (1L << 32) + 1, Long.MIN_VALUE, -1L}) {
+                final byte[] quorum = new Pb()
+                        .field(1, entry(0, 1))
+                        .field(1, entry(1, 1))
+                        .varint(2, threshold)
+                        .build();
+                final byte[] vcd =
+                        new Pb().field(2, app).field(2, other).field(3, quorum).build();
+                assertMalformed(() -> CantonProto.isRequiredConfirmer(vcd, app));
+            }
+        }
+
+        @Test
+        void isRequiredConfirmerRejectsAWeightThatIsNotANonNegativeInt32() {
+            final byte[] app = "app-party".getBytes(StandardCharsets.UTF_8);
+            final byte[] other = "other-party".getBytes(StandardCharsets.UTF_8);
+            for (final long weight : new long[] {1L << 31, 1L << 32, Long.MIN_VALUE, -1L}) {
+                final byte[] quorum = new Pb()
+                        .field(1, entry(0, 1))
+                        .field(1, entry(1, weight))
+                        .varint(2, 1)
+                        .build();
+                final byte[] vcd =
+                        new Pb().field(2, app).field(2, other).field(3, quorum).build();
+                assertMalformed(() -> CantonProto.isRequiredConfirmer(vcd, app));
+            }
+        }
+
+        @Test
+        void isRequiredConfirmerRejectsAnIndexThatIsNotANonNegativeInt32() {
+            // 2^32 is index 0, the app, to Canton.
+            final byte[] app = "app-party".getBytes(StandardCharsets.UTF_8);
+            final byte[] other = "other-party".getBytes(StandardCharsets.UTF_8);
+            for (final long index : new long[] {1L << 31, 1L << 32, -1L}) {
+                final byte[] quorum = new Pb()
+                        .field(1, entry(0, 1))
+                        .field(1, entry(index, 1))
+                        .varint(2, 2)
+                        .build();
+                final byte[] vcd =
+                        new Pb().field(2, app).field(2, other).field(3, quorum).build();
+                assertMalformed(() -> CantonProto.isRequiredConfirmer(vcd, app));
+            }
         }
 
         @Test

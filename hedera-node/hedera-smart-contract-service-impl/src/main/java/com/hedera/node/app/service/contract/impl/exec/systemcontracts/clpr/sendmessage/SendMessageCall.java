@@ -160,14 +160,14 @@ public class SendMessageCall extends AbstractCall {
         // The child has completed and committed/reverted its updater before this continuation runs.
         final var clprApi = storeFactory.serviceApi(ClprServiceApi.class);
         try {
-            logger.info("[CLPR-DEBUG] SendMessageCall: invoking ClprServiceApi.sendMessage for senderId={}", senderId);
+            logger.debug("[CLPR-DEBUG] SendMessageCall: invoking ClprServiceApi.sendMessage for senderId={}", senderId);
             final var assignedMessageId = clprApi.sendMessage(
                     Bytes.wrap(channelId),
                     Bytes.wrap(connectorId),
                     Bytes.wrap(targetApplication),
                     Bytes.wrap(senderAddress.getBytes().toArray()),
                     Bytes.wrap(messageData));
-            logger.info("[CLPR-DEBUG] SendMessageCall: SUCCESS assignedMessageId={}", assignedMessageId);
+            logger.debug("[CLPR-DEBUG] SendMessageCall: SUCCESS assignedMessageId={}", assignedMessageId);
             return gasOnly(
                     successResult(
                             SendMessageTranslator.SEND_MESSAGE

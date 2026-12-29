@@ -5,7 +5,10 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_VERIFIER_CONFIG_FA
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.verify;
 
@@ -21,7 +24,9 @@ import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.Cal
 import com.hedera.node.app.service.contract.impl.test.exec.systemcontracts.common.CallTestBase;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.math.BigInteger;
+import org.hyperledger.besu.evm.frame.BlockValues;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedConstruction;
@@ -33,6 +38,15 @@ class EthereumVerifyConfigCallTest extends CallTestBase {
 
     /** ABI index of the manifest struct in the manifest-aware output tuple. */
     private static final int MANIFEST_INDEX = 7;
+    /** The frame's consensus time, in seconds. */
+    private static final long CONSENSUS_SECONDS = 1_800_000_000L;
+
+    @BeforeEach
+    void setUp() {
+        final var blockValues = mock(BlockValues.class);
+        lenient().when(blockValues.getTimestamp()).thenReturn(CONSENSUS_SECONDS);
+        lenient().when(frame.getBlockValues()).thenReturn(blockValues);
+    }
 
     @Test
     void allowsStaticFrame() {
@@ -158,12 +172,14 @@ class EthereumVerifyConfigCallTest extends CallTestBase {
     }
 
     @Test
-    @DisplayName("given a manifest proof, then the call hands it to the verifier with the config payload")
+    @DisplayName("given a manifest proof, then the call hands it to the verifier with the config payload and the"
+            + " consensus time")
     void givenManifestProof_thenPassesItToVerifier() {
         try (final var verifiers = mockVerifier(new VerifiedConfig(configWithAnchor(), 7L, uninitializedManifest()))) {
             subjectWithManifestProof(MANIFEST_PROOF).execute(frame);
 
-            verify(verifiers.constructed().getFirst()).verifyConfigPayload(CONFIG_PAYLOAD, MANIFEST_PROOF);
+            verify(verifiers.constructed().getFirst())
+                    .verifyConfigPayload(CONFIG_PAYLOAD, MANIFEST_PROOF, CONSENSUS_SECONDS);
         }
     }
 
@@ -205,14 +221,16 @@ class EthereumVerifyConfigCallTest extends CallTestBase {
     private static MockedConstruction<EthereumSyncCommitteeProofVerifier> mockVerifier(final VerifiedConfig verified) {
         return mockConstruction(
                 EthereumSyncCommitteeProofVerifier.class,
-                (mock, ctx) -> given(mock.verifyConfigPayload(any(), any())).willReturn(verified));
+                (mock, ctx) ->
+                        given(mock.verifyConfigPayload(any(), any(), anyLong())).willReturn(verified));
     }
 
     private static MockedConstruction<EthereumSyncCommitteeProofVerifier> mockVerifierThrowing(
             final RuntimeException toThrow) {
         return mockConstruction(
                 EthereumSyncCommitteeProofVerifier.class,
-                (mock, ctx) -> given(mock.verifyConfigPayload(any(), any())).willThrow(toThrow));
+                (mock, ctx) ->
+                        given(mock.verifyConfigPayload(any(), any(), anyLong())).willThrow(toThrow));
     }
 
     private static void assertFailed(final PricedResult result) {

@@ -16,7 +16,10 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import com.hedera.hapi.node.base.AccountID;
+import com.hedera.hapi.node.base.ServiceEndpoint;
 import com.hedera.hapi.node.base.TransactionID;
+import com.hedera.hapi.node.state.addressbook.Node;
 import com.hedera.hapi.node.state.clpr.ClprEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifest;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifestConstruction;
@@ -26,6 +29,7 @@ import com.hedera.hapi.node.state.roster.Roster;
 import com.hedera.hapi.node.state.roster.RosterEntry;
 import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.hapi.services.auxiliary.clpr.ClprEndpointPublicationTransactionBody;
+import com.hedera.node.app.service.addressbook.ReadableNodeStore;
 import com.hedera.node.app.service.clpr.ReadableEndpointManifestStore;
 import com.hedera.node.app.service.clpr.impl.WritableEndpointManifestConstructionStore;
 import com.hedera.node.app.service.clpr.impl.handlers.ClprEndpointPublicationHandler;
@@ -61,13 +65,33 @@ class ClprEndpointPublicationHandlerTest {
 
     private static final long PUBLISHER_NODE_ID = 7L;
     private static final long PEER_NODE_ID = 8L;
+    private static final AccountID PUBLISHER_ACCOUNT =
+            AccountID.newBuilder().accountNum(1001).build();
+    private static final AccountID PEER_ACCOUNT =
+            AccountID.newBuilder().accountNum(1002).build();
     private static final ClprEndpoint ENDPOINT = ClprEndpoint.newBuilder()
             .serviceEndpoint(ClprServiceEndpoint.newBuilder()
                     .ipAddress("127.0.0.1")
                     .port(50211)
                     .build())
             .tlsCertificate(Bytes.wrap(new byte[] {1, 2, 3, 4}))
+            .accountId(AccountID.PROTOBUF.toBytes(PUBLISHER_ACCOUNT))
             .build();
+    /** The publisher's address-book entry: its account, and HAPI endpoints at its IPv4 address and its domain name. */
+    private static final Node PUBLISHER = Node.newBuilder()
+            .nodeId(PUBLISHER_NODE_ID)
+            .accountId(PUBLISHER_ACCOUNT)
+            .serviceEndpoint(
+                    ServiceEndpoint.newBuilder()
+                            .ipAddressV4(Bytes.wrap(new byte[] {127, 0, 0, 1}))
+                            .port(50211)
+                            .build(),
+                    ServiceEndpoint.newBuilder()
+                            .domainName("node.svc.cluster.local")
+                            .port(50211)
+                            .build())
+            .build();
+
     private static final ClprEndpoint DNS_ENDPOINT = ENDPOINT.copyBuilder()
             .serviceEndpoint(ENDPOINT.serviceEndpointOrThrow().copyBuilder().ipAddress("node.svc.cluster.local"))
             .build();
@@ -92,6 +116,9 @@ class ClprEndpointPublicationHandlerTest {
 
     @Mock
     private ReadableRosterStore rosterStore;
+
+    @Mock
+    private ReadableNodeStore nodeStore;
 
     private ClprEndpointPublicationHandler subject;
 
@@ -203,7 +230,7 @@ class ClprEndpointPublicationHandlerTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    @DisplayName("C: admits into an active construction (no account_id cross-check)")
+    @DisplayName("C: admits into an active construction")
     void handleAdmitsIntoActiveConstruction(final boolean publishDns) {
         final var endpoint = publishDns ? DNS_ENDPOINT : ENDPOINT;
         setupHandleContext(bodyWithEndpoint(endpoint), true, publishDns);
@@ -269,6 +296,97 @@ class ClprEndpointPublicationHandlerTest {
         verify(constructionStore, never()).put(any());
     }
 
+    // ---- the publisher's own address-book entry ----
+
+    @Test
+    @DisplayName("a node with account 0.0.1001 can publish its own address and account, and only its own")
+    void nodePublishesOnlyItsOwnAddressAndAccount() {
+        final var peer = Node.newBuilder()
+                .nodeId(PEER_NODE_ID)
+                .accountId(PEER_ACCOUNT)
+                .serviceEndpoint(ServiceEndpoint.newBuilder()
+                        .ipAddressV4(Bytes.wrap(new byte[] {10, 0, 0, 8}))
+                        .port(50211)
+                        .build())
+                .build();
+        lenient().when(nodeStore.get(PEER_NODE_ID)).thenReturn(peer);
+        final var own = ENDPOINT.copyBuilder()
+                .serviceEndpoint(ENDPOINT.serviceEndpointOrThrow().copyBuilder().port(50212))
+                .build();
+        final var peersAddress = own.copyBuilder()
+                .serviceEndpoint(own.serviceEndpointOrThrow().copyBuilder().ipAddress("10.0.0.8"))
+                .build();
+        final var peersAccount = own.copyBuilder()
+                .accountId(AccountID.PROTOBUF.toBytes(PEER_ACCOUNT))
+                .build();
+        final var noAccount = own.copyBuilder().accountId(Bytes.EMPTY).build();
+
+        // The peer's address, the peer's account, or no account at all is dropped...
+        for (final var endpoint : List.of(peersAddress, peersAccount, noAccount)) {
+            setupHandleContext(bodyWithEndpoint(endpoint), true);
+            subject.handle(handleContext);
+        }
+        verifyNoInteractions(constructionStore, manifestStore, rosterStore);
+
+        // ...while its own address and account, on any port, opens a construction.
+        setupHandleContext(bodyWithEndpoint(own), true);
+        given(constructionStore.get()).willReturn(null);
+        given(manifestStore.get()).willReturn(manifest(1L));
+        given(rosterStore.getActiveRoster()).willReturn(rosterOf(PUBLISHER_NODE_ID, PEER_NODE_ID));
+
+        subject.handle(handleContext);
+
+        final var captor = ArgumentCaptor.forClass(ClprEndpointManifestConstruction.class);
+        verify(constructionStore).put(captor.capture());
+        assertThat(captor.getValue()
+                        .gatheredPublications()
+                        .getFirst()
+                        .publicationOrThrow()
+                        .endpointOrThrow())
+                .isEqualTo(own);
+    }
+
+    @Test
+    @DisplayName("a domain name in the publisher's entry is its own while DNS publication is enabled")
+    void ownDomainNameNeedsDnsPublication() {
+        setupHandleContext(bodyWithEndpoint(DNS_ENDPOINT), true, true);
+        given(constructionStore.get()).willReturn(constructionTargeting(PUBLISHER_NODE_ID));
+        given(constructionStore.admitPublication(eq(PUBLISHER_NODE_ID), any(ClprEndpointPublication.class)))
+                .willReturn(true);
+
+        subject.handle(handleContext);
+
+        verify(constructionStore).admitPublication(eq(PUBLISHER_NODE_ID), any(ClprEndpointPublication.class));
+    }
+
+    @Test
+    @DisplayName("a publisher without an address-book entry, or a deleted one, is dropped")
+    void publisherWithoutAddressBookEntryIsDropped() {
+        setupHandleContext(bodyWithEndpoint(), true);
+        given(nodeStore.get(PUBLISHER_NODE_ID)).willReturn(null);
+        subject.handle(handleContext);
+
+        given(nodeStore.get(PUBLISHER_NODE_ID))
+                .willReturn(PUBLISHER.copyBuilder().deleted(true).build());
+        subject.handle(handleContext);
+
+        verifyNoInteractions(constructionStore, manifestStore, rosterStore);
+    }
+
+    @Test
+    @DisplayName("an endpoint without a service endpoint is checked only for its account")
+    void endpointWithoutServiceEndpointIsCheckedForItsAccount() {
+        final var endpoint = ENDPOINT.copyBuilder()
+                .serviceEndpoint((ClprServiceEndpoint) null)
+                .accountId(AccountID.PROTOBUF.toBytes(PEER_ACCOUNT))
+                .build();
+        setupHandleContext(bodyWithEndpoint(endpoint), true);
+
+        subject.handle(handleContext);
+
+        verifyNoInteractions(constructionStore, manifestStore, rosterStore);
+    }
+
     // ---- helpers ----
 
     private void setupHandleContext(final TransactionBody body, final boolean enabled) {
@@ -293,6 +411,8 @@ class ClprEndpointPublicationHandlerTest {
                 .when(storeFactory.readableStore(ReadableEndpointManifestStore.class))
                 .thenReturn(manifestStore);
         lenient().when(storeFactory.readableStore(ReadableRosterStore.class)).thenReturn(rosterStore);
+        lenient().when(storeFactory.readableStore(ReadableNodeStore.class)).thenReturn(nodeStore);
+        lenient().when(nodeStore.get(PUBLISHER_NODE_ID)).thenReturn(PUBLISHER);
     }
 
     private static ClprEndpointManifestConstruction constructionTargeting(final long... nodeIds) {

@@ -9,6 +9,8 @@ import static com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi.man
 import static com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi.metadataTuple;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.ordinalRevertResult;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.FullResult.successResult;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.clpr.verify.HieroVerifierGas.BASE_GAS;
+import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.clpr.verify.HieroVerifierGas.gasRequirement;
 import static com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.Call.PricedResult.gasOnly;
 import static com.hedera.node.app.service.contract.impl.exec.utils.FrameUtils.configOf;
 import static java.util.Objects.requireNonNull;
@@ -57,10 +59,13 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
  * success. {@code new_trust_anchor} / {@code new_trust_anchor_id} are populated only when the
  * proof carries a state-proven ledger-ID succession; under normal operation both are empty
  * because the Hiero TSS ledger_id does not rotate.
+ *
+ * <p>The gas requirement grows with the proof's state-item paths and their sibling hashes
+ * ({@link HieroVerifierGas}). It is computed from the parsed proof and checked against the frame's remaining gas
+ * before any path is hashed or the TSS signature is checked.
  */
 public class VerifyBundleCall extends AbstractCall {
     private static final Logger log = LogManager.getLogger(VerifyBundleCall.class);
-    private static final long GAS_REQUIREMENT = 100_000L;
 
     private final byte[] bundlePayload;
     private final byte[] trustAnchor;
@@ -99,23 +104,33 @@ public class VerifyBundleCall extends AbstractCall {
         // verifyConfig binds the channel by prefixing the peer service address with its 32-byte ID.
         // An empty or truncated context must never permit an unbound proof verification.
         if (channelContext.length() < 32) {
-            return fail();
+            return fail(BASE_GAS);
         }
         final var expectedChannelId = channelContext.slice(0, 32);
         final var trustAnchorBytes = Bytes.wrap(trustAnchor);
-        log.info(
-                "verifyBundle (receiver) ENTER trustAnchor={} ({} bytes), bundlePayload={} bytes, gasRequirement={}",
+        log.debug(
+                "verifyBundle (receiver) ENTER trustAnchor={} ({} bytes), bundlePayload={} bytes",
                 trustAnchorBytes,
                 trustAnchor.length,
-                bundlePayload.length,
-                GAS_REQUIREMENT);
+                bundlePayload.length);
 
         final StateProof proof;
         try {
             proof = StateProof.PROTOBUF.parseStrict(Bytes.wrap(bundlePayload).toReadableSequentialData());
         } catch (final Exception e) {
             log.error("verifyBundle: failed to parse StateProof for trustAnchor {}", trustAnchorBytes, e);
-            return fail();
+            return fail(BASE_GAS);
+        }
+        // The enclosing system contract only compares remaining gas to the requirement after execute() returns;
+        // checking first means an underfunded frame fails with INSUFFICIENT_GAS before any path is hashed or the
+        // TSS signature is checked.
+        final long gasRequirement = gasRequirement(proof);
+        if (frame.getRemainingGas() < gasRequirement) {
+            log.debug(
+                    "verifyBundle: insufficient gas, remaining={} required={}",
+                    frame.getRemainingGas(),
+                    gasRequirement);
+            return fail(gasRequirement);
         }
 
         // The proving ledger built this proof with its own genesis-pinned digest, which is independent of
@@ -133,11 +148,11 @@ public class VerifyBundleCall extends AbstractCall {
         //    independently authenticates to the block root, so we compute the block root hash
         //    from the first state-item-leaf path and then verify the remaining paths against it.
         if (!proof.hasSignedBlockProof()) {
-            return fail();
+            return fail(gasRequirement);
         }
         final var signature = proof.signedBlockProofOrThrow().blockSignature();
         if (signature.length() == 0) {
-            return fail();
+            return fail(gasRequirement);
         }
 
         byte[] blockRootHash = null;
@@ -149,13 +164,13 @@ public class VerifyBundleCall extends AbstractCall {
                 blockRootHash = StateProofVerifier.computeBlockRootHashFromPath(path, digest);
             } catch (final IllegalStateException e) {
                 log.error("verifyBundle: structurally invalid path for trustAnchor {}", trustAnchorBytes, e);
-                return fail();
+                return fail(gasRequirement);
             }
             break;
         }
         if (blockRootHash == null) {
             log.error("verifyBundle: no state-item leaf paths in proof for trustAnchor {}", trustAnchorBytes);
-            return fail();
+            return fail(gasRequirement);
         }
 
         if (log.isDebugEnabled()) {
@@ -169,7 +184,7 @@ public class VerifyBundleCall extends AbstractCall {
         // For Hiero TSS the trust_anchor is the peer's ledger_id; pass it through to verifyTss.
         if (!tssVerifier.verifyTss(trustAnchorBytes, signature, Bytes.wrap(blockRootHash))) {
             log.error("verifyBundle: TSS verification failed for trustAnchor {}", trustAnchorBytes);
-            return fail();
+            return fail(gasRequirement);
         }
 
         // 2. Validate each path against the verified block root and accumulate channel +
@@ -185,7 +200,7 @@ public class VerifyBundleCall extends AbstractCall {
             }
             if (!StateProofVerifier.verifyPath(path, expectedBlockRoot, digest)) {
                 log.error("verifyBundle: Merkle path failed verification for trustAnchor {}", trustAnchorBytes);
-                return fail();
+                return fail(gasRequirement);
             }
             final var valueBytes = ClprProofExtraction.extractStateItemValue(path.stateItemLeafOrThrow());
             if (valueBytes == null) {
@@ -197,20 +212,20 @@ public class VerifyBundleCall extends AbstractCall {
                     // A bundle proves exactly one channel; a second channel leaf would silently replace the first.
                     if (channel != null) {
                         log.warn("verifyBundle: more than one channel leaf for trustAnchor {}", trustAnchorBytes);
-                        return fail();
+                        return fail(gasRequirement);
                     }
                     // Bind the leaf to the requested channel by its proven key, not only by the id in its value.
                     final var channelKey = extractChannelKey(path.stateItemLeafOrThrow());
                     if (channelKey == null || !channelKey.equals(expectedChannelId)) {
                         log.warn("verifyBundle: channel leaf key does not match the requested channel context");
-                        return fail();
+                        return fail(gasRequirement);
                     }
                     final var inner = ClprProofExtraction.unwrapStateValueField(valueBytes);
                     if (inner != null) {
                         channel = ClprChannel.PROTOBUF.parseStrict(inner.toReadableSequentialData());
                         if (!channel.channelId().equals(expectedChannelId)) {
                             log.warn("verifyBundle: proven channel does not match the requested channel context");
-                            return fail();
+                            return fail(gasRequirement);
                         }
                     }
                 } else if (svTag == ClprProofExtraction.SV_MESSAGE_TAG) {
@@ -222,14 +237,14 @@ public class VerifyBundleCall extends AbstractCall {
                             log.warn(
                                     "verifyBundle: message leaf without a message key for trustAnchor {}",
                                     trustAnchorBytes);
-                            return fail();
+                            return fail(gasRequirement);
                         }
                         final var msgValue = ClprMessageValue.PROTOBUF.parseStrict(inner.toReadableSequentialData());
                         if (!msgValue.hasPayload()) {
                             log.warn(
                                     "verifyBundle: message leaf without a payload for trustAnchor {}",
                                     trustAnchorBytes);
-                            return fail();
+                            return fail(gasRequirement);
                         }
                         provenMessages.add(new ProvenMessage(
                                 messageKey, msgValue.payloadOrThrow(), msgValue.runningHashAfterProcessing()));
@@ -247,7 +262,7 @@ public class VerifyBundleCall extends AbstractCall {
                 }
             } catch (final Exception e) {
                 log.info("verifyBundle: failed to parse inner state value (tag={})", svTag, e);
-                return fail();
+                return fail(gasRequirement);
             }
         }
 
@@ -262,9 +277,9 @@ public class VerifyBundleCall extends AbstractCall {
             // silently dropped (no penalty, queue never advances). A message-bearing bundle with no
             // channel leaf is malformed — reject it.
             if (provenMessages.isEmpty() && newEndpointManifest != null) {
-                return manifestOnlySuccess(newEndpointManifest);
+                return manifestOnlySuccess(newEndpointManifest, gasRequirement);
             }
-            return fail();
+            return fail(gasRequirement);
         }
 
         // The order of the proof's paths is sender-chosen and not proven; only each leaf's key is. So order the
@@ -278,7 +293,7 @@ public class VerifyBundleCall extends AbstractCall {
                     channel.channelId(),
                     messageKeys.stream().map(ClprMessageKey::messageId).toList(),
                     trustAnchorBytes);
-            return fail();
+            return fail(gasRequirement);
         }
 
         final var messages = provenMessages.stream().map(ProvenMessage::payload).toList();
@@ -334,7 +349,7 @@ public class VerifyBundleCall extends AbstractCall {
         if (log.isDebugEnabled()) {
             log.debug("verifyBundle: trustAnchor={} OK ({} messages)", trustAnchorBytes, messages.size());
         }
-        return bundleSuccess(bundleContent);
+        return bundleSuccess(bundleContent, gasRequirement);
     }
 
     /**
@@ -399,14 +414,14 @@ public class VerifyBundleCall extends AbstractCall {
     }
 
     @NonNull
-    private PricedResult bundleSuccess(@NonNull final ClprBundleContent outContent) {
+    private PricedResult bundleSuccess(@NonNull final ClprBundleContent outContent, final long gasRequirement) {
         final ClprQueueMetadata meta = outContent.metadataOrElse(ClprQueueMetadata.DEFAULT);
         // §4.5: the metaTuple carries the sender's cached version of the receiver's manifest, so the receiver
         // learns whether it still needs to re-send its own manifest (breaks the idle-channel manifest-only storm).
         final Tuple metaTuple = metadataTuple(meta);
         if (metaTuple == null) {
             log.warn("verifyBundle: queue metadata is not ABI-encodable");
-            return fail();
+            return fail(gasRequirement);
         }
         final byte[][] messageBytes = outContent.messages().stream()
                 .map(msg -> ClprMessagePayload.PROTOBUF.toBytes(msg).toByteArray())
@@ -419,7 +434,7 @@ public class VerifyBundleCall extends AbstractCall {
                 successResult(
                         VERIFY_BUNDLE_RETURN.encode(
                                 Tuple.of(metaTuple, messageBytes, newTrustAnchor, newTrustAnchorId, manifestTuple)),
-                        GAS_REQUIREMENT),
+                        gasRequirement),
                 SUCCESS,
                 true);
     }
@@ -433,7 +448,7 @@ public class VerifyBundleCall extends AbstractCall {
      * state-update-only path (applying the already-extracted manifest).
      */
     @NonNull
-    private PricedResult manifestOnlySuccess(@NonNull final ClprEndpointManifest manifest) {
+    private PricedResult manifestOnlySuccess(@NonNull final ClprEndpointManifest manifest, final long gasRequirement) {
         final Tuple absentMetadata = absentMetadataTuple();
         return gasOnly(
                 successResult(
@@ -443,15 +458,15 @@ public class VerifyBundleCall extends AbstractCall {
                                 new byte[0],
                                 new byte[0],
                                 manifestStructTuple(manifest))),
-                        GAS_REQUIREMENT),
+                        gasRequirement),
                 SUCCESS,
                 true);
     }
 
     @NonNull
-    private PricedResult fail() {
+    private PricedResult fail(final long gasRequirement) {
         return gasOnly(
-                ordinalRevertResult(CLPR_BUNDLE_VERIFICATION_FAILED, GAS_REQUIREMENT),
+                ordinalRevertResult(CLPR_BUNDLE_VERIFICATION_FAILED, gasRequirement),
                 CLPR_BUNDLE_VERIFICATION_FAILED,
                 true);
     }

@@ -110,6 +110,39 @@ class TrustAnchorTest {
     }
 
     @Test
+    @DisplayName("given an anchor without an update time, then its encoding has no updated_at_seconds field")
+    void givenNoUpdateTime_thenEncodingOmitsTheField() throws ParseException {
+        final EthereumPosTrustAnchor encoded = EthereumPosTrustAnchor.PROTOBUF.parseStrict(
+                Bytes.wrap(ANCHOR.encode()).toReadableSequentialData());
+
+        assertThat(ANCHOR.updatedAtSeconds()).isZero();
+        assertThat(encoded.updatedAtSeconds()).isZero();
+        assertThat(ANCHOR.withUpdatedAt(0L).encode()).isEqualTo(ANCHOR.encode());
+    }
+
+    @Test
+    @DisplayName("given an update time, then encode and decode keep it and change no other field")
+    void givenUpdateTime_thenItRoundTrips() {
+        final TrustAnchor stamped = ANCHOR.withUpdatedAt(1_800_000_000L);
+
+        final TrustAnchor decoded = TrustAnchor.decode(stamped.encode());
+
+        assertThat(decoded.updatedAtSeconds()).isEqualTo(1_800_000_000L);
+        assertThat(decoded.withUpdatedAt(0L).encode()).isEqualTo(ANCHOR.encode());
+        assertThat(decoded.id()).isEqualTo(ANCHOR.id());
+    }
+
+    @Test
+    @DisplayName("given a stamped anchor, then rotatedTo keeps the update time for the caller to restamp")
+    void givenStampedAnchor_thenRotatedToKeepsTheUpdateTime() {
+        final SyncCommittee afterNext = new SyncCommittee(deterministicBytes(32, 0x70), deterministicBytes(48, 0x80));
+
+        final TrustAnchor rotated = ANCHOR.withUpdatedAt(1_800_000_000L).rotatedTo(afterNext);
+
+        assertThat(rotated.updatedAtSeconds()).isEqualTo(1_800_000_000L);
+    }
+
+    @Test
     @DisplayName("given bytes that are not a protobuf, then decode rejects them")
     void givenGarbage_thenDecodeThrows() {
         assertThatThrownBy(() -> TrustAnchor.decode(new byte[] {(byte) 0xFF, (byte) 0xFF}))

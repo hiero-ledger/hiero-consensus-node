@@ -306,6 +306,23 @@ class CantonProofVerifierBundleTest {
         }
 
         @Test
+        void aQuorumThresholdAboveTheLargestInt32IsMalformed() {
+            // Canton reads the threshold as an int32: 2^32 + 1 is threshold 1, which the other informee meets without
+            // the app. Read as 64 bits, the app would look required and the write would be delivered.
+            for (final long threshold : new long[] {2_147_483_648L, (1L << 32) + 1, -1L}) {
+                final var b = new Bundle().quorum(1, 1, threshold);
+                assertRejects("CantonProtoMalformed", () -> verify(b));
+            }
+            assertThat(verify(new Bundle().quorum(1, 1, Integer.MAX_VALUE))).isNotNull();
+        }
+
+        @Test
+        void aChannelVersionWhoseCreationWasRolledBackIsRejected() {
+            final var b = new Bundle().createdRolledBack();
+            assertRejects("RolledBack", () -> verify(b));
+        }
+
+        @Test
         void manifestCommittedButAbsentIsManifestMismatch() {
             final var b = new Bundle().commitManifest(MANIFEST);
             assertRejects("ManifestMismatch", () -> verify(b));
@@ -543,6 +560,13 @@ class CantonProofVerifierBundleTest {
         private String secondConfirmer;
         private long secondWeight = 1;
         private long secondThreshold = -1;
+        private boolean createdRolledBack;
+
+        /** Marks the written channel version's {@code CreatedContract} as rolled back ({@code 3: rolled_back}). */
+        Bundle createdRolledBack() {
+            createdRolledBack = true;
+            return this;
+        }
 
         /** Adds {@code party} as a second informee that the quorum also requires (both weigh 1, threshold 2). */
         Bundle alsoConfirmedBy(final String party) {
@@ -668,8 +692,12 @@ class CantonProofVerifierBundleTest {
                     .field(2, utf8("SendMessage"))
                     .field(10, utf8("template"))
                     .build();
+            final Pb created = new Pb().field(1, Chan.channel(manifestHash, writeFirst));
+            if (createdRolledBack) {
+                created.varint(3, 1);
+            }
             final Pb pb = new Pb();
-            pb.field(3, Pb.lenField(1, Chan.channel(manifestHash, writeFirst)));
+            pb.field(3, created.build());
             pb.field(6, Pb.lenField(2, ex));
             return pb.build();
         }

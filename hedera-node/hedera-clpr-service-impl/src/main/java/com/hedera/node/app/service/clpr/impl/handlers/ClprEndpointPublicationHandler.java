@@ -2,16 +2,21 @@
 package com.hedera.node.app.service.clpr.impl.handlers;
 
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BODY;
+import static com.hedera.hapi.util.HapiUtils.asReadableIp;
 import static com.hedera.node.app.service.clpr.impl.roster.ClprEndpointBuilder.hasNonNumericHost;
+import static com.hedera.node.app.service.clpr.impl.roster.ClprEndpointBuilder.isDnsHostname;
 import static com.hedera.node.app.spi.workflows.PreCheckException.validateTruePreCheck;
 import static java.util.Objects.requireNonNull;
 
+import com.hedera.hapi.node.base.AccountID;
+import com.hedera.hapi.node.state.addressbook.Node;
 import com.hedera.hapi.node.state.clpr.ClprEndpoint;
 import com.hedera.hapi.node.state.clpr.ClprEndpointManifestConstruction;
 import com.hedera.hapi.node.state.clpr.ClprEndpointPublication;
 import com.hedera.hapi.node.state.clpr.ClprEndpointPublicationEntry;
 import com.hedera.hapi.node.state.roster.RosterEntry;
 import com.hedera.hapi.services.auxiliary.clpr.ClprEndpointPublicationTransactionBody;
+import com.hedera.node.app.service.addressbook.ReadableNodeStore;
 import com.hedera.node.app.service.clpr.ReadableEndpointManifestStore;
 import com.hedera.node.app.service.clpr.impl.ClprPeerManifestPolicy;
 import com.hedera.node.app.service.clpr.impl.WritableEndpointManifestConstructionStore;
@@ -39,6 +44,14 @@ import org.hiero.consensus.roster.ReadableRosterStore;
  * <p><b>Publisher identity.</b> The submitting node is taken from
  * {@code context.creatorInfo().nodeId()} — the platform-authoritative attribution — not
  * from any field on the transaction body. A node cannot publish on another node's behalf.
+ *
+ * <p><b>Its own address-book entry.</b> A node publishes only itself: the endpoint's {@code account_id} must be
+ * the node's account from its address-book entry, serialized as {@code ClprEndpointBuilder} serializes it, and its
+ * host, if it has one, one of the HAPI service endpoints of that entry (an IPv4 address, or a domain name while
+ * {@code clpr.publishDnsEndpoints} is set). Otherwise the publication is dropped with an info log, so a node cannot
+ * point peers at another node's address or account. The port is not compared: a node with a HAPI TLS certificate
+ * advertises its node-local {@code grpc.tlsPort}, which the address book does not carry, so consensus has nothing to
+ * compare it with. A node can therefore still advertise a wrong port, but only on its own host.
  *
  * <p><b>Store-write rules.</b> Publications routed into the active construction succeed
  * silently; publications that fail admission (no active construction, publisher outside
@@ -91,6 +104,20 @@ public class ClprEndpointPublicationHandler extends AbstractClprHandler {
             log.info(
                     "[Clpr] dropped non-numeric endpoint from node{} while DNS publication is disabled",
                     publisherNodeId);
+            return;
+        }
+        final var nodeStore = context.storeFactory().readableStore(ReadableNodeStore.class);
+        final var publisher = nodeStore.get(publisherNodeId);
+        if (publisher == null || publisher.deleted()) {
+            log.info("[Clpr] dropped endpoint from node{}, which has no address-book entry", publisherNodeId);
+            return;
+        }
+        if (!namesOwnAccount(op.endpointOrThrow(), publisher)) {
+            log.info("[Clpr] dropped endpoint from node{} naming an account other than its own", publisherNodeId);
+            return;
+        }
+        if (!hasOwnHost(op.endpointOrThrow(), publisher, clprConfig.publishDnsEndpoints())) {
+            log.info("[Clpr] dropped endpoint from node{} with a host not in its address-book entry", publisherNodeId);
             return;
         }
         final var publication = toStatePublication(op);
@@ -175,6 +202,50 @@ public class ClprEndpointPublicationHandler extends AbstractClprHandler {
         }
         final long port = Integer.toUnsignedLong(serviceEndpoint.port());
         return port >= MIN_PORT && port <= MAX_PORT;
+    }
+
+    /**
+     * Whether an endpoint names its publisher's account, exactly as {@code ClprEndpointBuilder} serializes it.
+     *
+     * @param endpoint the published endpoint
+     * @param publisher the publisher's address-book entry
+     * @return whether the endpoint's {@code account_id} is the publisher's account
+     */
+    private static boolean namesOwnAccount(@NonNull final ClprEndpoint endpoint, @NonNull final Node publisher) {
+        return AccountID.PROTOBUF
+                .toBytes(publisher.accountIdOrElse(AccountID.DEFAULT))
+                .equals(endpoint.accountId());
+    }
+
+    /**
+     * Whether an endpoint's host is one of its publisher's HAPI service endpoints: an IPv4 address, or a domain name
+     * while DNS publication is enabled, as {@code ClprEndpointBuilder} derives it. An endpoint without a service
+     * endpoint only initiates syncs and has no host to check.
+     *
+     * @param endpoint the published endpoint
+     * @param publisher the publisher's address-book entry
+     * @param publishDnsEndpoints whether a domain name may be published
+     * @return whether the endpoint has no service endpoint or its host is the publisher's own
+     */
+    private static boolean hasOwnHost(
+            @NonNull final ClprEndpoint endpoint, @NonNull final Node publisher, final boolean publishDnsEndpoints) {
+        final var serviceEndpoint = endpoint.serviceEndpoint();
+        if (serviceEndpoint == null) {
+            return true;
+        }
+        final var host = serviceEndpoint.ipAddress();
+        for (final var own : publisher.serviceEndpoint()) {
+            if (own.ipAddressV4().length() == 4) {
+                if (host.equals(asReadableIp(own.ipAddressV4()))) {
+                    return true;
+                }
+            } else if (publishDnsEndpoints
+                    && isDnsHostname(own.domainName())
+                    && host.equalsIgnoreCase(own.domainName())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static ClprEndpointPublication toStatePublication(

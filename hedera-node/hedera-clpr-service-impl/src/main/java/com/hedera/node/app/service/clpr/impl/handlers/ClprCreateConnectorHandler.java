@@ -5,6 +5,7 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_CONNECTOR_ALREADY_
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INSUFFICIENT_STAKE;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.CLPR_INVALID_CONNECTOR_CONTRACT;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INSUFFICIENT_ACCOUNT_BALANCE;
+import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_SIGNATURE;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_TRANSACTION_BODY;
 import static com.hedera.node.app.hapi.utils.keys.Secp256k1Utils.ECDSA_SECP256K1_COMPRESSED_KEY_LENGTH;
 import static com.hedera.node.app.spi.workflows.HandleException.validateTrue;
@@ -35,6 +36,9 @@ import javax.inject.Singleton;
 /**
  * Handler for {@link HederaFunctionality#CLPR_CREATE_CONNECTOR} transactions.
  *
+ * <p>Inbound messages and reply callbacks are paid from the connector contract's own account, so the registration
+ * must carry the consent of that contract: a signature from its key. A contract without a key that can sign, such as
+ * one created without an admin key, cannot be registered as a connector.
  */
 @Singleton
 public final class ClprCreateConnectorHandler extends AbstractClprHandler {
@@ -82,7 +86,17 @@ public final class ClprCreateConnectorHandler extends AbstractClprHandler {
 
     @Override
     public void preHandle(@NonNull final PreHandleContext context) throws PreCheckException {
-        context.requireKeyOrThrow(context.body().clprCreateConnectorOrThrow().identityKey(), INVALID_TRANSACTION_BODY);
+        final var op = context.body().clprCreateConnectorOrThrow();
+        context.requireKeyOrThrow(op.identityKey(), INVALID_TRANSACTION_BODY);
+        // The connector contract pays for inbound messages and callbacks, so its key must consent. A missing contract
+        // is reported at handle time, after the channel lookup, which also checks the signature again.
+        final var contractId = op.connectorContract();
+        if (contractId != null) {
+            final var contract = context.createStore(ReadableAccountStore.class).getContractById(contractId);
+            if (contract != null && contract.smartContract() && !contract.deleted()) {
+                context.requireKeyOrThrow(contractId, CLPR_INVALID_CONNECTOR_CONTRACT);
+            }
+        }
     }
 
     @Override
@@ -106,6 +120,12 @@ public final class ClprCreateConnectorHandler extends AbstractClprHandler {
         validateTrue(
                 contractAccount != null && contractAccount.smartContract() && !contractAccount.deleted(),
                 CLPR_INVALID_CONNECTOR_CONTRACT);
+        // Check the contract's consent against the contract as it is now, not as pre-handle saw it.
+        final var contractKey = contractAccount.key();
+        validateTrue(
+                contractKey != null
+                        && context.keyVerifier().verificationFor(contractKey).passed(),
+                INVALID_SIGNATURE);
 
         validateTrue(op.lockedStake() >= clprConfig.minLockedStake(), CLPR_INSUFFICIENT_STAKE);
 

@@ -94,6 +94,26 @@ public final class EthereumSyncCommitteeProofVerifier {
     private record AuthenticatedAccount(
             @NonNull byte[] beaconBlockRoot32, @NonNull EvmAccount account) {}
 
+    /**
+     * The consensus time a bundle is verified at, and the longest the channel's trust anchor may have gone without
+     * moving. See {@link #verifyBundle(byte[], byte[], byte[], AnchorAgeLimit)}.
+     *
+     * @param consensusSeconds the consensus time of the verification, in seconds since the epoch
+     * @param maxAgeSeconds    the longest, in seconds, an anchor may go without this ledger setting it
+     */
+    public record AnchorAgeLimit(long consensusSeconds, long maxAgeSeconds) {}
+
+    /**
+     * The signature work of verifying a bundle, counted from its shape alone so a caller can price the bundle before
+     * any signature is checked.
+     *
+     * @param rotations  the committee rotations; each is one BLS aggregate signature check and one committee key check,
+     *                   and the delivery is one more aggregate signature check
+     * @param nonSigners the non-signer proofs of the rotations and the delivery; each is a key check, a key subtraction
+     *                   and a membership branch
+     */
+    public record BundleWork(int rotations, int nonSigners) {}
+
     public EthereumSyncCommitteeProofVerifier(@NonNull final BlsSignatureVerifier blsVerifier) {
         this.blsVerifier = Objects.requireNonNull(blsVerifier, "blsVerifier");
     }
@@ -119,6 +139,10 @@ public final class EthereumSyncCommitteeProofVerifier {
      *   <li>Verify the endpoint-manifest update, if the bundle carries one.</li>
      * </ol>
      *
+     * <p>This form applies no age limit to the anchor, and a successor anchor keeps the anchor's update time: it is
+     * for checking proofs offline. The verifier system contract uses
+     * {@link #verifyBundle(byte[], byte[], byte[], AnchorAgeLimit)}.
+     *
      * @param bundlePayload  the RLP-encoded bundle payload {@code [ [rotation...], delivery ]}
      * @param trustAnchor    the {@link TrustAnchor} encoding
      * @param channelContext {@code channelId (32) ‖ serviceAddress (20)}
@@ -130,6 +154,44 @@ public final class EthereumSyncCommitteeProofVerifier {
             @NonNull final byte[] bundlePayload,
             @NonNull final byte[] trustAnchor,
             @NonNull final byte[] channelContext) {
+        return verifyBundleWithin(bundlePayload, trustAnchor, channelContext, null);
+    }
+
+    /**
+     * As {@link #verifyBundle(byte[], byte[], byte[])}, but first refuses a trust anchor that has not moved within
+     * {@code ageLimit}, and records the verification's consensus time in a successor anchor. This is the form the
+     * verifier system contract uses.
+     *
+     * <p>The committees an anchor trusts sign for two periods only; a validator that has since exited the beacon chain
+     * can sell its key at no risk, and enough such keys of an old committee would sign a forged rotation, or a forged
+     * delivery, that this anchor still accepts. So the anchor records the consensus time at which this ledger last set
+     * it, and a bundle is refused when that time is unknown (zero) or more than {@code maxAgeSeconds} before the
+     * bundle's consensus time. An honest channel moves its anchor at least every other period (about 55 hours on
+     * mainnet) while it carries traffic, so the limit only refuses a channel that has been idle for longer; such a
+     * channel must be configured again from a recent light-client bootstrap.
+     *
+     * @param ageLimit the verification's consensus time and the longest an anchor may go without moving
+     * @throws ProofException if the anchor is too old, or as {@link #verifyBundle(byte[], byte[], byte[])}
+     */
+    @NonNull
+    public VerifiedBundle verifyBundle(
+            @NonNull final byte[] bundlePayload,
+            @NonNull final byte[] trustAnchor,
+            @NonNull final byte[] channelContext,
+            @NonNull final AnchorAgeLimit ageLimit) {
+        return verifyBundleWithin(
+                bundlePayload, trustAnchor, channelContext, Objects.requireNonNull(ageLimit, "ageLimit"));
+    }
+
+    /**
+     * Verifies a bundle, refusing an anchor older than {@code ageLimit} unless it is {@code null}.
+     */
+    @NonNull
+    private VerifiedBundle verifyBundleWithin(
+            @NonNull final byte[] bundlePayload,
+            @NonNull final byte[] trustAnchor,
+            @NonNull final byte[] channelContext,
+            @Nullable final AnchorAgeLimit ageLimit) {
         Objects.requireNonNull(bundlePayload, "bundlePayload");
         Objects.requireNonNull(trustAnchor, "trustAnchor");
         Objects.requireNonNull(channelContext, "channelContext");
@@ -139,14 +201,97 @@ public final class EthereumSyncCommitteeProofVerifier {
                 trustAnchor.length);
 
         final TrustAnchor currentAnchor = TrustAnchor.decode(trustAnchor);
+        if (ageLimit != null) {
+            requireRecentlyMoved(currentAnchor, ageLimit);
+        }
         validateChannelContext(channelContext);
         final byte[] channelId32 = Arrays.copyOf(channelContext, CHANNEL_ID_LENGTH);
         final byte[] serviceAddress20 = Arrays.copyOfRange(channelContext, CHANNEL_ID_LENGTH, channelContext.length);
         final BundlePayload bundle = PayloadDecoder.decodeBundle(bundlePayload, currentAnchor.preset());
         try {
-            return verifyDecodedBundle(bundle, currentAnchor, channelId32, serviceAddress20);
+            return verifyDecodedBundle(
+                    bundle,
+                    currentAnchor,
+                    channelId32,
+                    serviceAddress20,
+                    ageLimit == null ? currentAnchor.updatedAtSeconds() : ageLimit.consensusSeconds());
         } catch (final ProofException e) {
             throw EthProofs.withContext(describeBundleRejection(bundle, currentAnchor), e);
+        }
+    }
+
+    /**
+     * Counts the rotations and non-signer proofs of a bundle payload without checking any signature, so the caller can
+     * price the bundle first. Every non-signer proof counts, including ones verification would reject, so padding a
+     * bundle only raises its price. This decodes the payload as {@link #verifyBundle} does, so a payload it rejects is
+     * one verification would reject too; in particular one with more than {@link PayloadDecoder#MAX_ROTATIONS}
+     * rotations.
+     *
+     * @param bundlePayload the RLP-encoded bundle payload
+     * @param trustAnchor   the {@link TrustAnchor} encoding, whose preset fixes the committee size
+     * @return the rotations and non-signer proofs verification checks
+     * @throws ProofException if the anchor or the payload is malformed
+     */
+    @NonNull
+    public BundleWork bundleWork(@NonNull final byte[] bundlePayload, @NonNull final byte[] trustAnchor) {
+        Objects.requireNonNull(bundlePayload, "bundlePayload");
+        Objects.requireNonNull(trustAnchor, "trustAnchor");
+        final BundlePayload bundle = PayloadDecoder.decodeBundle(
+                bundlePayload, TrustAnchor.decode(trustAnchor).preset());
+        int nonSigners = bundle.delivery()
+                .serviceAccount()
+                .signedHeader()
+                .nonSignerProofs()
+                .size();
+        for (final CommitteeRotation rotation : bundle.rotations()) {
+            nonSigners += rotation.signedHeader().nonSignerProofs().size();
+        }
+        return new BundleWork(bundle.rotations().size(), nonSigners);
+    }
+
+    /**
+     * Whether a relay's claimed successor anchor names the one {@link #verifyBundle} proved: the same bytes, or the
+     * same anchor without the update time, which a relay cannot know because it is the consensus time of the
+     * verification.
+     *
+     * @param claimedAnchor the anchor the relay claimed
+     * @param provenAnchor  the successor anchor a verification returned
+     * @return whether the claim names the proven anchor
+     */
+    public static boolean claimsAnchor(@NonNull final byte[] claimedAnchor, @NonNull final byte[] provenAnchor) {
+        if (Arrays.equals(claimedAnchor, provenAnchor)) {
+            return true;
+        }
+        try {
+            return Arrays.equals(
+                    claimedAnchor,
+                    TrustAnchor.decode(provenAnchor).withUpdatedAt(0L).encode());
+        } catch (final ProofException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Requires {@code anchor} to have been set by this ledger no more than {@code ageLimit.maxAgeSeconds()} before
+     * {@code ageLimit.consensusSeconds()}.
+     *
+     * @throws ProofException if the anchor records no update time, or an older one
+     */
+    private static void requireRecentlyMoved(
+            @NonNull final TrustAnchor anchor, @NonNull final AnchorAgeLimit ageLimit) {
+        final long updatedAt = anchor.updatedAtSeconds();
+        if (updatedAt == 0L) {
+            throw EthProofs.fail("trust anchor of period " + anchor.period()
+                    + " records no update time; the channel must be configured again");
+        }
+        // An update time past 2^63 reads as negative and so as too old; one in the future (a query run before the
+        // consensus time that set it) is not refused.
+        final long age = ageLimit.consensusSeconds() - updatedAt;
+        if (updatedAt < 0 || age > ageLimit.maxAgeSeconds()) {
+            throw EthProofs.fail("trust anchor of period " + anchor.period() + " was last set at consensus second "
+                    + Long.toUnsignedString(updatedAt) + ", more than " + ageLimit.maxAgeSeconds()
+                    + " seconds before " + ageLimit.consensusSeconds()
+                    + "; the channel must be configured again from a recent bootstrap");
         }
     }
 
@@ -188,6 +333,21 @@ public final class EthereumSyncCommitteeProofVerifier {
     @NonNull
     public VerifiedConfig verifyConfigPayload(
             @NonNull final byte[] configPayload, @NonNull final byte[] endpointManifestProof) {
+        return verifyConfigPayload(configPayload, endpointManifestProof, 0L);
+    }
+
+    /**
+     * As {@link #verifyConfigPayload(byte[], byte[])}, but records {@code consensusSeconds} in the initial trust anchor
+     * as the time this ledger set it, which {@link #verifyBundle(byte[], byte[], byte[], AnchorAgeLimit)} measures the
+     * anchor's age from. This is the form the verifier system contract uses.
+     *
+     * @param consensusSeconds the consensus time of the verification, in seconds since the epoch; 0 records none
+     */
+    @NonNull
+    public VerifiedConfig verifyConfigPayload(
+            @NonNull final byte[] configPayload,
+            @NonNull final byte[] endpointManifestProof,
+            final long consensusSeconds) {
         Objects.requireNonNull(configPayload, "configPayload");
         Objects.requireNonNull(endpointManifestProof, "endpointManifestProof");
         log.info(
@@ -227,7 +387,8 @@ public final class EthereumSyncCommitteeProofVerifier {
                 period,
                 currentCommittee,
                 nextCommittee,
-                payload.codeHash32());
+                payload.codeHash32(),
+                consensusSeconds);
         verifyUpdateSignature(payload, initialAnchor);
         final ClprEndpointManifest endpointManifest = verifyConfigEndpointManifest(
                 endpointManifestProof,
@@ -263,12 +424,18 @@ public final class EthereumSyncCommitteeProofVerifier {
         }
     }
 
+    /**
+     * Verifies a decoded bundle under {@code currentAnchor}.
+     *
+     * @param updatedAtSeconds the update time to record in the successor anchor, when the bundle rotates
+     */
     @NonNull
     private VerifiedBundle verifyDecodedBundle(
             @NonNull final BundlePayload bundle,
             @NonNull final TrustAnchor currentAnchor,
             @NonNull final byte[] channelId32,
-            @NonNull final byte[] serviceAddress20) {
+            @NonNull final byte[] serviceAddress20,
+            final long updatedAtSeconds) {
         // --- Advance the trusted committee through the rotations -----
         final TrustAnchor anchor = verifyRotations(bundle.rotations(), currentAnchor);
 
@@ -320,7 +487,8 @@ public final class EthereumSyncCommitteeProofVerifier {
                 .beaconBlockRoot32(beaconBlockRoot32)
                 .bundleContentBytes(delivery.bundleContent())
                 .queueMetadata(queueMetadata)
-                .nextTrustAnchor(rotated ? anchor.encode() : null)
+                .nextTrustAnchor(
+                        rotated ? anchor.withUpdatedAt(updatedAtSeconds).encode() : null)
                 .nextTrustAnchorId(rotated ? anchor.id() : null)
                 .newEndpointManifest(newEndpointManifest)
                 .build();

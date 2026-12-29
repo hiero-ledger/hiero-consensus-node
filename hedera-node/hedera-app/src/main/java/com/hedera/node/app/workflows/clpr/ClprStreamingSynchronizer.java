@@ -70,6 +70,13 @@ import org.hiero.base.concurrent.throttle.RateLimitedLogger;
  * a failure. A deadline this node reaches on its own still counts, since it also covers DNS lookup and connection
  * setup.
  *
+ * <p><b>TLS.</b> A peer whose manifest endpoint carries a TLS certificate is dialed over TLS, and the connection is
+ * accepted only if the peer presents exactly that certificate. The manifest is proven, so this authenticates the peer.
+ *
+ * <p><b>Metrics.</b> Every sync is counted in the {@code clpr} category by how it ended,
+ * {@code outboundSyncs_<result>} for each {@link Result}, and the syncs a peer closed for a close reason also by that
+ * reason, {@code outboundSyncsDeferred_<reason>}.
+ *
  * <p>Holds no mutable state of its own besides its metrics; the per-peer circuit breakers, reputations and counts of
  * closed syncs live in the thread-safe {@link ClprPeerSelector}.
  */
@@ -101,6 +108,28 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
 
     /** Syncs peers closed for a close reason after their allowance since their last successful sync. */
     private final Counter deferralsCountedAsFailures;
+
+    /** How an outbound sync ended. */
+    @VisibleForTesting
+    enum Result {
+        /** No peer endpoint was ready to dial. */
+        NO_PEER,
+        /** The exchange ran to a clean close and every bundle the peer sent was accepted for submission. */
+        SUCCEEDED,
+        /** The peer closed the stream early, broke the protocol, or sent a bundle that was not accepted. */
+        INCOMPLETE,
+        /** The peer does not have the channel yet. */
+        CHANNEL_NOT_FOUND,
+        /** The peer closed the stream for a {@link ClprSyncCloseReason}. */
+        DEFERRED_BY_PEER,
+        /** This node had no capacity to start the sync, such as a DNS lookup thread. */
+        DEFERRED_LOCALLY,
+        /** The destination was refused or the stream failed. */
+        FAILED
+    }
+
+    /** Syncs counted by how they ended. */
+    private final Map<Result, Counter> results = new EnumMap<>(Result.class);
 
     /**
      * Creates the synchronizer with the production per-cycle bundle limit, {@link ClprBundleProducer#MAX_BUNDLE_EXCHANGES}.
@@ -162,6 +191,13 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
                         "clpr", "outboundSyncDeferralsCountedAsFailures")
                 .withDescription("Outbound CLPR syncs a peer closed for a close reason after more than "
                         + "clpr.syncMaxDeferralsWithoutSuccess since its last successful sync, counted as failures"));
+        for (final var result : Result.values()) {
+            results.put(
+                    result,
+                    metrics.getOrCreate(new Counter.Config(
+                                    "clpr", "outboundSyncs_" + result.name().toLowerCase(Locale.ROOT))
+                            .withDescription("Outbound CLPR syncs that ended this way")));
+        }
     }
 
     @Override
@@ -182,6 +218,7 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
         }
         final var selected = peerSelector.selectEndpoint(channel, providedEndpoints);
         if (selected == null) {
+            results.get(Result.NO_PEER).increment();
             return;
         }
         final var peerId = selected.peerId();
@@ -201,10 +238,11 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
         try {
             // A peer advertises its TLS certificate only when its TLS listener is serving, in which
             // case the advertised port is that listener's; otherwise it advertises its plaintext port.
+            // The client accepts only the advertised certificate.
             final var client = clientCache.clientFor(
                     endpoint.serviceEndpoint().ipAddress(),
                     endpoint.serviceEndpoint().port(),
-                    endpoint.tlsCertificate().length() > 0,
+                    endpoint.tlsCertificate(),
                     deadline);
             final boolean completed;
             try (var call = client.sync(deadline)) {
@@ -212,11 +250,14 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
                         .run(localEndpointManifestVersion, peerObservedManifestVersion);
             }
             if (completed) {
+                results.get(Result.SUCCEEDED).increment();
                 peerSelector.recordSuccess(channel.channelId(), peerId);
             } else {
+                results.get(Result.INCOMPLETE).increment();
                 peerSelector.recordFailure(channel.channelId(), peerId);
             }
         } catch (final RejectedExecutionException e) {
+            results.get(Result.DEFERRED_LOCALLY).increment();
             // Local capacity says nothing about the peer's health. Let the next scheduled tick retry.
             logger.debug(
                     "[CLPR-SYNC-OUTBOUND] deferring sync for channel {} via peer {}: {}",
@@ -228,6 +269,7 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
             if (code == Status.Code.NOT_FOUND) {
                 // The peer is reachable but has not registered or completed this channel yet, which is expected
                 // while the two ledgers set the channel up; retry next cycle without counting a peer failure
+                results.get(Result.CHANNEL_NOT_FOUND).increment();
                 logger.debug("Peer {} does not have channel {} yet: {}", peerId, channelId, e.getMessage());
                 return;
             }
@@ -237,6 +279,7 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
                 // one of its deadlines. Retry on a later tick; the selector counts the sync as a failure only once the
                 // peer has closed too many this way since its last successful one.
                 final var reason = closeReason.get();
+                results.get(Result.DEFERRED_BY_PEER).increment();
                 deferrals.get(reason).increment();
                 final boolean countedAsFailure = peerSelector.recordDeferral(channel.channelId(), peerId);
                 if (countedAsFailure) {
@@ -259,6 +302,7 @@ public final class ClprStreamingSynchronizer implements ClprSynchronizer {
             // ClprSyncException: stream failure. ClientException: destination validation or channel setup failed. Both
             // are
             // peer-level failures for the breaker.
+            results.get(Result.FAILED).increment();
             peerSelector.recordFailure(channel.channelId(), peerId);
             // The status is in the message (not only in the stack trace) so failures can be told apart per line
             logger.error("Streaming sync failed for channel {} via peer {} with status {}", channelId, peerId, code, e);
