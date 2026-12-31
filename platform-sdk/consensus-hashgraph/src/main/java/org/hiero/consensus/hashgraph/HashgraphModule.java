@@ -121,4 +121,9 @@ public interface HashgraphModule {
      * Flushes all tasks currently enqueue in input wires in the order of data flow.
      */
     void flush();
+
+    /**
+     * Destroys the module.
+     */
+    void destroy();
 }

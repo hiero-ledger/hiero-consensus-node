@@ -103,4 +103,11 @@ public interface Round {
      */
     @Nullable
     RunningHash getLastEventRunningHash();
+
+    /**
+     * Returns the number of transactions in all the consensus event in this round.
+     *
+     * @return the number of transactions
+     */
+    int getNumTransactions();
 }

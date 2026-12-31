@@ -179,6 +179,16 @@ public class SyncGossipModular implements Gossip {
     }
 
     /**
+     * Stop all gossip threads and close all sockets. After this call, this object must not be used anymore.
+     */
+    public void destroy() {
+        synchronized (this) {
+            network.destroy();
+            rpcProtocol.destroy();
+        }
+    }
+
+    /**
      * {@inheritDoc}
      */
     @Override

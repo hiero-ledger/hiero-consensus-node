@@ -15,11 +15,11 @@ import com.swirlds.metrics.api.Metrics;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import org.hiero.base.utility.test.fixtures.Randotron;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.model.event.NonDeterministicGeneration;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.roster.test.fixtures.RosterFactory;
-import org.hiero.consensus.test.fixtures.Randotron;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 

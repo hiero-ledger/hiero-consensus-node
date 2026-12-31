@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.node.app.service.contract.impl.exec.systemcontracts.ethereum.verify;
 
+import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi;
 import com.hedera.node.app.service.contract.impl.exec.metrics.ContractMetrics;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.AbstractCallTranslator;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.Call;
@@ -31,7 +32,7 @@ public class EthereumVerifyBundleTranslator extends AbstractCallTranslator<Ether
     static final int CHANNEL_CONTEXT_INDEX = 2;
 
     public static final SystemContractMethod VERIFY_BUNDLE = SystemContractMethod.declare(
-                    "verifyBundle(bytes,bytes,bytes)", "((uint64,bytes32,uint64,bytes32,uint8),bytes[],bytes,bytes)")
+                    "verifyBundle(bytes,bytes,bytes)", ClprVerifierAbi.VERIFY_BUNDLE_OUTPUTS)
             .withCategories(Category.ETHEREUM);
 
     @Inject

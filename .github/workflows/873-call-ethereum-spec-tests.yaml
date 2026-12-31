@@ -42,6 +42,10 @@ on:
         description: "The version of solo to install:"
         required: true
         type: string
+      mirror-node-version:
+        description: "The mirror node version to deploy with solo. Blank → the version pinned by test.sh."
+        required: false
+        type: string
       # The optional test inputs have no default here: a blank input falls back to its DEFAULT_* value in the env
       # below, the single place where the defaults are kept.
       spec-tests-ref:
@@ -205,6 +209,26 @@ jobs:
           grep -n '^CONSENSUS_NODE_DIR=' test.sh
           test -x "${GITHUB_WORKSPACE}/gradlew"
 
+      # test.sh assigns MIRROR_NODE_VERSION itself and does not read it from the environment.
+      - name: Set the mirror node version in test.sh
+        id: patch-mn-version
+        if: ${{ inputs.mirror-node-version != '' }}
+        working-directory: ${{ env.EVM_TESTING_DIR }}
+        env:
+          INPUT_MIRROR_NODE_VERSION: ${{ inputs.mirror-node-version }}
+        run: |
+          set -eo pipefail
+          if ! grep -q '^MIRROR_NODE_VERSION=' test.sh; then
+            echo "::error::test.sh no longer defines MIRROR_NODE_VERSION; this step needs updating."
+            exit 1
+          fi
+          if [[ ! "${INPUT_MIRROR_NODE_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Unexpected mirror node version '${INPUT_MIRROR_NODE_VERSION}'."
+            exit 1
+          fi
+          sed -i "s|^MIRROR_NODE_VERSION=.*|MIRROR_NODE_VERSION=\"${INPUT_MIRROR_NODE_VERSION}\"|" test.sh
+          grep -n '^MIRROR_NODE_VERSION=' test.sh
+
       - name: Setup uv
         id: setup-uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
@@ -218,7 +242,7 @@ jobs:
           uv python pin 3.12
           uv sync
 
-      # The mirror node and relay versions are pinned by test.sh itself; only solo is chosen here.
+      # The relay version is pinned by test.sh itself; solo is chosen here and the mirror node in the step above.
       - name: Install Solo
         id: install-solo
         env:
@@ -375,6 +399,8 @@ jobs:
       #   --fork=Prague              all fork directories are executed against the Prague rules
       #   --max-tx-per-batch=1       the relay races on nonces for same-sender transactions in one batch
       #   --default-max-fee-per-blob-gas / gas prices are tinybar-aligned (710 Gwei) for Hedera
+      # except --tx-wait-timeout, which is 60 (the spec tests' own default) rather than the documented 15: while every
+      # fork funds its workers at once, a transaction now and then takes longer than 15 s to reach a block.
       # Known-unsupported tests are skipped by the spec tests repository itself (docs/hedera/hedera_skips.toml).
       # All fork directories run at the same time as separate processes, each with its own seed account, report
       # files and log; `--no-sync` keeps the processes from re-syncing the shared virtualenv and
@@ -436,7 +462,7 @@ jobs:
               --rpc-chain-id=298 \
               --seed-account-sweep-amount='1_000_000 ether' \
               --default-max-fee-per-blob-gas=710_000_000_000 \
-              --tx-wait-timeout=15 \
+              --tx-wait-timeout=60 \
               --max-tx-per-batch=1 \
               --html="${out}/report.html" \
               --junitxml="${out}/junit.xml" \

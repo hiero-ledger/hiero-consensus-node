@@ -10,10 +10,6 @@ public enum TransactionHandlerPhase {
      */
     IDLE,
     /**
-     * The consensus fields of the events in a round are being populated.
-     */
-    SETTING_EVENT_CONSENSUS_DATA,
-    /**
      * The round handler is waiting for transaction prehandling to complete.
      */
     WAITING_FOR_PREHANDLE,

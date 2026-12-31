@@ -32,7 +32,9 @@ public class ConsoleHandler extends AbstractLogHandler {
     public void handle(@NonNull final LogEvent event) {
         final StringBuilder sb = new StringBuilder(256);
         printer.print(sb, event);
-        out.write(sb.toString().getBytes(StandardCharsets.UTF_8), 0, sb.length());
+        // The number of bytes differs from the number of characters as soon as a character is not ASCII.
+        final byte[] bytes = sb.toString().getBytes(StandardCharsets.UTF_8);
+        out.write(bytes, 0, bytes.length);
         out.flush();
     }
 

@@ -56,9 +56,6 @@ public class LearnerPullVirtualTreeReceiveTask implements Runnable {
                 }
                 final PullVirtualTreeResponse response =
                         PullVirtualTreeResponse.parseFrom(BufferedData.wrap(responseBytes));
-                if (response.path() < 0) {
-                    throw new IllegalStateException("Invalid path received from learner: " + response.path());
-                }
                 treeExchanger.responseReceived(response);
             }
         } finally {

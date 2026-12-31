@@ -14,6 +14,7 @@ import com.hedera.hapi.node.state.clpr.ClprMessagePayload;
 import com.hedera.hapi.node.state.clpr.ClprQueueMetadata;
 import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi;
 import com.hedera.node.app.service.clpr.impl.verifier.ProofException;
+import com.hedera.node.app.service.clpr.impl.verifier.ProvenQueueMetadata;
 import com.hedera.node.app.service.clpr.impl.verifier.sei.SeiCometBftProofVerifier;
 import com.hedera.node.app.service.contract.impl.test.exec.systemcontracts.common.CallTestBase;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
@@ -33,6 +34,8 @@ class SeiVerifyBundleCallTest extends CallTestBase {
     private static final byte[] RECEIVED_HASH = filled(32, 0x03);
     private static final byte[] LAST_HASH = filled(32, 0x04);
     private static final long PROVEN_MANIFEST_VERSION = 5L;
+    /** The highest message the peer has seen acknowledged, unless a test sets another one. */
+    private static final long ACKED_MESSAGE_ID = 16L;
 
     @Test
     void allowsStaticFrame() {
@@ -95,7 +98,7 @@ class SeiVerifyBundleCallTest extends CallTestBase {
         final var verified = verifiedBundle()
                 .blockHash(BLOCK_HASH)
                 .content(content)
-                .metadata(provenWithoutLastMessage())
+                .metadata(proven())
                 .build();
 
         try (final var verifier = mockStatic(SeiCometBftProofVerifier.class)) {
@@ -115,7 +118,7 @@ class SeiVerifyBundleCallTest extends CallTestBase {
         final var verified = verifiedBundle()
                 .blockHash(BLOCK_HASH)
                 .content(content)
-                .metadata(provenWithoutLastMessage())
+                .metadata(proven())
                 .build();
 
         try (final var verifier = mockStatic(SeiCometBftProofVerifier.class)) {
@@ -123,6 +126,149 @@ class SeiVerifyBundleCallTest extends CallTestBase {
                     .thenReturn(verified);
 
             assertFailed(subject().execute(frame));
+        }
+    }
+
+    @Test
+    void scopesQueueMetadataToTheLastMessageOfAPartialBundle() {
+        // The bundle carries messages up to 30, before the peer's last queued message.
+        final long lastMessageId = 30L;
+        final var content = ClprBundleContent.newBuilder()
+                .metadata(metadata())
+                .messages(List.of(ClprMessagePayload.DEFAULT, ClprMessagePayload.DEFAULT))
+                .build();
+        final var verified = verifiedBundle()
+                .blockHash(BLOCK_HASH)
+                .content(content)
+                .metadata(proven(lastMessageId, LAST_HASH))
+                .build();
+
+        try (final var verifier = mockStatic(SeiCometBftProofVerifier.class)) {
+            verifier.when(() -> SeiCometBftProofVerifier.verifyBundle(BUNDLE_PAYLOAD, TRUST_ANCHOR, CHANNEL_CONTEXT))
+                    .thenReturn(verified);
+
+            final var out =
+                    decodedTuple(subject().execute(frame).fullResult().output().toArray());
+            assertThat((Tuple) out.get(0))
+                    .isEqualTo(Tuple.of(
+                            BigInteger.valueOf(lastMessageId + 1),
+                            LAST_HASH,
+                            BigInteger.valueOf(17),
+                            RECEIVED_HASH,
+                            ClprChannelStatus.ACTIVE.protoOrdinal(),
+                            BigInteger.valueOf(PROVEN_MANIFEST_VERSION)));
+            assertThat((byte[][]) out.get(1)).hasNumberOfRows(content.messages().size());
+        }
+    }
+
+    @Test
+    void acceptsBundleStartingRightAfterTheAckedMessage() {
+        // Messages 29 and 30; the peer has seen up to message 28 acknowledged.
+        final var verified = verifiedBundle()
+                .blockHash(BLOCK_HASH)
+                .content(twoMessageContent())
+                .metadata(proven(28L, 30L, LAST_HASH))
+                .build();
+
+        try (final var verifier = mockStatic(SeiCometBftProofVerifier.class)) {
+            verifier.when(() -> SeiCometBftProofVerifier.verifyBundle(BUNDLE_PAYLOAD, TRUST_ANCHOR, CHANNEL_CONTEXT))
+                    .thenReturn(verified);
+
+            assertThat(subject().execute(frame).responseCode()).isEqualTo(SUCCESS);
+        }
+    }
+
+    @Test
+    void rejectsBundleStartingAtTheAckedMessage() {
+        // Messages 29 and 30; the peer has seen message 29 acknowledged, so no valid bundle carries it again.
+        final var verified = verifiedBundle()
+                .blockHash(BLOCK_HASH)
+                .content(twoMessageContent())
+                .metadata(proven(29L, 30L, LAST_HASH))
+                .build();
+
+        try (final var verifier = mockStatic(SeiCometBftProofVerifier.class)) {
+            verifier.when(() -> SeiCometBftProofVerifier.verifyBundle(BUNDLE_PAYLOAD, TRUST_ANCHOR, CHANNEL_CONTEXT))
+                    .thenReturn(verified);
+
+            assertFailed(subject().execute(frame));
+        }
+    }
+
+    @Test
+    void keepsProvenQueueMetadataOfABundleEndingAtTheLastQueuedMessage() {
+        final var content = ClprBundleContent.newBuilder()
+                .metadata(metadata())
+                .messages(List.of(ClprMessagePayload.DEFAULT, ClprMessagePayload.DEFAULT))
+                .build();
+        // LAST_HASH differs from SENT_HASH only to show that the proven Channel value is kept.
+        final var verified = verifiedBundle()
+                .blockHash(BLOCK_HASH)
+                .content(content)
+                .metadata(proven(41L, LAST_HASH))
+                .build();
+
+        try (final var verifier = mockStatic(SeiCometBftProofVerifier.class)) {
+            verifier.when(() -> SeiCometBftProofVerifier.verifyBundle(BUNDLE_PAYLOAD, TRUST_ANCHOR, CHANNEL_CONTEXT))
+                    .thenReturn(verified);
+
+            final Tuple metaTuple = decodedTuple(
+                            subject().execute(frame).fullResult().output().toArray())
+                    .get(0);
+            assertThat(((BigInteger) metaTuple.get(0)).longValueExact()).isEqualTo(42L);
+            assertThat((byte[]) metaTuple.get(1)).isEqualTo(SENT_HASH);
+        }
+    }
+
+    @Test
+    void keepsProvenQueueMetadataOfABundleWithoutMessagesThatProvesALastMessageSlot() {
+        // An ACK-only bundle may prove the running-hash slot of a message before the last queued one; with no
+        // messages there is nothing to scope, so the proven Channel values are returned.
+        final var verified = verifiedBundle()
+                .blockHash(BLOCK_HASH)
+                .content(content(metadata(), Bytes.EMPTY, Bytes.EMPTY))
+                .metadata(proven(30L, LAST_HASH))
+                .build();
+
+        try (final var verifier = mockStatic(SeiCometBftProofVerifier.class)) {
+            verifier.when(() -> SeiCometBftProofVerifier.verifyBundle(BUNDLE_PAYLOAD, TRUST_ANCHOR, CHANNEL_CONTEXT))
+                    .thenReturn(verified);
+
+            final var result = subject().execute(frame);
+
+            assertThat(result.responseCode()).isEqualTo(SUCCESS);
+            final Tuple metaTuple =
+                    decodedTuple(result.fullResult().output().toArray()).get(0);
+            assertThat(((BigInteger) metaTuple.get(0)).longValueExact()).isEqualTo(42L);
+            assertThat((byte[]) metaTuple.get(1)).isEqualTo(SENT_HASH);
+        }
+    }
+
+    @Test
+    void scopesQueueMetadataOfAPartialBundleThatAlsoRotatesTheTrustAnchor() {
+        final byte[] newAnchor = {9, 9, 9};
+        final byte[] newAnchorId = {8, 8, 8};
+        final long lastMessageId = 30L;
+        final var verified = verifiedBundle()
+                .blockHash(BLOCK_HASH)
+                .content(twoMessageContent())
+                .metadata(proven(lastMessageId, LAST_HASH))
+                .trustAnchor(newAnchor, newAnchorId)
+                .build();
+
+        try (final var verifier = mockStatic(SeiCometBftProofVerifier.class)) {
+            verifier.when(() -> SeiCometBftProofVerifier.verifyBundle(BUNDLE_PAYLOAD, TRUST_ANCHOR, CHANNEL_CONTEXT))
+                    .thenReturn(verified);
+
+            final var result = subject().execute(frame);
+
+            assertThat(result.responseCode()).isEqualTo(SUCCESS);
+            final var out = decodedTuple(result.fullResult().output().toArray());
+            final Tuple metaTuple = out.get(0);
+            assertThat(((BigInteger) metaTuple.get(0)).longValueExact()).isEqualTo(lastMessageId + 1);
+            assertThat((byte[]) metaTuple.get(1)).isEqualTo(LAST_HASH);
+            assertThat((byte[]) out.get(2)).isEqualTo(newAnchor);
+            assertThat((byte[]) out.get(3)).isEqualTo(newAnchorId);
         }
     }
 
@@ -421,8 +567,16 @@ class SeiVerifyBundleCallTest extends CallTestBase {
     void rejectsProvenManifestVersionThatIsNotAbiEncodable() {
         // PBJ reads a uint64 >= 2^63 as a negative long; it cannot be ABI-encoded as uint64, so the call must fail.
         final var content = content(metadata(), Bytes.EMPTY, Bytes.EMPTY);
-        final var provenWithNegativeVersion = new SeiCometBftProofVerifier.QueueMetadata(
-                42, SENT_HASH, 17, RECEIVED_HASH, ClprChannelStatus.ACTIVE.protoOrdinal(), LAST_HASH, -1L);
+        final var provenWithNegativeVersion = new ProvenQueueMetadata(
+                42,
+                SENT_HASH,
+                17,
+                RECEIVED_HASH,
+                ClprChannelStatus.ACTIVE.protoOrdinal(),
+                ACKED_MESSAGE_ID,
+                0L,
+                new byte[32],
+                -1L);
         final var verified = verifiedBundle()
                 .blockHash(BLOCK_HASH)
                 .content(content)
@@ -455,11 +609,13 @@ class SeiVerifyBundleCallTest extends CallTestBase {
         return new VerifiedBundleBuilder();
     }
 
-    /** Fluent builder for the 6-field {@link SeiCometBftProofVerifier.VerifiedBundle} used across these tests. */
+    /**
+     * Fluent builder for the 6-field {@link SeiCometBftProofVerifier.VerifiedBundle} used across these tests.
+     */
     private static final class VerifiedBundleBuilder {
         private byte[] blockHash;
         private byte[] contentBytes;
-        private SeiCometBftProofVerifier.QueueMetadata queueMetadata;
+        private ProvenQueueMetadata queueMetadata;
         private byte[] newTrustAnchor;
         private byte[] newTrustAnchorId;
         private byte[] newManifestBytes = new byte[0];
@@ -479,7 +635,7 @@ class SeiVerifyBundleCallTest extends CallTestBase {
             return this;
         }
 
-        VerifiedBundleBuilder metadata(final SeiCometBftProofVerifier.QueueMetadata value) {
+        VerifiedBundleBuilder metadata(final ProvenQueueMetadata value) {
             this.queueMetadata = value;
             return this;
         }
@@ -501,27 +657,40 @@ class SeiVerifyBundleCallTest extends CallTestBase {
         }
     }
 
-    private static SeiCometBftProofVerifier.QueueMetadata proven() {
-        return new SeiCometBftProofVerifier.QueueMetadata(
+    /** The proven queue state of {@link #metadata()}, for a bundle that proves no last-message slot. */
+    private static ProvenQueueMetadata proven() {
+        return proven(0L, new byte[32]);
+    }
+
+    /** The proven queue state of {@link #metadata()}, for a bundle whose last message is {@code lastMessageId}. */
+    private static ProvenQueueMetadata proven(final long lastMessageId, final byte[] lastMessageRunningHash) {
+        return proven(ACKED_MESSAGE_ID, lastMessageId, lastMessageRunningHash);
+    }
+
+    /**
+     * The proven queue state of {@link #metadata()}, from a peer that has seen up to {@code ackedMessageId}
+     * acknowledged, for a bundle whose last message is {@code lastMessageId}.
+     */
+    private static ProvenQueueMetadata proven(
+            final long ackedMessageId, final long lastMessageId, final byte[] lastMessageRunningHash) {
+        return new ProvenQueueMetadata(
                 42,
                 SENT_HASH,
                 17,
                 RECEIVED_HASH,
                 ClprChannelStatus.ACTIVE.protoOrdinal(),
-                LAST_HASH,
+                ackedMessageId,
+                lastMessageId,
+                lastMessageRunningHash,
                 PROVEN_MANIFEST_VERSION);
     }
 
-    private static SeiCometBftProofVerifier.QueueMetadata provenWithoutLastMessage() {
-        return new SeiCometBftProofVerifier.QueueMetadata(
-                42,
-                SENT_HASH,
-                17,
-                RECEIVED_HASH,
-                ClprChannelStatus.ACTIVE.protoOrdinal(),
-                LAST_HASH,
-                PROVEN_MANIFEST_VERSION,
-                false);
+    /** Content with {@link #metadata()} and two messages. */
+    private static ClprBundleContent twoMessageContent() {
+        return ClprBundleContent.newBuilder()
+                .metadata(metadata())
+                .messages(List.of(ClprMessagePayload.DEFAULT, ClprMessagePayload.DEFAULT))
+                .build();
     }
 
     private static ClprQueueMetadata metadata() {

@@ -38,6 +38,7 @@ import com.hedera.node.config.data.CacheConfig;
 import com.hedera.node.config.data.ClprConfig;
 import com.hedera.node.config.data.ConsensusConfig;
 import com.hedera.node.config.data.ContractsConfig;
+import com.hedera.node.config.data.DiskSpaceConfig;
 import com.hedera.node.config.data.EntitiesConfig;
 import com.hedera.node.config.data.ExpiryConfig;
 import com.hedera.node.config.data.FeesConfig;
@@ -79,8 +80,8 @@ import com.swirlds.virtualmap.config.VirtualMapConfig;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import org.hiero.base.concurrent.config.BasicCommonConfig;
 import org.hiero.base.crypto.config.CryptoConfig;
-import org.hiero.consensus.BasicConfig;
 import org.hiero.consensus.PathsConfig;
+import org.hiero.consensus.adapter.common.BasicConfig;
 import org.hiero.consensus.event.stream.config.EventConfig;
 import org.hiero.consensus.gossip.config.SocketConfig;
 import org.hiero.consensus.metrics.config.MetricsConfig;
@@ -150,6 +151,7 @@ public final class HederaTestConfigBuilder {
                 .withConfigDataType(ClprConfig.class)
                 .withConfigDataType(ConsensusConfig.class)
                 .withConfigDataType(ContractsConfig.class)
+                .withConfigDataType(DiskSpaceConfig.class)
                 .withConfigDataType(HooksConfig.class)
                 .withConfigDataType(EntitiesConfig.class)
                 .withConfigDataType(ExpiryConfig.class)

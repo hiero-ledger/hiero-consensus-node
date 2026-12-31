@@ -126,12 +126,73 @@ class EthTxDataTest {
     }
 
     @Test
+    void effectiveOfferedGasPriceIsCappedAtLongMaxValueTinybars() {
+        final var base = EthTxData.populateEthTxData(HexFormat.of().parseHex(RAW_TX_TYPE_0));
+        final var largestLongPrice = BigInteger.valueOf(Long.MAX_VALUE)
+                .multiply(WEIBARS_IN_A_TINYBAR)
+                .toByteArray();
+        final var firstPriceBeyondLongRange = BigInteger.valueOf(Long.MAX_VALUE)
+                .add(BigInteger.ONE)
+                .multiply(WEIBARS_IN_A_TINYBAR)
+                .toByteArray();
+        assertEquals(
+                Long.MAX_VALUE,
+                withGasPrice(base, largestLongPrice).effectiveOfferedGasPriceInTinybars(TINYBAR_GAS_PRICE));
+        assertEquals(
+                Long.MAX_VALUE,
+                withGasPrice(base, firstPriceBeyondLongRange).effectiveOfferedGasPriceInTinybars(TINYBAR_GAS_PRICE));
+    }
+
+    private static EthTxData withGasPrice(final EthTxData base, final byte[] gasPrice) {
+        return new EthTxData(
+                base.rawTx(),
+                base.type(),
+                base.chainId(),
+                base.nonce(),
+                gasPrice,
+                base.maxPriorityGas(),
+                base.maxGas(),
+                base.gasLimit(),
+                base.to(),
+                base.value(),
+                base.callData(),
+                base.accessList(),
+                base.accessListAsRlp(),
+                base.authorizationList(),
+                base.authorizationListAsRlp(),
+                base.recId(),
+                base.v(),
+                base.r(),
+                base.s());
+    }
+
+    @Test
     void effectiveOfferedGasPriceAvoidsOverflow() {
         final var subject = EthTxData.populateEthTxData(HexFormat.of().parseHex(RAW_TX_TYPE_0))
                 .replaceValue(
                         BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.ONE).multiply(WEIBARS_IN_A_TINYBAR));
         final var expected = Long.MAX_VALUE;
         assertEquals(expected, subject.effectiveTinybarValue());
+    }
+
+    @Test
+    void amountIsExactUpToLongMaxValueTinybars() {
+        final var maxTinybars = BigInteger.valueOf(Long.MAX_VALUE);
+        final var subject = EthTxData.populateEthTxData(HexFormat.of().parseHex(RAW_TX_TYPE_0))
+                .replaceValue(maxTinybars.multiply(WEIBARS_IN_A_TINYBAR));
+        assertEquals(Long.MAX_VALUE, subject.getAmount());
+        assertEquals(subject.effectiveTinybarValue(), subject.getAmount());
+    }
+
+    @Test
+    void amountAvoidsOverflow() {
+        final var base = EthTxData.populateEthTxData(HexFormat.of().parseHex(RAW_TX_TYPE_0));
+        final var firstValueBeyondLongRange =
+                BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.ONE).multiply(WEIBARS_IN_A_TINYBAR);
+        final var muchLargerValue = BigInteger.TWO.pow(255);
+        assertEquals(
+                Long.MAX_VALUE, base.replaceValue(firstValueBeyondLongRange).getAmount());
+        assertEquals(Long.MAX_VALUE, base.replaceValue(muchLargerValue).getAmount());
     }
 
     @Test

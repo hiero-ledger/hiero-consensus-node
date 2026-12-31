@@ -24,10 +24,10 @@ import org.hiero.consensus.event.IntakeEventCounter;
 import org.hiero.consensus.event.NoOpIntakeEventCounter;
 import org.hiero.consensus.fakes.noop.NoOpMetrics;
 import org.hiero.consensus.hashgraph.FreezePeriodChecker;
-import org.hiero.consensus.hashgraph.config.ConsensusConfig;
 import org.hiero.consensus.hashgraph.impl.ConsensusEngine;
 import org.hiero.consensus.hashgraph.impl.ConsensusEngineOutput;
 import org.hiero.consensus.hashgraph.impl.DefaultConsensusEngine;
+import org.hiero.consensus.main.model.ConsensusLayerConfig;
 import org.hiero.consensus.main.model.NodeId;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
@@ -93,7 +93,8 @@ public class TestIntake {
             @NonNull final Time time,
             @NonNull final RosterWrapper roster) {
         final NodeId selfId = NodeId.of(0);
-        roundsNonAncient = configuration.getConfigData(ConsensusConfig.class).roundsNonAncient();
+        roundsNonAncient =
+                configuration.getConfigData(ConsensusLayerConfig.class).roundsNonAncient();
 
         output = new ConsensusOutput();
 

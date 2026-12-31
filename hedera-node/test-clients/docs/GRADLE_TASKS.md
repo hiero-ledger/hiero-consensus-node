@@ -75,13 +75,14 @@ delegates to `testRemote` with the same tag expression.
 
 ## `hapiTest*Embedded` and `hapiTest*Repeatable` PR check tasks
 
-|             Task              |                    Tag filter                     |   Delegates to   |
-|-------------------------------|---------------------------------------------------|------------------|
-| `hapiTestMiscEmbedded`        | `(EMBEDDED&!(SIMPLE_FEES\|CRYPTO\|ATOMIC_BATCH))` | `testEmbedded`   |
-| `hapiTestCryptoEmbedded`      | `(EMBEDDED&CRYPTO)`                               | `testEmbedded`   |
-| `hapiTestSimpleFeesEmbedded`  | `(EMBEDDED&SIMPLE_FEES)`                          | `testEmbedded`   |
-| `hapiTestAtomicBatchEmbedded` | `(EMBEDDED&ATOMIC_BATCH)`                         | `testEmbedded`   |
-| `hapiTestMiscRepeatable`      | `(REPEATABLE&!CRYPTO)`                            | `testRepeatable` |
+|             Task              |                       Tag filter                        |   Delegates to   |
+|-------------------------------|---------------------------------------------------------|------------------|
+| `hapiTestMiscEmbedded`        | `(EMBEDDED&!(SIMPLE_FEES\|CRYPTO\|ATOMIC_BATCH\|CLPR))` | `testEmbedded`   |
+| `hapiTestCryptoEmbedded`      | `(EMBEDDED&CRYPTO)`                                     | `testEmbedded`   |
+| `hapiTestSimpleFeesEmbedded`  | `(EMBEDDED&SIMPLE_FEES)`                                | `testEmbedded`   |
+| `hapiTestAtomicBatchEmbedded` | `(EMBEDDED&ATOMIC_BATCH)`                               | `testEmbedded`   |
+| `hapiTestClprEmbedded`        | `(EMBEDDED&CLPR)`                                       | `testEmbedded`   |
+| `hapiTestMiscRepeatable`      | `(REPEATABLE&!CRYPTO)`                                  | `testRepeatable` |
 
 ## Property overrides (`prCheckPropOverrides`)
 

@@ -36,6 +36,8 @@ public class ThrottleMultiplier {
     private List<? extends CongestibleThrottle> activeThrottles = Collections.emptyList();
     private long[][] activeTriggerValues = {};
     private Instant[] congestionLevelStarts = NO_CONGESTION_STARTS;
+    // Counts the rebuilds of the internal state, each of which discards the congestion level starts
+    private long stateGeneration;
 
     public ThrottleMultiplier(
             @NonNull final String usageType,
@@ -68,6 +70,34 @@ public class ThrottleMultiplier {
         long minPeriod = minCongestionPeriodSupplier.getAsLong();
         multiplier = highestMultiplierNotShorterThan(activeConfig.multipliers(), minPeriod, consensusTime);
 
+        if (multiplier != previousMultiplier) {
+            logMultiplierChange(previousMultiplier, multiplier);
+        }
+        previousMultiplier = multiplier;
+    }
+
+    /**
+     * Re-evaluates the congestion multiplier at the given consensus time from the current congestion
+     * level starts, without tracking any new usage or changing those starts.
+     *
+     * <p>The multiplier itself is not saved in state, but the congestion level starts are. Re-evaluating
+     * at the consensus time of the transaction about to be charged therefore gives the same multiplier on
+     * a node that just restarted or reconnected (and so restored only the starts) as on a node that has
+     * been running all along.
+     *
+     * @param consensusTime the consensus time of the transaction about to be charged
+     */
+    public void refreshMultiplier(@NonNull final Instant consensusTime) {
+        requireNonNull(consensusTime);
+        if (activeConfig == null) {
+            return;
+        }
+        final long[] multipliers = activeConfig.multipliers();
+        if (congestionLevelStarts.length != multipliers.length) {
+            return;
+        }
+        long minPeriod = minCongestionPeriodSupplier.getAsLong();
+        multiplier = highestMultiplierNotShorterThan(multipliers, minPeriod, consensusTime);
         if (multiplier != previousMultiplier) {
             logMultiplierChange(previousMultiplier, multiplier);
         }
@@ -171,7 +201,18 @@ public class ThrottleMultiplier {
         return false;
     }
 
+    /**
+     * Returns a number that changes every time the internal state is rebuilt, which discards the congestion level
+     * starts. Two equal values mean the starts were not discarded in between.
+     *
+     * @return the generation of the internal state
+     */
+    public long stateGeneration() {
+        return stateGeneration;
+    }
+
     private void rebuildState() {
+        stateGeneration++;
         int n = activeThrottles.size();
         int[] triggers = activeConfig.usagePercentTriggers();
         long[] multipliers = activeConfig.multipliers();

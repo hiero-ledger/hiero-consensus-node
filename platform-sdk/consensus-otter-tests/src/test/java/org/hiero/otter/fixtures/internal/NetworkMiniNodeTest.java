@@ -152,7 +152,7 @@ class NetworkMiniNodeTest {
         private Map<ConnectionKey, ConnectionState> lastConnections = Map.of();
 
         TestableNetwork() {
-            super(new Random(42), false);
+            super(new Random(42), NodeIdAssignment.SEQUENTIAL);
         }
 
         private static <T extends MiniNode> T mockNode(@NonNull final Class<T> type, @NonNull final NodeId nodeId) {

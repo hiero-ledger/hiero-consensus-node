@@ -18,6 +18,7 @@ import static com.hedera.node.app.spi.workflows.HandleException.validateTrue;
 import static java.util.Objects.requireNonNull;
 
 import com.hedera.hapi.node.base.AccountID;
+import com.hedera.hapi.node.base.Fraction;
 import com.hedera.hapi.node.base.TokenID;
 import com.hedera.hapi.node.base.TokenType;
 import com.hedera.hapi.node.state.token.Token;
@@ -269,8 +270,10 @@ public class CustomFeesValidator {
         validateTrue(isNonFungibleUnique(tokenType), CUSTOM_ROYALTY_FEE_ONLY_ALLOWED_FOR_NON_FUNGIBLE_UNIQUE);
         final var royaltyFee = fee.royaltyFeeOrThrow();
 
-        final var numerator = royaltyFee.exchangeValueFraction().numerator();
-        final var denominator = royaltyFee.exchangeValueFraction().denominator();
+        // An unset fraction is 0/0, so it is rejected below as FRACTION_DIVIDES_BY_ZERO instead of throwing
+        final var fraction = royaltyFee.exchangeValueFractionOrElse(Fraction.DEFAULT);
+        final var numerator = fraction.numerator();
+        final var denominator = fraction.denominator();
         validateTrue(denominator != 0, FRACTION_DIVIDES_BY_ZERO);
         validateTrue(numerator > 0 && denominator > 0, CUSTOM_FEE_MUST_BE_POSITIVE);
         validateTrue(numerator <= denominator, ROYALTY_FRACTION_CANNOT_EXCEED_ONE);
@@ -328,9 +331,11 @@ public class CustomFeesValidator {
     }
 
     private void validateFractionalFee(@NonNull CustomFee fee) {
-        final var fractionalFee = fee.fractionalFee();
-        final var numerator = fractionalFee.fractionalAmount().numerator();
-        final var denominator = fractionalFee.fractionalAmount().denominator();
+        final var fractionalFee = fee.fractionalFeeOrThrow();
+        // An unset fraction is 0/0, so it is rejected below as FRACTION_DIVIDES_BY_ZERO instead of throwing
+        final var fraction = fractionalFee.fractionalAmountOrElse(Fraction.DEFAULT);
+        final var numerator = fraction.numerator();
+        final var denominator = fraction.denominator();
         final var minimumUnitsToCollect = fractionalFee.minimumAmount();
         final var nominalMax = fractionalFee.maximumAmount();
         final var maximumUnitsToCollect = nominalMax == 0 ? Long.MAX_VALUE : nominalMax;

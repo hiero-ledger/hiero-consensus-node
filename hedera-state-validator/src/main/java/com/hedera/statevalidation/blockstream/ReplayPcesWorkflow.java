@@ -40,7 +40,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.crypto.Hash;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
+import org.hiero.consensus.AdapterBuildingBlocks;
 import org.hiero.consensus.fakes.crypto.KeysAndCertsGenerator;
 import org.hiero.consensus.io.RecycleBinImpl;
 import org.hiero.consensus.main.model.ConsensusLayerRosterInputs;
@@ -199,7 +199,7 @@ public final class ReplayPcesWorkflow {
                 transactionOffsetNanos);
 
         final Platform platform = builder.build();
-        final ConsensusLayerBuildingBlocks buildingBlocks = builder.buildingBlocks();
+        final AdapterBuildingBlocks buildingBlocks = builder.buildingBlocks();
 
         // --- Final-state capture ---
         // Tap the hashed-state output so we retain the exact ReservedSignedState the platform produced for the
@@ -337,7 +337,8 @@ public final class ReplayPcesWorkflow {
                     destination,
                     StateToDiskReason.PCES_RECOVERY_COMPLETE,
                     capturedState,
-                    stateLifecycleManager);
+                    stateLifecycleManager,
+                    null);
 
             log.info("Final replayed state for round {} written to {}", round, destination);
             return round;

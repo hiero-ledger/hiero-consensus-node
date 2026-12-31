@@ -26,7 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import javax.inject.Inject;
 import javax.inject.Singleton;
-import org.hiero.consensus.adapter.transaction.TransactionPoolNexus;
+import org.hiero.consensus.adapter.common.transaction.TransactionPoolNexus;
 import org.hiero.consensus.metrics.SpeedometerMetric;
 
 /**

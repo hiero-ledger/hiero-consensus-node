@@ -229,10 +229,10 @@ the most recent state matching a different criterion:
   holds the latest signed state that has collected at least the
   signing-weight threshold of signatures. Reconnect teachers serve this
   state to learners. The holder is cleared in two cases:
-  `updateEventWindow` drops the state when it ages past
+  `updateLatestRoundNum` drops the state when it ages past
   `latestConsensusRound - stateConfig.roundsToKeepForSigning + 1` — i.e.
   when this node has not reached signing quorum on a newer state within
-  the window — and `updatePlatformStatus` drops it when status becomes
+  the window — and `updateConsensusLayerStatus` drops it when status becomes
   `FREEZING`. A stale or pre-freeze state is never offered to a learner.
 
 Both follow the Holder pattern from [Reservation in the wiring
@@ -304,7 +304,7 @@ Every consumer of a state-bearing wire — wired in
 [`StateModule.java`](../../../../consensus-state/src/main/java/org/hiero/consensus/state/StateModule.java),
 with the inter-module fan-outs to ISS detection and the hashed-state
 notifier in
-[`ConsensusLayerWiring.java`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java)
+[`AdapterWiring.java`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java)
 — follows one of three patterns:
 
 - **Terminal.** Wraps the input in `try (reservedState)` and produces a

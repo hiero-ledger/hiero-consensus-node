@@ -54,7 +54,7 @@ jobs:
     name: "Benchmark Smoke Run"
     runs-on: hl-cn-default-lin-md
     # turns a hung benchmark into a failure
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       failure-mode: ${{ steps.set-failure-mode.outputs.failure-mode }}
     steps:

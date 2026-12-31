@@ -2,6 +2,7 @@
 package com.hedera.node.app.service.contract.impl.exec.systemcontracts.clpr.verify;
 
 import com.hedera.node.app.hapi.utils.blocks.TssVerifier;
+import com.hedera.node.app.service.clpr.impl.verifier.ClprVerifierAbi;
 import com.hedera.node.app.service.contract.impl.exec.metrics.ContractMetrics;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.clpr.ClprCallAttempt;
 import com.hedera.node.app.service.contract.impl.exec.systemcontracts.common.AbstractCallTranslator;
@@ -32,7 +33,7 @@ public class VerifyBundleTranslator extends AbstractCallTranslator<ClprCallAttem
     static final int TRUST_ANCHOR_INDEX = 1;
 
     public static final SystemContractMethod VERIFY_BUNDLE = SystemContractMethod.declare(
-                    "verifyBundle(bytes,bytes,bytes)", "((uint64,bytes32,uint64,bytes32,uint8),bytes[],bytes,bytes)")
+                    "verifyBundle(bytes,bytes,bytes)", ClprVerifierAbi.VERIFY_BUNDLE_OUTPUTS)
             .withCategories(Category.CLPR);
 
     private final TssVerifier tssVerifier;

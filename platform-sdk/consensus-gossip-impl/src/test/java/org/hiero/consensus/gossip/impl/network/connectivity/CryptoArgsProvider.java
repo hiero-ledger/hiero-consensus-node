@@ -2,10 +2,10 @@
 package org.hiero.consensus.gossip.impl.network.connectivity;
 
 import java.util.stream.Stream;
+import org.hiero.base.utility.test.fixtures.Randotron;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerators;
 import org.hiero.consensus.model.test.fixtures.roster.RosterWithKeys;
 import org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory;
-import org.hiero.consensus.test.fixtures.Randotron;
-import org.hiero.consensus.test.fixtures.WeightGenerators;
 import org.junit.jupiter.params.provider.Arguments;
 
 /**

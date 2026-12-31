@@ -21,7 +21,7 @@ import org.openjdk.jmh.annotations.Warmup;
 public class Log4J2Benchmark extends Log4J2BaseBenchmark {
 
     @Benchmark
-    @Fork(value = FORK_COUNT)
+    @Fork(value = FORK_COUNT, jvmArgsAppend = USE_LOG4J_CORE)
     @Threads(PARALLEL_THREAD_COUNT)
     @BenchmarkMode(Mode.Throughput)
     @OutputTimeUnit(TimeUnit.MILLISECONDS)

@@ -7,6 +7,7 @@ import static com.hedera.hapi.node.base.HederaFunctionality.CONSENSUS_SUBMIT_MES
 import static com.hedera.hapi.node.base.HederaFunctionality.CONTRACT_CALL;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONTRACT_CREATE;
 import static com.hedera.hapi.node.base.HederaFunctionality.CRYPTO_CREATE;
+import static com.hedera.hapi.node.base.HederaFunctionality.TOKEN_AIRDROP;
 import static com.hedera.hapi.node.base.HederaFunctionality.UTIL_PRNG;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.REVERTED_SUCCESS;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
@@ -38,11 +39,15 @@ import com.hedera.hapi.node.base.AccountID;
 import com.hedera.hapi.node.base.ContractID;
 import com.hedera.hapi.node.base.HederaFunctionality;
 import com.hedera.hapi.node.base.HookId;
+import com.hedera.hapi.node.base.NftID;
+import com.hedera.hapi.node.base.PendingAirdropId;
+import com.hedera.hapi.node.base.PendingAirdropValue;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
 import com.hedera.hapi.node.base.ScheduleID;
 import com.hedera.hapi.node.base.SignatureMap;
 import com.hedera.hapi.node.base.SignaturePair;
 import com.hedera.hapi.node.base.TokenAssociation;
+import com.hedera.hapi.node.base.TokenID;
 import com.hedera.hapi.node.base.TokenTransferList;
 import com.hedera.hapi.node.base.TransactionID;
 import com.hedera.hapi.node.base.TransferList;
@@ -54,12 +59,14 @@ import com.hedera.hapi.node.state.hooks.EvmHookSlotKey;
 import com.hedera.hapi.node.token.CryptoTransferTransactionBody;
 import com.hedera.hapi.node.transaction.AssessedCustomFee;
 import com.hedera.hapi.node.transaction.ExchangeRateSet;
+import com.hedera.hapi.node.transaction.PendingAirdropRecord;
 import com.hedera.hapi.node.transaction.SignedTransaction;
 import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.hapi.node.transaction.TransactionRecord;
 import com.hedera.hapi.streams.ContractAction;
 import com.hedera.hapi.streams.ContractActionType;
 import com.hedera.node.app.blocks.impl.BlockStreamBuilder;
+import com.hedera.node.app.workflows.handle.record.RecordStreamBuilder;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.time.Instant;
 import java.util.HashMap;
@@ -640,6 +647,59 @@ public class BlockStreamBuilderTest {
         assertTrue(outputBlockItem.hasTransactionOutput());
         final var output = outputBlockItem.transactionOutput();
         assertTrue(output.hasAccountCreate());
+    }
+
+    @Test
+    void airdropOutputOrdersFungibleAndNftEntriesByPendingId() {
+        final var sender = AccountID.newBuilder().accountNum(1001).build();
+        final var receiver = AccountID.newBuilder().accountNum(1002).build();
+        final var token = TokenID.newBuilder().tokenNum(1003).build();
+        final var fungibleId = PendingAirdropId.newBuilder()
+                .senderId(sender)
+                .receiverId(receiver)
+                .fungibleTokenType(token)
+                .build();
+        final var fungible = new PendingAirdropRecord(fungibleId, new PendingAirdropValue(7L));
+        final var nft = new PendingAirdropRecord(
+                fungibleId.copyBuilder().nonFungibleToken(new NftID(token, 1L)).build(), null);
+        final var result = createBaseBuilder()
+                .functionality(TOKEN_AIRDROP)
+                .status(SUCCESS)
+                .addPendingAirdrop(nft)
+                .addPendingAirdrop(fungible)
+                .build(false, null);
+        final var airdrop =
+                result.blockItems().get(2).transactionOutputOrThrow().tokenAirdropOrThrow();
+        final var record = new RecordStreamBuilder(REVERSIBLE, NOOP_SIGNED_TX_CUSTOMIZER, USER)
+                .signedTx(signedTx)
+                .transactionID(TransactionID.DEFAULT)
+                .status(SUCCESS)
+                .addPendingAirdrop(nft)
+                .addPendingAirdrop(fungible)
+                .build()
+                .transactionRecord();
+
+        assertThat(record.newPendingAirdrops()).containsExactly(fungible, nft);
+        assertThat(airdrop.newPendingAirdrops()).isEqualTo(record.newPendingAirdrops());
+    }
+
+    @Test
+    void settledAirdropEmitsAnEmptyListAndRolledBackAirdropEmitsNoOutput() {
+        final var builder = createEmptyBuilder()
+                .functionality(TOKEN_AIRDROP)
+                .status(SUCCESS)
+                .consensusTimestamp(CONSENSUS_TIME)
+                .transactionID(TransactionID.DEFAULT);
+        final var items = builder.build(false, null).blockItems();
+        assertThat(items.get(2).transactionOutputOrThrow().tokenAirdropOrThrow().newPendingAirdrops())
+                .isEmpty();
+
+        builder.addPendingAirdrop(PendingAirdropRecord.DEFAULT);
+        builder.nullOutSideEffectFields();
+        final var reverted = builder.status(REVERTED_SUCCESS).build(false, null);
+        assertThat(reverted.blockItems()).noneMatch(BlockItem::hasTransactionOutput);
+        assertThat(reverted.toRecord(BLOCK_ITEMS_TRANSLATOR).newPendingAirdrops())
+                .isEmpty();
     }
 
     @Test

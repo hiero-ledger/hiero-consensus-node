@@ -15,11 +15,9 @@ import com.swirlds.logging.api.internal.LoggingSystem;
 import com.swirlds.logging.benchmark.config.Constants;
 import com.swirlds.logging.benchmark.config.LoggingBenchmarkConfig;
 import com.swirlds.logging.benchmark.log4j2.Log4JRunner;
-import com.swirlds.logging.benchmark.swirldslog.plain.SwirldsLogConfig;
 import com.swirlds.logging.benchmark.util.LogFiles;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
-import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
@@ -46,27 +44,22 @@ public class BridgedBenchmark {
     private Logger logger;
     private Log4JRunner logRunner;
 
-    private BridgedLog4JConfiguration config;
     private LoggingBenchmarkConfig<LoggingSystem> swirldsConfig;
+    private LoggingSystem loggingSystem;
 
     @Setup(Level.Trial)
     public void init() {
-        config = new BridgedLog4JConfiguration();
-
+        swirldsConfig = new BridgedSwirldsLogConfig();
         if (Objects.equals(loggingType, CONSOLE_TYPE)) {
-            swirldsConfig = new SwirldsLogConfig();
-            swirldsConfig.configureConsoleLogging();
-            logger = config.configureBridgedLogging().getLogger(LOGGER_NAME);
+            loggingSystem = swirldsConfig.configureConsoleLogging();
         } else if (Objects.equals(loggingType, FILE_TYPE)) {
-            swirldsConfig = new SwirldsLogConfig();
-            swirldsConfig.configureFileLogging(LogFiles.provideLogFilePath(Constants.LOG4J2, FILE_TYPE, ""));
-            logger = config.configureBridgedLogging().getLogger(LOGGER_NAME);
+            loggingSystem =
+                    swirldsConfig.configureFileLogging(LogFiles.provideLogFilePath(Constants.LOG4J2, FILE_TYPE, ""));
         } else if (Objects.equals(loggingType, CONSOLE_AND_FILE_TYPE)) {
-            swirldsConfig = new SwirldsLogConfig();
-            swirldsConfig.configureFileAndConsoleLogging(
+            loggingSystem = swirldsConfig.configureFileAndConsoleLogging(
                     LogFiles.provideLogFilePath(Constants.LOG4J2, CONSOLE_AND_FILE_TYPE, ""));
-            logger = config.configureBridgedLogging().getLogger(LOGGER_NAME);
         }
+        logger = BridgedSwirldsLogConfig.getBridgedLogger(LOGGER_NAME);
         logRunner = new Log4JRunner(logger);
     }
 
@@ -89,8 +82,7 @@ public class BridgedBenchmark {
 
     @TearDown(Level.Trial)
     public void tearDown() {
-        LogManager.shutdown();
-        config.tearDown();
+        loggingSystem.stopAndFinalize();
         swirldsConfig.tearDown();
     }
 }

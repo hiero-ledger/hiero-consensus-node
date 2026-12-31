@@ -295,6 +295,8 @@ class BlockNodeConnectionManagerLoggingTest extends BlockNodeCommunicationTestBa
     }
 
     void invoke_updateConnectionIfNeeded() throws Throwable {
+        // the monitor's passes only run while the manager is active
+        isConnectionManagerActive().set(true);
         updateConnectionIfNeededHandle.invoke(connectionManager);
     }
 

@@ -5,6 +5,7 @@ import static java.nio.file.StandardWatchEventKinds.ENTRY_CREATE;
 import static org.hiero.consensus.otter.docker.app.ConsensusNodeMain.STARTED_MARKER_FILE;
 import static org.hiero.consensus.otter.docker.app.ConsensusNodeMain.STARTED_MARKER_FILE_NAME;
 import static org.hiero.otter.fixtures.container.utils.ContainerConstants.CONTAINER_APP_WORKING_DIR;
+import static org.hiero.otter.fixtures.container.utils.ContainerConstants.getJdwpAgentArgument;
 import static org.hiero.otter.fixtures.container.utils.ContainerConstants.getNodeCommunicationDebugPort;
 
 import com.hedera.pbj.runtime.grpc.GrpcException;
@@ -96,14 +97,13 @@ public final class DockerManager implements ContainerControlServiceInterface {
 
         this.selfId = requestSelfId;
 
-        // Set the debug port for the node communication service as JVM arguments
-        // This ensures only the main process gets the debug agent, not tools like jps/jcmd
-        final int debugPort = getNodeCommunicationDebugPort(selfId);
-        final List<String> command = new ArrayList<>(List.of(
-                "java",
-                "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:" + debugPort,
-                "-Djdk.attach.allowAttachSelf=true",
-                "-XX:+StartAttachListener"));
+        // Start the debug agent only if the test asked for it. It is passed as a JVM argument rather than
+        // through JAVA_TOOL_OPTIONS, so only the main process gets it, not tools like jps/jcmd.
+        final List<String> command = new ArrayList<>(List.of("java"));
+        if (request.debugEnabled()) {
+            command.add(getJdwpAgentArgument(getNodeCommunicationDebugPort(selfId)));
+        }
+        command.addAll(List.of("-Djdk.attach.allowAttachSelf=true", "-XX:+StartAttachListener"));
 
         if (request.gcLoggingEnabled()) {
             command.add("-Xlog:gc*:file=" + CONTAINER_APP_WORKING_DIR + "output/gc.log:time");

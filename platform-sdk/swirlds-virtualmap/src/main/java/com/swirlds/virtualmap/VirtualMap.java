@@ -842,28 +842,41 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
      */
     @Override
     public void merge() {
-        final long start = System.currentTimeMillis();
         if (!isDestroyed()) {
-            throw new IllegalStateException("merge is legal only after this node is destroyed");
+            throw new IllegalStateException("Merge is only allowed on destroyed copies");
         }
         if (!isImmutable()) {
-            throw new IllegalStateException("merge is only allowed on immutable copies");
+            throw new IllegalStateException("Merge is only allowed on immutable copies");
         }
         if (!isHashed()) {
-            throw new IllegalStateException("copy must be hashed before it is merged");
+            throw new IllegalStateException("The copy must be hashed before it is merged");
         }
         if (merged.get()) {
-            throw new IllegalStateException("this copy has already been merged");
+            throw new IllegalStateException("The copy has already been merged");
         }
         if (flushed.get()) {
-            throw new IllegalStateException("a flushed copy can not be merged");
+            throw new IllegalStateException("The copy has already been flushed");
         }
+
+        // This copy is being merged. Typically, this indicates estimated copy size is
+        // below the flush threshold. However, it may be above the threshold, if there
+        // is a lot of redundant data (obsolete mutations in the node cache).
+        if (estimatedSizeExceedsFlushThreshold()) {
+            assert estimatedGarbageSizeExceedsGarbageThreshold();
+            // The size of the copy is large, and it contains lots of redundant data. It's
+            // time to collect garbage. Live data set after garbage collection will be
+            // merged into the next virtual map copy
+            garbageCollect();
+        }
+
+        final long start = System.currentTimeMillis();
+
         cache.merge();
         merged.set(true);
 
         final long end = System.currentTimeMillis();
         statistics.recordMerge(end - start);
-        logger.debug(VIRTUAL_MERKLE_STATS.getMarker(), "Merged in {} ms", end - start);
+        logger.debug(VIRTUAL_MERKLE_STATS.getMarker(), "Merged v{} in {} ms", getFastCopyVersion(), end - start);
     }
 
     /**
@@ -916,9 +929,38 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
         if (shouldBeFlushed.get()) {
             return true;
         }
-        // Otherwise check its size and compare against flush threshold
+        // Check its size and compare against flush threshold. If the threshold is not reached,
+        // the copy should not be flushed regardless of how much garbage is in it
+        if (!estimatedSizeExceedsFlushThreshold()) {
+            return false;
+        }
+        // The copy is large enough, it should be either flushed or merged after GC
+        return !estimatedGarbageSizeExceedsGarbageThreshold();
+    }
+
+    /**
+     * Returns {@code true}, if estimated size of the current virtual map copy
+     * exceeds the flush threshold. See {@link VirtualMapConfig#copyFlushCandidateThreshold()}
+     * for details.
+     */
+    private boolean estimatedSizeExceedsFlushThreshold() {
         final long threshold = flushCandidateThreshold.get();
-        return (threshold > 0) && (estimatedSize() >= threshold);
+        assert threshold > 0;
+        return estimatedSize() >= threshold;
+    }
+
+    /**
+     * Returns {@code true}, if estimated size of redundant data in the current virtual map copy
+     * exceeds the garbage threshold. See {@link VirtualMapConfig#percentFlushGarbageThreshold()}
+     * for details.
+     */
+    private boolean estimatedGarbageSizeExceedsGarbageThreshold() {
+        final double percent = virtualMapConfig.percentFlushGarbageThreshold();
+        if (percent > 99.99) {
+            // Avoid cache.getEstimatedGarbageSize() below as it may be costly
+            return false;
+        }
+        return 100.0 * cache.getEstimatedGarbageSize() / cache.getEstimatedSize() >= percent;
     }
 
     /**
@@ -950,21 +992,29 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
      */
     @Override
     public void flush() {
-        if (!isImmutable()) {
-            throw new IllegalStateException("mutable copies can not be flushed");
+        if (!isDestroyed()) {
+            throw new IllegalStateException("Flush is only allowed on destroyed copies");
         }
-        if (flushed.get()) {
-            throw new IllegalStateException("This map has already been flushed");
+        if (!isImmutable()) {
+            throw new IllegalStateException("Flush is only allowed on immutable copies");
+        }
+        if (!isHashed()) {
+            throw new IllegalStateException("The copy must be hashed before it is flushed");
         }
         if (merged.get()) {
-            throw new IllegalStateException("a merged copy can not be flushed");
+            throw new IllegalStateException("The copy has already been merged");
+        }
+        if (flushed.get()) {
+            throw new IllegalStateException("The copy has already been flushed");
         }
 
         final long start = System.currentTimeMillis();
+
         flush(cache, dataSource);
         cache.release();
-        final long end = System.currentTimeMillis();
         flushed.set(true);
+
+        final long end = System.currentTimeMillis();
 
         try {
             // If an async snapshot was requested via createSnapshotAsync(), write the snapshot
@@ -985,14 +1035,17 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
                 }
             }
         } catch (final Exception | Error e) {
-            // The cache is already flushed, only the snapshot failed. Errors from the snapshot, like an
-            // OutOfMemoryError, must not reach the pipeline thread: it would shut down the live map. The
-            // snapshot's waiter gets the failure instead
-            logger.error(EXCEPTION.getMarker(), "Failed to write snapshot to target path", e);
+            // The cache is already flushed, only the snapshot failed. A failed snapshot is handled like a
+            // failed flush: the snapshot's waiter gets the failure, and the pipeline thread, which logs it,
+            // shuts down the map. The snapshot may have changed the data source before it failed
             final CompletableFuture<Void> future = snapshotFuture.get();
             if (future != null) {
                 future.completeExceptionally(e);
             }
+            if (e instanceof Error error) {
+                throw error;
+            }
+            throw new IllegalStateException("Failed to write snapshot to " + snapshotTargetPath.get(), e);
         } finally {
             snapshotTargetPath.set(null);
             snapshotFuture.set(null);
@@ -1000,12 +1053,7 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
 
         flushLatch.countDown();
         statistics.recordFlush(end - start);
-        logger.debug(
-                VIRTUAL_MERKLE_STATS.getMarker(),
-                "Flushed {} v{} in {} ms",
-                LABEL,
-                cache.getFastCopyVersion(),
-                end - start);
+        logger.debug(VIRTUAL_MERKLE_STATS.getMarker(), "Flushed v{} in {} ms", cache.getFastCopyVersion(), end - start);
     }
 
     private void flush(VirtualNodeCache cacheToFlush, VirtualDataSource ds) {
@@ -1033,6 +1081,42 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
             logger.error(EXCEPTION.getMarker(), "Error while flushing VirtualMap", ex);
             throw new UncheckedIOException(ex);
         }
+    }
+
+    /**
+     * Removes all redundant data from this virtual map copy. After garbage collection, the
+     * copy can be merged.
+     *
+     * <p>Important note: all deleted mutations in the node cache for this copy are considered
+     * redundant and will be removed. However, the data source may contain values for these
+     * deleted keys, so all deleted keys are first flushed to the data source.
+     */
+    private void garbageCollect() {
+        assert isDestroyed();
+        assert isImmutable();
+        assert isHashed();
+        assert !merged.get();
+        assert !flushed.get();
+
+        long start = System.currentTimeMillis();
+
+        try {
+            final Stream<VirtualLeafBytes> deletedLeaves = cache.deletedLeaves();
+            dataSource.saveRecords(
+                    dataSource.getFirstLeafPath(),
+                    dataSource.getLastLeafPath(),
+                    Stream.empty(),
+                    Stream.empty(),
+                    deletedLeaves,
+                    false);
+        } catch (final IOException z) {
+            logger.error(EXCEPTION.getMarker(), "Error while deleting leaves from data source", z);
+            throw new UncheckedIOException(z);
+        }
+        cache.garbageCollect();
+
+        final long end = System.currentTimeMillis();
+        logger.debug(VIRTUAL_MERKLE_STATS.getMarker(), "GCed v{} in {} ms", getFastCopyVersion(), end - start);
     }
 
     @Override
@@ -1225,7 +1309,15 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
     /// @param compactionEnabled whether background compaction should be enabled in the copy
     /// @return the data source copy, the caller is responsible for closing it
     private VirtualDataSource createDataSourceCopy(final boolean compactionEnabled) {
-        final DataSourceAndCacheCopy copy = copyDataSourceAndCache(compactionEnabled);
+        return flushIntoDataSourceCopy(copyDataSourceAndCache(compactionEnabled));
+    }
+
+    /// Flushes a cache snapshot into the data source copy taken with it. Must be called after the virtual
+    /// pipeline is unpaused.
+    ///
+    /// @param copy the data source copy and the cache snapshot
+    /// @return the data source copy, the caller is responsible for closing it
+    private VirtualDataSource flushIntoDataSourceCopy(@NonNull final DataSourceAndCacheCopy copy) {
         final VirtualDataSource dataSourceCopy = copy.dataSource();
         try {
             // Then flush the cache snapshot to the data source copy
@@ -1264,20 +1356,30 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
     /// @return the data source copy and the cache snapshot
     private DataSourceAndCacheCopy copyDataSourceAndCache(final boolean compactionEnabled) {
         final long waitStart = System.currentTimeMillis();
-        return pipeline.pausePipelineAndExecute("detach", () -> {
-            final long start = System.currentTimeMillis();
-            // Lifecycle thread is paused, no cache flushes/merges, it's safe to take cache snapshot
-            final VirtualNodeCache cacheSnapshot = cache.snapshot();
-            // And copy the data source
-            final VirtualDataSource dataSourceCopy = dataSourceBuilder.copy(dataSource, compactionEnabled);
-            logger.info(
-                    VIRTUAL_MERKLE_STATS.getMarker(),
-                    "Copied the data source of {}: waited {} ms for the pipeline, pipeline paused for {} ms",
-                    getLabel(),
-                    start - waitStart,
-                    System.currentTimeMillis() - start);
-            return new DataSourceAndCacheCopy(cacheSnapshot, dataSourceCopy);
-        });
+        return pipeline.pausePipelineAndExecute(
+                "detach", () -> copyDataSourceAndCacheWhilePaused(compactionEnabled, waitStart));
+    }
+
+    /// Copies this map's data source and takes a snapshot of its cache. Must be called while the virtual
+    /// pipeline is paused.
+    ///
+    /// @param compactionEnabled whether background compaction should be enabled in the copy
+    /// @param waitStart when the caller started to wait for the pipeline to pause, in milliseconds
+    /// @return the data source copy and the cache snapshot
+    private DataSourceAndCacheCopy copyDataSourceAndCacheWhilePaused(
+            final boolean compactionEnabled, final long waitStart) {
+        final long start = System.currentTimeMillis();
+        // Lifecycle thread is paused, no cache flushes/merges, it's safe to take cache snapshot
+        final VirtualNodeCache cacheSnapshot = cache.snapshot();
+        // And copy the data source
+        final VirtualDataSource dataSourceCopy = dataSourceBuilder.copy(dataSource, compactionEnabled);
+        logger.info(
+                VIRTUAL_MERKLE_STATS.getMarker(),
+                "Copied the data source of {}: waited {} ms for the pipeline, pipeline paused for {} ms",
+                getLabel(),
+                start - waitStart,
+                System.currentTimeMillis() - start);
+        return new DataSourceAndCacheCopy(cacheSnapshot, dataSourceCopy);
     }
 
     /**
@@ -1438,14 +1540,32 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
     }
 
     /**
-     * Creates a snapshot of the current virtual map
+     * Creates a snapshot of the current virtual map.
+     *
+     * <p>If the data source has exactly this copy's data, its snapshot is written directly. It's the case
+     * when this is the oldest copy in the pipeline, and its cache has no mutations, for example the first
+     * copy of a map received in a reconnect. Otherwise, a snapshot of a data source copy with this copy's
+     * cache flushed into it is written. The data source copy holds a full copy of the data source's
+     * in-memory indexes until the snapshot is written.
+     *
      * @param outputDirectory target snapshot directory
      * @throws IOException for IO errors
      */
     public void createSnapshot(@NonNull final Path outputDirectory) throws IOException {
         checkDataSourceCanBeCopied();
-        // The data source copy is only used to create the snapshot below, so it doesn't need compaction
-        final VirtualDataSource dataSourceCopy = createDataSourceCopy(false);
+        final long waitStart = System.currentTimeMillis();
+        // The pipeline is paused once, both to check whether the data source is up to date and to copy it if not
+        final DataSourceAndCacheCopy copy = pipeline.pausePipelineAndExecute("snapshot", () -> {
+            if (snapshotDataSourceIfUpToDate(outputDirectory)) {
+                return null;
+            }
+            // The data source copy is only used to create the snapshot below, so it doesn't need compaction
+            return copyDataSourceAndCacheWhilePaused(false, waitStart);
+        });
+        if (copy == null) {
+            return;
+        }
+        final VirtualDataSource dataSourceCopy = flushIntoDataSourceCopy(copy);
         try {
             // Snapshot the copy to the target dir
             dataSourceBuilder.snapshot(outputDirectory, dataSourceCopy);
@@ -1456,11 +1576,42 @@ public final class VirtualMap extends AbstractVirtualRoot implements Labeled, Vi
     }
 
     /**
+     * Writes a snapshot of the data source directly, without a copy, if the data source has exactly this
+     * copy's data. It's the case when this is the oldest copy in the pipeline, so all older copies are flushed
+     * to the data source or merged into this copy, and this copy's cache has no mutations, so no older copies
+     * are merged into it and it has no changes of its own. The cache is checked explicitly: the copy's hash
+     * doesn't tell, as the first copy of a map received in a reconnect is created with its hash set.
+     *
+     * <p>Must be called while the pipeline is paused, so that no other data source copy or snapshot is made
+     * meanwhile, as the async snapshot in {@link #flush()} does the same on the pipeline thread.
+     *
+     * @param outputDirectory target snapshot directory
+     * @return true if the snapshot is written, false if this copy's data must be written from a data source copy
+     */
+    private boolean snapshotDataSourceIfUpToDate(@NonNull final Path outputDirectory) {
+        if (!pipeline.isOldestCopy(this)
+                || !cache.isEmpty()
+                || (metadata.getFirstLeafPath() != dataSource.getFirstLeafPath())
+                || (metadata.getLastLeafPath() != dataSource.getLastLeafPath())) {
+            return false;
+        }
+        final long start = System.currentTimeMillis();
+        dataSourceBuilder.snapshot(outputDirectory, dataSource);
+        logger.info(
+                VIRTUAL_MERKLE_STATS.getMarker(),
+                "Wrote a snapshot of {} from its data source without a copy in {} ms",
+                getLabel(),
+                System.currentTimeMillis() - start);
+        return true;
+    }
+
+    /**
      * Initiates an asynchronous snapshot creation for this virtual map. Unlike {@link #createSnapshot(Path)},
      * this method does not block and instead returns a future that completes when the snapshot is written.
      *
      * <p>The snapshot will be created during the next flush operation. This method enables flushing
-     * via {@link #enableFlush()} to ensure the snapshot is written.
+     * via {@link #enableFlush()} to ensure the snapshot is written. If the snapshot fails, the future is
+     * completed exceptionally, and the failure is handled like a failed flush: the map is shut down.
      *
      * @param outputDirectory the target directory where the snapshot will be written
      * @return a {@link CompletableFuture} that completes when the snapshot has been successfully written

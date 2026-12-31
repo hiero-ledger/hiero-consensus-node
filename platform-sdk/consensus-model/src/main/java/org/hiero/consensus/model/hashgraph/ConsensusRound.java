@@ -43,7 +43,7 @@ public class ConsensusRound implements Round {
     /**
      * The number of application transactions in this round
      */
-    private int numAppTransactions = 0;
+    private int transactions = 0;
 
     /**
      * A snapshot of consensus at this consensus round
@@ -59,6 +59,7 @@ public class ConsensusRound implements Round {
      * True if this round reached consensus during the replaying of the preconsensus event stream.
      */
     private final boolean pcesRound;
+
     /** the local time (not consensus time) at which this round reached consensus */
     private final Instant reachedConsTimestamp;
 
@@ -91,7 +92,7 @@ public class ConsensusRound implements Round {
         this.streamedEvents = new ArrayList<>(consensusEvents.size());
         for (final Iterator<PlatformEvent> iterator = consensusEvents.iterator(); iterator.hasNext(); ) {
             final PlatformEvent e = iterator.next();
-            numAppTransactions += e.getTransactionCount();
+            transactions += e.getTransactionCount();
             streamedEvents.add(new CesEvent(e, snapshot.round(), !iterator.hasNext()));
         }
     }
@@ -101,8 +102,9 @@ public class ConsensusRound implements Round {
      *
      * @return the number of application transactions
      */
-    public int getNumAppTransactions() {
-        return numAppTransactions;
+    @Override
+    public int getNumTransactions() {
+        return transactions;
     }
 
     /**

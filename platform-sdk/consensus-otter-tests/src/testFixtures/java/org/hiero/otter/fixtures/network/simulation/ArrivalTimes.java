@@ -19,15 +19,15 @@ import org.hiero.consensus.gossip.config.SyncConfig;
  * than the last committed one of the same kind on the same connection. That clamp keeps each kind of route in order.
  * Delivery does not rely on it: each connection's queue of what is in flight is ordered by arrival time anyway.
  *
- * <p>Nodes are identified by their rank, which is their index in the roster. Times are nanoseconds since the start of
- * the simulation.
+ * <p>Nodes are identified by their index in the roster. Times are nanoseconds since the start of the simulation.
  *
  * <p>This class is not safe to use from more than one thread.
  */
 final class ArrivalTimes {
 
     /**
-     * How many standard deviations the jitter is truncated at, either way.
+     * How many standard deviations the jitter is truncated at, either way. The earliest possible arrival time relies on
+     * the same bound, so a copy is only ever skipped if it could not have arrived first.
      */
     private static final double JITTER_SIGMAS = 3.0;
 
@@ -99,8 +99,8 @@ final class ArrivalTimes {
      * creators' own event copies, a window and an event broadcast on the same connection stay in the order they were
      * sent.
      *
-     * @param sender   the rank of the node at the sending end of the connection
-     * @param receiver the rank of the node at the receiving end of the connection
+     * @param sender   the roster index of the node at the sending end of the connection
+     * @param receiver the roster index of the node at the receiving end of the connection
      * @param now      the current time
      * @return the time of arrival at the receiving end
      */
@@ -116,8 +116,8 @@ final class ArrivalTimes {
      * decide whether to send it. The jitter is drawn either way. The time is not committed: it only holds up later
      * arrivals of the same kind on the connection once it is passed to {@link #commit(int, int, MessageRoute, long)}.
      *
-     * @param sender   the rank of the node at the sending end of the connection
-     * @param receiver the rank of the node at the receiving end of the connection
+     * @param sender   the roster index of the node at the sending end of the connection
+     * @param receiver the roster index of the node at the receiving end of the connection
      * @param kind     the route over which the message is sent
      * @param now      the current time
      * @return the time of arrival in nanoseconds
@@ -139,13 +139,43 @@ final class ArrivalTimes {
      * Commits a proposed arrival time, because what it was proposed for is put onto the connection. Later arrivals of
      * the same kind on the connection are kept after it.
      *
-     * @param sender   the rank of the node at the sending end of the connection
-     * @param receiver the rank of the node at the receiving end of the connection
+     * @param sender   the roster index of the node at the sending end of the connection
+     * @param receiver the roster index of the node at the receiving end of the connection
      * @param kind     the route over which the message is sent
      * @param arrival  the arrival time, as returned by {@link #propose(int, int, MessageRoute, long)}
      */
     void commit(final int sender, final int receiver, @NonNull final MessageRoute kind, final long arrival) {
         clamp.commit(sender, receiver, kind, arrival);
+    }
+
+    /**
+     * Gets the earliest time something put onto a connection now can arrive, whatever jitter is drawn. No draw is made.
+     *
+     * @param sender   the roster index of the node at the sending end of the connection
+     * @param receiver the roster index of the node at the receiving end of the connection
+     * @param kind     the route over which the message is sent
+     * @param now      the current time
+     * @return the earliest time of arrival in nanoseconds
+     */
+    long earliestPossibleArrival(
+            final int sender, final int receiver, @NonNull final MessageRoute kind, final long now) {
+        final double sigma = links.jitterSigma(sender, receiver);
+        return expectedArrival(sender, receiver, kind, now) - (long) (JITTER_SIGMAS * sigma);
+    }
+
+    /**
+     * Gets the time something put onto a connection now arrives at the other end on average, without jitter. No draw is
+     * made.
+     *
+     * @param sender   the roster index of the node at the sending end of the connection
+     * @param receiver the roster index of the node at the receiving end of the connection
+     * @param kind     the route over which the message is sent
+     * @param now      the current time
+     * @return the average time of arrival in nanoseconds
+     */
+    long expectedArrival(final int sender, final int receiver, @NonNull final MessageRoute kind, final long now) {
+        final long arrivalTime = now + links.latency(sender, receiver);
+        return kind == MessageRoute.SYNC ? arrivalTime + syncDelay(sender, receiver, now) : arrivalTime;
     }
 
     /**
@@ -156,8 +186,8 @@ final class ArrivalTimes {
      *
      * <p>The hold-back of 3 seconds that production applies to events the forwarder does not build on is not simulated.
      *
-     * @param sender   the rank of the node at the sending end of the connection
-     * @param receiver the rank of the node at the receiving end of the connection
+     * @param sender   the roster index of the node at the sending end of the connection
+     * @param receiver the roster index of the node at the receiving end of the connection
      * @param now      the current time
      * @return the delay in nanoseconds
      */

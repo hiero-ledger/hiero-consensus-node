@@ -65,7 +65,7 @@ public class ProtobufConverter {
         return ProtoConsensusRound.newBuilder()
                 .consensusEvents(events)
                 .eventWindow(fromPlatform(sourceRound.getEventWindow()))
-                .numAppTransactions(sourceRound.getNumAppTransactions())
+                .numAppTransactions(sourceRound.getNumTransactions())
                 .snapshot(sourceRound.getSnapshot())
                 .consensusRoster(sourceRound.getConsensusRoster())
                 .pcesRound(sourceRound.isPcesRound())

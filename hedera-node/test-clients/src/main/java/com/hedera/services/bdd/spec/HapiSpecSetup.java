@@ -477,10 +477,6 @@ public class HapiSpecSetup {
         return props.get("fee.schedule.controlAccount.name");
     }
 
-    public long feeScheduleFetchFee() {
-        return props.getLong("fee.schedule.fetch.fee");
-    }
-
     public AccountID simpleFeesScheduleControl() {
         return props.getAccount("simplefees.schedule.controlAccount.id");
     }

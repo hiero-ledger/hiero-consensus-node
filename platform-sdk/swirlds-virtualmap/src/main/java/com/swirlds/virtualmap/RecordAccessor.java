@@ -119,24 +119,83 @@ public final class RecordAccessor {
             return rootHash();
         }
         final long chunkId = VirtualHashChunk.pathToChunkId(path, hashChunkHeight);
-        VirtualHashChunk hashChunk = cache.lookupHashChunkById(chunkId);
-        final DigestType digestType = Cryptography.DEFAULT_DIGEST_TYPE;
-        final WritableMessageDigest messageDigest =
-                ThreadLocalStorage.getWritableMessageDigest(digestType.algorithmName());
-        if (hashChunk != null) {
-            return hashChunk.calcHash(
-                    path, metadata.getFirstLeafPath(), metadata.getLastLeafPath(), messageDigest, digestType);
+        final VirtualHashChunk cachedChunk = cache.lookupHashChunkById(chunkId);
+        if (cachedChunk != null) {
+            return calcHash(cachedChunk, true, path);
         }
-        try {
-            hashChunk = dataSource.loadHashChunk(chunkId);
-            if (hashChunk != null) {
-                return hashChunk.calcHash(
-                        path, dataSource.getFirstLeafPath(), dataSource.getLastLeafPath(), messageDigest, digestType);
+        final VirtualHashChunk loadedChunk = loadHashChunk(chunkId);
+        return (loadedChunk != null) ? calcHash(loadedChunk, false, path) : null;
+    }
+
+    /**
+     * Gets the hashes at consecutive paths. The result is the same as calling {@link #findHash(long)} for every path,
+     * but a hash chunk is looked up only once for all the paths in it. A hash chunk contains hashes of many nearby
+     * nodes, so the paths of a reconnect node range are usually in one chunk.
+     *
+     * @param firstPath
+     * 		The first virtual node path
+     * @param count
+     * 		The number of paths
+     * @return
+     * 		The hashes in path order, null for a path {@link #findHash(long)} returns null for
+     * @throws UncheckedIOException
+     * 		If we fail to access the data store, then a catastrophic error occurred and
+     * 		an UncheckedIOException is thrown.
+     */
+    @NonNull
+    public Hash[] findHashes(final long firstPath, final int count) {
+        final Hash[] hashes = new Hash[count];
+        long chunkId = INVALID_PATH;
+        VirtualHashChunk chunk = null;
+        boolean cached = false;
+        for (int i = 0; i < count; i++) {
+            final long path = firstPath + i;
+            assert path >= 0;
+            if ((path < 0) || (path > metadata.getLastLeafPath())) {
+                continue;
             }
+            if (path == ROOT_PATH) {
+                hashes[i] = rootHash();
+                continue;
+            }
+            final long pathChunkId = VirtualHashChunk.pathToChunkId(path, hashChunkHeight);
+            if (pathChunkId != chunkId) {
+                chunkId = pathChunkId;
+                chunk = cache.lookupHashChunkById(chunkId);
+                cached = (chunk != null);
+                if (!cached) {
+                    chunk = loadHashChunk(chunkId);
+                }
+            }
+            if (chunk != null) {
+                hashes[i] = calcHash(chunk, cached, path);
+            }
+        }
+        return hashes;
+    }
+
+    @Nullable
+    private VirtualHashChunk loadHashChunk(final long chunkId) {
+        try {
+            return dataSource.loadHashChunk(chunkId);
         } catch (final IOException e) {
             throw new UncheckedIOException("Failed to read node hash from data source by path", e);
         }
-        return null;
+    }
+
+    /**
+     * Calculates the hash at the given path from a hash chunk. A chunk from the cache is read with this map's leaf
+     * path range, a chunk loaded from the data source with the data source's leaf path range.
+     */
+    private Hash calcHash(@NonNull final VirtualHashChunk chunk, final boolean cached, final long path) {
+        final DigestType digestType = Cryptography.DEFAULT_DIGEST_TYPE;
+        final WritableMessageDigest messageDigest =
+                ThreadLocalStorage.getWritableMessageDigest(digestType.algorithmName());
+        return cached
+                ? chunk.calcHash(
+                        path, metadata.getFirstLeafPath(), metadata.getLastLeafPath(), messageDigest, digestType)
+                : chunk.calcHash(
+                        path, dataSource.getFirstLeafPath(), dataSource.getLastLeafPath(), messageDigest, digestType);
     }
 
     /**

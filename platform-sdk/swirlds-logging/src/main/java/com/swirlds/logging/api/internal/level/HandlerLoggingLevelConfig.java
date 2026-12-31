@@ -133,8 +133,8 @@ public class HandlerLoggingLevelConfig {
 
         configuration.getPropertyNames().filter(n -> n.startsWith(fullPrefix)).forEach(configPropertyName -> {
             final String name = configPropertyName.substring(fullPrefix.length());
-            final MarkerState markerState =
-                    configuration.getValue(configPropertyName, MarkerState.class, MarkerState.UNDEFINED);
+            final MarkerState markerState = ConfigUtils.configValueOrElse(
+                    configuration, configPropertyName, MarkerState.class, MarkerState.UNDEFINED);
             result.put(name, markerState);
         });
 
@@ -156,8 +156,8 @@ public class HandlerLoggingLevelConfig {
 
         configuration.getPropertyNames().filter(n -> n.startsWith(fullPrefix)).forEach(configPropertyName -> {
             final String name = configPropertyName.substring(fullPrefix.length());
-            final ConfigLevel level =
-                    configuration.getValue(configPropertyName, ConfigLevel.class, ConfigLevel.UNDEFINED);
+            final ConfigLevel level = ConfigUtils.configValueOrElse(
+                    configuration, configPropertyName, ConfigLevel.class, ConfigLevel.UNDEFINED);
             if (level != null && level != ConfigLevel.UNDEFINED) {
                 result.put(name, level.level());
             }

@@ -26,7 +26,7 @@ import static com.hedera.services.bdd.suites.HapiSuite.SYSTEM_ADMIN;
 import static com.hedera.services.bdd.suites.hip1261.utils.FeesChargingUtils.expectedFeeFromBytesFor;
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.NODE_DELETE_BASE_FEE_USD;
 import static com.hedera.services.bdd.suites.hip1261.utils.SimpleFeesScheduleConstantsInUsd.SIGNATURE_FEE_AFTER_MULTIPLIER;
-import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.generateX509Certificates;
+import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.uniqueGossipCertificate;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INSUFFICIENT_TX_FEE;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_NODE_ID;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_SIGNATURE;
@@ -40,21 +40,12 @@ import com.hedera.services.bdd.junit.HapiTest;
 import com.hedera.services.bdd.junit.HapiTestLifecycle;
 import com.hedera.services.bdd.junit.LeakyEmbeddedHapiTest;
 import java.security.cert.CertificateEncodingException;
-import java.security.cert.X509Certificate;
-import java.util.List;
 import java.util.stream.Stream;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.DynamicTest;
 
 @HapiTestLifecycle
 public class NodeDeleteTest {
-    private static List<X509Certificate> gossipCertificates;
-
-    @BeforeAll
-    static void beforeAll() {
-        gossipCertificates = generateX509Certificates(1);
-    }
 
     @EmbeddedHapiTest(NEEDS_STATE_ACCESS)
     final Stream<DynamicTest> deleteNodeWorks() throws CertificateEncodingException {
@@ -62,8 +53,7 @@ public class NodeDeleteTest {
         final var nodeAccount = "nodeAccount";
         return hapiTest(
                 cryptoCreate(nodeAccount),
-                nodeCreate(nodeName, nodeAccount)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate(nodeName, nodeAccount).gossipCaCertificate(uniqueGossipCertificate()),
                 viewNode(nodeName, node -> assertFalse(node.deleted(), "Node should not be deleted")),
                 nodeDelete(nodeName),
                 viewNode(nodeName, node -> assertTrue(node.deleted(), "Node should be deleted")));
@@ -81,7 +71,7 @@ public class NodeDeleteTest {
                 nodeCreate("node100", nodeAccount)
                         .description(description)
                         .fee(ONE_HBAR)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                        .gossipCaCertificate(uniqueGossipCertificate()),
                 // Submit to a different node so ingest check is skipped
                 nodeDelete("node100")
                         .setNode(5)
@@ -129,7 +119,7 @@ public class NodeDeleteTest {
                 nodeCreate("node100", nodeAccount)
                         .description(description)
                         .fee(ONE_HBAR)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                        .gossipCaCertificate(uniqueGossipCertificate()),
                 // Submit to a different node so ingest check is skipped
                 nodeDelete("node100")
                         .setNode(5)
@@ -160,7 +150,7 @@ public class NodeDeleteTest {
                 nodeCreate("ntb", nodeAccount)
                         .description(description)
                         .fee(ONE_HBAR)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                        .gossipCaCertificate(uniqueGossipCertificate()),
                 nodeDelete("ntb")
                         .payingWith("payer")
                         .fee(ONE_HBAR)
@@ -180,8 +170,7 @@ public class NodeDeleteTest {
         final var nodeAccount = "nodeAccount";
         return hapiTest(
                 cryptoCreate(nodeAccount),
-                nodeCreate(nodeName, nodeAccount)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate(nodeName, nodeAccount).gossipCaCertificate(uniqueGossipCertificate()),
                 nodeDelete(nodeName),
                 nodeDelete(nodeName).signedBy(GENESIS).hasKnownStatus(NODE_DELETED));
     }
@@ -196,8 +185,7 @@ public class NodeDeleteTest {
                 newKeyNamed("wrongKey"),
                 cryptoCreate("payer").balance(PAYER_BALANCE).key("wrongKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate(nodeName, nodeAccount)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate(nodeName, nodeAccount).gossipCaCertificate(uniqueGossipCertificate()),
                 nodeDelete(nodeName)
                         .payingWith("payer")
                         .signedBy("payer", "wrongKey")
@@ -214,8 +202,7 @@ public class NodeDeleteTest {
         final var nodeAccount = "nodeAccount";
         return hapiTest(
                 cryptoCreate(nodeAccount),
-                nodeCreate(nodeName, nodeAccount)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate(nodeName, nodeAccount).gossipCaCertificate(uniqueGossipCertificate()),
                 overriding("nodes.enableDAB", "false"),
                 nodeDelete(nodeName).hasPrecheck(NOT_SUPPORTED));
     }
@@ -228,9 +215,7 @@ public class NodeDeleteTest {
                 cryptoCreate("payer").key("payerKey").balance(10_000_000_000L),
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeDelete("testNode").payingWith("payer").signedBy("payerKey").hasKnownStatus(INVALID_SIGNATURE));
     }
 
@@ -242,9 +227,7 @@ public class NodeDeleteTest {
                 cryptoCreate("payer").key("payerKey").balance(10_000_000_000L),
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 nodeDelete("testNode").payingWith("payer").signedBy("payer", "adminKey"),
                 viewNode("testNode", node -> assertTrue(node.deleted(), "Node should be deleted")));
     }
@@ -255,9 +238,7 @@ public class NodeDeleteTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 viewNode("testNode", node -> assertFalse(node.deleted(), "Node should not be deleted")),
                 nodeDelete("testNode").signedBy(DEFAULT_PAYER, "adminKey"),
                 viewNode("testNode", node -> assertTrue(node.deleted(), "Node should be deleted")));
@@ -269,9 +250,7 @@ public class NodeDeleteTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 viewNode("testNode", node -> assertFalse(node.deleted(), "Node should not be deleted")),
                 nodeDelete("testNode").payingWith(DEFAULT_PAYER),
                 viewNode("testNode", node -> assertTrue(node.deleted(), "Node should be deleted")));
@@ -285,9 +264,7 @@ public class NodeDeleteTest {
                 cryptoCreate(nodeAccount),
                 cryptoTransfer(tinyBarsFromTo(GENESIS, ADDRESS_BOOK_CONTROL, ONE_HUNDRED_HBARS))
                         .fee(ONE_HBAR),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 viewNode("testNode", node -> assertFalse(node.deleted(), "Node should not be deleted")),
                 nodeDelete("testNode").payingWith(ADDRESS_BOOK_CONTROL),
                 viewNode("testNode", node -> assertTrue(node.deleted(), "Node should be deleted")));
@@ -299,9 +276,7 @@ public class NodeDeleteTest {
         return hapiTest(
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 viewNode("testNode", node -> assertFalse(node.deleted(), "Node should not be deleted")),
                 nodeDelete("testNode").payingWith(SYSTEM_ADMIN),
                 viewNode("testNode", node -> assertTrue(node.deleted(), "Node should be deleted")));

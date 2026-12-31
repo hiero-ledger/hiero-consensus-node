@@ -43,6 +43,18 @@ public class CongestionMultipliers {
     }
 
     /**
+     * Re-evaluates both congestion multipliers at the given consensus time without tracking new usage,
+     * so the fee of the transaction at that time does not depend on in-memory history that a node
+     * loses when it restarts or reconnects.
+     *
+     * @param consensusTime the consensus time of the transaction about to be charged
+     */
+    public void refreshMultipliers(@NonNull final Instant consensusTime) {
+        gasThrottleMultiplier.refreshMultiplier(consensusTime);
+        utilizationScaledThrottleMultiplier.refreshMultiplier(consensusTime);
+    }
+
+    /**
      * Returns the maximum congestion multiplier of the gas and entity utilization based multipliers.
      *
      * @param txnInfo transaction info needed for entity utilization based multiplier
@@ -100,6 +112,16 @@ public class CongestionMultipliers {
      */
     public void resetGasThrottleMultiplierStarts(@NonNull final Instant[] startTimes) {
         gasThrottleMultiplier.resetCongestionLevelStarts(startTimes);
+    }
+
+    /**
+     * Returns a number that changes every time either underlying multiplier rebuilds its internal state, which
+     * discards its congestion level starts. Two equal values mean no starts were discarded in between.
+     *
+     * @return the combined generation of the underlying multipliers' state
+     */
+    public long congestionStartsGeneration() {
+        return gasThrottleMultiplier.stateGeneration() + utilizationScaledThrottleMultiplier.stateGeneration();
     }
 
     /**

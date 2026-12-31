@@ -33,7 +33,7 @@ public class ConfigUtils {
      * @param <T>          the generic type of the property
      * @return the value of the property or the given default value if the property does not exist
      * @throws IllegalArgumentException if the raw {@code String} value of the property can not be converted to the
-     *                                  given type
+     *                                  given type. The message names the property.
      */
     @NonNull
     public static <T> T configValueOrElse(
@@ -42,7 +42,11 @@ public class ConfigUtils {
             final @NonNull Class<T> propertyType,
             final @NonNull T orElseValue) {
         Objects.requireNonNull(orElseValue, "orElseValue must not be null");
-        return Objects.requireNonNullElse(configuration.getValue(propertyName, propertyType, null), orElseValue);
+        try {
+            return Objects.requireNonNullElse(configuration.getValue(propertyName, propertyType, null), orElseValue);
+        } catch (final IllegalArgumentException e) {
+            throw new IllegalArgumentException("Malformed value of property '%s'".formatted(propertyName), e);
+        }
     }
 
     /**
@@ -109,25 +113,31 @@ public class ConfigUtils {
          *
          * @param value String value to convert
          * @return an {@link DataSize} instance matching the value
+         * @throws IllegalArgumentException if the value is below 1
          */
         @NonNull
         public static DataSize parseFrom(final @NonNull String value) {
             final String result = value.replaceAll("\\s", "").toLowerCase();
-            DataUnit unit =
-                    switch (result.charAt(result.length() - 2)) {
-                        case 'k':
-                            yield KILO_BYTE;
-                        case 'm':
-                            yield MEGA_BYTE;
-                        case 'g':
-                            yield GIGA_BYTE;
-                        case 't':
-                            yield TERA_BYTE;
-                        default:
-                            yield BYTE;
-                    };
+            // A value with a single character, such as "5", has no unit.
+            final char unitSymbol = result.length() > 1 ? result.charAt(result.length() - 2) : ' ';
+            DataUnit unit = switch (unitSymbol) {
+                case 'k':
+                    yield KILO_BYTE;
+                case 'm':
+                    yield MEGA_BYTE;
+                case 'g':
+                    yield GIGA_BYTE;
+                case 't':
+                    yield TERA_BYTE;
+                default:
+                    yield BYTE;
+            };
 
-            return new DataSize(unit.getValueFromString(result), unit);
+            final long size = unit.getValueFromString(result);
+            if (size < 1) {
+                throw new IllegalArgumentException("The data size '%s' must be positive".formatted(value));
+            }
+            return new DataSize(size, unit);
         }
 
         /**

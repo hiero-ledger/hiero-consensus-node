@@ -175,6 +175,12 @@ outcome is a fork mode. A benchmark with fork modes gives results that jump betw
 - **The heap needed depends on one invocation, not on the iteration length,** because `System.gc()` runs before every
   invocation. Longer iterations do not need a larger heap.
 - **Set `-Xms` equal to `-Xmx`, with `-XX:+AlwaysPreTouch`,** in the `jvmArgsAppend` of `@Fork`.
+- **Pin the young generation with `-Xmn` when one invocation allocates gigabytes.** G1 sizes the young generation by
+  its own heuristics, up to 60% of the heap, so whether an invocation fits depends on them. Size it above what one
+  invocation allocates, and the rest of the heap above the live set. A GC log (`-Xlog:gc*`) shows both: the heap after
+  the full collection of `System.gc()` is the live set, and if no collection ran after the last of them, the young
+  regions in the heap summary at the JVM's exit are what the last invocation allocated. The live set and the
+  allocation are sizes, not times, so a local run measures them.
 - **The runner needs about the heap plus a few hundred MB per forked JVM,** plus the JVM of JMH itself and, if the same
   job builds, Gradle.
 - **Measure memory use on Linux.** On macOS, the peak resident memory (RSS) shows less than a pre-touched heap uses.

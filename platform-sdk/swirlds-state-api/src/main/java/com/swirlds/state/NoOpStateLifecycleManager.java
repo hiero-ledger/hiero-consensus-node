@@ -6,6 +6,7 @@ import static org.hiero.base.crypto.Cryptography.DEFAULT_DIGEST_TYPE;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import org.hiero.base.crypto.Hash;
 
@@ -41,6 +42,11 @@ public class NoOpStateLifecycleManager<S, D> implements StateLifecycleManager<S,
     @Override
     public Future<Void> createSnapshotAsync(@NonNull final S state, @NonNull final Path targetPath) {
         return null;
+    }
+
+    @Override
+    public @NonNull Future<Void> snapshotsWritten() {
+        return CompletableFuture.completedFuture(null);
     }
 
     @Override

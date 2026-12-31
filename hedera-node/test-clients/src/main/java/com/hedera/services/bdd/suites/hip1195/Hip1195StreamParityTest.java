@@ -24,6 +24,7 @@ import static com.hedera.services.bdd.spec.queries.meta.HapiGetTxnRecord.nonStak
 import static com.hedera.services.bdd.spec.transactions.TxnUtils.accountAllowanceHook;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.accountEvmHookStore;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.contractCreate;
+import static com.hedera.services.bdd.spec.transactions.TxnVerbs.contractHookStore;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.cryptoCreate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.cryptoTransfer;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.cryptoUpdateAliased;
@@ -55,6 +56,7 @@ import static com.hedera.services.bdd.suites.crypto.AutoCreateUtils.createHollow
 import static com.hedera.services.bdd.suites.crypto.AutoCreateUtils.updateSpecFor;
 import static com.hedera.services.bdd.suites.crypto.CryptoApproveAllowanceSuite.OWNER;
 import static com.hedera.services.bdd.suites.token.TokenTransactSpecs.PAYER;
+import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_HOOK_ID;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_SIGNATURE;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.REJECTED_BY_ACCOUNT_ALLOWANCE_HOOK;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.SUCCESS;
@@ -118,6 +120,8 @@ public class Hip1195StreamParityTest {
     // Slot keys are traced with minimal bytes, so the zero key is empty
     private static final Bytes SLOT_ZERO = Bytes.EMPTY;
     private static final Bytes SLOT_ONE = Bytes.fromHex("01");
+
+    private static final String EVM_ADDRESS_HOOK_OWNER = "abcdefabcdefabcdefabcdefabcdefabcdefabcd";
 
     @Contract(contract = "Multipurpose", creationGas = 500_000L)
     static SpecContract MULTIPURPOSE;
@@ -353,6 +357,14 @@ public class Hip1195StreamParityTest {
                         spec -> hookExecutionsTrace(
                                 spec, transfer, new HookStorageUse(List.of(SLOT_ZERO), List.of(SLOT_ONE))),
                         Duration.ofSeconds(30)));
+    }
+
+    @HapiTest
+    final Stream<DynamicTest> hookStoreForContractNamedByEvmAddressIsInvalid() {
+        return hapiTest(contractHookStore(EVM_ADDRESS_HOOK_OWNER, 1L)
+                .putSlot(SLOT_ONE, SLOT_ONE)
+                .signedBy(DEFAULT_PAYER)
+                .hasPrecheck(INVALID_HOOK_ID));
     }
 
     @HapiTest

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.hashgraph.impl.test.fixtures.consensus.framework;
 
-import static org.hiero.consensus.test.fixtures.WeightGenerators.BALANCED;
+import static org.hiero.consensus.main.model.test.fixtures.WeightGenerators.BALANCED;
 
 import com.swirlds.base.time.Time;
 import com.swirlds.config.api.Configuration;
@@ -22,10 +22,10 @@ import org.hiero.consensus.hashgraph.impl.test.fixtures.event.emitter.StandardEv
 import org.hiero.consensus.hashgraph.impl.test.fixtures.event.generator.StandardGraphGenerator;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.event.source.EventSource;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.event.source.StandardEventSource;
+import org.hiero.consensus.main.model.test.fixtures.WeightGenerator;
 import org.hiero.consensus.model.roster.RosterEntryWrapper;
 import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.model.test.fixtures.roster.RosterWrapperFactory;
-import org.hiero.consensus.test.fixtures.WeightGenerator;
 
 /** A builder for {@link ConsensusTestOrchestrator} instances */
 public class OrchestratorBuilder {

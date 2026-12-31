@@ -81,11 +81,11 @@ input and output wires plus an `EventTransactionSupplier` passed at
   self-events to `DefaultTipsetTracker#addSelfEvent` — self-events are adopted
   selectively, see [Latest self event](#latest-self-event). See
   [event-intake.md](event-intake.md).
-- **Event window from hashgraph** — `consensusRoundInputWire` delivers each
+- **Event window from hashgraph** — `roundInputWire` delivers each
   `ConsensusRound`, whose `EventWindow` (`ConsensusRound::getEventWindow`)
   feeds `TipsetEventCreator#setEventWindow` — pruning ancient tipsets and
   childless events and carrying the birth round. A separate
-  `initialEventWindowInputWire` supplies the initial window. See
+  `initialRoundNumInputWire` supplies the initial window. See
   [hashgraph.md](hashgraph.md).
 - **Health duration from health monitor** —
   `healthStatusInputWire` calls
@@ -93,7 +93,7 @@ input and output wires plus an `EventTransactionSupplier` passed at
   `PlatformHealthRule`
   (`consensus-event-creator-impl/.../rules/PlatformHealthRule.java`).
   See [Permission gates](#permission-gates).
-- **Platform status, sync progress, quiescence** — `platformStatusInputWire`,
+- **Platform status, sync progress, quiescence** — `consensusLayerStatusInputWire`,
   `syncProgressInputWire`, and `quiescenceCommandInputWire` feed the
   `PlatformStatusRule`, `SyncLagRule`, and `QuiescenceRule` respectively. The
   status feeding `PlatformStatusRule` comes from the state machine documented in

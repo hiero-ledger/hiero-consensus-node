@@ -2,7 +2,6 @@
 package org.hiero.consensus.status.monitor.logic;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
-import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Objects;
 import org.hiero.consensus.model.status.PlatformStatus;
 import org.hiero.consensus.status.monitor.actions.FallenBehindAction;
@@ -25,25 +24,25 @@ public class ReconnectCompleteStatusLogic extends AbstractStatusLogic {
     private final long reconnectStateRound;
 
     /**
-     * The round number of the freeze period if one has been entered, otherwise null
+     * True if the freeze round has reached consensus
      */
-    private Long freezeRound;
+    private boolean freezeRoundReceived;
 
     /**
      * Constructor
      *
      * @param reconnectStateRound the round number of the reconnect state that was received
-     * @param freezeRound         the round number of the freeze period if one has been entered, otherwise null
+     * @param freezeRoundReceived         true if the freeze round has reached consensus
      * @param config              the platform status config
      */
     public ReconnectCompleteStatusLogic(
             final long reconnectStateRound,
-            @Nullable final Long freezeRound,
+            final boolean freezeRoundReceived,
             @NonNull final PlatformStatusConfig config) {
 
         super(PlatformStatus.RECONNECT_COMPLETE);
         this.reconnectStateRound = reconnectStateRound;
-        this.freezeRound = freezeRound;
+        this.freezeRoundReceived = freezeRoundReceived;
         this.config = Objects.requireNonNull(config);
     }
 
@@ -65,8 +64,8 @@ public class ReconnectCompleteStatusLogic extends AbstractStatusLogic {
     @NonNull
     @Override
     protected PlatformStatusLogic onFreezePeriodEntered(@NonNull final FreezePeriodEnteredAction action) {
-        validateFreezeRound(freezeRound, action);
-        freezeRound = action.freezeRound();
+        validateFreezeRound(freezeRoundReceived);
+        freezeRoundReceived = true;
         return this;
     }
 
@@ -94,8 +93,8 @@ public class ReconnectCompleteStatusLogic extends AbstractStatusLogic {
         }
 
         // always transition to a new status once the reconnect state has been written to disk
-        if (freezeRound != null) {
-            return new FreezingStatusLogic(freezeRound);
+        if (freezeRoundReceived) {
+            return new FreezingStatusLogic();
         } else {
             return new CheckingStatusLogic(config);
         }

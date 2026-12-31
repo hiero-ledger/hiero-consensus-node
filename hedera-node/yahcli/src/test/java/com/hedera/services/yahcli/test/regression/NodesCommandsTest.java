@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.hedera.services.yahcli.test.regression;
 
+import static com.hedera.services.bdd.junit.hedera.utils.WorkingDirUtils.uniqueGossipCertificatePemFile;
 import static com.hedera.services.bdd.spec.HapiSpec.hapiTest;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.cryptoCreate;
 import static com.hedera.services.bdd.spec.transactions.TxnVerbs.cryptoUpdate;
@@ -11,7 +12,6 @@ import static com.hedera.services.bdd.spec.utilops.UtilVerbs.overriding;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.sourcing;
 import static com.hedera.services.yahcli.test.YahcliTestBase.REGRESSION;
 import static com.hedera.services.yahcli.test.bdd.YahcliVerbs.asYcDefaultNetworkKey;
-import static com.hedera.services.yahcli.test.bdd.YahcliVerbs.loadResourceFile;
 import static com.hedera.services.yahcli.test.bdd.YahcliVerbs.newNodeCapturer;
 import static com.hedera.services.yahcli.test.bdd.YahcliVerbs.newRegisteredNodeCapturer;
 import static com.hedera.services.yahcli.test.bdd.YahcliVerbs.yahcliNodes;
@@ -38,7 +38,7 @@ public class NodesCommandsTest {
         final var nodeAccountNum = new AtomicLong();
         final var adminKey = getUniqueAdminKey();
         final var adminKeyFileName = adminKey + ".pem";
-        final var certFilePath = loadResourceFile("testFiles/s-public-node1.pem");
+        final var certFilePath = uniqueGossipCertificatePemFile();
         return hapiTest(
                 cryptoCreate("basicNodeAccount")
                         .balance(100_000_000L)
@@ -98,7 +98,7 @@ public class NodesCommandsTest {
         final var zeroBalanceAccount = "zeroBalanceAccount";
         final var newAccount = "newAccount";
 
-        final var certFilePath = loadResourceFile("testFiles/s-public-node1.pem");
+        final var certFilePath = uniqueGossipCertificatePemFile();
         return hapiTest(
                 overriding("nodes.updateAccountIdAllowed", "true"),
                 newKeyNamed(adminKey)
@@ -187,7 +187,7 @@ public class NodesCommandsTest {
         final var nodeAccountNum = new AtomicLong();
         final var adminKeyFileName = "create_areg_dab.pem";
         final var rnAdminKeyFile = "create_areg_rn.pem";
-        final var certFilePath = loadResourceFile("testFiles/s-public-node1.pem");
+        final var certFilePath = uniqueGossipCertificatePemFile();
         return hapiTest(
                 cryptoCreate("createAssocNodeAccount")
                         .balance(100_000_000L)
@@ -244,7 +244,7 @@ public class NodesCommandsTest {
         final var nodeAccountNum = new AtomicLong();
         final var adminKeyFileName = "update_areg_dab.pem";
         final var rnAdminKeyFile = "update_areg_rn.pem";
-        final var certFilePath = loadResourceFile("testFiles/s-public-node1.pem");
+        final var certFilePath = uniqueGossipCertificatePemFile();
         return hapiTest(
                 cryptoCreate("updateAssocNodeAccount")
                         .balance(100_000_000L)
@@ -306,7 +306,7 @@ public class NodesCommandsTest {
     final Stream<DynamicTest> createNodeWithNonExistentAssociatedRegisteredNodeFails() {
         final var nodeAccountNum = new AtomicLong();
         final var adminKeyFileName = "create_bogus_areg_dab.pem";
-        final var certFilePath = loadResourceFile("testFiles/s-public-node1.pem");
+        final var certFilePath = uniqueGossipCertificatePemFile();
         return hapiTest(
                 cryptoCreate("createBogusAssocNodeAccount")
                         .balance(100_000_000L)
@@ -344,7 +344,7 @@ public class NodesCommandsTest {
         final var newNodeNum = new AtomicLong();
         final var nodeAccountNum = new AtomicLong();
         final var adminKeyFileName = "update_bogus_areg_dab.pem";
-        final var certFilePath = loadResourceFile("testFiles/s-public-node1.pem");
+        final var certFilePath = uniqueGossipCertificatePemFile();
         return hapiTest(
                 cryptoCreate("updateBogusAssocNodeAccount")
                         .balance(100_000_000L)

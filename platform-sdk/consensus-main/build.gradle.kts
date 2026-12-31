@@ -5,3 +5,5 @@ plugins {
 }
 
 description = "Consensus Main - the API of the consensus layer."
+
+mainModuleInfo { annotationProcessor("com.swirlds.config.processor") }

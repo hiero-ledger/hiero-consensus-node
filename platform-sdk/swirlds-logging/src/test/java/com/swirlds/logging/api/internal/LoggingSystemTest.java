@@ -8,6 +8,7 @@ import static com.swirlds.logging.test.fixtures.util.LoggingTestUtils.getLines;
 import static com.swirlds.logging.test.fixtures.util.LoggingTestUtils.linesToStatements;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.swirlds.base.context.Context;
@@ -43,11 +44,16 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @WithContext
 @WithSystemError
@@ -358,27 +364,10 @@ public class LoggingSystemTest {
         // given
         final Configuration configuration =
                 new TestConfigBuilder().withValue("logging.level", "OFF").getOrCreateConfig();
-        final LoggingSystem loggingSystem = LoggingTestUtils.loggingSystemWithHandlers(configuration, new LogHandler() {
-            @Override
-            public String getName() {
-                return "ExceptionThrowingHandler";
-            }
-
-            @Override
-            public boolean isActive() {
-                return true;
-            }
-
-            @Override
-            public boolean isEnabled(final String name, final Level level, final Marker marker) {
-                return true;
-            }
-
-            @Override
-            public void handle(LogEvent event) {
-                Assertions.fail("Should not invoke handler");
-            }
-        });
+        // the handler has no level of its own, it inherits the global level
+        final InMemoryHandler handler = new InMemoryHandler(configuration);
+        final LoggingSystem loggingSystem = new LoggingSystem(configuration);
+        loggingSystem.addHandler(handler);
         final LoggerImpl logger = loggingSystem.getLogger("test.Class");
 
         // when
@@ -387,6 +376,10 @@ public class LoggingSystemTest {
         logger.info("info-message"); // should not be logged
         logger.warn("warn-message"); // should not be logged
         logger.error("error-message"); // should not be logged
+
+        // then
+        assertThat(handler.getEvents()).isEmpty();
+        assertThat(EmergencyLoggerImpl.getInstance().publishLoggedEvents()).isEmpty();
     }
 
     @Test
@@ -411,6 +404,113 @@ public class LoggingSystemTest {
 
         final List<LogEvent> loggedEvents = inMemoryHandler.getEvents();
         assertEquals(0, loggedEvents.size());
+    }
+
+    @Test
+    @DisplayName("Test that an event that every handler filters out is dropped")
+    void testEventFilteredByAllHandlersIsDropped() {
+        // given
+        final Configuration configuration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.level", "INFO")
+                .withValue("logging.handler.HANDLER1.level", "ERROR")
+                .getOrCreateConfig();
+        final InMemoryHandler handler = new InMemoryHandler("HANDLER1", configuration);
+        final LoggingSystem loggingSystem = new LoggingSystem(configuration);
+        loggingSystem.addHandler(handler);
+        final LoggerImpl logger = loggingSystem.getLogger("test.Class");
+
+        // when
+        logger.info("info-message"); // allowed by the global level, filtered out by the handler
+        logger.error("error-message");
+        // the logger does not pass a filtered event on, so the logging system gets one directly as well
+        loggingSystem.accept(
+                loggingSystem.getLogEventFactory().createLogEvent(Level.INFO, "test.Class", "info-message"));
+
+        // then
+        assertThat(handler.getEvents())
+                .extracting(event -> event.message().getMessage())
+                .containsExactly("error-message");
+        assertThat(EmergencyLoggerImpl.getInstance().publishLoggedEvents()).isEmpty();
+        assertThat(provider.getLines()).noneMatch(line -> line.contains("info-message"));
+        assertFalse(logger.isInfoEnabled());
+    }
+
+    @Test
+    @DisplayName("Test that isEnabled answers correctly while the only handler is added and removed")
+    void testIsEnabledWhileHandlerIsAddedAndRemoved() throws InterruptedException {
+        // given
+        final Configuration configuration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.level", "INFO")
+                .getOrCreateConfig();
+        final LoggingSystem loggingSystem = new LoggingSystem(configuration);
+        final LogHandler handler = new LogHandler() {
+            @Override
+            public boolean isEnabled(final String name, final Level level, final Marker marker) {
+                return true;
+            }
+
+            @Override
+            public void handle(final LogEvent event) {}
+        };
+        final AtomicBoolean stop = new AtomicBoolean(false);
+        final CountDownLatch started = new CountDownLatch(1);
+        final Thread toggler = new Thread(() -> {
+            while (!stop.get()) {
+                loggingSystem.addHandler(handler);
+                loggingSystem.removeHandler(handler);
+                started.countDown();
+            }
+        });
+
+        // when
+        // INFO is enabled with the handler and without it, so every "false" is a wrong answer
+        int wrongAnswers = 0;
+        toggler.start();
+        try {
+            started.await();
+            for (int i = 0; i < 5_000_000; i++) {
+                if (!loggingSystem.isEnabled("test.Class", Level.INFO, null)) {
+                    wrongAnswers++;
+                }
+            }
+        } finally {
+            stop.set(true);
+            toggler.join();
+        }
+
+        // then
+        assertEquals(0, wrongAnswers);
+    }
+
+    @Test
+    @DisplayName("Test that an event goes to the emergency logger if the only handler that is enabled for it fails")
+    void testEventOfFailingHandlerGoesToEmergencyLogger() {
+        // given
+        final Configuration configuration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.handler.HANDLER1.level", "OFF")
+                .getOrCreateConfig();
+        final LoggingSystem loggingSystem = new LoggingSystem(configuration);
+        loggingSystem.addHandler(new InMemoryHandler("HANDLER1", configuration)); // filters every event out
+        loggingSystem.addHandler(new LogHandler() {
+            @Override
+            public boolean isEnabled(final String name, final Level level, final Marker marker) {
+                return true;
+            }
+
+            @Override
+            public void handle(final LogEvent event) {
+                throw new IllegalStateException("Exception in handler");
+            }
+        });
+
+        // when
+        loggingSystem.getLogger("test.Class").info("info-message");
+
+        // then
+        final List<LogEvent> emergencyEvents = EmergencyLoggerImpl.getInstance().publishLoggedEvents();
+        assertThat(emergencyEvents).hasSize(2);
+        assertThat(emergencyEvents.get(0).throwable()).hasMessage("Exception in handler");
+        assertThat(emergencyEvents.get(1).message().getMessage()).isEqualTo("info-message");
     }
 
     @Test
@@ -922,6 +1022,42 @@ public class LoggingSystemTest {
     }
 
     @Test
+    void testFileHandlerDropsOldestRolledFile(@TempDir final Path tempDir) throws IOException {
+        // given: a file handler that keeps 3 rolled files. Every statement is longer than the 10 bytes that fit
+        // into a file, so the file rolls after every statement
+        final Configuration configuration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.level", "trace")
+                .withValue("logging.handler.file.type", "file")
+                .withValue("logging.handler.file.enabled", "true")
+                .withValue(
+                        "logging.handler.file.file", tempDir.resolve(LOG_FILE).toString())
+                .withValue("logging.handler.file.file-rolling.maxFileSize", "10")
+                .withValue("logging.handler.file.file-rolling.maxFiles", "3")
+                .getOrCreateConfig();
+        final LoggingSystem loggingSystem = new LoggingSystem(configuration);
+        loggingSystem.installHandlers();
+        final Logger logger = loggingSystem.getLogger("test");
+
+        // when: 5 statements are logged
+        try {
+            for (int i = 1; i <= 5; i++) {
+                logger.info("statement " + i);
+                // the handler buffers; without the flush all statements would reach the file as one write
+                loggingSystem.getHandlers().forEach(LogHandler::flush);
+            }
+        } finally {
+            loggingSystem.stopAndFinalize();
+        }
+
+        // then: the 3 newest statements are kept, the higher the index the newer the file
+        assertThat(tempDir.resolve("logging.0.log")).content().contains("statement 3");
+        assertThat(tempDir.resolve("logging.1.log")).content().contains("statement 4");
+        assertThat(tempDir.resolve("logging.2.log")).content().contains("statement 5");
+        assertThat(tempDir.resolve("logging.3.log")).doesNotExist();
+        assertThat(tempDir.resolve(LOG_FILE)).isEmptyFile();
+    }
+
+    @Test
     void testSimpleConfigUpdate() {
         // given
         final Configuration initialConfiguration = LoggingTestUtils.getConfigBuilder()
@@ -948,6 +1084,84 @@ public class LoggingSystemTest {
 
         // then
         assertThrowsNPE(() -> loggingSystem.update(null));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "logging.level, DEBG",
+        "logging.level.com.sample, DEBG",
+        "logging.marker.OTHER, DEFAULT",
+        "logging.handler.HANDLER1.level, DEBG",
+        "logging.handler.HANDLER1.level.com.sample, DEBG",
+        "logging.handler.HANDLER1.marker.OTHER, DEFAULT"
+    })
+    @DisplayName("Test that an update with a malformed value is rejected and changes nothing")
+    void testUpdateWithInvalidValueChangesNothing(final String property, final String value) {
+        // given
+        final Configuration initialConfiguration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.level", "ERROR")
+                .getOrCreateConfig();
+        final Configuration invalidConfiguration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.level.com.other", "TRACE")
+                .withValue(property, value)
+                .getOrCreateConfig();
+        final LoggingSystem loggingSystem = new LoggingSystem(initialConfiguration);
+
+        // then
+        final IllegalArgumentException exception = Assertions.assertThrows(
+                IllegalArgumentException.class, () -> loggingSystem.update(invalidConfiguration));
+        assertThat(exception).hasMessageContaining("'" + property + "'");
+        // the rejected configuration must not become the current one, so it is rejected again
+        Assertions.assertThrows(IllegalArgumentException.class, () -> loggingSystem.update(invalidConfiguration));
+        assertThat(loggingSystem.isEnabled("com.other.Foo", Level.TRACE, null)).isFalse();
+        assertThat(loggingSystem.isEnabled("com.other.Foo", Level.WARN, null)).isFalse();
+        assertThat(loggingSystem.isEnabled("com.other.Foo", Level.ERROR, null)).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"big", "0", "0kb", "-5"})
+    @DisplayName("Test that a handler that can not be created is skipped")
+    void testInstallHandlersSkipsHandlerThatCanNotBeCreated(final String maxFileSize, @TempDir final Path tempDir) {
+        // given
+        final Configuration configuration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.handler.BROKEN.type", "file")
+                .withValue("logging.handler.BROKEN.enabled", "true")
+                .withValue(
+                        "logging.handler.BROKEN.file",
+                        tempDir.resolve("broken.log").toString())
+                .withValue("logging.handler.BROKEN.file-rolling.maxFileSize", maxFileSize)
+                .withValue("logging.handler.CONSOLE.type", "console")
+                .withValue("logging.handler.CONSOLE.enabled", "true")
+                .getOrCreateConfig();
+        final LoggingSystem loggingSystem = new LoggingSystem(configuration);
+
+        // when
+        loggingSystem.installHandlers();
+
+        // then
+        assertThat(loggingSystem.getHandlers()).extracting(LogHandler::getName).containsExactly("ConsoleHandler");
+        assertThat(LoggingTestUtils.getEmergencyLoggerEvents(Level.ERROR))
+                .extracting(event -> event.message().getMessage())
+                .containsExactly("Unable to create logging handler 'BROKEN'");
+    }
+
+    @Test
+    @DisplayName("Test that a handler property without an attribute is reported")
+    void testHandlerPropertyWithoutAttributeIsReported() {
+        // given
+        final Configuration configuration = LoggingTestUtils.getConfigBuilder()
+                .withValue("logging.handler.CONSOLE", "console")
+                .getOrCreateConfig();
+        final LoggingSystem loggingSystem = new LoggingSystem(configuration);
+
+        // when
+        loggingSystem.installHandlers();
+
+        // then
+        assertThat(loggingSystem.getHandlers()).isEmpty();
+        assertThat(LoggingTestUtils.getEmergencyLoggerEvents(Level.ERROR))
+                .extracting(event -> event.message().getMessage())
+                .containsExactly("No 'type' attribute for logging handler 'CONSOLE' found");
     }
 
     @Test

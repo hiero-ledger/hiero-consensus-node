@@ -6,7 +6,7 @@ import static java.util.Objects.requireNonNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Instant;
 import java.util.List;
-import org.hiero.consensus.test.fixtures.Randotron;
+import org.hiero.base.utility.test.fixtures.Randotron;
 import org.hiero.otter.fixtures.Network;
 
 /**

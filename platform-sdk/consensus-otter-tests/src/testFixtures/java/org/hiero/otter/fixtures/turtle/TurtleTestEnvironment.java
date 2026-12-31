@@ -18,8 +18,8 @@ import org.apache.logging.log4j.Logger;
 import org.hiero.base.constructable.ConstructableRegistry;
 import org.hiero.base.constructable.ConstructableRegistryException;
 import org.hiero.base.constructable.RuntimeObjectRegistry;
+import org.hiero.base.utility.test.fixtures.Randotron;
 import org.hiero.consensus.constructable.ConstructableRegistration;
-import org.hiero.consensus.test.fixtures.Randotron;
 import org.hiero.otter.fixtures.Capability;
 import org.hiero.otter.fixtures.Network;
 import org.hiero.otter.fixtures.TestEnvironment;
@@ -27,6 +27,7 @@ import org.hiero.otter.fixtures.TimeManager;
 import org.hiero.otter.fixtures.TransactionGenerator;
 import org.hiero.otter.fixtures.chaosbot.ChaosBot;
 import org.hiero.otter.fixtures.chaosbot.ChaosBotConfiguration;
+import org.hiero.otter.fixtures.internal.NodeIdAssignment;
 import org.hiero.otter.fixtures.internal.simulator.SimulatorTimeManager;
 import org.hiero.otter.fixtures.logging.internal.InMemorySubscriptionManager;
 import org.hiero.otter.fixtures.turtle.logging.TurtleLogClock;
@@ -113,7 +114,12 @@ public class TurtleTestEnvironment implements TestEnvironment {
 
         transactionGenerator = new TurtleTransactionGenerator(randotron);
         network = new TurtleNetwork(
-                randotron, timeManager, logging, rootOutputDirectory, transactionGenerator, useRandomNodeIds);
+                randotron,
+                timeManager,
+                logging,
+                rootOutputDirectory,
+                transactionGenerator,
+                useRandomNodeIds ? NodeIdAssignment.WITH_RANDOM_GAPS : NodeIdAssignment.SEQUENTIAL);
 
         timeManager.addTimeTickReceiver(network);
     }

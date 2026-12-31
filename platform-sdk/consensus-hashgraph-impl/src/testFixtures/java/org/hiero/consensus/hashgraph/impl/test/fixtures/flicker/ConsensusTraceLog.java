@@ -13,6 +13,7 @@ import java.util.stream.Stream;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.flicker.Change.MetadataCleared;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.flicker.Change.RoundCreatedSet;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.flicker.Change.WitnessFound;
+import org.hiero.consensus.main.model.ConsensusLayerConstants;
 import org.hiero.consensus.model.hashgraph.ConsensusConstants;
 
 /**
@@ -212,7 +213,7 @@ public class ConsensusTraceLog implements ChangeSink {
         if (round == ConsensusConstants.ROUND_NEGATIVE_INFINITY) {
             return "-inf";
         }
-        if (round == ConsensusConstants.ROUND_UNDEFINED) {
+        if (round == ConsensusLayerConstants.ROUND_UNDEFINED) {
             return "undef";
         }
         return String.valueOf(round);

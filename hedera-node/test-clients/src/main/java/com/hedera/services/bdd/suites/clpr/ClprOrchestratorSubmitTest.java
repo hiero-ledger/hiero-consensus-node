@@ -16,7 +16,7 @@ import static com.hedera.services.bdd.spec.transactions.TxnVerbs.uploadInitCode;
 import static com.hedera.services.bdd.spec.transactions.clpr.HapiClprUpdateLedgerConfiguration.defaultThrottles;
 import static com.hedera.services.bdd.spec.transactions.crypto.HapiCryptoTransfer.tinyBarsFromTo;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.blockingOrder;
-import static com.hedera.services.bdd.spec.utilops.UtilVerbs.overriding;
+import static com.hedera.services.bdd.spec.utilops.UtilVerbs.overridingTwo;
 import static com.hedera.services.bdd.spec.utilops.UtilVerbs.withOpContext;
 import static com.hedera.services.bdd.suites.HapiSuite.GENESIS;
 import static com.hedera.services.bdd.suites.clpr.ClprTestProofs.toBundleProofBytes;
@@ -88,7 +88,14 @@ public class ClprOrchestratorSubmitTest {
                     final var bundleBytes = Bytes.wrap(
                             toBundleProofBytes(ClprChannelStatus.ACTIVE, 0L, 0L, new byte[32], List.of(probe)));
                     return blockingOrder(
-                            overriding("clpr.minLockedStake", String.valueOf(MIN_LOCKED_STAKE)),
+                            // The embedded address book lists four nodes, so the submission stagger could hold this
+                            // node's submission for up to clpr.bundleSubmissionStaggerMax of real time, longer than the
+                            // ticks below wait. This test covers the inbound path, so a zero step turns the wait off.
+                            overridingTwo(
+                                    "clpr.minLockedStake",
+                                    String.valueOf(MIN_LOCKED_STAKE),
+                                    "clpr.bundleSubmissionStaggerStep",
+                                    "0s"),
                             // Fund the self node's account (account 3 in embedded) so the inbound
                             // ClprSubmitBundle transaction — submitted by the node and paying with its
                             // own account — can cover gas for the verifier contract dispatch.
@@ -131,7 +138,7 @@ public class ClprOrchestratorSubmitTest {
                                                 .build())
                                         .build();
 
-                                workflow.openStreamingSync()
+                                workflow.openStreamingSync("orchestrator-submit-test", ClprTestPermits.admit(hedera))
                                         .onMessage(ClprStreamingSyncPayload.PROTOBUF.toBytes(syncPayload));
 
                                 // Pump fake-platform time so the fire-and-forget ClprSubmitBundle

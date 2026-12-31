@@ -224,7 +224,7 @@ response logic above. Scheduler shapes come from
 `SEQUENTIAL CAPACITY(500) UNHANDLED_TASK_METRIC` for the detector,
 `DIRECT` for the handler.
 
-[`ConsensusLayerWiring`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java)
+[`AdapterWiring`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerWiring.java)
 solders the module's wire surface:
 
 - `stateInputWire()` ← `StateModule.hashedStateOutputWire()`, the output of
@@ -242,7 +242,7 @@ solders the module's wire surface:
 
 `overridingStateInputWire()` and `signalEndOfPreconsensusReplayInputWire()`
 are unsoldered: `InitialStateLoader` and `ReconnectCoordinator` push the
-overriding state, `ConsensusLayerFactory` the end-of-replay signal.
+overriding state, `AdapterFactory` the end-of-replay signal.
 
 ## Cross-references
 

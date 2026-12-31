@@ -75,11 +75,15 @@ public final class TokenKeyUtils {
      * An entry whose key type has no defined bit (including zero) would select no key, so it is reported to the
      * caller. An empty list is not an error, since nothing was asked for, and undefined bits next to a defined one
      * are ignored.
+     * <p>
+     * An entry that asks to inherit the caller's account key is reported the same way when the builder does not allow
+     * it (a token update), and no key is set for it.
      *
      * @param tokenKeys the decoded key entries
      * @param withMetadata whether the metadata key bit is defined, which it is only at the 0x16c address
      * @param builder the wrapper of the create or update body builder to set the keys on
-     * @return {@link ResponseCodeEnum#INVALID_TRANSACTION_BODY} if some entry selects no key, otherwise null
+     * @return {@link ResponseCodeEnum#INVALID_KEY_ENCODING} if some entry selects no key, or asks to inherit the
+     *     account key where that is not allowed; otherwise null
      * @throws IllegalArgumentException if an entry has an empty key value
      */
     @Nullable
@@ -90,6 +94,11 @@ public final class TokenKeyUtils {
         final var definedKeyTypes = withMetadata ? KEY_TYPES_16C : KEY_TYPES_167;
         ResponseCodeEnum status = null;
         for (final var tokenKeyWrapper : tokenKeys) {
+            if (tokenKeyWrapper.key().isShouldInheritAccountKeySet() && !builder.allowsInheritedAccountKey()) {
+                // An update has no account key to inherit, so the entry would silently set no key
+                status = INVALID_KEY_ENCODING;
+                continue;
+            }
             final var key = tokenKeyWrapper.key().asGrpc();
             if (Key.DEFAULT.equals(key)) {
                 throw new IllegalArgumentException();

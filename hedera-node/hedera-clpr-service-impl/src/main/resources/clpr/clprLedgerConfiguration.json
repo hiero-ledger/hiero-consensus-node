@@ -1,6 +1,6 @@
 {
   "throttles": {
-    "maxMessagesPerBundle": 1000,
+    "maxMessagesPerBundle": 17,
     "maxMessagePayloadBytes": 65536,
     "maxGasPerMessage": 15000000,
     "maxQueueDepth": 10000,

@@ -58,7 +58,7 @@ reached or passed it, and `lastFrozenTime` has not yet caught up to it.
 That predicate is exposed to the consensus modules as the
 [`FreezePeriodChecker`](../../../../consensus-hashgraph/src/main/java/org/hiero/consensus/hashgraph/FreezePeriodChecker.java)
 interface; the live binding is built as a lambda in
-[`ConsensusLayerFactory`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerFactory.java)
+[`AdapterFactory`](../../../../swirlds-platform-core/src/main/java/org/hiero/consensus/ConsensusLayerFactory.java)
 that closes over the mutable platform state.
 
 `lastFrozenTime` is written by

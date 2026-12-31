@@ -7,6 +7,7 @@ import static org.hiero.consensus.fakes.crypto.KeysAndCertsGenerator.generateKey
 
 import com.hedera.hapi.node.base.SemanticVersion;
 import com.hedera.hapi.node.state.roster.RosterEntry;
+import com.hedera.node.app.service.addressbook.AddressBookHelper;
 import com.hedera.node.config.converter.SemanticVersionConverter;
 import com.hedera.node.internal.network.Network;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
@@ -30,6 +31,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.LongStream;
 import java.util.stream.Stream;
 import org.hiero.consensus.main.model.KeysAndCerts;
 import org.hiero.consensus.main.model.NodeId;
@@ -46,6 +49,10 @@ public class WorkingDirUtils {
     private static final String TEST_CLIENTS_BOOTSTRAP_ASSETS_LOC = "../configuration/dev";
     private static final X509Certificate SIG_CERT;
     public static final Bytes VALID_CERT;
+
+    // Gossip certificate subjects are derived from a node id; the ids used here start well above any node id of a
+    // test network and never repeat, so every certificate generated below has a subject no other node uses
+    private static final AtomicLong NEXT_UNIQUE_CERTIFICATE_NODE_ID = new AtomicLong(1_000L);
 
     static {
         final var selfId = NodeId.of(1);
@@ -430,5 +437,40 @@ public class WorkingDirUtils {
     public enum OnlyRoster {
         YES,
         NO
+    }
+
+    /**
+     * Generates {@code n} gossip certificates, each with a subject no other node uses.
+     *
+     * @param n the number of certificates
+     * @return the certificates
+     */
+    public static List<X509Certificate> generateUniqueGossipCertificates(final int n) {
+        final long firstId = NEXT_UNIQUE_CERTIFICATE_NODE_ID.getAndAdd(n);
+        final var nodeIds =
+                LongStream.range(firstId, firstId + n).mapToObj(NodeId::of).toList();
+        try {
+            final var keysAndCerts = generateKeysAndCerts(nodeIds);
+            return nodeIds.stream().map(id -> keysAndCerts.get(id).sigCert()).toList();
+        } catch (ExecutionException | InterruptedException | KeyStoreException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * Writes a gossip certificate with a subject no other node uses to a new PEM file.
+     *
+     * @return the path of the PEM file
+     */
+    public static Path uniqueGossipCertificatePemFile() {
+        try {
+            final var encoded = generateUniqueGossipCertificates(1).getFirst().getEncoded();
+            final var file = Files.createTempFile("gossip-ca-", ".pem");
+            file.toFile().deleteOnExit();
+            AddressBookHelper.writeCertificatePemFile(file, encoded);
+            return file;
+        } catch (IOException | CertificateEncodingException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

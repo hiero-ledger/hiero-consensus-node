@@ -116,6 +116,12 @@ public class FakeEvent implements Event {
         return false;
     }
 
+    @Override
+    public void awaitPrehandleCompletion() {}
+
+    @Override
+    public void signalPrehandleCompletion() {}
+
     @NonNull
     public HederaFunctionality function() {
         return TransactionParts.from(transaction.getApplicationTransaction()).function();

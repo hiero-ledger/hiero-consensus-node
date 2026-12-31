@@ -18,6 +18,7 @@ import java.util.Random;
 import java.util.function.Function;
 import java.util.stream.Stream;
 import org.hiero.base.crypto.Signer;
+import org.hiero.base.utility.test.fixtures.Randotron;
 import org.hiero.consensus.crypto.PlatformSigner;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.event.emitter.EventEmitterFactory;
 import org.hiero.consensus.hashgraph.impl.test.fixtures.event.emitter.StandardEventEmitter;
@@ -30,7 +31,6 @@ import org.hiero.consensus.model.roster.RosterWrapper;
 import org.hiero.consensus.pces.impl.common.CommonPcesWriter;
 import org.hiero.consensus.pces.impl.common.PcesFileManager;
 import org.hiero.consensus.pces.impl.common.PcesFileTracker;
-import org.hiero.consensus.test.fixtures.Randotron;
 
 /**
  * Platform level unit test base class for common setup and teardown.

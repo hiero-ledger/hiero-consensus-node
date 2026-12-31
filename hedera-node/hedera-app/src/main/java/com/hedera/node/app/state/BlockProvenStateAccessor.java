@@ -50,6 +50,10 @@ import org.hiero.consensus.platformstate.ReadablePlatformStateStore;
  * whole cache is drained — round production halts for a freeze so the freeze block's own cached
  * reservation has no later notify() to release it, and {@code StateSnapshotManager}'s
  * freeze-state write would block on that surplus reservation forever.
+ *
+ * <p>For the same reason, the accessor must be {@link #close() closed} when it's replaced after a
+ * reconnect. The node stops handling rounds when it falls behind, so the states cached before that
+ * point would never be evicted, and they would keep the pre-reconnect state's data source open.
  */
 @Singleton
 public final class BlockProvenStateAccessor implements BlockProvenSnapshotProvider, StateHashedListener {
@@ -70,6 +74,9 @@ public final class BlockProvenStateAccessor implements BlockProvenSnapshotProvid
      */
     private Bytes latestCompletableStateHash = null;
 
+    /** Whether this accessor has been closed. A closed accessor caches nothing. */
+    private boolean closed = false;
+
     public BlockProvenStateAccessor(@NonNull final StateLifecycleManager<? extends State, ?> stateLifecycleManager) {
         this.stateLifecycleManager = requireNonNull(stateLifecycleManager);
     }
@@ -81,6 +88,9 @@ public final class BlockProvenStateAccessor implements BlockProvenSnapshotProvid
     @Override
     public synchronized void notify(@NonNull final StateHashedNotification notification) {
         requireNonNull(notification);
+        if (closed) {
+            return;
+        }
         final var immutableState = stateLifecycleManager.getLatestImmutableState();
         if (immutableState == null) {
             return;
@@ -172,6 +182,9 @@ public final class BlockProvenStateAccessor implements BlockProvenSnapshotProvid
         requireNonNull(tssSignature);
         requireNonNull(blockTimestamp);
         requireNonNull(path);
+        if (closed) {
+            return;
+        }
 
         blockMetasByStateHash.put(
                 stateHash, new BlockMetadata(blockHash, tssSignature, blockTimestamp, path, nowSeconds()));
@@ -239,6 +252,16 @@ public final class BlockProvenStateAccessor implements BlockProvenSnapshotProvid
             log.debug("Could not read ledger id from history store: {}", e.getMessage());
             return Bytes.EMPTY;
         }
+    }
+
+    /**
+     * Releases every cached state reservation and stops caching new states. Call it when this
+     * accessor is replaced, for example after a reconnect. Snapshots already handed out by
+     * {@link #latestSnapshot()} keep their own reservations until they're closed.
+     */
+    public synchronized void close() {
+        closed = true;
+        releaseAllReservations();
     }
 
     private static long nowSeconds() {

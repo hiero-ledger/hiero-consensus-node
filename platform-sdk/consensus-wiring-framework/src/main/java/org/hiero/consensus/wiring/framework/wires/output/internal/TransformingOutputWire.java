@@ -90,7 +90,7 @@ public class TransformingOutputWire<IN, OUT> extends ForwardingOutputWire<IN, OU
      * {@inheritDoc}
      */
     @Override
-    public void solderTo(@NonNull final InputWire<OUT> inputWire, @NonNull final SolderType solderType) {
+    public void solderTo(@NonNull final InputWire<? super OUT> inputWire, @NonNull final SolderType solderType) {
         model.registerEdge(getName(), inputWire.getTaskSchedulerName(), inputWire.getName(), solderType);
 
         switch (solderType) {

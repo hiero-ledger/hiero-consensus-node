@@ -877,7 +877,7 @@ public class SubProcessNetwork extends AbstractGrpcNetwork implements HederaNetw
         // Update bootstrap properties for the node from bootstrapPropertyOverrides if there are any
         final var nodeId = node.getNodeId();
         // Overridable per-task defaults (build.gradle.kts prCheckDefaultOverrides -> hapi.spec.test.defaultOverrides,
-        // e.g. clpr.enabled=true) are applied via application.properties (ordinal 100), not the environment
+        // e.g. accounts.clprAdmin=601) are applied via application.properties (ordinal 100), not the environment
         // (ordinal 300, used by ProcessUtils for the forced prCheckOverrides), so a spec can still override them with
         // overriding(...) / @ConfigOverride (ordinal 101). Merge them with any per-node overrides; a per-node override
         // wins.

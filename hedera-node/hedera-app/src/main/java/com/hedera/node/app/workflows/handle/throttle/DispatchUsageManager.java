@@ -6,12 +6,16 @@ import static com.hedera.hapi.node.base.HederaFunctionality.CLPR_SUBMIT_BUNDLE;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONTRACT_CALL;
 import static com.hedera.hapi.node.base.HederaFunctionality.CONTRACT_CREATE;
 import static com.hedera.hapi.node.base.HederaFunctionality.CRYPTO_CREATE;
+import static com.hedera.hapi.node.base.HederaFunctionality.CRYPTO_TRANSFER;
 import static com.hedera.hapi.node.base.HederaFunctionality.ETHEREUM_TRANSACTION;
 import static com.hedera.hapi.node.base.HederaFunctionality.HOOK_DISPATCH;
 import static com.hedera.hapi.node.base.HederaFunctionality.TOKEN_ASSOCIATE_TO_ACCOUNT;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.SUCCESS;
 import static com.hedera.node.app.hapi.utils.ethereum.EthTxData.populateEthTxData;
+import static com.hedera.node.app.service.token.impl.handlers.CryptoTransferHandler.getHookInfo;
+import static com.hedera.node.app.service.token.impl.handlers.CryptoTransferHandler.reservableGasLimit;
 import static com.hedera.node.app.spi.workflows.HandleContext.ConsensusThrottling.ON;
+import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.ATTEMPTED_HOOK_CALL_GAS_LIMITS;
 import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.CLPR_GAS_RESERVATION;
 import static com.hedera.node.app.spi.workflows.HandleContext.TransactionCategory.NODE;
 import static com.hedera.node.app.spi.workflows.HandleContext.TransactionCategory.USER;
@@ -27,7 +31,9 @@ import com.hedera.hapi.node.contract.ContractCallTransactionBody;
 import com.hedera.hapi.node.contract.ContractCreateTransactionBody;
 import com.hedera.hapi.node.contract.EthereumTransactionBody;
 import com.hedera.hapi.node.hooks.HookExecution;
+import com.hedera.hapi.node.token.CryptoTransferTransactionBody;
 import com.hedera.hapi.node.transaction.TransactionBody;
+import com.hedera.node.app.hapi.utils.CommonUtils;
 import com.hedera.node.app.service.token.ReadableAccountStore;
 import com.hedera.node.app.service.token.ReadableTokenRelationStore;
 import com.hedera.node.app.spi.info.NetworkInfo;
@@ -41,8 +47,10 @@ import com.hedera.node.config.data.ClprConfig;
 import com.hedera.node.config.data.ContractsConfig;
 import com.hedera.node.config.data.EntitiesConfig;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.Set;
+import java.util.function.LongUnaryOperator;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 
@@ -112,6 +120,8 @@ public class DispatchUsageManager {
         final var function = dispatch.txnInfo().functionality();
         if (CONTRACT_OPERATIONS.contains(function)) {
             leakUnusedGas(dispatch);
+        } else if (function == CRYPTO_TRANSFER) {
+            leakGasOfUnattemptedHookCalls(dispatch);
         }
         if ((dispatch.txnCategory() == USER || dispatch.txnCategory() == NODE)
                 && dispatch.streamBuilder().status() != SUCCESS) {
@@ -146,7 +156,17 @@ public class DispatchUsageManager {
             if (contractsConfig.throttleThrottleByGas()) {
                 final var txnInfo = dispatch.txnInfo();
                 final var gasLimitForContractTx = getGasLimitForContractTx(txnInfo.txBody(), txnInfo.functionality());
-                final var excessAmount = gasLimitForContractTx - gasUsed;
+                final long excessAmount;
+                if (txnInfo.functionality() == HOOK_DISPATCH) {
+                    final var reservedGas =
+                            reservableGasLimit(gasLimitForContractTx, contractsConfig.effectiveMaxGasPerTransaction());
+                    excessAmount = Math.max(0L, reservedGas - gasUsed);
+                    if (excessAmount == 0L) {
+                        return;
+                    }
+                } else {
+                    excessAmount = gasLimitForContractTx - gasUsed;
+                }
                 // A verifier child spends its parent's reservation, including for otherwise exempt node payers.
                 // Use the reserving transaction when applying the payer exemption during the refund.
                 final var reservation = dispatch.handleContext()
@@ -159,6 +179,39 @@ public class DispatchUsageManager {
     }
 
     /**
+     * Leaks the gas a crypto transfer reserved when screened for the hook calls it never attempted before it failed.
+     * The dispatch of each attempted hook call leaks its own unused gas.
+     *
+     * @param dispatch the dispatch
+     */
+    private void leakGasOfUnattemptedHookCalls(@NonNull final Dispatch dispatch) {
+        if (dispatch.throttleStrategy() != ON) {
+            return;
+        }
+        final var contractsConfig = dispatch.config().getConfigData(ContractsConfig.class);
+        if (!contractsConfig.throttleThrottleByGas()) {
+            return;
+        }
+        final var attemptedGasLimits = dispatch.handleContext()
+                .dispatchMetadata()
+                .getMetadataIfPresent(ATTEMPTED_HOOK_CALL_GAS_LIMITS, long[].class);
+        if (attemptedGasLimits == null) {
+            return;
+        }
+        final long maxGasLimit = contractsConfig.effectiveMaxGasPerTransaction();
+        final LongUnaryOperator reservableGas = gasLimit -> reservableGasLimit(gasLimit, maxGasLimit);
+        final var txnInfo = dispatch.txnInfo();
+        final long reservedGas = getHookInfo(
+                        txnInfo.txBody().cryptoTransferOrElse(CryptoTransferTransactionBody.DEFAULT), reservableGas)
+                .totalGasLimitOfHooks();
+        final long attemptedGas =
+                Arrays.stream(attemptedGasLimits).map(reservableGas).reduce(0L, CommonUtils::clampedAdd);
+        if (reservedGas > attemptedGas) {
+            networkUtilizationManager.leakUnusedGasPreviouslyReserved(txnInfo, reservedGas - attemptedGas);
+        }
+    }
+
+    /**
      * Reclaims the frontend throttle capacity for a failed dispatch that implicitly performed
      * {@link HederaFunctionality#CRYPTO_CREATE} or {@link HederaFunctionality#TOKEN_ASSOCIATE_TO_ACCOUNT}
      * operations.
@@ -167,7 +220,8 @@ public class DispatchUsageManager {
      * two legs are additive, so a transfer doing both charges both buckets, and auto associations are charged
      * only when {@link EntitiesConfig#unlimitedAutoAssociationsEnabled()} is set. The claim picks one bucket
      * (normal or high-volume) for both legs from the implicit creation count, so the reclaim leaks each leg it
-     * charged back into that same bucket.
+     * charged back into that same bucket. A high-volume transfer also claims one normal CryptoTransfer unit,
+     * which is not reclaimed, as for any other transfer.
      *
      * @param dispatch the failed dispatch
      * @param function the functionality of the dispatch
@@ -209,9 +263,7 @@ public class DispatchUsageManager {
      */
     private boolean usedSelfFrontendThrottleCapacity(
             final int numUsedCapacity, @NonNull final TransactionBody txnBody) {
-        return numUsedCapacity > 0
-                && txnBody.nodeAccountIDOrThrow()
-                        .equals(networkInfo.selfNodeInfo().accountId());
+        return numUsedCapacity > 0 && networkInfo.selfNodeInfo().accountId().equals(txnBody.nodeAccountID());
     }
 
     /**

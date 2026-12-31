@@ -1,0 +1,38 @@
+# parent
+receipt {
+  status: SUCCESS
+  contractID {
+    contractNum: <masked>
+  }
+}
+transactionID {
+  transactionValidStart {
+    seconds: <masked>
+    nanos: <masked>
+  }
+  accountID {
+    accountNum: <masked>
+  }
+}
+contractCallResult {
+  contractID {
+    contractNum: <masked>
+  }
+  contractCallResult: "\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\001"
+  gasUsed: 27003
+}
+transferList {
+  accountAmounts {
+    accountID {
+      accountNum: <masked>
+    }
+    amount: -1917213
+  }
+  accountAmounts {
+    accountID {
+      accountNum: <masked>
+    }
+    amount: 1917213
+  }
+}
+

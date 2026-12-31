@@ -46,30 +46,20 @@ Any payer can open a channel in one transaction. The selected verifier authentic
 
 - Functionality: `CLPR_DELETE_CHANNEL`. HAPI method: `deleteChannel` (channel closure in spec §6.2).
 - Admin-gated.
-- Without `force_close`: from `ACTIVE`/`PAUSED`, status becomes `CLOSING`, or `DRAINED`
-  directly if the whole outbound queue is already acknowledged. From `DRAINED`, status
-  becomes `CLOSED`. `CLOSING` and `CLOSED` are rejected; a `PENDING` Channel is deleted.
+- From `ACTIVE`/`PAUSED`, status becomes `CLOSING`, or `DRAINED` directly if the whole
+  outbound queue is already acknowledged. From `DRAINED`, status becomes `CLOSED`.
+  `CLOSING` and `CLOSED` are rejected; a `PENDING` Channel is deleted.
 - New local `sendMessage` calls are blocked during `CLOSING` and `DRAINED`. Inbound Data
   Messages still dispatch normally, charge the connector, and generate responses.
 - `DRAINED` means the peer has acknowledged this side's outbound Data Messages; responses
   may still be generated and drain before `CLOSED`. Admin may close a stuck `DRAINED`
   Channel through the recovery path (canonical spec §3.4); the handler does not check
   acknowledgements for this transition.
-- `force_close=true` immediately marks an established channel CLOSED and examines at
-  most 16 consecutive outbound message IDs per transaction, including absent slots.
-  Existing slots of every payload type are removed without application callbacks;
-  DATA removal decrements its connector's in-flight count without going below zero.
-- Repeat force-close to advance `queue_purge_cursor` to `next_message_id` (or 1 for a
-  channel that never assigned IDs). `SUCCESS` accepts a batch, and also represents an
-  unchanged no-op once cleanup is finished. Node logs expose the cursor and completion;
-  no HAPI query currently exposes it.
 - The endpoint observes the committed `CLOSED` status and stops scheduling the channel.
   The administrator close handler leaves scheduling to the endpoint so a rolled-back state change
   cannot stop sync. The node continues syncing during `CLOSING` and `DRAINED`.
   Implementation status: no close-notification bundle is sent after `CLOSED`
   yet ([#28315](https://github.com/hiero-ledger/hiero-consensus-node/issues/28315)).
-  Force-close is one-sided: the peer does not receive a CLOSED proof, so its
-  administrator must close and clean up that side independently.
 
 ### `ClprEvictPeerEndpointHandler` — admin endpoint eviction
 
@@ -176,7 +166,7 @@ recipient. The channel and connector ID pair stays recorded after deletion or a 
 8. Add a HAPI throttle bucket entry for the new functionality in the platform throttle
    definitions (`throttles.json` / `bootstrap.throttleDefsJsonResource`). This is the
    standard platform throttle layer — distinct from the CLPR `ClprThrottles` singleton
-   and the app-layer `InboundSyncThrottle`.
+   and the app-layer `ClprInboundSyncLimits`.
 
 ## Error codes worth knowing (non-exhaustive)
 

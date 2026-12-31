@@ -1073,9 +1073,10 @@ public final class MerkleDbDataSource implements VirtualDataSource {
                 tasks.add(runWithSnapshotExecutor("metadata", () -> saveMetadata(snapshotDbPaths)));
                 // Wait for all tasks to finish, even if some of them fail. join() isn't interruptible
                 CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new)).join();
-            } catch (final RuntimeException | Error e) {
-                // A task failed, or a task couldn't be started, for example because the executor is shut
-                // down. Wait for the started tasks, so no index is copied after the caller releases the copies
+            } catch (final IOException | RuntimeException | Error e) {
+                // A task failed, a task couldn't be started, for example because the executor is shut down, or
+                // the hash chunk cache couldn't be flushed. Wait for the started tasks, so no index is copied
+                // after the caller releases the copies, and no store is read after the snapshot is finished
                 CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new))
                         .exceptionally(t -> null)
                         .join();

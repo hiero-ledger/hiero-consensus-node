@@ -20,7 +20,6 @@ import com.hedera.hapi.node.contract.EvmTransactionResult;
 import com.hedera.hapi.node.transaction.TransactionReceipt;
 import com.hedera.hapi.node.transaction.TransactionRecord;
 import com.hedera.node.app.blocks.impl.TranslationContext;
-import com.hedera.node.app.blocks.impl.contexts.AirdropOpContext;
 import com.hedera.node.app.blocks.impl.contexts.ContractOpContext;
 import com.hedera.node.app.blocks.impl.contexts.CryptoOpContext;
 import com.hedera.node.app.blocks.impl.contexts.FileOpContext;
@@ -200,8 +199,13 @@ public class BlockItemsTranslator {
                 switch (function) {
                     case CRYPTO_CREATE, CRYPTO_UPDATE ->
                         recordBuilder.evmAddress(((CryptoOpContext) context).evmAddress());
-                    case TOKEN_AIRDROP ->
-                        recordBuilder.newPendingAirdrops(((AirdropOpContext) context).pendingAirdropRecords());
+                    case TOKEN_AIRDROP -> {
+                        final var airdrop = outputValueIfPresent(
+                                TransactionOutput::hasTokenAirdrop, TransactionOutput::tokenAirdropOrThrow, outputs);
+                        if (airdrop != null) {
+                            recordBuilder.newPendingAirdrops(airdrop.newPendingAirdrops());
+                        }
+                    }
                     case UTIL_PRNG -> {
                         final var prngOutput = outputValueIfPresent(
                                 TransactionOutput::hasUtilPrng, TransactionOutput::utilPrngOrThrow, outputs);

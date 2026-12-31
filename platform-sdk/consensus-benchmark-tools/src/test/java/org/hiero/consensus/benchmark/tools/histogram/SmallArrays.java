@@ -4,7 +4,7 @@ package org.hiero.consensus.benchmark.tools.histogram;
 /**
  * Allocates memory in a test without starting a garbage collection by doing so. A single large array would be a
  * humongous allocation for G1, and right after a {@link System#gc()} has shrunk the heap, a humongous allocation
- * starts a garbage collection, which discards the pass it falls into.
+ * starts a garbage collection, which discards the measured part it falls into.
  */
 final class SmallArrays {
 

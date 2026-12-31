@@ -19,7 +19,7 @@ import org.hiero.consensus.gui.internal.GuiEventStorage;
 import org.hiero.consensus.gui.internal.HashgraphGuiRunner;
 import org.hiero.consensus.gui.internal.hashgraph.HashgraphGuiSource;
 import org.hiero.consensus.gui.internal.hashgraph.util.StandardGuiSource;
-import org.hiero.consensus.hashgraph.config.ConsensusConfig;
+import org.hiero.consensus.main.model.ConsensusLayerConfig;
 import org.hiero.consensus.model.event.PlatformEvent;
 import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.model.hashgraph.EventWindow;
@@ -195,7 +195,8 @@ public class TestGuiSource {
     public void loadSnapshot(final ConsensusSnapshot snapshot) {
         System.out.println("Loading snapshot for round: " + snapshot.round());
         final EventWindow currentEventWindow = EventWindowUtils.createEventWindow(
-                snapshot, configuration.getConfigData(ConsensusConfig.class).roundsNonAncient());
+                snapshot,
+                configuration.getConfigData(ConsensusLayerConfig.class).roundsNonAncient());
         eventStorage.handleSnapshotOverride(snapshot);
         orphanBuffer.setEventWindow(currentEventWindow);
     }

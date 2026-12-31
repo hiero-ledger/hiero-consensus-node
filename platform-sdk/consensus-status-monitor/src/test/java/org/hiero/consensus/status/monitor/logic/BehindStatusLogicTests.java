@@ -53,8 +53,8 @@ class BehindStatusLogicTests {
     @Test
     @DisplayName("Throw exception when receiving duplicate freeze round notification")
     void duplicateFreezeRound() {
-        assertNoTransition(logic, new FreezePeriodEnteredAction(0), logic.getStatus());
-        assertException(logic, new FreezePeriodEnteredAction(0), logic.getStatus());
+        assertNoTransition(logic, new FreezePeriodEnteredAction(), logic.getStatus());
+        assertException(logic, new FreezePeriodEnteredAction(), logic.getStatus());
     }
 
     @Test
@@ -77,7 +77,7 @@ class BehindStatusLogicTests {
                         new TimeElapsedAction.QuiescingStatus(true, time.now().minus(5, ChronoUnit.SECONDS))),
                 logic.getStatus());
         assertNoTransition(logic, new SelfEventReachedConsensusAction(time.now()), logic.getStatus());
-        assertNoTransition(logic, new FreezePeriodEnteredAction(0), logic.getStatus());
+        assertNoTransition(logic, new FreezePeriodEnteredAction(), logic.getStatus());
         assertNoTransition(logic, new StateWrittenToDiskAction(0, false), logic.getStatus());
     }
 

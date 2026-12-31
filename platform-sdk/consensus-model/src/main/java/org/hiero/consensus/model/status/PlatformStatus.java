@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.consensus.model.status;
 
-import org.hiero.base.UniqueId;
+import edu.umd.cs.findbugs.annotations.Nullable;
+import org.hiero.consensus.main.model.ConsensusLayerStatus;
 
 /**
  * The status of the Platform
  */
-public enum PlatformStatus implements UniqueId {
+public enum PlatformStatus {
     /**
      * The platform is starting up.
      */
@@ -68,8 +69,26 @@ public enum PlatformStatus implements UniqueId {
         this.id = id;
     }
 
-    @Override
+    /**
+     * @return the unique ID of this status, used as the value of the platform status metric
+     */
     public int getId() {
         return id;
+    }
+
+    @Nullable
+    public ConsensusLayerStatus toConsensusLayerStatus() {
+        return switch (this) {
+            case STARTING_UP -> ConsensusLayerStatus.STARTING_UP;
+            case REPLAYING_EVENTS -> ConsensusLayerStatus.REPLAYING_EVENTS;
+            case OBSERVING -> ConsensusLayerStatus.OBSERVING;
+            case CHECKING -> ConsensusLayerStatus.CHECKING;
+            case ACTIVE -> ConsensusLayerStatus.ACTIVE;
+            case BEHIND -> ConsensusLayerStatus.BEHIND;
+            case FREEZING -> ConsensusLayerStatus.FREEZING;
+            case FREEZE_COMPLETE -> ConsensusLayerStatus.FREEZE_COMPLETE;
+            case RECONNECT_COMPLETE -> null;
+            case CATASTROPHIC_FAILURE -> ConsensusLayerStatus.CATASTROPHIC_FAILURE;
+        };
     }
 }

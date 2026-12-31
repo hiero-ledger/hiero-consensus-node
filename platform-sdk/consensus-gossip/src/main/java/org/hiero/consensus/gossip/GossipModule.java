@@ -172,4 +172,9 @@ public interface GossipModule {
      * Flushes the gossip module.
      */
     void flush();
+
+    /**
+     * Destroys the module.
+     */
+    void destroy();
 }

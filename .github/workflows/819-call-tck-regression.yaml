@@ -32,6 +32,10 @@ on:
         description: "The version of the JS-SDK to test against:"
         required: true
         type: string
+      mirror-node-version:
+        description: "The mirror node version to deploy with solo:"
+        required: true
+        type: string
 
     secrets:
       access-token:
@@ -66,7 +70,7 @@ env:
   SOLO_CLUSTER_SETUP_NAMESPACE: "solo-setup"
   GRADLE_EXEC: ionice -c 2 -n 2 nice -n 19 ./gradlew
   RUN_LOG_NAME: "run.tck-regression.log"
-  MIRROR_NODE_VERSION: "v0.156.0"
+  MIRROR_NODE_VERSION: ${{ inputs.mirror-node-version }}
 
 jobs:
   # Execute TCK Regression Tests using specified version of hiero-consensus-node

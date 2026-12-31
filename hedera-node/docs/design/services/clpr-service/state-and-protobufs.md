@@ -78,7 +78,7 @@ Seeds `LEDGER_CONFIGURATION` with:
 - `chainId` and `protocolVersion` from `ClprConfig` (active network config).
 - Default `ClprThrottles` from the bundled genesis configuration, unless a node-local file overrides them:
   - `maxSyncBytes = 4 MiB`
-  - `maxMessagesPerBundle = 1 000`
+  - `maxMessagesPerBundle = 17`
   - `maxQueueDepth = 10 000`
   - `maxMessagePayloadBytes = 64 KiB`
   - `maxSyncsPerSec = 10`

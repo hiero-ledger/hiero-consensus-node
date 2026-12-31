@@ -184,6 +184,12 @@ public class CesEvent extends AbstractSerializableHashable
         return platformEvent.isPcesEvent();
     }
 
+    @Override
+    public void awaitPrehandleCompletion() {}
+
+    @Override
+    public void signalPrehandleCompletion() {}
+
     /**
      * @return the round in which this event received a consensus order and timestamp
      */

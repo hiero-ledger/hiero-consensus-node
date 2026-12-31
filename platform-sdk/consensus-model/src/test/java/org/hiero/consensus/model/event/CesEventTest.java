@@ -5,10 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.io.IOException;
 import org.hiero.base.constructable.ConstructableRegistryException;
+import org.hiero.base.utility.test.fixtures.Randotron;
 import org.hiero.base.utility.test.fixtures.io.InputOutputStream;
 import org.hiero.consensus.constructable.ConstructableRegistration;
 import org.hiero.consensus.model.test.fixtures.event.TestingEventBuilder;
-import org.hiero.consensus.test.fixtures.Randotron;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 

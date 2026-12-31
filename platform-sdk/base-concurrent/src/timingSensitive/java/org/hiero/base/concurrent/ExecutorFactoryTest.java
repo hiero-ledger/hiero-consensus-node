@@ -12,7 +12,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.hiero.base.concurrent.internal.DefaultExecutorFactory;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 @WithLoggingMirror
@@ -21,12 +20,12 @@ public class ExecutorFactoryTest {
     private static final Logger log = Loggers.getLogger(ExecutorFactoryTest.class);
 
     @Test
-    @Disabled("This test needs to be investigated")
     void test(LoggingMirror mirror) {
         // given
         final String platformId = "platform-123";
         final CountDownLatch latch = new CountDownLatch(3);
-        final ExecutorFactory factory = getFactoryForPlatform(platformId);
+        // the handler counts down only after it has logged, so the latch opens when all three events exist
+        final ExecutorFactory factory = getFactoryForPlatform(platformId, latch::countDown);
 
         // when
         final ExecutorService executor = factory.createExecutorService(4);
@@ -35,11 +34,7 @@ public class ExecutorFactoryTest {
             latch.countDown();
         });
         executor.execute(() -> {
-            try {
-                throw new RuntimeException("This is a sample exception");
-            } finally {
-                latch.countDown();
-            }
+            throw new RuntimeException("This is a sample exception");
         });
 
         factory.createThread(() -> {
@@ -50,7 +45,7 @@ public class ExecutorFactoryTest {
 
         // then
         try {
-            latch.await(3, TimeUnit.SECONDS);
+            Assertions.assertTrue(latch.await(3, TimeUnit.SECONDS), "Not all tasks finished in time");
         } catch (InterruptedException e) {
             Assertions.fail("Interrupted while waiting for latch", e);
         }
@@ -76,13 +71,15 @@ public class ExecutorFactoryTest {
                         .getEventCount());
     }
 
-    public static ExecutorFactory getFactoryForPlatform(final String platformId) {
+    public static ExecutorFactory getFactoryForPlatform(
+            final String platformId, final Runnable afterUncaughtException) {
         final String groupName = "platform-group";
         final Runnable onStartup = () -> {
             Context.getThreadLocalContext().add("platformId", platformId);
         };
         final UncaughtExceptionHandler handler = (t, e) -> {
             log.withContext("platformId", platformId).error("Uncaught exception in thread: " + t.getName(), e);
+            afterUncaughtException.run();
         };
         return DefaultExecutorFactory.create(groupName, onStartup, handler);
     }

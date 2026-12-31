@@ -6,6 +6,7 @@ import com.hedera.pbj.grpc.helidon.config.PbjConfig;
 import com.hedera.pbj.runtime.grpc.ServiceInterface;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import io.helidon.webserver.WebServer;
+import io.helidon.webserver.http2.Http2Config;
 import java.time.Duration;
 
 /**
@@ -25,6 +26,11 @@ final class GrpcServerFactory {
      * minutes that Helidon allows by default.
      */
     private static final Duration IDLE_CONNECTION_TIMEOUT = Duration.ofDays(1);
+
+    /// The HTTP/2 flow control window in bytes. It must stay below 64 KiB. Otherwise (the default is 1 MiB),
+    /// Helidon counts the received bytes of all requests on a connection in a field that is not thread-safe, and
+    /// two concurrent requests can make the server send an invalid window update of 0, which closes the connection.
+    private static final int HTTP2_WINDOW_SIZE_BYTES = 65_535;
 
     // Utility class, do not instantiate.
     private GrpcServerFactory() {}
@@ -46,6 +52,9 @@ final class GrpcServerFactory {
                 .port(port)
                 .idleConnectionTimeout(IDLE_CONNECTION_TIMEOUT)
                 .addProtocol(pbjConfig)
+                .addProtocol(Http2Config.builder()
+                        .initialWindowSize(HTTP2_WINDOW_SIZE_BYTES)
+                        .build())
                 .addRouting(PbjRouting.builder().service(service))
                 .build();
     }

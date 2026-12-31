@@ -374,6 +374,101 @@ class CryptoTransferFeeCalculatorTest {
         }
     }
 
+    @Nested
+    @DisplayName("Transfer bodies with unset fields (rejected later by pureChecks)")
+    class UnsetFieldTests {
+
+        @Test
+        @DisplayName("HBAR amount without an account id is priced without throwing")
+        void hbarAmountWithoutAccountId() {
+            setupMocksWithTokenStore();
+            final var body = TransactionBody.newBuilder()
+                    .cryptoTransfer(CryptoTransferTransactionBody.newBuilder()
+                            .transfers(TransferList.newBuilder()
+                                    .accountAmounts(AccountAmount.newBuilder()
+                                            .amount(-1L)
+                                            .build())
+                                    .build())
+                            .build())
+                    .build();
+
+            final var result = feeCalculator.calculateTxFee(body, new SimpleFeeContextImpl(feeContext, null));
+
+            assertThat(result.getServiceTotalTinycents()).isEqualTo(0L);
+        }
+
+        @Test
+        @DisplayName("Token amount without an account id is priced like any token transfer")
+        void tokenAmountWithoutAccountId() {
+            setupMocksWithTokenStore();
+            final var body = withTokenTransfers(TokenTransferList.newBuilder()
+                    .token(TokenID.newBuilder().tokenNum(2001L).build())
+                    .transfers(AccountAmount.newBuilder().amount(-1L).build())
+                    .build());
+
+            final var result = feeCalculator.calculateTxFee(body, new SimpleFeeContextImpl(feeContext, null));
+
+            assertThat(result.getServiceTotalTinycents()).isEqualTo(TOKEN_TRANSFER_FEE);
+        }
+
+        @Test
+        @DisplayName("NFT transfer without a sender or receiver is priced like any NFT transfer")
+        void nftTransferWithoutSenderOrReceiver() {
+            setupMocksWithTokenStore();
+            mockNftToken(3001L, false);
+            final var receiver = AccountID.newBuilder().accountNum(1002L).build();
+            final var body = withTokenTransfers(TokenTransferList.newBuilder()
+                    .token(TokenID.newBuilder().tokenNum(3001L).build())
+                    .nftTransfers(
+                            NftTransfer.newBuilder()
+                                    .receiverAccountID(receiver)
+                                    .serialNumber(1L)
+                                    .build(),
+                            NftTransfer.newBuilder()
+                                    .senderAccountID(receiver)
+                                    .serialNumber(2L)
+                                    .build())
+                    .build());
+
+            final var result = feeCalculator.calculateTxFee(body, new SimpleFeeContextImpl(feeContext, null));
+
+            assertThat(result.getServiceTotalTinycents()).isEqualTo(TOKEN_TRANSFER_FEE + TOKEN_TYPES_EXTRA_FEE);
+        }
+
+        @Test
+        @DisplayName("Token transfer list without a token id is priced like a transfer of an unknown token")
+        void tokenTransferListWithoutTokenId() {
+            setupMocksWithTokenStore();
+            final var body = withTokenTransfers(TokenTransferList.newBuilder()
+                    .transfers(
+                            AccountAmount.newBuilder()
+                                    .accountID(AccountID.newBuilder()
+                                            .accountNum(1001L)
+                                            .build())
+                                    .amount(-1L)
+                                    .build(),
+                            AccountAmount.newBuilder()
+                                    .accountID(AccountID.newBuilder()
+                                            .accountNum(1002L)
+                                            .build())
+                                    .amount(1L)
+                                    .build())
+                    .build());
+
+            final var result = feeCalculator.calculateTxFee(body, new SimpleFeeContextImpl(feeContext, null));
+
+            assertThat(result.getServiceTotalTinycents()).isEqualTo(TOKEN_TRANSFER_FEE);
+        }
+
+        private TransactionBody withTokenTransfers(final TokenTransferList tokenTransfers) {
+            return TransactionBody.newBuilder()
+                    .cryptoTransfer(CryptoTransferTransactionBody.newBuilder()
+                            .tokenTransfers(tokenTransfers)
+                            .build())
+                    .build();
+        }
+    }
+
     // ===== Helper Methods =====
 
     private void setupMocks() {

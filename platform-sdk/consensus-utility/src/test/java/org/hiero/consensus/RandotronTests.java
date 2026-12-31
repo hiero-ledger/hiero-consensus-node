@@ -14,7 +14,7 @@ import java.net.InetAddress;
 import java.util.Arrays;
 import org.hiero.base.crypto.DigestType;
 import org.hiero.base.crypto.Hash;
-import org.hiero.consensus.test.fixtures.Randotron;
+import org.hiero.base.crypto.test.fixtures.CryptoRandotron;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -23,15 +23,15 @@ import org.junit.jupiter.api.Test;
  * Tests for the Randotron class
  */
 class RandotronTests {
-    private Randotron random1;
-    private Randotron random1Duplicate;
-    private Randotron random2;
+    private CryptoRandotron random1;
+    private CryptoRandotron random1Duplicate;
+    private CryptoRandotron random2;
 
     @BeforeEach
     void setUp() {
-        random1 = Randotron.create();
-        random1Duplicate = Randotron.create(random1.getSeed());
-        random2 = Randotron.create();
+        random1 = CryptoRandotron.create();
+        random1Duplicate = CryptoRandotron.create(random1.getSeed());
+        random2 = CryptoRandotron.create();
     }
 
     @Test

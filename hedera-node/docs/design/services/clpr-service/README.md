@@ -34,23 +34,23 @@ CLPR on Hiero is a **native service**, not a smart contract. It owns Merkle stat
 own HAPI transaction types, and (uniquely) runs an additional gRPC service for
 endpoint-to-endpoint sync.
 
-|        Spec concept         |                                                                    Hiero realisation                                                                    |
-|-----------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------|
-| CLPR Service                | `ClprService` (SPI) + `ClprServiceImpl` registering `V0650ClprSchema`.                                                                                  |
-| Endpoint                    | Each consensus node. No separate `registerEndpoint`/bond flow — endpoints derive from the consensus roster (spec §6.5 platform-managed model).          |
-| Endpoint signature          | Platform event-level signature; `ClprBundleSubmitter` submits bundle txs with empty `SignatureMap` (mirrors TSS/Hints submitters).                      |
-| Connector signing-key bind  | ECDSA secp256k1 over `keccak256(connector_id ‖ 0x000…0000016e)` per spec §6.3 callout.                                                                  |
-| System-contract address     | `0x16e` (`CLPR_EVM_ADDRESS` in `ClprSystemContract`).                                                                                                   |
-| `sendMessage` pseudo-API    | EVM precompile method on `0x16e` → `ClprServiceApi.sendMessage`.                                                                                        |
-| `submitBundle` pseudo-API   | HAPI tx `ClprSubmitBundle` (allowed in `networkAdmin.nodeTransactionsAllowList`).                                                                       |
-| Verifier contract           | EVM contract on this ledger; called via `ContractCallTransactionBody` step-dispatch in `EvmClprVerifier`.                                               |
-| Sync RPC (gRPC)             | `proto.ClprEndpointService` exposed by Netty server, routed via `ClprStreamingSyncMethod` to `ClprSyncWorkflowImpl`.                                    |
-| Outbound sync orchestration | `ClprChannelManager` (background scanner, `start()`/`stop()` from `Hedera.java`).                                                                       |
-| Storage                     | Merkle state via Schema; one schema `V0780ClprSchema` (schema version 0.78.0).                                                                          |
-| Admin                       | The treasury, system admin, and configured `accounts.clprAdmin` payer can submit privileged CLPR transactions.                                          |
-| Lazy config propagation     | Performed in `ClprServiceApiImpl.sendMessage` (prepends a `ClprControlMessage.configUpdate` when channel's `lastConfigTimestamp` is stale).             |
-| Throttles                   | `ClprThrottles` (in singleton `ClprLedgerConfiguration`) enforced by handler/api code; `InboundSyncThrottle` enforces peer sync rate at the gRPC layer. |
-| Fees                        | One `ClprFeeCalculator` per CLPR `HederaFunctionality` reading `FeeSchedule.baseFee`.                                                                   |
+|        Spec concept         |                                                                     Hiero realisation                                                                      |
+|-----------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| CLPR Service                | `ClprService` (SPI) + `ClprServiceImpl` registering `V0650ClprSchema`.                                                                                     |
+| Endpoint                    | Each consensus node. No separate `registerEndpoint`/bond flow — endpoints derive from the consensus roster (spec §6.5 platform-managed model).             |
+| Endpoint signature          | Platform event-level signature; `ClprBundleSubmitter` submits bundle txs with empty `SignatureMap` (mirrors TSS/Hints submitters).                         |
+| Connector signing-key bind  | ECDSA secp256k1 over `keccak256(connector_id ‖ 0x000…0000016e)` per spec §6.3 callout.                                                                     |
+| System-contract address     | `0x16e` (`CLPR_EVM_ADDRESS` in `ClprSystemContract`).                                                                                                      |
+| `sendMessage` pseudo-API    | EVM precompile method on `0x16e` → `ClprServiceApi.sendMessage`.                                                                                           |
+| `submitBundle` pseudo-API   | HAPI tx `ClprSubmitBundle` (allowed in `networkAdmin.nodeTransactionsAllowList`).                                                                          |
+| Verifier contract           | EVM contract on this ledger; called via `ContractCallTransactionBody` step-dispatch in `EvmClprVerifier`.                                                  |
+| Sync RPC (gRPC)             | `proto.ClprEndpointService` exposed by Netty server, routed via `ClprStreamingSyncMethod` to `ClprSyncWorkflowImpl`.                                       |
+| Outbound sync orchestration | `ClprChannelManager` (background scanner, `start()`/`stop()` from `Hedera.java`).                                                                          |
+| Storage                     | Merkle state via Schema; one schema `V0780ClprSchema` (schema version 0.78.0).                                                                             |
+| Admin                       | The treasury, system admin, and configured `accounts.clprAdmin` payer can submit privileged CLPR transactions.                                             |
+| Lazy config propagation     | Performed in `ClprServiceApiImpl.sendMessage` (prepends a `ClprControlMessage.configUpdate` when channel's `lastConfigTimestamp` is stale).                |
+| Throttles                   | `ClprThrottles` (in singleton `ClprLedgerConfiguration`) enforced by handler/api code; `ClprInboundSyncLimits` bounds inbound sync streams and their work. |
+| Fees                        | One `ClprFeeCalculator` per CLPR `HederaFunctionality` reading `FeeSchedule.baseFee`.                                                                      |
 
 ## Module map
 

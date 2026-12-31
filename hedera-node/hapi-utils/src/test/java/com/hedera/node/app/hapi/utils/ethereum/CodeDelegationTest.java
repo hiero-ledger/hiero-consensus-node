@@ -87,6 +87,36 @@ class CodeDelegationTest {
     }
 
     @Test
+    void getChainIdDoesNotTruncateChainIdsBeyondSixtyFourBits() {
+        final var address = fillBytes(20, 0x10);
+        final var r = fillBytes(32, 0x20);
+        final var s = fillBytes(32, 0x30);
+        final var twoTo64 = BigInteger.ONE.shiftLeft(64);
+
+        // 2^64 + 298 and 2^64 used to truncate to 298 and to 0 (any chain)
+        assertEquals(
+                CodeDelegation.UNREPRESENTABLE_CHAIN_ID,
+                new CodeDelegation(unsigned(twoTo64.add(BigInteger.valueOf(298))), address, 0L, 0, r, s).getChainId());
+        assertEquals(
+                CodeDelegation.UNREPRESENTABLE_CHAIN_ID,
+                new CodeDelegation(unsigned(twoTo64), address, 0L, 0, r, s).getChainId());
+        // Values that do not fit in a positive long are not chain ids either
+        assertEquals(
+                CodeDelegation.UNREPRESENTABLE_CHAIN_ID,
+                new CodeDelegation(unsigned(BigInteger.ONE.shiftLeft(63)), address, 0L, 0, r, s).getChainId());
+        // The largest positive long, zero (any chain) and a leading zero byte keep their values
+        assertEquals(
+                Long.MAX_VALUE,
+                new CodeDelegation(unsigned(BigInteger.valueOf(Long.MAX_VALUE)), address, 0L, 0, r, s).getChainId());
+        assertEquals(0L, new CodeDelegation(new byte[0], address, 0L, 0, r, s).getChainId());
+        assertEquals(298L, new CodeDelegation(new byte[] {0x00, 0x01, 0x2a}, address, 0L, 0, r, s).getChainId());
+    }
+
+    private static byte[] unsigned(final BigInteger value) {
+        return Bytes.wrap(value.toByteArray()).trimLeadingZeros().toArrayUnsafe();
+    }
+
+    @Test
     void calculateSignableMessageIsRlpOfFields() {
         final var chainId = new byte[] {0x01, 0x2a};
         final var address = fillBytes(20, 0x55);

@@ -183,9 +183,17 @@ public final class VirtualMapLearner {
         return virtualMapConfig;
     }
 
-    @Nullable
-    public Hash findHash(long path) {
-        return originalRecords.findHash(path);
+    /**
+     * Gets the hashes at consecutive paths in the original state, loading a hash chunk once for all the paths in
+     * it. See {@link RecordAccessor#findHashes(long, int)}.
+     *
+     * @param firstPath the first node path
+     * @param count the number of paths
+     * @return the hashes in path order, null for a path without a hash
+     */
+    @NonNull
+    public Hash[] findHashes(final long firstPath, final int count) {
+        return originalRecords.findHashes(firstPath, count);
     }
 
     /**

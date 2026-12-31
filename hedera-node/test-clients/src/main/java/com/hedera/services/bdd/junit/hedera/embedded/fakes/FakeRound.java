@@ -75,4 +75,9 @@ public class FakeRound implements Round {
     public RunningHash getLastEventRunningHash() {
         throw new UnsupportedOperationException();
     }
+
+    @Override
+    public int getNumTransactions() {
+        throw new UnsupportedOperationException();
+    }
 }

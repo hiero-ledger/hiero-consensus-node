@@ -16,13 +16,13 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * A {@link RecordSource} that uses a list of precomputed {@link SingleTransactionRecord}s. Used exclusively when
- * {@link BlockStreamConfig#streamMode()} is {@link StreamMode#RECORDS} since in this case the
- * {@link SingleTransactionRecord} objects are already constructed for streaming.
+ * A {@link RecordSource} that uses a list of precomputed {@link SingleTransactionRecord}s. Used when
+ * {@link BlockStreamConfig#streamMode()} is {@link StreamMode#RECORDS} or {@link StreamMode#BOTH} since in these
+ * modes the {@link SingleTransactionRecord} objects are already constructed for streaming.
  */
 public record LegacyListRecordSource(
-        @NonNull List<SingleTransactionRecord> precomputedRecords, @NonNull List<IdentifiedReceipt> identifiedReceipts)
-        implements RecordSource {
+        @NonNull List<SingleTransactionRecord> precomputedRecords,
+        @NonNull List<IdentifiedReceipt> identifiedReceipts) implements RecordSource {
 
     @Override
     public @NonNull List<SingleTransactionRecord> precomputedRecords() {

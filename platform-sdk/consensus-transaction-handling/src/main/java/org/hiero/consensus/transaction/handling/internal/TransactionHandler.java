@@ -3,8 +3,8 @@ package org.hiero.consensus.transaction.handling.internal;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
+import org.hiero.consensus.main.model.Round;
 import org.hiero.consensus.main.model.RunningEventHashOverride;
-import org.hiero.consensus.model.hashgraph.ConsensusRound;
 import org.hiero.consensus.wiring.framework.component.InputWireLabel;
 
 /**
@@ -24,11 +24,11 @@ public interface TransactionHandler {
     /**
      * Applies the transactions in the consensus round to the state
      *
-     * @param consensusRound the consensus round to apply
+     * @param round the consensus round to apply
      * @return a new signed state, along with the consensus round that caused it to be created. null if no new state was
      * created
      */
     @InputWireLabel("consensus round")
     @Nullable
-    TransactionHandlerResult handleConsensusRound(@NonNull ConsensusRound consensusRound);
+    TransactionHandlerResult handleConsensusRound(@NonNull Round round);
 }

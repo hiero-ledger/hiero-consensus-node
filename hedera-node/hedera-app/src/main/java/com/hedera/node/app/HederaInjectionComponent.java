@@ -83,7 +83,7 @@ import java.util.function.Supplier;
 import javax.inject.Named;
 import javax.inject.Provider;
 import javax.inject.Singleton;
-import org.hiero.consensus.adapter.transaction.TransactionPoolNexus;
+import org.hiero.consensus.adapter.common.transaction.TransactionPoolNexus;
 
 /**
  * The infrastructure used to implement the platform contract for a Hedera Services node.
@@ -168,6 +168,9 @@ public interface HederaInjectionComponent {
     SubmissionManager submissionManager();
 
     ClprRuntime clprRuntime();
+
+    @Nullable
+    BlockProvenStateAccessor blockProvenStateAccessor();
 
     com.hedera.node.app.workflows.clpr.ClprSyncWorkflow clprSyncWorkflow();
 

@@ -314,9 +314,9 @@ public class ClprCantonInboundBundleTest {
     /** Mimics a peer's gRPC sync call: its one-shot request plus its bundle, fed to a new streaming session. */
     private static SpecOperation feedInboundBundle(final ClprChannelCrypto crypto, final Bytes bundlePayload) {
         return withOpContext((spec, opLog) -> {
-            final var workflow = requireNonNull(
-                    spec.embeddedHederaOrThrow().hedera().clprSyncWorkflow(),
-                    "ClprSyncWorkflow not available — Hedera not started?");
+            final var hedera = spec.embeddedHederaOrThrow().hedera();
+            final var workflow =
+                    requireNonNull(hedera.clprSyncWorkflow(), "ClprSyncWorkflow not available — Hedera not started?");
             final var syncPayload = ClprStreamingSyncPayload.newBuilder()
                     .channelId(Bytes.wrap(crypto.channelId()))
                     .bundleRequest(ClprBundleRequest.DEFAULT)
@@ -324,7 +324,8 @@ public class ClprCantonInboundBundleTest {
                             .bundlePayload(bundlePayload)
                             .build())
                     .build();
-            workflow.openStreamingSync().onMessage(ClprStreamingSyncPayload.PROTOBUF.toBytes(syncPayload));
+            workflow.openStreamingSync("canton-inbound-bundle-test", ClprTestPermits.admit(hedera))
+                    .onMessage(ClprStreamingSyncPayload.PROTOBUF.toBytes(syncPayload));
         });
     }
 

@@ -83,7 +83,7 @@ public abstract class ForwardingOutputWire<IN, OUT> implements OutputWire<OUT> {
      * {@inheritDoc}
      */
     @Override
-    public void solderTo(@NonNull final InputWire<OUT> inputWire, @NonNull final SolderType solderType) {
+    public void solderTo(@NonNull final InputWire<? super OUT> inputWire, @NonNull final SolderType solderType) {
         if (inputWire.getTaskSchedulerType() == NO_OP) {
             return;
         }

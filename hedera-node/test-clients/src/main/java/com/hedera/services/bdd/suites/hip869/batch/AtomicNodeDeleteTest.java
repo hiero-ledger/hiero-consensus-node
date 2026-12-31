@@ -12,7 +12,7 @@ import static com.hedera.services.bdd.spec.utilops.UtilVerbs.overriding;
 import static com.hedera.services.bdd.suites.HapiSuite.GENESIS;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_HBAR;
 import static com.hedera.services.bdd.suites.HapiSuite.ONE_MILLION_HBARS;
-import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.generateX509Certificates;
+import static com.hedera.services.bdd.suites.hip869.NodeCreateTest.uniqueGossipCertificate;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INNER_TRANSACTION_FAILED;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_NODE_ID;
 import static com.hederahashgraph.api.proto.java.ResponseCodeEnum.INVALID_SIGNATURE;
@@ -25,8 +25,6 @@ import com.hedera.services.bdd.junit.LeakyHapiTest;
 import com.hedera.services.bdd.junit.support.TestLifecycle;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.security.cert.CertificateEncodingException;
-import java.security.cert.X509Certificate;
-import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -39,15 +37,11 @@ import org.junit.jupiter.api.Tag;
 @HapiTestLifecycle
 class AtomicNodeDeleteTest {
 
-    private static List<X509Certificate> gossipCertificates;
-
     private static final String BATCH_OPERATOR = "batchOperator";
 
     @BeforeAll
     static void beforeAll(@NonNull final TestLifecycle testLifecycle) {
         testLifecycle.doAdhoc(cryptoCreate(BATCH_OPERATOR).balance(ONE_MILLION_HBARS));
-
-        gossipCertificates = generateX509Certificates(1);
     }
 
     @HapiTest
@@ -60,7 +54,7 @@ class AtomicNodeDeleteTest {
                 nodeCreate("ntb", nodeAccount)
                         .description(description)
                         .fee(ONE_HBAR)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                        .gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeDelete("ntb")
                                 .payingWith("payer")
                                 .fee(ONE_HBAR)
@@ -86,8 +80,7 @@ class AtomicNodeDeleteTest {
         final var nodeAccount = "nodeAccount";
         return hapiTest(
                 cryptoCreate(nodeAccount),
-                nodeCreate(nodeName, nodeAccount)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate(nodeName, nodeAccount).gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeDelete(nodeName).batchKey(BATCH_OPERATOR)).payingWith(BATCH_OPERATOR),
                 atomicBatch(nodeDelete(nodeName)
                                 .signedBy(GENESIS)
@@ -107,8 +100,7 @@ class AtomicNodeDeleteTest {
                 newKeyNamed("wrongKey"),
                 cryptoCreate("payer").balance(PAYER_BALANCE).key("wrongKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate(nodeName, nodeAccount)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate(nodeName, nodeAccount).gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeDelete(nodeName)
                                 .payingWith("payer")
                                 .signedBy("payer", "wrongKey")
@@ -126,8 +118,7 @@ class AtomicNodeDeleteTest {
         final var nodeAccount = "nodeAccount";
         return hapiTest(
                 cryptoCreate(nodeAccount),
-                nodeCreate(nodeName, nodeAccount)
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate(nodeName, nodeAccount).gossipCaCertificate(uniqueGossipCertificate()),
                 overriding("nodes.enableDAB", "false"),
                 atomicBatch(nodeDelete(nodeName).hasPrecheck(NOT_SUPPORTED).batchKey(BATCH_OPERATOR))
                         .payingWith(BATCH_OPERATOR)
@@ -142,9 +133,7 @@ class AtomicNodeDeleteTest {
                 cryptoCreate("payer").key("payerKey").balance(10_000_000_000L),
                 newKeyNamed("adminKey"),
                 cryptoCreate(nodeAccount),
-                nodeCreate("testNode", nodeAccount)
-                        .adminKey("adminKey")
-                        .gossipCaCertificate(gossipCertificates.getFirst().getEncoded()),
+                nodeCreate("testNode", nodeAccount).adminKey("adminKey").gossipCaCertificate(uniqueGossipCertificate()),
                 atomicBatch(nodeDelete("testNode")
                                 .payingWith("payer")
                                 .signedBy("payerKey")

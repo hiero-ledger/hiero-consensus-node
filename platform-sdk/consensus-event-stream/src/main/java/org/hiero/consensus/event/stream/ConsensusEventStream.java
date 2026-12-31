@@ -27,4 +27,9 @@ public interface ConsensusEventStream {
      */
     @InputWireLabel("hash override")
     void legacyHashOverride(@NonNull final RunningEventHashOverride runningEventHashOverride);
+
+    /**
+     * Destroys the event stream.
+     */
+    void destroy();
 }

@@ -43,10 +43,10 @@ Resolves a verifier from a `ContractID`:
 
 Dispatches each `verifyXxx` call to the deployed EVM contract via a
 `ContractCallTransactionBody` step-dispatch — the standard "internal contract call"
-mechanism used elsewhere in `hedera-app`. The selector + ABI passed to the contract is
-the single-bytes form (`verifyConfig(bytes)` / `verifyBundle(bytes)`); the contract is
-expected to internally call the two-bytes CLPR system precompile (see "System precompile"
-below) with the pinned peer `ledgerId` it was deployed for.
+mechanism used elsewhere in `hedera-app`. The verifier entry points are
+`verifyConfig(bytes,bytes32,bytes)` and `verifyBundle(bytes,bytes,bytes)`.
+The [return ABI below](#verifier-abi-returns) applies to system contracts and deployed
+verifiers.
 
 Gas budget split:
 - `clpr.verifierGasLimit` — gas allowed for the `verifyBundle` / `verifyConfig` call
@@ -57,49 +57,26 @@ of proof data).
 *each* application-message dispatch (downstream of verification). Don't confuse the
 two. (This replaced the former `clpr.appDispatchGasLimit` node-config field, #129.)
 
-Return values are decoded from the EVM call's output bytes back into
-`ClprLedgerConfiguration` / `ClprBundleContent` protos.
-
 ### CLPR system precompile (`0x16e`)
 
-Heavy lifting — TSS aggregate signature verification, Merkle path walking, state-value
-decoding — is exposed to verifier contracts as a native system precompile at address
-`0x16e`. Methods:
-
-```solidity
-function verifyConfig(bytes ledgerId, bytes proofBytes) external returns (bytes);
-function verifyBundle(bytes ledgerId, bytes stateProofBytes) external returns (bytes);
-```
-
-Both compute the block-root hash from the first `state_item_leaf` path in the supplied
-`StateProof`, call `TSS.verifyTSS(ledgerId, signature, blockRootHash)` once via
-`NativeTssVerifier`, then re-verify every remaining path against that root before
-decoding the inner state values and returning a PBJ-encoded
-`ClprLedgerConfiguration` / `ClprBundleContent`. The TSS signature is self-authenticating
-against `ledgerId` (it carries the hinTS verification key plus a WRAPS recursive proof
-binding the key to the ledgerId) — no per-ledger key registry is needed on the verifying
-side.
+The Hiero TSS system verifier uses the same inputs and return tuples as
+`EvmClprVerifier`. The configuration call verifies the proof with the ledger ID
+carried in the config's initial trust anchor. The bundle call uses the channel's
+current trust anchor to verify the block-root signature and checks the Merkle paths
+for the bundle data against that root. The TSS signature carries the hinTS
+verification key and a WRAPS proof binding that key to the ledger ID. Both calls
+return the ABI tuples described below.
 
 Implementations: `VerifyBundleCall`, `VerifyConfigCall`, and `ClprProofExtraction` under
 `hedera-node/hedera-smart-contract-service-impl/.../systemcontracts/clpr/verify/`.
 
 ## Sei / CometBFT source proofs
 
-Hiero exposes a native Sei verifier system contract at `0x170`. It is the CometBFT /
-IAVL analog of the Besu QBFT verifier at `0x16f` and supports:
-
-```solidity
-function verifyConfig(bytes configPayload) external returns (bytes);
-function verifyBundle(bytes bundlePayload, bytes trustAnchor) external returns (bytes);
-```
-
-`verifyConfig` returns PBJ-encoded `ClprLedgerConfiguration` bytes with a verifier-derived
-initial `SeiTrustAnchor`. It does not prove the configuration; it decodes the
-self-describing config payload and seeds the initial trust anchor. `verifyBundle` returns
-PBJ-encoded `ClprBundleContent` bytes. The current implementation delegates bundle proof
-checks to `SeiCometBftProofVerifier`, then the system-contract wrapper validates the
-returned content metadata against the Merkle-proven queue metadata and reconciles any
-trust-anchor rotation.
+The Sei verifier adapter at `0x170` declares the shared CLPR verifier ABI. The
+system contract currently rejects calls with `NOT_SUPPORTED`. The underlying
+configuration verifier derives the initial `SeiTrustAnchor` from the config payload.
+The bundle verifier checks the queue metadata against the state proof and
+reconciles any trust-anchor rotation.
 
 ### Payloads
 
@@ -259,14 +236,30 @@ All three built-in EVM bundle verifiers receive the local Channel record's
 `channelContext = channelId32 || peerServiceAddress20`. The QBFT and Sei verifiers require
 the service address to match the trusted anchor's service address. Ethereum uses the
 service address stored in the channel context. The state proof authenticates that
-service account or Sei store key. Queue slot keys must equal `keccak256(channelId32 || uint256(15))`
-plus the exact field offsets `{1,2,4,5,16}`. The optional last-message hash key must equal
-`keccak256(uint256(nextMessageId - 1) || keccak256(channelId32 || uint256(1))) + 1`,
-using the proven next-message ID, which must be at least 2 because message IDs start at 1.
-The QBFT verifier also accepts a bundle that ends before `nextMessageId - 1`: it then proves
-the running-hash slot of the bundle's last message `L`, a non-zero value, and the system
-contract binds the key to `L` in `[ackedMessageId + messageCount, nextMessageId - 1]`, trying
-at most 512 message IDs.
+service account or Sei store key. Queue slot keys must equal `keccak256(channelId32 || uint256(11))`
+plus the exact field offsets `{1,2,4,5,15}`. A bundle that carries messages may also prove the
+running-hash slot of its last message `L`, `_messageQueues[channelId][L].runningHashAfterProcessing`,
+at `keccak256(uint256(L) || keccak256(channelId32 || uint256(1))) + 1`. The Sei system contract
+requires that slot for such a bundle. Without it, the QBFT and Ethereum system contracts keep the
+peer's queue metadata, so the CLPR service checks the messages against `sentRunningHash`, the
+running hash of `nextMessageId - 1`. A hash cannot be inverted, so the key is bound to `L` by
+trying message IDs.
+The QBFT verifier proves a non-zero value there, and the system contract binds the key to `L` in
+`[ackedMessageId + messageCount, nextMessageId - 1]`, trying at most 512 message IDs.
+The Ethereum and Sei verifiers bind the key by trying `nextMessageId - 1` first, then at most
+10,000 IDs from `ackedMessageId + 1`. Each try costs a keccak256 hash that the system contract
+does not charge gas for: the search is an interim solution until a bundle names its last message.
+The sender's ClprService queues a new message only while `nextMessageId - ackedMessageId - 1` is
+below its `max_queue_depth`, but queues replies without that check, so up to about twice
+`max_queue_depth` messages can be unacknowledged. The search therefore covers every sender whose
+`max_queue_depth` is at most 5,000. The verifier returns the running hash of `L` as proven, even
+when the slot is empty: the sender deletes acknowledged messages, so an empty slot means
+`L ≤ ackedMessageId`. A bundle without messages may prove such a slot; a bundle with messages that
+proves one is rejected by the acked check below. When a bundle stops before `nextMessageId - 1`,
+their system contracts scope the queue metadata to it: `next_message_id = L + 1` and
+`sent_running_hash` is the proven running hash of `L`.
+They also reject a bundle whose first message, `L - messageCount + 1`, is at or before the proven
+`ackedMessageId`, taking `L = nextMessageId - 1` when the Ethereum bundle proves no last-message slot.
 Proof order is irrelevant; duplicate, missing, and unrelated keys are rejected. A valid
 state proof for another channel cannot satisfy these checks, even if its counters and
 running hashes have the same values.
@@ -385,15 +378,6 @@ This keeps source-ledger proof verification and CLPR bundle-content validation t
 the relay provides the bundle content, but the native Sei verifier decides whether the
 metadata and trust-anchor fields are consistent with the authenticated Sei state.
 
-### `ClprLedgerVerifier.sol`
-
-A bundled Solidity verifier
-(`hedera-node/test-clients/src/main/resources/contract/contracts/ClprLedgerVerifier/`)
-that pins a specific peer `ledgerId` at construction and forwards `verifyConfig(bytes)` /
-`verifyBundle(bytes)` calls to the system precompile at `0x16e` with that pinned ledger
-id as the first argument. This is the canonical "Hiero-source" verifier and is what
-`contracts deploy-clpr-verifier` (yahcli) deploys for the end-to-end demo.
-
 ## Where verifier addresses come from
 
 A verifier `ContractID` lives in two places:
@@ -441,36 +425,36 @@ failure → channel moves to `PAUSED` (spec §4.5).
   inbound Canton bundle was dropped before submission. It is now the `0x173` system
   contract.
 
-## Verifier ABI: returned PBJ wire format
+## Verifier ABI returns
 
-Verifier contracts called by `EvmClprVerifier` must return their result as
-**PBJ-encoded `ClprBundleContent` bytes**. This is the Hiero-specific ABI for the
-`verifyBundle(bytes bundlePayload) returns (bytes)` function.
+[`ClprVerifierAbi`](../../../../hedera-clpr-service-impl/src/main/java/com/hedera/node/app/service/clpr/impl/verifier/ClprVerifierAbi.java)
+defines the return tuples shared by the node and the built-in verifier translators.
 
-`ClprBundleContent` is defined in
-`hapi/.../proto/services/state/clpr/clpr_bundle_content.proto` and carries:
+|           Verifier method           |      Output schema      |                                                     Returned fields                                                      |
+|-------------------------------------|-------------------------|--------------------------------------------------------------------------------------------------------------------------|
+| `verifyConfig(bytes,bytes32,bytes)` | `VERIFY_CONFIG_OUTPUTS` | Channel context, chain ID, service address, timestamp, throttles, initial trust anchor and its ID, and endpoint manifest |
+| `verifyBundle(bytes,bytes,bytes)`   | `VERIFY_BUNDLE_OUTPUTS` | Queue metadata, `bytes[]` message payloads, successor trust anchor and its ID, and endpoint manifest                     |
 
-- **Queue metadata** — the message-ID range and running hash covering this bundle.
-- **`repeated ClprMessagePayload messages`** — one entry per slot in the bundle, in
-  order. Each entry is a proto one-of:
-  - `ClprMessage` — a data payload destined for an application contract.
-  - `ClprMessageReply` — a response to a previously sent data message.
-  - `ClprControlMessage` — a control payload (e.g., `ConfigUpdate`).
-  - *(no one-of set)* — a redacted slot. `ClprSubmitBundleHandler` treats an empty
-    one-of as a redacted message and must emit a `REDACTED` reply for that slot
-    (see C-1 in [DRIFT-REVIEW-2026-05.md](DRIFT-REVIEW-2026-05.md)).
+Each entry in the bundle's message array contains a PBJ-encoded
+`ClprMessagePayload`. `EvmClprVerifier` decodes the outer ABI tuple and uses those
+entries to build a `ClprBundleContent` for the handler. A payload with an empty
+one-of represents a redacted slot, for which the handler emits a `REDACTED`
+reply. A manifest version of zero indicates that the verifier supplied no
+bundle manifest update.
 
-`EvmClprVerifier` decodes the return bytes using `ClprBundleContent.PROTOBUF`. Any
-return value that fails PBJ decoding causes `verifyBundle` to throw, which the handler
-maps to `CLPR_BUNDLE_VERIFICATION_FAILED`.
+Verifier returns must use canonical ABI layout. Encode dynamic values in field or
+array order with contiguous tails and no trailing bytes, and encode strings as
+well-formed UTF-8. Invalid returns yield `CLPR_VERIFIER_CONFIG_FAILED` or
+`CLPR_BUNDLE_VERIFICATION_FAILED`, respectively. The bundle check applies during
+local prevalidation and consensus handling.
 
-Verifier contracts that are Solidity-native must ABI-encode a `bytes` return value
-containing the raw PBJ (not ABI-encoded proto); `EvmClprVerifier` strips the outer
-ABI `bytes` wrapper and feeds the inner bytes directly to PBJ.
+A return must match the declared tuple exactly. An extra trailing field fails like
+any other trailing bytes, so a change to a verifier return ABI needs a new,
+versioned interface rather than an appended field.
 
-**Note:** this format is the de-facto Hiero standard. See E-8 in
-[`clpr-hiero-spec.md`](clpr-hiero-spec.md) and S-10 in the drift review for the
-ongoing effort to promote `ClprBundleContent` to the canonical spec.
+This requirement also applies to existing channels. A channel retains its bound
+verifier, so custom verifier contracts that emit noncanonical returns must use
+canonical encoding to continue verifying bundles.
 
 ## Adding a built-in verifier
 
@@ -484,7 +468,7 @@ local-prevalidation path (`verifyBundleLocally` throws by default). Follow the E
    smart-contract module.
 2. Add `<Ledger>VerifierSystemContract`, its call factory, call attempt, and
    `verifyConfig(bytes,bytes32,bytes)` / `verifyBundle(bytes,bytes,bytes)` translators and
-   calls, returning `ClprVerifierAbi.VERIFY_CONFIG_OUTPUTS` / `VERIFY_BUNDLE_RETURN`.
+   calls with the return schemas in `ClprVerifierAbi`.
 3. Register it: the `ProcessorModule` system-contract map and module includes, a
    `<Ledger>VerifierTranslatorsModule`, `SystemContractMethod.SystemContract` and
    `Category`, and `AbstractNativeSystemContract.isClprVerifierDebugTarget`.

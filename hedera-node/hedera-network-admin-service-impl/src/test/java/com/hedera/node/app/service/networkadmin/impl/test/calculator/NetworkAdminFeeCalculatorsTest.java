@@ -7,6 +7,7 @@ import static org.hiero.hapi.fees.FeeScheduleUtils.makeExtraIncluded;
 import static org.hiero.hapi.fees.FeeScheduleUtils.makeService;
 import static org.hiero.hapi.fees.FeeScheduleUtils.makeServiceFee;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.hedera.hapi.node.base.HederaFunctionality;
@@ -184,6 +185,28 @@ class NetworkAdminFeeCalculatorsTest {
 
         assertThat(feeResult.getServiceTotalTinycents()).isEqualTo(TRANSACTION_GET_RECORD_FEE);
         assertThat(calculator.getQueryType()).isEqualTo(Query.QueryOneOfType.TRANSACTION_GET_RECORD);
+    }
+
+    @Test
+    @DisplayName("TransactionGetRecordFeeCalculator charges only the base fee when the transaction ID is missing")
+    void testTransactionGetRecordFeeCalculatorWithoutTransactionId() {
+        final var calculator = new TransactionGetRecordFeeCalculator();
+        final var mockQueryContext = mock(QueryContext.class);
+        final var query = Query.newBuilder()
+                .transactionGetRecord(TransactionGetRecordQuery.newBuilder()
+                        .includeDuplicates(true)
+                        .includeChildRecords(true)
+                        .build())
+                .build();
+        when(mockQueryContext.query()).thenReturn(query);
+        when(mockQueryContext.recordCache()).thenReturn(recordCache);
+        final var feeResult = new FeeResult();
+
+        calculator.accumulateNodePayment(
+                query, new SimpleFeeContextImpl(null, mockQueryContext), feeResult, createTestFeeSchedule());
+
+        assertThat(feeResult.getServiceTotalTinycents()).isEqualTo(TRANSACTION_GET_RECORD_FEE);
+        verifyNoInteractions(recordCache);
     }
 
     private static FeeSchedule createTestFeeSchedule() {

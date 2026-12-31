@@ -55,7 +55,8 @@ import org.junit.jupiter.api.Order;
  * Verifies that a transfer with pre-post hooks whose balance steps fail after the pre hook calls succeeded
  * refunds the fees charged for the post hook calls that never ran, exactly as a pre hook rejection does; that a
  * transfer failing before any hook runs refunds every hook call; and that nothing is refunded when the hook calls
- * were not charged, so the failure keeps its own status.
+ * were not charged, so the failure keeps its own status. It also checks that a transfer failing before any hook runs
+ * gives back the gas it reserved for its hook calls.
  */
 @HapiTestLifecycle
 @OrderedInIsolation
@@ -240,6 +241,41 @@ public class HookFeeRefundOnTransferFailureTest {
                     assertTrue(spec.tryReinitializingFees());
                 }),
                 failuresHadTheirOwnStatus("scheduleFree"));
+    }
+
+    @LeakyHapiTest(overrides = {"contracts.maxGasPerSecBackend"})
+    @Order(5)
+    final Stream<DynamicTest> reservedHookGasGivenBackWhenTransferFailsBeforeAnyHookRuns() {
+        return hapiTest(
+                cryptoCreate(PAYER).balance(ONE_MILLION_HBARS),
+                cryptoCreate(TREASURY).balance(ONE_HUNDRED_HBARS),
+                cryptoCreate(RECEIVER).balance(ONE_HUNDRED_HBARS),
+                cryptoCreate(TRUE_OWNER)
+                        .balance(ONE_HUNDRED_HBARS)
+                        .withHook(accountAllowanceHook(HOOK_ID, TRUE_PRE_POST_HOOK.name())),
+                tokenCreate(FT)
+                        .initialSupply(1_000)
+                        .treasury(TREASURY)
+                        .withCustom(fractionalFee(1, 100, 10, OptionalLong.empty(), TREASURY)),
+                tokenAssociate(TRUE_OWNER, FT),
+                tokenAssociate(RECEIVER, FT),
+                cryptoTransfer(moving(10, FT).between(TREASURY, TRUE_OWNER)),
+                overriding("contracts.maxGasPerSecBackend", "100000"),
+                // Reserves 90,000 gas for the pre and post calls, then fails on the custom fee before either runs
+                cryptoTransfer(moving(1, FT).between(TRUE_OWNER, RECEIVER))
+                        .withPrePostHookFor(TRUE_OWNER, HOOK_ID, 45_000L, "")
+                        .payingWith(PAYER)
+                        .signedBy(PAYER, TRUE_OWNER)
+                        .deferStatusResolution()
+                        .hasKnownStatus(INSUFFICIENT_SENDER_ACCOUNT_BALANCE_FOR_CUSTOM_FEE)
+                        .via("failedBeforeHooks"),
+                // Sent right after it, this transfer only fits if the failed one gave back its 90,000 gas
+                cryptoTransfer(movingHbar(1).between(TRUE_OWNER, RECEIVER))
+                        .withPrePostHookFor(TRUE_OWNER, HOOK_ID, 45_000L, "")
+                        .payingWith(PAYER)
+                        .signedBy(PAYER, TRUE_OWNER),
+                getTxnRecord("failedBeforeHooks")
+                        .hasPriority(recordWith().status(INSUFFICIENT_SENDER_ACCOUNT_BALANCE_FOR_CUSTOM_FEE)));
     }
 
     /**

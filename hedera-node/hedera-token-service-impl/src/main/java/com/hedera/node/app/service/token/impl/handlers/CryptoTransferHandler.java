@@ -49,6 +49,7 @@ import com.hedera.node.config.data.LedgerConfig;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.LongUnaryOperator;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 
@@ -222,30 +223,35 @@ public class CryptoTransferHandler extends TransferExecutor implements Transacti
      */
     public static HookInfo getHookInfo(
             @NonNull final CryptoTransferTransactionBody op, final long maxGasPerTransaction) {
-        var hookInfo = HookInfo.NO_HOOKS;
-        for (final var aa : op.transfersOrElse(TransferList.DEFAULT).accountAmounts()) {
-            hookInfo = merge(hookInfo, getTotalHookGasIfAny(aa, maxGasPerTransaction));
-        }
-        for (final var ttl : op.tokenTransfers()) {
-            for (final var aa : ttl.transfers()) {
-                hookInfo = merge(hookInfo, getTotalHookGasIfAny(aa, maxGasPerTransaction));
-            }
-            for (final var nft : ttl.nftTransfers()) {
-                hookInfo = merge(hookInfo, addNftHookGas(nft, maxGasPerTransaction));
-            }
-        }
-        return hookInfo;
+        return getHookInfo(op, gas -> chargeableGasLimit(gas, maxGasPerTransaction));
     }
 
     /**
-     * Returns the gas limit the handler will charge for the given hook call and gas limit per transaction.
-     * @param call the hook call
-     * @param maxGasPerTransaction the gas limit per transaction
-     * @return the chargeable gas limit, in the range {@code [0, maxGasPerTransaction]}
+     * Returns the number of EVM allowance hook invocations in the given transfer and the sum of their gas limits,
+     * each gas limit mapped by the given operator from the nominal gas limit of its hook call. Covers the same hooks
+     * as {@link #getHookInfo(CryptoTransferTransactionBody, long)}, counting each pre+post hook twice.
+     *
+     * @param op the crypto transfer operation
+     * @param gasOfHookCall maps the nominal gas limit of a hook call to the gas limit to sum
+     * @return HookInfo containing the total number of hook invocations and the sum of their mapped gas limits
      */
-    public static long chargeableGasLimit(@NonNull final HookCall call, final long maxGasPerTransaction) {
-        requireNonNull(call);
-        return chargeableGasLimit(call.evmHookCallOrElse(EvmHookCall.DEFAULT).gasLimit(), maxGasPerTransaction);
+    public static HookInfo getHookInfo(
+            @NonNull final CryptoTransferTransactionBody op, @NonNull final LongUnaryOperator gasOfHookCall) {
+        requireNonNull(op);
+        requireNonNull(gasOfHookCall);
+        var hookInfo = HookInfo.NO_HOOKS;
+        for (final var aa : op.transfersOrElse(TransferList.DEFAULT).accountAmounts()) {
+            hookInfo = merge(hookInfo, getTotalHookGasIfAny(aa, gasOfHookCall));
+        }
+        for (final var ttl : op.tokenTransfers()) {
+            for (final var aa : ttl.transfers()) {
+                hookInfo = merge(hookInfo, getTotalHookGasIfAny(aa, gasOfHookCall));
+            }
+            for (final var nft : ttl.nftTransfers()) {
+                hookInfo = merge(hookInfo, addNftHookGas(nft, gasOfHookCall));
+            }
+        }
+        return hookInfo;
     }
 
     /**
@@ -259,9 +265,22 @@ public class CryptoTransferHandler extends TransferExecutor implements Transacti
     }
 
     /**
+     * Returns the gas limit to reserve from the gas throttle for a hook call with the given nominal gas limit. A hook
+     * call whose nominal gas limit is negative or above the maximum gas limit does not execute, so it reserves none.
+     *
+     * @param nominalGasLimit the nominal gas limit of the hook call
+     * @param maxGasLimit the maximum gas limit a hook call can execute with
+     * @return the nominal gas limit if it is in the range {@code [0, maxGasLimit]}, otherwise zero
+     */
+    public static long reservableGasLimit(final long nominalGasLimit, final long maxGasLimit) {
+        return nominalGasLimit >= 0 && nominalGasLimit <= maxGasLimit ? nominalGasLimit : 0L;
+    }
+
+    /**
      * Adds gas from pre-tx and pre+post allowance hooks on an account transfer.
      */
-    private static HookInfo getTotalHookGasIfAny(@NonNull final AccountAmount aa, final long maxGasPerTransaction) {
+    private static HookInfo getTotalHookGasIfAny(
+            @NonNull final AccountAmount aa, @NonNull final LongUnaryOperator gasOfHookCall) {
         final var hasPreTxHook = aa.hasPreTxAllowanceHook();
         final var hasPrePostTxHook = aa.hasPrePostTxAllowanceHook();
         if (!hasPreTxHook && !hasPrePostTxHook) {
@@ -270,11 +289,11 @@ public class CryptoTransferHandler extends TransferExecutor implements Transacti
         long gas = 0L;
         int numHooks = 0;
         if (hasPreTxHook) {
-            gas = clampedAdd(gas, chargeableGasLimit(aa.preTxAllowanceHookOrThrow(), maxGasPerTransaction));
+            gas = clampedAdd(gas, gasOf(aa.preTxAllowanceHookOrThrow(), gasOfHookCall));
             numHooks++;
         }
         if (hasPrePostTxHook) {
-            final long gasPerCall = chargeableGasLimit(aa.prePostTxAllowanceHookOrThrow(), maxGasPerTransaction);
+            final long gasPerCall = gasOf(aa.prePostTxAllowanceHookOrThrow(), gasOfHookCall);
             gas = clampedAdd(clampedAdd(gas, gasPerCall), gasPerCall);
             numHooks += 2;
         }
@@ -284,7 +303,8 @@ public class CryptoTransferHandler extends TransferExecutor implements Transacti
     /**
      * Adds gas from sender/receiver allowance hooks (pre-tx and pre+post) on an NFT transfer.
      */
-    private static HookInfo addNftHookGas(@NonNull final NftTransfer nft, final long maxGasPerTransaction) {
+    private static HookInfo addNftHookGas(
+            @NonNull final NftTransfer nft, @NonNull final LongUnaryOperator gasOfHookCall) {
         final var hasSenderPre = nft.hasPreTxSenderAllowanceHook();
         final var hasSenderPrePost = nft.hasPrePostTxSenderAllowanceHook();
         final var hasReceiverPre = nft.hasPreTxReceiverAllowanceHook();
@@ -295,25 +315,29 @@ public class CryptoTransferHandler extends TransferExecutor implements Transacti
         long gas = 0L;
         int numHooks = 0;
         if (hasSenderPre) {
-            gas = clampedAdd(gas, chargeableGasLimit(nft.preTxSenderAllowanceHookOrThrow(), maxGasPerTransaction));
+            gas = clampedAdd(gas, gasOf(nft.preTxSenderAllowanceHookOrThrow(), gasOfHookCall));
             numHooks++;
         }
         if (hasSenderPrePost) {
-            final long gasPerCall = chargeableGasLimit(nft.prePostTxSenderAllowanceHookOrThrow(), maxGasPerTransaction);
+            final long gasPerCall = gasOf(nft.prePostTxSenderAllowanceHookOrThrow(), gasOfHookCall);
             gas = clampedAdd(clampedAdd(gas, gasPerCall), gasPerCall);
             numHooks += 2;
         }
         if (hasReceiverPre) {
-            gas = clampedAdd(gas, chargeableGasLimit(nft.preTxReceiverAllowanceHookOrThrow(), maxGasPerTransaction));
+            gas = clampedAdd(gas, gasOf(nft.preTxReceiverAllowanceHookOrThrow(), gasOfHookCall));
             numHooks++;
         }
         if (hasReceiverPrePost) {
-            final long gasPerCall =
-                    chargeableGasLimit(nft.prePostTxReceiverAllowanceHookOrThrow(), maxGasPerTransaction);
+            final long gasPerCall = gasOf(nft.prePostTxReceiverAllowanceHookOrThrow(), gasOfHookCall);
             gas = clampedAdd(clampedAdd(gas, gasPerCall), gasPerCall);
             numHooks += 2;
         }
         return new HookInfo(numHooks, gas);
+    }
+
+    private static long gasOf(@NonNull final HookCall call, @NonNull final LongUnaryOperator gasOfHookCall) {
+        return gasOfHookCall.applyAsLong(
+                call.evmHookCallOrElse(EvmHookCall.DEFAULT).gasLimit());
     }
 
     /**

@@ -76,6 +76,8 @@ public class DefaultConsensusEventStream implements ConsensusEventStream {
      */
     private volatile boolean freezePeriodStarted = false;
 
+    private boolean destroyed = false;
+
     private final RateLimitedLogger eventAfterFreezeLogger;
 
     /**
@@ -199,11 +201,28 @@ public class DefaultConsensusEventStream implements ConsensusEventStream {
      * IMPORTANT: For unit test purposes only.
      */
     public void stop() {
-        writeQueueThread.stop();
-        hashQueueThread.stop();
+        destroy();
+    }
 
-        streamFileWriter.close();
-        multiStream.close();
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public synchronized void destroy() {
+        if (destroyed) {
+            return;
+        }
+        destroyed = true;
+        // the hash thread is stopped last, closing the file waits for the running hash it computes
+        if (writeQueueThread != null && writeQueueThread.isAlive()) {
+            writeQueueThread.stop();
+        }
+        if (streamFileWriter != null) {
+            streamFileWriter.close();
+        }
+        if (hashQueueThread != null && hashQueueThread.isAlive()) {
+            hashQueueThread.stop();
+        }
     }
 
     /**

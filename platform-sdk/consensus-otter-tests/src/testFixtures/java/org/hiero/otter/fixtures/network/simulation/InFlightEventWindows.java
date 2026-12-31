@@ -24,7 +24,7 @@ public class InFlightEventWindows extends InFlightConnections<EventWindowInTrans
     /**
      * Constructor.
      *
-     * @param nodeCount the number of nodes in the network; their ranks are {@code 0} to {@code nodeCount - 1}
+     * @param nodeCount the number of nodes in the network; their roster indices are {@code 0} to {@code nodeCount - 1}
      * @param connected reports whether the connection from a sender to a receiver is currently up
      * @param start     the instant arrival times are measured from, which should be close to the start of the
      *                  simulation
@@ -43,21 +43,21 @@ public class InFlightEventWindows extends InFlightConnections<EventWindowInTrans
      * taken to be refusing everything, so no further senders are tried until the next call.
      *
      * @param now          the current time
-     * @param receiverRank the rank of the receiving node
+     * @param receiverIndex the roster index of the receiving node
      * @param receiver     accepts the event windows on behalf of the receiving node
      */
     @Override
-    void deliverArrived(@NonNull final Instant now, final int receiverRank, @NonNull final EventReceiver receiver) {
+    void deliverArrived(@NonNull final Instant now, final int receiverIndex, @NonNull final EventReceiver receiver) {
         final long nowNanos = SimulationTime.nanosSince(start(), now);
-        final InFlightQueue<EventWindowInTransit>[] incomingConnections = incomingConnections(receiverRank);
+        final InFlightQueue<EventWindowInTransit>[] incomingConnections = incomingConnections(receiverIndex);
 
-        for (int senderRank = 0; senderRank < incomingConnections.length; senderRank++) {
-            final InFlightQueue<EventWindowInTransit> connection = incomingConnections[senderRank];
+        for (int senderIndex = 0; senderIndex < incomingConnections.length; senderIndex++) {
+            final InFlightQueue<EventWindowInTransit> connection = incomingConnections[senderIndex];
             if (connection == null) {
                 // the receiver is the sender, so there is no connection
                 continue;
             }
-            if (!isUp(senderRank, receiverRank)) {
+            if (!isUp(senderIndex, receiverIndex)) {
                 // the connection is down, so its windows are not deliverable
                 continue;
             }

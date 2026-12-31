@@ -23,9 +23,10 @@ public class FileGetContentsFeeCalculator implements QueryFeeCalculator {
             @NonNull FeeSchedule feeSchedule) {
         final ServiceFeeDefinition serviceDef = lookupServiceFee(feeSchedule, HederaFunctionality.FILE_GET_CONTENTS);
         feeResult.setServiceBaseFeeTinycents(serviceDef.baseFee());
-        if (simpleFeeContext.queryContext() != null) {
+        final var op = query.fileGetContentsOrThrow();
+        // Without a file ID there is nothing to price beyond the base fee; the handler's validate() rejects the query
+        if (simpleFeeContext.queryContext() != null && op.hasFileID()) {
             final var fileStore = simpleFeeContext.queryContext().createStore(ReadableFileStore.class);
-            final var op = query.fileGetContentsOrThrow();
             final var file = fileStore.getFileLeaf(op.fileIDOrThrow());
             if (file != null) {
                 final var fileContents = file.contents();

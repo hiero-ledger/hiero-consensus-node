@@ -122,7 +122,7 @@ message ClprThrottles {
      * Upgrade files preserve the existing limit when a lower value is requested.
      * The current limit reserves both ordinary and reply capacity, for a total bound
      * of twice max_queue_depth. Peers that exceed advertised credit can stall their
-     * channel; administrative force-close remains available for recovery.
+     * channel.
      */
     uint32 max_queue_depth = 4;
 

@@ -17,6 +17,7 @@ import com.hedera.node.app.service.token.impl.handlers.CryptoTransferHandler.Hoo
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.List;
+import java.util.stream.LongStream;
 import org.hiero.hapi.support.fees.Extra;
 import org.hiero.hapi.support.fees.FeeSchedule;
 import org.hiero.hapi.support.fees.ServiceFeeDefinition;
@@ -30,6 +31,9 @@ import org.hiero.hapi.support.fees.ServiceFeeDefinition;
  * invocations minus the extras that would have been billed for the attempted ones alone, both from the same fee
  * schedule. So nothing is refunded when the extras were not charged, because fees are free on the network, the
  * {@code CryptoTransfer} service fee is free, or the schedule bills neither extra.
+ *
+ * <p>It also lists the gas limits of the attempted invocations, from which the app works out the gas it reserved
+ * from the gas throttle for the others.
  */
 public final class HookFeeRefunds {
     private HookFeeRefunds() {
@@ -77,27 +81,44 @@ public final class HookFeeRefunds {
     }
 
     /**
-     * Returns the number and chargeable gas of the hook invocations attempted, which run in the order pre-only
-     * hooks, then the pre calls of pre-post hooks, then their post calls.
+     * Returns the gas limits of the hook invocations attempted, which run in the order pre-only hooks, then the pre
+     * calls of pre-post hooks, then their post calls.
+     *
+     * @param hookCalls the hook calls built for the transfer, or null if none were built before it failed
+     * @param numAttemptedHookCalls the number of hook invocations attempted, in dispatch order
+     * @return the gas limits of the attempted invocations in the order they ran, empty if none were attempted
      */
-    private static HookInfo attemptedHookInfo(
-            @Nullable final HookCalls hookCalls, final int numAttemptedHookCalls, final long maxGasPerTransaction) {
+    public static long[] attemptedHookCallGasLimits(
+            @Nullable final HookCalls hookCalls, final int numAttemptedHookCalls) {
         if (hookCalls == null || numAttemptedHookCalls <= 0) {
-            return HookInfo.NO_HOOKS;
+            return new long[0];
         }
+        final var gasLimits = LongStream.builder();
         int remaining = numAttemptedHookCalls;
-        long gas = 0L;
         for (final var invocations :
                 List.of(hookCalls.preOnlyHooks(), hookCalls.prePostHooks(), hookCalls.prePostHooks())) {
             for (final var invocation : invocations) {
                 if (remaining == 0) {
-                    return new HookInfo(numAttemptedHookCalls, gas);
+                    return gasLimits.build().toArray();
                 }
-                gas = clampedAdd(gas, chargeableGasLimit(invocation.gasLimit(), maxGasPerTransaction));
+                gasLimits.add(invocation.gasLimit());
                 remaining--;
             }
         }
-        return new HookInfo(numAttemptedHookCalls - remaining, gas);
+        return gasLimits.build().toArray();
+    }
+
+    /**
+     * Returns the number and chargeable gas of the hook invocations attempted.
+     */
+    private static HookInfo attemptedHookInfo(
+            @Nullable final HookCalls hookCalls, final int numAttemptedHookCalls, final long maxGasPerTransaction) {
+        final var gasLimits = attemptedHookCallGasLimits(hookCalls, numAttemptedHookCalls);
+        long gas = 0L;
+        for (final long gasLimit : gasLimits) {
+            gas = clampedAdd(gas, chargeableGasLimit(gasLimit, maxGasPerTransaction));
+        }
+        return new HookInfo(gasLimits.length, gas);
     }
 
     /**

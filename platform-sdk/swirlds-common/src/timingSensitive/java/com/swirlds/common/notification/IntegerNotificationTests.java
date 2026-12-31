@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import com.swirlds.common.notification.internal.AsyncNotificationEngine;
 import java.time.Duration;
@@ -875,7 +876,11 @@ public class IntegerNotificationTests {
             latch.countDown();
         }
 
-        // At this point in time, all notifications should have been completed, or should soon be completed.
+        // Wait for all notifications to complete
+        if (!dispatchThread.join(TIMEOUT)) {
+            fail("Dispatch thread to did complete notifications in the allotted timeout.");
+        }
+
         completeBeforeTimeout(
                 () -> {
                     for (final AtomicBoolean completed : completionList) {

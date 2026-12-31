@@ -8,6 +8,7 @@ import static com.hedera.node.app.spi.workflows.record.StreamBuilder.SignedTxCus
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.hedera.hapi.node.base.AccountID;
+import com.hedera.hapi.node.base.Key;
 import com.hedera.hapi.node.transaction.TransactionBody;
 import com.hedera.node.app.spi.fees.FeeCharging;
 import com.hedera.node.app.spi.key.RequirementVerifier;
@@ -50,6 +51,55 @@ class DispatchOptionsTest {
                 DISPATCH_ONLY_NOOP_FEE_CHARGING);
 
         assertSame(DISPATCH_ONLY_NOOP_FEE_CHARGING, options.customFeeCharging());
+    }
+
+    @Test
+    void withNoAuthorizedKeysRejectsEveryKeyAndKeepsOtherOptions() {
+        final var options = DispatchOptions.stepDispatch(
+                AccountID.DEFAULT,
+                TransactionBody.DEFAULT,
+                StreamBuilder.class,
+                NOOP_SIGNED_TX_CUSTOMIZER,
+                DISPATCH_ONLY_NOOP_FEE_CHARGING);
+        assertNull(options.effectiveKeyVerifier());
+
+        final var restricted = options.withNoAuthorizedKeys();
+
+        final var keyVerifier = restricted.effectiveKeyVerifier();
+        assertNotNull(keyVerifier);
+        assertFalse(keyVerifier.test(Key.DEFAULT));
+        assertEquals(
+                options,
+                new DispatchOptions<>(
+                        restricted.commit(),
+                        restricted.payerId(),
+                        restricted.body(),
+                        restricted.usePresetTxnId(),
+                        options.keyVerifier(),
+                        restricted.authorizingKeys(),
+                        restricted.category(),
+                        restricted.throttling(),
+                        restricted.streamBuilderType(),
+                        restricted.reversingBehavior(),
+                        restricted.signedTxCustomizer(),
+                        restricted.dispatchMetadata(),
+                        restricted.customFeeCharging(),
+                        restricted.requirementVerifier()));
+    }
+
+    @Test
+    void hookExecutionDispatchTreatsNoKeyAsSigned() {
+        final var options = DispatchOptions.hookDispatchForExecution(
+                AccountID.DEFAULT,
+                TransactionBody.DEFAULT,
+                StreamBuilder.class,
+                NOOP_SIGNED_TX_CUSTOMIZER,
+                HandleContext.DispatchMetadata.EMPTY_METADATA);
+
+        final var keyVerifier = options.effectiveKeyVerifier();
+        assertNotNull(keyVerifier);
+        assertFalse(keyVerifier.test(Key.DEFAULT));
+        assertEquals(StreamBuilder.ReversingBehavior.REVERSIBLE, options.reversingBehavior());
     }
 
     @Test

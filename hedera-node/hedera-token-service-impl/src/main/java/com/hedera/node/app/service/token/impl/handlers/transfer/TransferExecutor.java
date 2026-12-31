@@ -13,10 +13,12 @@ import static com.hedera.node.app.service.token.HookDispatchUtils.dispatchExecut
 import static com.hedera.node.app.service.token.impl.handlers.BaseCryptoHandler.isStakingAccount;
 import static com.hedera.node.app.service.token.impl.handlers.transfer.TransferExecutor.OptionalKeyCheck.RECEIVER_KEY_IS_OPTIONAL;
 import static com.hedera.node.app.service.token.impl.handlers.transfer.TransferExecutor.OptionalKeyCheck.RECEIVER_KEY_IS_REQUIRED;
+import static com.hedera.node.app.service.token.impl.handlers.transfer.hooks.HookFeeRefunds.attemptedHookCallGasLimits;
 import static com.hedera.node.app.service.token.impl.handlers.transfer.hooks.HookFeeRefunds.unattemptedHookCallsFeeTinycents;
 import static com.hedera.node.app.service.token.impl.util.CryptoTransferValidationHelper.checkReceiver;
 import static com.hedera.node.app.service.token.impl.util.CryptoTransferValidationHelper.checkSender;
 import static com.hedera.node.app.spi.validation.Validations.validateAccountID;
+import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.ATTEMPTED_HOOK_CALL_GAS_LIMITS;
 import static java.util.Objects.requireNonNull;
 
 import com.esaulpaugh.headlong.abi.Function;
@@ -278,7 +280,8 @@ public class TransferExecutor extends BaseTokenHandler {
 
     /**
      * Returns a copy of the given exception that, on rollback, refunds the fees charged for the hook calls
-     * that were never attempted.
+     * that were never attempted. Also records the gas limits of the attempted hook calls, so the app can give
+     * back the gas it reserved for the others.
      */
     private HandleException refundingUnattemptedHookCalls(
             @NonNull final HandleException e,
@@ -288,6 +291,9 @@ public class TransferExecutor extends BaseTokenHandler {
         final var payerId = context.payer();
         final var hookCalls = hookProgress.hookCalls;
         final int numAttemptedHookCalls = hookProgress.numAttempted.get();
+        context.dispatchMetadata()
+                .putMetadata(
+                        ATTEMPTED_HOOK_CALL_GAS_LIMITS, attemptedHookCallGasLimits(hookCalls, numAttemptedHookCalls));
         return new HandleException(
                 e.getStatus(),
                 (ctx, ignored) -> refundHookFee(context, ctx, op, hookCalls, numAttemptedHookCalls, payerId));

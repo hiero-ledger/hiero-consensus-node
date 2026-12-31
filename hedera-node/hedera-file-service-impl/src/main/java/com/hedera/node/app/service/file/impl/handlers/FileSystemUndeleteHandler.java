@@ -79,6 +79,11 @@ public class FileSystemUndeleteHandler implements TransactionHandler {
 
         final var fileStore = handleContext.storeFactory().writableStore(WritableFileStore.class);
         final File file = FileServiceUtils.verifyNotSystemFile(ledgerConfig, fileStore, fileId, true);
+        // Only a file removed by a system delete can be recovered. A system delete is the only operation that
+        // records the pre-delete expiration time; a file that is not deleted, or that its owner deleted, has none.
+        if (!file.deleted() || file.preSystemDeleteExpirationSecond() == 0L) {
+            throw new HandleException(INVALID_FILE_ID);
+        }
 
         final var oldExpiry = file.expirationSecond();
         // If the file is already expired, remove it from the state otherwise update the deleted flag to false

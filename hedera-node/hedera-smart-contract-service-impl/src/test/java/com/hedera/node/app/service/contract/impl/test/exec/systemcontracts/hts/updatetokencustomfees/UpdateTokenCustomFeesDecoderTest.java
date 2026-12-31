@@ -19,6 +19,7 @@ import com.esaulpaugh.headlong.abi.Address;
 import com.esaulpaugh.headlong.abi.Tuple;
 import com.hedera.hapi.node.base.Fraction;
 import com.hedera.hapi.node.base.ResponseCodeEnum;
+import com.hedera.hapi.node.base.TokenID;
 import com.hedera.hapi.node.transaction.CustomFee;
 import com.hedera.hapi.node.transaction.FixedFee;
 import com.hedera.hapi.node.transaction.FractionalFee;
@@ -31,11 +32,16 @@ import com.hedera.node.app.service.contract.impl.exec.utils.AddressIdConverter;
 import com.hedera.node.app.spi.workflows.HandleException;
 import com.hedera.node.config.data.TokensConfig;
 import com.swirlds.config.api.Configuration;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.List;
+import java.util.stream.Stream;
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -544,6 +550,158 @@ class UpdateTokenCustomFeesDecoderTest {
         assertNotNull(updateTokenCustomFees);
         assertEquals(NON_FUNGIBLE_TOKEN_ID, updateTokenCustomFees.tokenId());
         assertEquals(0, updateTokenCustomFees.customFees().size());
+    }
+
+    /**
+     * Every combination of the three denomination fields of the Solidity {@code FixedFee} struct. The update functions
+     * accept all of them and resolve them by precedence: {@code useCurrentTokenForPayment}, then
+     * {@code useHbarsForPayment}, then a non-zero token address; with none set, the fee is in hbars.
+     */
+    static Stream<Arguments> fixedFeeDenominations() {
+        // description, explicit token set, useHbarsForPayment, useCurrentTokenForPayment
+        return Stream.of(
+                Arguments.of("no denomination", false, false, false),
+                Arguments.of("hbars only", false, true, false),
+                Arguments.of("current token only", false, false, true),
+                Arguments.of("explicit token only", true, false, false),
+                Arguments.of("hbars and current token", false, true, true),
+                Arguments.of("explicit token and hbars", true, true, false),
+                Arguments.of("explicit token and current token", true, false, true),
+                Arguments.of("explicit token, hbars and current token", true, true, true));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("fixedFeeDenominations")
+    void fungibleFixedFeeDenominationFollowsThePrecedence(
+            final String description,
+            final boolean explicitToken,
+            final boolean useHbars,
+            final boolean useCurrentToken) {
+        givenDecodableFungibleCall(new Tuple[] {fixedFeeTuple(explicitToken, useHbars, useCurrentToken)});
+
+        final var customFees = subject.decodeUpdateFungibleTokenCustomFees(attempt)
+                .tokenFeeScheduleUpdateOrThrow()
+                .customFees();
+
+        assertEquals(
+                List.of(fixedFeeWith(
+                        expectedDenomination(explicitToken, useHbars, useCurrentToken, FUNGIBLE_TOKEN_ID))),
+                customFees);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("fixedFeeDenominations")
+    void nonFungibleFixedFeeDenominationFollowsThePrecedence(
+            final String description,
+            final boolean explicitToken,
+            final boolean useHbars,
+            final boolean useCurrentToken) {
+        givenDecodableNonFungibleCall(
+                new Tuple[] {fixedFeeTuple(explicitToken, useHbars, useCurrentToken)}, EMPTY_TOKEN_FEES_TUPLE_ARR);
+
+        final var customFees = subject.decodeUpdateNonFungibleTokenCustomFees(attempt)
+                .tokenFeeScheduleUpdateOrThrow()
+                .customFees();
+
+        assertEquals(
+                List.of(fixedFeeWith(
+                        expectedDenomination(explicitToken, useHbars, useCurrentToken, NON_FUNGIBLE_TOKEN_ID))),
+                customFees);
+    }
+
+    @Test
+    void royaltyFallbackWithExplicitTokenAndHbarsIsInHbars() {
+        givenDecodableNonFungibleCall(
+                EMPTY_TOKEN_FEES_TUPLE_ARR,
+                new Tuple[] {Tuple.of(1L, 1L, 10L, FUNGIBLE_TOKEN_HEADLONG_ADDRESS, true, OWNER_HEADLONG_ADDRESS)});
+
+        final var customFees = subject.decodeUpdateNonFungibleTokenCustomFees(attempt)
+                .tokenFeeScheduleUpdateOrThrow()
+                .customFees();
+
+        // useHbarsForPayment wins over the token address, as for a fixed fee
+        assertEquals(List.of(ROYALTY_FEE_WITH_HBAR_FALLBACK), customFees);
+    }
+
+    @Test
+    void royaltyFallbacksWithAtMostOneDenominationKeepTheirDenomination() {
+        final var hbarFallbackWithoutFlag = Tuple.of(1L, 1L, 10L, zeroAddress, false, OWNER_HEADLONG_ADDRESS);
+        final var noFallbackWithHbarFlag = Tuple.of(1L, 1L, 0L, zeroAddress, true, OWNER_HEADLONG_ADDRESS);
+        givenDecodableNonFungibleCall(EMPTY_TOKEN_FEES_TUPLE_ARR, new Tuple[] {
+            ROYALTY_FEE_TUPLE,
+            ROYALTY_FEE_WITH_FALLBACK_TUPLE,
+            ROYALTY_FEE_WITH_HBAR_FALLBACK_TUPLE,
+            hbarFallbackWithoutFlag,
+            noFallbackWithHbarFlag
+        });
+
+        final var customFees = subject.decodeUpdateNonFungibleTokenCustomFees(attempt)
+                .tokenFeeScheduleUpdateOrThrow()
+                .customFees();
+
+        assertEquals(
+                List.of(
+                        ROYALTY_FEE,
+                        ROYALTY_FEE_WITH_FALLBACK,
+                        ROYALTY_FEE_WITH_HBAR_FALLBACK,
+                        ROYALTY_FEE_WITH_HBAR_FALLBACK,
+                        ROYALTY_FEE),
+                customFees);
+    }
+
+    private Tuple fixedFeeTuple(final boolean explicitToken, final boolean useHbars, final boolean useCurrentToken) {
+        return Tuple.of(
+                10L,
+                explicitToken ? FUNGIBLE_TOKEN_HEADLONG_ADDRESS : zeroAddress,
+                useHbars,
+                useCurrentToken,
+                OWNER_HEADLONG_ADDRESS);
+    }
+
+    private static @Nullable TokenID expectedDenomination(
+            final boolean explicitToken,
+            final boolean useHbars,
+            final boolean useCurrentToken,
+            final TokenID updatedToken) {
+        if (useCurrentToken) {
+            return updatedToken;
+        }
+        if (useHbars) {
+            return null;
+        }
+        return explicitToken ? FUNGIBLE_TOKEN_ID : null;
+    }
+
+    private static CustomFee fixedFeeWith(@Nullable final TokenID denominatingTokenId) {
+        return CustomFee.newBuilder()
+                .fixedFee(FixedFee.newBuilder()
+                        .amount(10)
+                        .denominatingTokenId(denominatingTokenId)
+                        .build())
+                .feeCollectorAccountId(OWNER_ID)
+                .build();
+    }
+
+    private void givenDecodableFungibleCall(final Tuple[] fixedFees) {
+        givenDecodable(Bytes.wrapByteBuffer(
+                        UpdateTokenCustomFeesTranslator.UPDATE_FUNGIBLE_TOKEN_CUSTOM_FEES_FUNCTION.encodeCallWithArgs(
+                                FUNGIBLE_TOKEN_HEADLONG_ADDRESS, fixedFees, EMPTY_TOKEN_FEES_TUPLE_ARR))
+                .toArray());
+    }
+
+    private void givenDecodableNonFungibleCall(final Tuple[] fixedFees, final Tuple[] royaltyFees) {
+        givenDecodable(Bytes.wrapByteBuffer(
+                        UpdateTokenCustomFeesTranslator.UPDATE_NON_FUNGIBLE_TOKEN_CUSTOM_FEES_FUNCTION
+                                .encodeCallWithArgs(NON_FUNGIBLE_TOKEN_HEADLONG_ADDRESS, fixedFees, royaltyFees))
+                .toArray());
+    }
+
+    private void givenDecodable(final byte[] encoded) {
+        given(attempt.inputBytes()).willReturn(encoded);
+        given(attempt.nativeOperations()).willReturn(nativeOperations);
+        given(nativeOperations.entityIdFactory()).willReturn(entityIdFactory);
+        given(addressIdConverter.convert(OWNER_HEADLONG_ADDRESS)).willReturn(OWNER_ID);
+        setConfiguration();
     }
 
     private void setConfiguration() {

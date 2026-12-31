@@ -35,7 +35,7 @@ import java.util.function.Consumer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hiero.base.file.FileSystemManager;
-import org.hiero.consensus.ConsensusLayerBuildingBlocks;
+import org.hiero.consensus.AdapterBuildingBlocks;
 import org.hiero.consensus.PathsConfig;
 import org.hiero.consensus.io.RecycleBin;
 import org.hiero.consensus.io.RecycleBinImpl;
@@ -169,7 +169,7 @@ public class ConsensusNodeManager {
         platform = builder.build();
 
         // Wiring: Forward consensus rounds to registered listeners
-        final ConsensusLayerBuildingBlocks buildingBlocks = builder.buildingBlocks();
+        final AdapterBuildingBlocks buildingBlocks = builder.buildingBlocks();
         buildingBlocks
                 .hashgraphModule()
                 .consensusRoundOutputWire()

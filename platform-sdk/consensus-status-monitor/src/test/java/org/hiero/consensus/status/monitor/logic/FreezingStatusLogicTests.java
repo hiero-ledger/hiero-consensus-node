@@ -24,14 +24,13 @@ import org.junit.jupiter.api.Test;
  * Tests for {@link FreezingStatusLogic}.
  */
 class FreezingStatusLogicTests {
-    private final long testFreezeRound = 42L;
     private FakeTime time;
     private FreezingStatusLogic logic;
 
     @BeforeEach
     void setup() {
         time = new FakeTime();
-        logic = new FreezingStatusLogic(testFreezeRound);
+        logic = new FreezingStatusLogic();
     }
 
     @Test
@@ -43,7 +42,7 @@ class FreezingStatusLogicTests {
     @Test
     @DisplayName("Go to FREEZE_COMPLETE")
     void toFreezeComplete() {
-        assertTransition(logic, new StateWrittenToDiskAction(testFreezeRound, true), PlatformStatus.FREEZE_COMPLETE);
+        assertTransition(logic, new StateWrittenToDiskAction(42, true), PlatformStatus.FREEZE_COMPLETE);
     }
 
     @Test
@@ -63,7 +62,7 @@ class FreezingStatusLogicTests {
     void unexpectedActions() {
         assertException(logic, new StartedReplayingEventsAction(), logic.getStatus());
         assertException(logic, new DoneReplayingEventsAction(time.now()), logic.getStatus());
-        assertException(logic, new FreezePeriodEnteredAction(0), logic.getStatus());
+        assertException(logic, new FreezePeriodEnteredAction(), logic.getStatus());
         assertException(logic, new ReconnectCompleteAction(0), logic.getStatus());
     }
 }

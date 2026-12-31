@@ -76,7 +76,8 @@ public class LearnerSyncMetrics {
      * <p>
      * Different reconnect algorithms may define the term "transfer" differently. Examples of a transfer from teacher: <br>
      * * a lesson from the teacher, <br>
-     * * a response from the teacher per a prior request from the learner.
+     * * a response from the teacher per a prior request from the learner, which may be for several nodes. Nodes are
+     * counted by {@link #incrementInternalHashes(boolean)} and {@link #incrementLeafData(boolean)}.
      */
     public void incrementTransfersFromTeacher() {
         transfersFromTeacher.add(1L);
@@ -87,7 +88,7 @@ public class LearnerSyncMetrics {
      * <p>
      * Different reconnect algorithms may define the term "transfer" differently. Examples of a transfer from learner: <br>
      * * a query response to the teacher for a single hash, <br>
-     * * a request from the learner.
+     * * a request from the learner, which may be for several nodes.
      */
     public void incrementTransfersFromLearner() {
         transfersFromLearner.add(1L);

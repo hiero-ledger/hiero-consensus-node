@@ -261,6 +261,8 @@ public class PreHandleWorkflowImpl implements PreHandleWorkflow {
                 // this check is not guaranteed, it should be checked again in handle phase. If the payer account is
                 // deleted, we skip the signature verification.
                 throw new PreCheckException(PAYER_ACCOUNT_DELETED);
+            } else if (payerAccount.smartContract()) {
+                throw new PreCheckException(PAYER_ACCOUNT_NOT_FOUND);
             }
 
             // 3. Check size limit based on payer and run pure checks

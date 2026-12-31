@@ -9,6 +9,7 @@ import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_NODE_ID;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_SERVICE_ENDPOINT;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.INVALID_SIGNATURE;
 import static com.hedera.hapi.node.base.ResponseCodeEnum.MAX_NODES_CREATED;
+import static com.hedera.node.app.service.addressbook.impl.validators.AddressBookValidator.isInternalSystemTransaction;
 import static com.hedera.node.app.service.addressbook.impl.validators.AddressBookValidator.parseX509Certificate;
 import static com.hedera.node.app.service.addressbook.impl.validators.AddressBookValidator.validateX509Certificate;
 import static com.hedera.node.app.spi.workflows.HandleContext.DispatchMetadata.Type.SYSTEM_TXN_CREATION_ENTITY_NUM;
@@ -122,6 +123,12 @@ public class NodeCreateHandler implements TransactionHandler {
 
         addressBookValidator.validateAssociatedRegisteredNodes(
                 op.associatedRegisteredNode(), registeredNodeStore, nodeConfig);
+
+        // Checked after every other validation, so a creation that already fails keeps its status.
+        // System-dispatched creations apply a trusted network definition and are not checked here
+        if (!op.gossipCaCertificate().equals(Bytes.EMPTY) && !isInternalSystemTransaction(handleContext)) {
+            addressBookValidator.validateGossipCaCertificateSubjectIsUnique(op.gossipCaCertificate(), nodeStore, -1L);
+        }
 
         final var nodeBuilder = new Node.Builder()
                 .accountId(op.accountId())

@@ -178,7 +178,9 @@ val prCheckTags =
         "hapiTestAtomicBatch" to "ATOMIC_BATCH",
         "hapiTestAtomicBatchSerial" to "(ATOMIC_BATCH&SERIAL)",
         "hapiTestStateThrottling" to "(STATE_THROTTLING&SERIAL)",
-        "hapiTestClpr" to "CLPR",
+        // Guard: keeps MULTINETWORK suites out even if they also get the CLPR tag; they need
+        // hapiTestClprMultinetwork's networks
+        "hapiTestClpr" to "(CLPR&!MULTINETWORK)",
         "hapiTestPreCutover" to "PRE_CUTOVER|BLOCK_HASHING",
         "hapiTestClprMultinetwork" to "MULTINETWORK",
         "hapiTestNodeStaking" to "(NODE_STAKING)&!(SERIAL)",
@@ -297,22 +299,21 @@ val prCheckPropOverrides =
 // variables at config ordinal 300, which no spec can override), these are written into each
 // node's application.properties (ordinal 100) — on by default, but a spec can still override
 // them with overriding(...) / @ConfigOverride (network-properties override, ordinal 101).
-// Used to enable CLPR by default for the CLPR tasks while letting the few negative suites
-// disable it per-spec. CLPR uses the production gas ceiling so escrow does not reserve the
-// much larger transaction gas allowance used by general HAPI contract tests. Embedded CLPR
-// suites complete channels whose fixture manifests (SyncCommitteeProofs) advertise peers in
-// 10.0.0.0/24, so that range is dialable there and those unreachable peers fail as UNAVAILABLE
-// rather than as rejected destinations.
+// Used to set the CLPR admin account and the CLPR gas ceiling for the CLPR tasks while letting
+// the suites that need other values override them per-spec. CLPR uses the production gas ceiling
+// so escrow does not reserve the much larger transaction gas allowance used by general HAPI
+// contract tests. Embedded CLPR suites complete channels whose fixture manifests
+// (SyncCommitteeProofs) advertise peers in 10.0.0.0/24, so that range is dialable there and those
+// unreachable peers fail as UNAVAILABLE rather than as rejected destinations.
 val prCheckDefaultOverrides =
     mapOf(
-        "hapiTestClpr" to
-            "clpr.enabled=true,accounts.clprAdmin=601,contracts.maxGasPerTransaction=15000000",
+        "hapiTestClpr" to "accounts.clprAdmin=601,contracts.maxGasPerTransaction=15000000",
         "hapiTestClprEmbedded" to
-            "clpr.enabled=true,accounts.clprAdmin=601,contracts.maxGasPerTransaction=15000000,clpr.additionalPeerEndpointCidrs=10.0.0.0/24",
+            "accounts.clprAdmin=601,contracts.maxGasPerTransaction=15000000,clpr.additionalPeerEndpointCidrs=10.0.0.0/24",
         // Multinetwork cases install different bundle caps. Start below the smallest one at
         // genesis.
         "hapiTestClprMultinetwork" to
-            "clpr.enabled=true,accounts.clprAdmin=601,contracts.maxGasPerTransaction=15000000," +
+            "accounts.clprAdmin=601,contracts.maxGasPerTransaction=15000000," +
                 "clpr.ledgerConfigurationFile=${layout.projectDirectory.file("src/main/resources/testSystemFiles/clprMultinetworkGenesis.json").asFile.absolutePath}",
     )
 // -PhapiTestConfigProfile=pre-cutover (or env HAPI_TEST_CONFIG_PROFILE) runs the HAPI tasks in the
@@ -406,7 +407,8 @@ val prCheckWithoutStreamAndLogValidation =
         "hapiTestIssGrpc",
         "hapiTestBlockNodeCommunication",
         "hapiTestGenesisSubProcess",
-    ) + clprTasks
+        "hapiTestClprMultinetwork",
+    )
 // Use to override the default network size for a specific test task
 val prCheckNetSizeOverrides =
     mapOf(
@@ -434,7 +436,7 @@ val prCheckJunitMaxPoolSizes = mapOf("hapiTestToken" to 32, "hapiTestAtomicBatch
 
 val embeddedBaseTags =
     mapOf(
-        "hapiTestMiscEmbedded" to "EMBEDDED&!(SIMPLE_FEES|CRYPTO|ATOMIC_BATCH)",
+        "hapiTestMiscEmbedded" to "EMBEDDED&!(SIMPLE_FEES|CRYPTO|ATOMIC_BATCH|CLPR)",
         "hapiTestSimpleFeesEmbedded" to "EMBEDDED&SIMPLE_FEES",
         "hapiTestCryptoEmbedded" to "EMBEDDED&CRYPTO",
         "hapiTestAtomicBatchEmbedded" to "EMBEDDED&ATOMIC_BATCH",
@@ -559,7 +561,7 @@ fun registerTestEmbedded(name: String, ciTagExpression: String) {
         ciTagExpression,
         "none()|!(RESTART|ND_RECONNECT|UPGRADE|REPEATABLE|ONLY_SUBPROCESS|ISS|ISS_GRPC|CLPR|MULTINETWORK)",
         ciDefaultTags =
-            "|STREAM_VALIDATION|LOG_VALIDATION)&!(INTEGRATION|ISS|ISS_GRPC|CLPR|MULTINETWORK",
+            "|STREAM_VALIDATION|LOG_VALIDATION)&!(INTEGRATION|ISS|ISS_GRPC|MULTINETWORK",
         // Tell our launcher to target a concurrent embedded network
         embeddedMode = "concurrent",
         junitParallelMode = "same_thread",
@@ -692,13 +694,6 @@ fun TaskContainer.registerHapiTest(
             } else {
                 includeTags(
                     if (ciTagExpression.isBlank()) defaultTags
-                    // The single-network CLPR tasks run their own suites followed by log and
-                    // stream validation against the shared network. Matched by task name, not by
-                    // reading the tag expression as a string.
-                    else if (name == "hapiTestClpr")
-                        "(${ciTagExpression}|STREAM_VALIDATION|LOG_VALIDATION)&!(EMBEDDED|REPEATABLE|MULTINETWORK)"
-                    else if (name == "hapiTestClprEmbedded")
-                        "(${ciTagExpression}|STREAM_VALIDATION|LOG_VALIDATION)&!(INTEGRATION|ISS|MULTINETWORK)"
                     // We don't want to run stream or log validation for ISS or BLOCK_NODE; the
                     // multi-network CLPR task validates its network groups in its own
                     // MultiNetworkValidationTest instead
