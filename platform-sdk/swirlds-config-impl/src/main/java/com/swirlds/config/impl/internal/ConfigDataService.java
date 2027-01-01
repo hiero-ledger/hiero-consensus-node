@@ -93,10 +93,11 @@ class ConfigDataService implements ConfigLifecycle {
     <T extends Record> T getConfigData(@NonNull final Class<T> type) {
         Objects.requireNonNull(type, "type must not be null");
         throwIfNotInitialized();
-        if (!configDataCache.containsKey(type)) {
+        final Record configData = configDataCache.get(type);
+        if (configData == null) {
             throw new IllegalArgumentException("No config data record available of type '" + type + "'");
         }
-        return (T) configDataCache.get(type);
+        return (T) configData;
     }
 
     /**
